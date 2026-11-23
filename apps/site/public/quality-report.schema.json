@@ -20,6 +20,11 @@
       "type": "array",
       "items": { "$ref": "#/$defs/skippedTask" }
     },
+    "unchanged": {
+      "description": "Tasks left out of a changed-file run because none of their declared inputs changed. They do not fail the run.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/skippedTask" }
+    },
     "duration_ms": { "description": "Wall-clock time of the whole run in milliseconds.", "type": "integer", "minimum": 0 }
   },
   "$defs": {

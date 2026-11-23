@@ -590,3 +590,123 @@ fn fixes_do_not_create_an_eslint_cache_by_default() {
     assert!(!command.contains("--cache"), "{command}");
     assert!(!root.join(".quality").exists());
 }
+
+fn commit_all(root: &Path) {
+    git(root, &["add", "."]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Quality",
+            "-c",
+            "user.email=quality@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            "snapshot",
+        ],
+    );
+}
+
+#[test]
+fn changed_runs_select_tasks_by_their_declared_inputs() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "app": counting("app.log", json!({"inputs": ["src/"]})),
+            "docs": counting("docs.log", json!({"inputs": ["docs/**/*.md"]})),
+            "build": counting("build.log", json!({"inputs": ["lib/"]})),
+            "e2e": counting("e2e.log", json!({"inputs": ["e2e/"], "depends_on": ["build"]})),
+            "audit": counting("audit.log", json!({}))
+        }
+    }));
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "*.log\n.quality/\n").unwrap();
+    for path in [
+        "docs/guide.md",
+        "lib/index.ts",
+        "e2e/home.spec.ts",
+        "pnpm-lock.yaml",
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), "one\n").unwrap();
+    }
+    commit_all(root);
+    let unchanged = |report: &Value| -> Vec<String> {
+        report
+            .get("unchanged")
+            .and_then(Value::as_array)
+            .map(|tasks| {
+                tasks
+                    .iter()
+                    .map(|task| task["tool"].as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let ran = |report: &Value| -> Vec<String> {
+        report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|result| result["tool"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Only `src/` changed: tasks without inputs still run, the rest are unchanged.
+    fs::write(root.join("src/a.ts"), "export const a = 5;\n").unwrap();
+    let (code, first) = report(root, &["--changed", "--no-cache"]);
+    assert_eq!(code, Some(0), "{first}");
+    assert_eq!(ran(&first), ["app", "audit"]);
+    assert_eq!(unchanged(&first), ["build", "docs", "e2e"]);
+    assert_eq!(
+        first["unchanged"][0]["reason"],
+        "none of its declared inputs changed"
+    );
+    assert!(first.get("skipped").is_none(), "unchanged is not skipped");
+    assert!(result(&first, "app").get("cached").is_none());
+
+    let pretty = quality(root, &["check", "--changed", "--no-cache"]);
+    let text = String::from_utf8_lossy(&pretty.stdout);
+    assert!(pretty.status.success(), "{text}");
+    assert!(
+        text.contains("unchanged (none of its declared inputs changed)"),
+        "{text}"
+    );
+    commit_all(root);
+
+    // A selected task keeps the dependency it needs, even when that one is unchanged.
+    fs::write(root.join("e2e/home.spec.ts"), "two\n").unwrap();
+    let (_, dependent) = report(root, &["--changed", "--no-cache"]);
+    assert_eq!(ran(&dependent), ["audit", "build", "e2e"]);
+    assert_eq!(unchanged(&dependent), ["app", "docs"]);
+    commit_all(root);
+
+    // Globs follow Git: a deleted Markdown file selects `docs`, a text file does not.
+    fs::write(root.join("docs/notes.txt"), "ignored by the glob\n").unwrap();
+    let (_, text_only) = report(root, &["--changed", "--no-cache"]);
+    assert_eq!(ran(&text_only), ["audit"]);
+    fs::remove_file(root.join("docs/guide.md")).unwrap();
+    let (_, deleted) = report(root, &["--changed", "--no-cache"]);
+    assert_eq!(ran(&deleted), ["audit", "docs"]);
+    commit_all(root);
+
+    // Lockfiles and quality.yml select every task, as they change every cache key.
+    fs::write(root.join("pnpm-lock.yaml"), "two\n").unwrap();
+    let (_, lockfile) = report(root, &["--changed", "--no-cache"]);
+    assert_eq!(ran(&lockfile), ["app", "audit", "build", "docs", "e2e"]);
+    assert!(unchanged(&lockfile).is_empty());
+    commit_all(root);
+    let config = fs::read_to_string(root.join("quality.yml")).unwrap();
+    fs::write(root.join("quality.yml"), format!("{config}\n")).unwrap();
+    let (_, policy) = report(root, &["--changed", "--no-cache"]);
+    assert_eq!(ran(&policy).len(), 5);
+
+    // Full runs and explicit exclusions never report unchanged tasks.
+    let (_, full) = report(root, &["--no-cache"]);
+    assert!(unchanged(&full).is_empty());
+    commit_all(root);
+    fs::write(root.join("src/a.ts"), "export const a = 6;\n").unwrap();
+    let (_, excluded) = report(root, &["--changed", "--no-cache", "--exclude", "docs"]);
+    assert_eq!(unchanged(&excluded), ["build", "e2e"]);
+}

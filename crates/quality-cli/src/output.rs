@@ -164,6 +164,13 @@ fn render_agent_run(
             report.cached()
         );
     }
+    if !report.unchanged.is_empty() {
+        let _ = writeln!(
+            output,
+            "- Unchanged: {} tasks not run because none of their declared inputs changed",
+            report.unchanged.len()
+        );
+    }
     for skipped in report.skipped.iter().take(AGENT_TOOL_LIMIT) {
         let _ = writeln!(
             output,
@@ -905,6 +912,14 @@ fn write_github_summary(
             escape_markdown_cell(&skipped.reason)
         )?;
     }
+    for unchanged in &report.unchanged {
+        writeln!(
+            file,
+            "| {} | ➖ Unchanged: {} | 0 | – |",
+            escape_markdown_cell(&unchanged.name),
+            escape_markdown_cell(&unchanged.reason)
+        )?;
+    }
     writeln!(file, "\n{}", timing_summary(report))?;
     if report.suppressed > 0 {
         writeln!(
@@ -1008,6 +1023,12 @@ fn print_pretty_run(report: &RunReport, report_level: Severity) {
         } else {
             println!("Warning: no checks ran. Run `quality init` after adding project files.");
         }
+        for unchanged in &report.unchanged {
+            println!(
+                "  – {:<14} unchanged ({})",
+                unchanged.name, unchanged.reason
+            );
+        }
         return;
     }
     if let Some((base, files)) = report.scope.as_ref().and_then(changed_scope) {
@@ -1079,6 +1100,12 @@ fn print_pretty_run(report: &RunReport, report_level: Severity) {
 
     for skipped in &report.skipped {
         println!("  – {:<14} skipped ({})", skipped.name, skipped.reason);
+    }
+    for unchanged in &report.unchanged {
+        println!(
+            "  – {:<14} unchanged ({})",
+            unchanged.name, unchanged.reason
+        );
     }
     if report.suppressed > 0 {
         println!(

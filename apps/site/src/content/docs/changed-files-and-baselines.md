@@ -48,6 +48,12 @@ quality check --changed --only oxlint
 quality format --changed --exclude swiftformat
 ```
 
+Repository tasks that declare `inputs` are selected by those inputs: a task
+none of whose inputs changed is reported as `unchanged` instead of running.
+Lockfiles, `package.json`, runtime pin files, and `quality.yml` select every
+such task, and a selected task keeps the tasks it depends on. See
+[configuration](/configuration/) for the exact rules.
+
 ## Baseline an existing repository
 
 Create a baseline after verifying every required tool is installed and runs successfully:

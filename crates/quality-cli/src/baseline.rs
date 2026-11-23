@@ -202,6 +202,7 @@ mod tests {
             scope: None,
             suppressed: 0,
             skipped: Vec::new(),
+            unchanged: Vec::new(),
             duration_ms: 0,
             execution: Default::default(),
         };
@@ -214,6 +215,7 @@ mod tests {
             scope: None,
             suppressed: 0,
             skipped: Vec::new(),
+            unchanged: Vec::new(),
             duration_ms: 0,
             execution: Default::default(),
         };

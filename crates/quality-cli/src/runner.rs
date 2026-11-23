@@ -135,6 +135,10 @@ pub struct RunReport {
     /// Tasks that did not start because a dependency did not pass.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedTask>,
+    /// Tasks left out of a changed-file run because none of their declared
+    /// inputs changed. Unlike `skipped`, these do not fail the run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged: Vec<SkippedTask>,
     /// Wall-clock time of the whole run; per-result durations overlap when parallel.
     #[serde(default)]
     pub duration_ms: u128,
@@ -185,6 +189,7 @@ impl RunReport {
             scope,
             suppressed: 0,
             skipped: Vec::new(),
+            unchanged: Vec::new(),
             duration_ms: 0,
             execution,
         };
@@ -487,6 +492,25 @@ pub fn execute(
         only: selection.only.clone(),
         exclude: selection.exclude.clone(),
     });
+    let unchanged: Vec<SkippedTask> = if changes.is_some() && matches!(operation, Operation::Check)
+    {
+        config
+            .tasks
+            .iter()
+            .filter(|(id, task)| {
+                !task.inputs.is_empty()
+                    && selection.includes(id)
+                    && !invocations.iter().any(|invocation| &invocation.id == *id)
+            })
+            .map(|(id, task)| SkippedTask {
+                tool: id.clone(),
+                name: task.name.clone().unwrap_or_else(|| id.clone()),
+                reason: "none of its declared inputs changed".to_owned(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     // Adapter caches are written during fixes too, so the directory must ignore
     // itself before any tool creates files in it.
     if let Some(directory) = &cache_directory {
@@ -502,6 +526,7 @@ pub fn execute(
     let execution = run_invocations(&project.root, invocations, fail_fast, settings, cache);
     let mut report = RunReport::new(execution.results, scope, settings);
     report.skipped = execution.skipped;
+    report.unchanged = unchanged;
     report.duration_ms = started.elapsed().as_millis();
     Ok(report)
 }

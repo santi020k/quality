@@ -626,15 +626,29 @@ pub fn task_invocation(
         .strip_prefix(&project.root)
         .unwrap_or(Path::new(""));
     if let Some(changes) = changes {
-        if !config.extensions.is_empty() || !config.config_files.is_empty() {
-            let relevant = changes.files.iter().any(|path| {
-                configured_path(path, &config.config_files)
-                    || path.strip_prefix(workspace).is_ok_and(|path| {
-                        (!config.extensions.is_empty()
-                            && external_accepts_extensions(path, &config.extensions))
-                            || configured_path(path, &config.config_files)
-                    })
-            });
+        if !config.extensions.is_empty()
+            || !config.config_files.is_empty()
+            || !config.inputs.is_empty()
+        {
+            // Declared inputs select the task the same way they key its cache:
+            // by their own paths, and by the pins that join every key.
+            let input_changed = !config.inputs.is_empty()
+                && changes.files.iter().any(|path| {
+                    crate::cache::is_pinned_file(path, workspace)
+                        || config
+                            .inputs
+                            .iter()
+                            .any(|input| crate::cache::input_matches(input, path))
+                });
+            let relevant = input_changed
+                || changes.files.iter().any(|path| {
+                    configured_path(path, &config.config_files)
+                        || path.strip_prefix(workspace).is_ok_and(|path| {
+                            (!config.extensions.is_empty()
+                                && external_accepts_extensions(path, &config.extensions))
+                                || configured_path(path, &config.config_files)
+                        })
+                });
             let global_configuration_changed = changes
                 .files
                 .iter()

@@ -119,6 +119,13 @@ cache:
 - `inputs` are repository-relative files, directories, or glob patterns
   (`src/**/*.ts`), resolved from the repository root. Git lists them, so ignored
   build output never counts. Deleted and new files change the result.
+- With `quality check --changed`, a task that declares `inputs` runs only when
+  a changed (or deleted) path matches one of them, when one of the pins listed
+  below or `quality.yml` changed, when its `extensions` or `config_files`
+  select it, or when a selected task depends on it. Otherwise it is listed as
+  `unchanged`, which does not fail the run and is distinct from `cached` (ran
+  before with identical inputs) and `skipped` (a dependency did not pass). Tasks
+  without `inputs` keep the earlier behavior.
 - A task **without `inputs` is never cached**. Set `cache: false` on a task to
   keep its inputs documented but always run it.
 

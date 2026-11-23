@@ -292,6 +292,97 @@ impl TaskCache {
     }
 }
 
+/// Whether a changed path is one of the dependency or runtime pins that join
+/// every cache key, at the repository root or in the task's directory.
+pub fn is_pinned_file(path: &Path, workspace: &Path) -> bool {
+    [Path::new(""), workspace].iter().any(|directory| {
+        path.strip_prefix(directory).is_ok_and(|relative| {
+            relative
+                .to_str()
+                .is_some_and(|name| PINNED_FILES.contains(&name))
+        })
+    })
+}
+
+/// Whether a repository-relative path is selected by a declared input, using
+/// the rules Git applies to the same `:(glob)` pathspec: `*` and `?` stay
+/// within one path segment, `**` spans directories, and a pattern without
+/// wildcards that names a directory selects everything below it.
+pub fn input_matches(input: &str, path: &Path) -> bool {
+    let Some(path) = path.to_str() else {
+        // An unrepresentable path cannot be ruled out, so it counts as a match.
+        return true;
+    };
+    let path = path.replace(std::path::MAIN_SEPARATOR, "/");
+    let pattern = input.trim_start_matches("./").trim_end_matches('/');
+    if pattern.is_empty() || pattern == "." {
+        return true;
+    }
+    let mut expression = String::from("^(?:");
+    let mut characters = pattern.chars().peekable();
+    let mut segment_start = true;
+    while let Some(character) = characters.next() {
+        match character {
+            '*' if characters.peek() == Some(&'*') => {
+                characters.next();
+                if segment_start && characters.peek() == Some(&'/') {
+                    characters.next();
+                    expression.push_str("(?:[^/]+/)*");
+                    segment_start = true;
+                    continue;
+                } else if segment_start && characters.peek().is_none() {
+                    expression.push_str(".*");
+                } else {
+                    expression.push_str("[^/]*");
+                }
+            }
+            '*' => expression.push_str("[^/]*"),
+            '?' => expression.push_str("[^/]"),
+            '[' => {
+                let mut class = String::new();
+                let mut closed = false;
+                for inner in characters.by_ref() {
+                    if inner == ']' && !class.is_empty() {
+                        closed = true;
+                        break;
+                    }
+                    class.push(inner);
+                }
+                if !closed {
+                    // Git treats an unterminated class as a literal bracket.
+                    expression.push_str(&regex::escape(&format!("[{class}")));
+                } else {
+                    let (negated, members) = match class.strip_prefix(['!', '^']) {
+                        Some(rest) => (true, rest),
+                        None => (false, class.as_str()),
+                    };
+                    expression.push('[');
+                    if negated {
+                        expression.push('^');
+                    }
+                    for member in members.chars() {
+                        if matches!(member, '\\' | '[' | ']' | '^' | '&' | '~') {
+                            expression.push('\\');
+                        }
+                        expression.push(member);
+                    }
+                    expression.push(']');
+                }
+            }
+            other => expression.push_str(&regex::escape(&other.to_string())),
+        }
+        segment_start = character == '/';
+    }
+    // Git descends into a matched directory only for a pattern without wildcards.
+    if pattern.contains(['*', '?', '[']) {
+        expression.push_str(")$");
+    } else {
+        expression.push_str(")(?:/.*)?$");
+    }
+    // A pattern this translation cannot express must not hide a change.
+    regex::Regex::new(&expression).map_or(true, |matcher| matcher.is_match(&path))
+}
+
 fn valid_digest(digest: &str) -> bool {
     (digest.len() == 40 || digest.len() == 64)
         && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -457,6 +548,74 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn inputs_match_changed_paths_like_git_glob_pathspecs() {
+        let directory = repository();
+        let root = directory.path();
+        let paths = [
+            "src/a.ts",
+            "src/deep/b.ts",
+            "src/deep/c.css",
+            "src-old/a.ts",
+            "docs/guide.md",
+            "a.ts",
+            "packages/app/src/x.ts",
+            "weird[1].ts",
+            "x1.ts",
+        ];
+        for path in paths {
+            write(root, path, "content");
+        }
+        let cache = cache(root);
+        for input in [
+            "src",
+            "src/",
+            "./src",
+            ".",
+            "src/**/*.ts",
+            "**/*.ts",
+            "*.ts",
+            "src/*.ts",
+            "src/**",
+            "packages/*/src",
+            "docs/guide.md",
+            "docs/guide",
+            "x[0-9].ts",
+            "x[!0-9].ts",
+            "s?c",
+            "**/deep",
+            "src/**/deep/*.css",
+        ] {
+            let listed = cache.listed_inputs(&[input.to_owned()]).unwrap();
+            for path in paths {
+                assert_eq!(
+                    input_matches(input, Path::new(path)),
+                    listed.contains(path),
+                    "input {input:?} against {path:?}"
+                );
+            }
+        }
+        // Deleted paths are matched the same way, without Git listing them.
+        assert!(input_matches("src/", Path::new("src/removed.ts")));
+        assert!(!input_matches("src/", Path::new("srcs/removed.ts")));
+    }
+
+    #[test]
+    fn pinned_files_are_recognized_at_the_root_and_in_the_task_directory() {
+        let workspace = Path::new("apps/site");
+        assert!(is_pinned_file(Path::new("pnpm-lock.yaml"), workspace));
+        assert!(is_pinned_file(
+            Path::new("apps/site/package.json"),
+            workspace
+        ));
+        assert!(is_pinned_file(Path::new(".node-version"), Path::new("")));
+        assert!(!is_pinned_file(
+            Path::new("apps/other/package.json"),
+            workspace
+        ));
+        assert!(!is_pinned_file(Path::new("src/package.json.ts"), workspace));
     }
 
     #[test]

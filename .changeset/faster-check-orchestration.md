@@ -52,3 +52,9 @@ a gate script that is a pure serial chain as one task per step, in its original
 order, instead of one opaque `repository-check` task. Scripts that need a shell
 are still imported whole, and an existing `quality.yml` is never rewritten
 unless `--force` is passed.
+
+Declared `inputs` now also select tasks in `quality check --changed`: a task
+none of whose inputs changed is reported under `unchanged` (pretty, agent, JSON,
+and the job summary) instead of running, unless a selected task depends on it.
+Lockfile, `package.json`, runtime-pin, and `quality.yml` changes still select
+every such task. Tasks without `inputs` behave as before.
