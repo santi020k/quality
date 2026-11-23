@@ -111,9 +111,8 @@ that adopts Pawl turns off auto-detection of these four adapters for every
 workspace, and `quality doctor` lists them as not detected. Enable the adapters
 you still want Quality to run in `quality.yml`.
 
-Explicit configuration always wins. Run Pawl as a repository task in the
-meantime, and enable an engine adapter only when you want Quality to run it in
-addition to Pawl:
+Explicit configuration always wins. Run Pawl as a repository task, and enable
+an engine adapter only when you want Quality to run it in addition to Pawl:
 
 ```yaml
 version: 1
@@ -126,6 +125,15 @@ tasks:
     config_files: [package.json, biome.json, .oxlintrc.json, pawl.config.ts, .pawl/baseline.json]
     required: true
 ```
+
+Quality sets `PAWL_FORMAT=editor` for every task and adapter it runs, unless the
+environment or the task already sets it. Pawl then prints one
+`path:line:column: error: message [rule]` line per finding, and Quality reads
+each one as a diagnostic with its file, position, and engine rule, such as
+`biome:suspicious/noDebugger`. Pawl's findings show with their code in the
+terminal report, in `--format agent`, `--format editor`, GitHub annotations,
+and SARIF. Pawl's own ratchet decides what is new, and its exit codes keep their
+meaning. Run on its own, Pawl prints its usual output.
 
 The planned adapter will run `pawl check --format json` on changed files,
 report each finding with its engine rule, apply `pawl fix` for `quality fix`,

@@ -135,6 +135,31 @@ includes focused rerun commands, and retains only short unstructured output
 when an adapter did not produce diagnostics. Use JSON rather than the agent
 format when completeness or a versioned machine contract is required.
 
+`--format editor` prints one line per finding in the shape compilers print,
+`path:line:column: severity: message [rule]`, which editor problem matchers,
+Vim's quickfix list, and Emacs's compilation mode read. A required tool that is
+missing, or a failure without a file, prints as `quality: error: ...` so it
+stays visible. Pawl prints the same shape, so one VS Code problem matcher reads
+both tools.
+
+### Output for people and coding agents
+
+Without `--format`, a person at a terminal gets the pretty report with colors,
+a live list of the tools while they run, and each diagnostic with the line of
+code it points at. In a pipe or a log the report keeps its plain text. When a
+coding agent runs Quality, `check`, `format`, `fix`, and `doctor` default to
+`--format agent`, ahead of `output` in `quality.yml`, and `--help` has no
+colors. Quality recognizes Claude Code, Cursor, Codex, Gemini CLI, Amp, Qwen
+Code, Augment, Cline, OpenCode, and Antigravity by the variables they set, and
+the shared `AGENT` and `AI_AGENT`, the same way Pawl does.
+
+| Variable          | Effect                                            |
+| ----------------- | ------------------------------------------------- |
+| `QUALITY_AGENT=0` | A person is running Quality, whatever else is set |
+| `QUALITY_AGENT=1` | A coding agent is running Quality                 |
+| `NO_COLOR`        | No colors; the layout for people stays            |
+| `FORCE_COLOR=1`   | Colors and the layout for people, even in a pipe  |
+
 Use repeatable `--only ID` or `--exclude ID` flags to select built-in adapters,
 repository tasks, or custom tools. Comma-separated IDs are also accepted. The
 selection is recorded in JSON and SARIF output so automated reports retain the

@@ -38,7 +38,11 @@ visible to developers and compatible agents. Run the command again after a
 
 ## Use structured output
 
-Use the compact Markdown format when an agent needs actionable context:
+An agent gets this format without asking: when Quality recognizes the coding
+agent running it, `quality check` and `quality doctor` print the agent report
+unless `--format` says otherwise. `QUALITY_AGENT=0` turns that off. Pass the
+format explicitly in instructions so agents Quality does not recognize get it
+too:
 
 ```bash
 quality doctor --format agent
