@@ -30,6 +30,24 @@ inputs:
   task-cache-config-path:
     description: Repository-relative task-runner configuration included in the cache key.
     default: turbo.json
+  task-cache-save:
+    description: When to save the task-output cache. Use always, or default-branch to make other refs restore-only.
+    default: always
+  quality-cache:
+    description: Restore the Quality result cache so unchanged tasks with declared inputs are reused.
+    default: "false"
+  quality-cache-path:
+    description: Quality cache directory. Match cache.directory or QUALITY_CACHE_DIR when the repository moves it.
+    default: .quality/cache
+  quality-cache-key:
+    description: Namespace used to isolate this job's Quality result cache.
+    default: quality
+  quality-cache-save:
+    description: When to save the Quality result cache. Use default-branch (other refs restore-only) or always.
+    default: default-branch
+  playwright-browsers:
+    description: Space-separated Playwright browsers to install and cache by the installed Playwright version. Empty skips browser setup.
+    default: ""
   install:
     description: Install dependencies with the frozen lockfile after setting up Node.js.
     default: "true"
@@ -40,7 +58,16 @@ inputs:
 outputs:
   task-cache-hit:
     description: Whether the optional task-output cache restored an exact key.
-    value: ${{ steps.task-cache.outputs.cache-hit }}
+    value: ${{ steps.task-cache.outputs.cache-hit || steps.task-cache-restore.outputs.cache-hit }}
+  quality-cache-hit:
+    description: Whether the Quality result cache restored an exact key.
+    value: ${{ steps.quality-cache.outputs.cache-hit || steps.quality-cache-restore.outputs.cache-hit }}
+  playwright-version:
+    description: Installed Playwright version used for the browser cache key.
+    value: ${{ steps.playwright.outputs.version }}
+  playwright-cache-hit:
+    description: Whether cached Playwright browsers were restored.
+    value: ${{ steps.playwright-cache.outputs.cache-hit }}
 
 runs:
   using: composite
@@ -90,9 +117,9 @@ runs:
         node-version: ${{ inputs.node-version }}
         registry-url: ${{ inputs.registry-url }}
 
-    - name: Restore task-output cache
+    - name: Restore and save task-output cache
       id: task-cache
-      if: inputs.task-cache-path != ''
+      if: inputs.task-cache-path != '' && (inputs.task-cache-save != 'default-branch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.task-cache-path }}
@@ -101,8 +128,84 @@ runs:
           task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-
           task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-
 
+    - name: Restore task-output cache
+      id: task-cache-restore
+      if: inputs.task-cache-path != '' && inputs.task-cache-save == 'default-branch' && !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.task-cache-path }}
+        key: task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-${{ github.sha }}
+        restore-keys: |
+          task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-
+          task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-
+
+    - name: Restore and save Quality result cache
+      id: quality-cache
+      if: inputs.quality-cache == 'true' && (inputs.quality-cache-save == 'always' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.quality-cache-path }}
+        key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
+        restore-keys: |
+          quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-
+
+    - name: Restore Quality result cache
+      id: quality-cache-restore
+      if: inputs.quality-cache == 'true' && inputs.quality-cache-save != 'always' && !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.quality-cache-path }}
+        key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
+        restore-keys: |
+          quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-
     - name: Install frozen workspace dependencies
       if: inputs.install == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: pnpm install --frozen-lockfile
+
+    - name: Resolve Playwright version
+      id: playwright
+      if: inputs.playwright-browsers != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        DEFAULT_BROWSERS_PATH: ${{ github.workspace }}/.cache/ms-playwright
+      run: |
+        version="$(pnpm exec playwright --version | awk '{ print $NF }')"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+          echo "::error::Could not resolve the installed Playwright version."
+          exit 1
+        fi
+        browsers_path="${PLAYWRIGHT_BROWSERS_PATH:-$DEFAULT_BROWSERS_PATH}"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "path=$browsers_path" >> "$GITHUB_OUTPUT"
+        echo "PLAYWRIGHT_BROWSERS_PATH=$browsers_path" >> "$GITHUB_ENV"
+
+    - name: Restore Playwright browsers
+      id: playwright-cache
+      if: inputs.playwright-browsers != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.playwright.outputs.path }}
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ inputs.playwright-browsers }}
+
+    - name: Install Playwright browsers
+      if: inputs.playwright-browsers != '' && steps.playwright-cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PLAYWRIGHT_BROWSERS: ${{ inputs.playwright-browsers }}
+      run: |
+        read -r -a browsers <<< "$PLAYWRIGHT_BROWSERS"
+        pnpm exec playwright install --with-deps "${browsers[@]}"
+
+    - name: Install Playwright system dependencies
+      if: inputs.playwright-browsers != '' && steps.playwright-cache.outputs.cache-hit == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PLAYWRIGHT_BROWSERS: ${{ inputs.playwright-browsers }}
+      run: |
+        read -r -a browsers <<< "$PLAYWRIGHT_BROWSERS"
+        pnpm exec playwright install-deps "${browsers[@]}"

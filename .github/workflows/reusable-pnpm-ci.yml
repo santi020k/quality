@@ -7,6 +7,14 @@ on:
         description: Trusted repository command to execute after dependency installation.
         required: true
         type: string
+      pull-request-command:
+        description: Trusted command that replaces command on pull_request events, such as quality check --changed "$QUALITY_BASE_REF". Needs fetch-depth 0.
+        default: ""
+        type: string
+      quality-version:
+        description: Exact Quality release tag to install before the command, such as v2.1.0. Leave empty when the repository provides quality itself.
+        default: ""
+        type: string
       pnpm-version:
         description: Explicit pnpm version. Leave empty to read packageManager from package.json.
         default: ""
@@ -38,6 +46,26 @@ on:
       task-cache-config-path:
         description: Repository-relative task-runner configuration included in the cache key.
         default: turbo.json
+        type: string
+      task-cache-save:
+        description: When to save the task-output cache. Use always, or default-branch to make other refs restore-only.
+        default: always
+        type: string
+      quality-cache:
+        description: Restore the Quality result cache so unchanged tasks with declared inputs are reused.
+        default: false
+        type: boolean
+      quality-cache-path:
+        description: Quality cache directory. Match cache.directory or QUALITY_CACHE_DIR when the repository moves it.
+        default: .quality/cache
+        type: string
+      quality-cache-key:
+        description: Namespace used to isolate this job's Quality result cache.
+        default: quality
+        type: string
+      quality-cache-save:
+        description: When to save the Quality result cache. Use default-branch (other refs restore-only) or always.
+        default: default-branch
         type: string
       fetch-depth:
         description: Git history depth. Use zero when the command performs change detection.
@@ -109,8 +137,9 @@ jobs:
           cache: pnpm
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
 
-      - name: Restore task-output cache
-        if: inputs.task-cache-path != ''
+      - name: Restore and save task-output cache
+        id: task-cache
+        if: inputs.task-cache-path != '' && (inputs.task-cache-save != 'default-branch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ inputs.task-cache-path }}
@@ -119,9 +148,53 @@ jobs:
             task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-
             task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-
 
+      - name: Restore task-output cache
+        id: task-cache-restore
+        if: inputs.task-cache-path != '' && inputs.task-cache-save == 'default-branch' && !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ inputs.task-cache-path }}
+          key: task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-${{ github.sha }}
+          restore-keys: |
+            task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-
+            task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-
+
+      - name: Restore and save Quality result cache
+        id: quality-cache
+        if: inputs.quality-cache && (inputs.quality-cache-save == 'always' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ inputs.quality-cache-path }}
+          key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
+          restore-keys: |
+            quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-
+
+      - name: Restore Quality result cache
+        id: quality-cache-restore
+        if: inputs.quality-cache && inputs.quality-cache-save != 'always' && !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ inputs.quality-cache-path }}
+          key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
+          restore-keys: |
+            quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-
+
       - name: Install frozen workspace dependencies
         working-directory: ${{ inputs.working-directory }}
         run: pnpm install --frozen-lockfile
+
+      - name: Resolve Playwright version
+        if: inputs.playwright-browsers != ''
+        id: playwright
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: |
+          version="$(pnpm exec playwright --version | awk '{ print $NF }')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::Could not resolve the installed Playwright version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Restore Playwright browsers
         if: inputs.playwright-browsers != ''
@@ -129,7 +202,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ inputs.playwright-browsers }}-${{ hashFiles(inputs.cache-dependency-path) }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ inputs.playwright-browsers }}
 
       - name: Install Playwright browsers
         if: inputs.playwright-browsers != '' && steps.playwright-cache.outputs.cache-hit != 'true'
@@ -151,10 +224,26 @@ jobs:
           read -r -a browsers <<< "$PLAYWRIGHT_BROWSERS"
           pnpm exec playwright install-deps "${browsers[@]}"
 
+      - name: Install quality
+        if: inputs.quality-version != ''
+        env:
+          QUALITY_VERSION: ${{ inputs.quality-version }}
+        shell: bash
+        run: |
+          if [[ ! "$QUALITY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::quality-version must be an exact release tag such as v2.1.0."
+            exit 1
+          fi
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://raw.githubusercontent.com/santi020k/quality/${QUALITY_VERSION}/install.sh" \
+            | sh -s -- santi020k/quality "$QUALITY_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       - name: Run repository command
         working-directory: ${{ inputs.working-directory }}
         env:
-          QUALITY_CI_COMMAND: ${{ inputs.command }}
+          QUALITY_CI_COMMAND: ${{ github.event_name == 'pull_request' && inputs.pull-request-command != '' && inputs.pull-request-command || inputs.command }}
+          QUALITY_BASE_REF: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
         shell: bash
         run: bash -euo pipefail -c "$QUALITY_CI_COMMAND"
 

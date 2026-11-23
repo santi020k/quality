@@ -34,3 +34,11 @@ Add `quality impact run`, which computes the same plan as `quality impact plan`
 and executes its selected nodes in dependency order through the worker pool.
 `--plan` and `--results` write the files `quality impact verify` reads, and the
 opt-in `--cache` reuses clean passes of nodes whose inputs are unchanged.
+
+The reusable pnpm workflow and the `setup-pnpm` action gain opt-in inputs; every
+existing input keeps its behavior. `task-cache-save: default-branch` makes the
+task-output cache restore-only away from the default branch, `quality-cache`
+restores and saves the Quality result cache, and Playwright browsers are cached
+by the installed Playwright version (the action accepts `playwright-browsers`
+too). The workflow also accepts `pull-request-command` with `QUALITY_BASE_REF`
+for changed-file checks and `quality-version` to install an exact release.

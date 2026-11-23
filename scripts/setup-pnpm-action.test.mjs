@@ -93,3 +93,72 @@ test("CodeQL refreshes the default branch baseline after merges", async () => {
   const workflow = await readFile(".github/workflows/codeql.yml", "utf8");
   assert.match(workflow, /on:\n  push:\n    branches: \[main\]\n  pull_request:/);
 });
+
+test("shared pnpm automation restores caches without letting other refs save them", async () => {
+  const [action, reusableWorkflow] = await Promise.all([
+    readFile(actionPath, "utf8"),
+    readFile(reusableWorkflowPath, "utf8"),
+  ]);
+  const defaultBranch =
+    "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)";
+
+  for (const contents of [action, reusableWorkflow]) {
+    for (const input of [
+      "task-cache-save",
+      "quality-cache",
+      "quality-cache-path",
+      "quality-cache-key",
+      "quality-cache-save",
+      "playwright-browsers",
+    ]) {
+      assert.match(contents, new RegExp(`^\\s+${input}:$`, "m"));
+    }
+    assert.equal(
+      contents.match(/uses: actions\/cache\/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/g)
+        ?.length,
+      2,
+    );
+    assert.ok(contents.includes(`inputs.task-cache-save == 'default-branch' && !(${defaultBranch})`));
+    assert.ok(contents.includes(`inputs.quality-cache-save != 'always' && !(${defaultBranch})`));
+    assert.match(
+      contents,
+      /key: quality-cache-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ inputs\.quality-cache-key \}\}-\$\{\{ github\.sha \}\}/,
+    );
+    assert.match(contents, /pnpm exec playwright --version/);
+    assert.match(
+      contents,
+      /key: playwright-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ steps\.playwright\.outputs\.version \}\}-\$\{\{ inputs\.playwright-browsers \}\}/,
+    );
+  }
+
+  assert.match(action, /^  task-cache-save:\n    description: .+\n    default: always$/m);
+  assert.match(action, /^  quality-cache:\n    description: .+\n    default: "false"$/m);
+  assert.match(reusableWorkflow, /^      task-cache-save:\n        description: .+\n        default: always$/m);
+  assert.match(reusableWorkflow, /^      quality-cache:\n        description: .+\n        default: false$/m);
+  for (const output of ["quality-cache-hit", "playwright-version", "playwright-cache-hit"]) {
+    assert.match(action, new RegExp(`^  ${output}:$`, "m"));
+  }
+});
+
+test("the reusable workflow can check only pull-request changes with a pinned Quality", async () => {
+  const [reusableWorkflow, documentation] = await Promise.all([
+    readFile(reusableWorkflowPath, "utf8"),
+    readFile(documentationPath, "utf8"),
+  ]);
+
+  assert.match(reusableWorkflow, /^      pull-request-command:$/m);
+  assert.match(reusableWorkflow, /^      quality-version:$/m);
+  assert.match(
+    reusableWorkflow,
+    /QUALITY_CI_COMMAND: \$\{\{ github\.event_name == 'pull_request' && inputs\.pull-request-command != '' && inputs\.pull-request-command \|\| inputs\.command \}\}/,
+  );
+  assert.match(reusableWorkflow, /QUALITY_BASE_REF: \$\{\{ github\.base_ref && format\('origin\/\{0\}', github\.base_ref\) \|\| '' \}\}/);
+  assert.match(reusableWorkflow, /\[\[ ! "\$QUALITY_VERSION" =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
+  assert.match(reusableWorkflow, /if: inputs\.quality-version != ''/);
+
+  assert.match(documentation, /### Recommended consumer workflow/);
+  assert.match(documentation, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+  assert.match(documentation, /pull-request-command: quality check --changed "\$QUALITY_BASE_REF" --require-checks/);
+  assert.match(documentation, /task-cache-save: default-branch/);
+  assert.match(documentation, /quality-cache: true/);
+});

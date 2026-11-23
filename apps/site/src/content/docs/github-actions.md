@@ -171,6 +171,83 @@ private registry, provide `NODE_AUTH_TOKEN` to the setup action step so its buil
 frozen install can authenticate. Keep that secret in the consuming repository or
 environment, and never pass it as an action input.
 
+### Recommended consumer workflow
+
+This caller cancels superseded runs, restores the pnpm store, the Turborepo task
+cache, the Quality result cache, and Playwright browsers, and checks only changed
+files on pull requests. Replace the commit SHA with the reviewed release commit
+that contains these inputs:
+
+```yaml
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@<reviewed-release-commit-sha>
+    with:
+      fetch-depth: 0
+      node-version-file: .node-version
+      quality-version: v<release>
+      command: quality check --require-checks
+      pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
+      quality-cache: true
+      task-cache-path: .turbo/cache
+      task-cache-save: default-branch
+      playwright-browsers: chromium
+```
+
+- **Concurrency** belongs to the caller. Cancel in-progress runs for pull
+  requests; let default-branch runs finish so they can save caches.
+- **pnpm store**: `actions/setup-node` caches it from the lockfile.
+- **Task-output cache** (`task-cache-path`): the key ends in the commit, with
+  restore prefixes for the same lockfile and task-runner configuration.
+  `task-cache-save: default-branch` saves only on the default branch and makes
+  every other ref restore-only, so pull requests cannot grow or poison the
+  cache. The default, `always`, keeps the previous behavior.
+- **Quality result cache** (`quality-cache: true`): restores `.quality/cache`
+  so tasks with declared `inputs` whose contents are unchanged are reported as
+  cached. It is saved on the default branch only unless
+  `quality-cache-save: always`. Entries are content-addressed, so a restored
+  cache is only ever reused for identical inputs. Set `quality-cache-path` when
+  the repository moves the directory.
+- **Playwright browsers** are cached by the Playwright version resolved from the
+  installed dependency (`playwright --version`) and the browser list, so a
+  lockfile change that leaves Playwright alone keeps the cache.
+- **Changed-file checks**: `pull-request-command` replaces `command` on
+  `pull_request` events. `QUALITY_BASE_REF` is `origin/<base branch>`;
+  `fetch-depth: 0` makes that history available.
+- **`quality-version`** installs that exact release with the checksum-verifying
+  installer. Leave it empty when the repository installs Quality itself.
+
+Jobs that keep their own steps get the same caches from the composite action:
+
+```yaml
+- uses: santi020k/quality/actions/setup-pnpm@<reviewed-release-commit-sha>
+  with:
+    node-version-file: .node-version
+    task-cache-path: .turbo/cache
+    task-cache-save: default-branch
+    quality-cache: "true"
+    playwright-browsers: chromium
+```
+
+It exposes `task-cache-hit`, `quality-cache-hit`, `playwright-version`, and
+`playwright-cache-hit`. Split a serial gate first with `quality tasks import`
+and declare task `inputs`; a single opaque `pnpm run verify` task has nothing
+for these caches to reuse.
+
 ## Cost-aware CI
 
 Run JavaScript, Android, Kotlin, and Rust jobs on Linux whenever platform requirements permit. Reserve macOS runners for Swift and Xcode work.
