@@ -61,6 +61,12 @@
       "fingerprint": "3cec8bc0b75dfc095195c929f7b5d97732340aff439864c620c3ff7e63d96e5b",
       "output": "local-ci.webp"
     },
+    "migrating-to-faster-gates.webp": {
+      "baseDirectory": "public/og/pages",
+      "digest": "91e04362a0ab79d4f7a30790b92d9e8d8db24e7919b07d3497f2c8a292dbad21",
+      "fingerprint": "afa1d218944fa763cc7e65086f13ef37a809be6e99ffc137863019bf0c73048f",
+      "output": "migrating-to-faster-gates.webp"
+    },
     "overview.webp": {
       "baseDirectory": "public/og/pages",
       "digest": "be482a8c4883c9dff8e9e4c49662fc68164e81e58235443fac580647c97f1a2f",

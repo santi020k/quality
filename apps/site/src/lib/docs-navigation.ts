@@ -23,6 +23,7 @@ export const docsGroups: readonly DocsGroup[] = [
 			{ label: 'Commands', slug: 'commands' },
 			{ label: 'Configuration', slug: 'configuration' },
 			{ label: 'Changed files & baselines', slug: 'changed-files-and-baselines' },
+			{ label: 'Migrate to faster gates', slug: 'migrating-to-faster-gates' },
 		],
 	},
 	{

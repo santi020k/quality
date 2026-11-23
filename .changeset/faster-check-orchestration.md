@@ -68,3 +68,9 @@ directory stays bounded.
 The Action gains `cache-directory` (also an output), `no-cache`, and
 `prune-cache` inputs. Their defaults keep the previous behavior, and
 `--no-cache` is passed only on request so older pinned CLI versions still work.
+
+Migration: Quality 2.0 and 2.1 reject the new configuration keys, so upgrade
+`.quality-version`, the Action or workflow pin, and every installed binary
+before committing a configuration that uses `depends_on`, `inputs`, or `cache`.
+Contributors' managed Git hooks fail with install instructions until they
+install the pinned version. See the "Migrate to parallel, cached gates" guide.

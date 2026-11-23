@@ -201,6 +201,26 @@
       ],
       "title": "Local CI and PR gates"
     },
+    "/migrating-to-faster-gates/": {
+      "alt": "Migrate to parallel, cached gates — quality code-quality CLI",
+      "description": "Move a repository pinned to Quality 2.0 or 2.1 to ordered tasks, the result cache, and cached CI.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "migrating-to-faster-gates.webp",
+          "primary": true,
+          "url": "/og/pages/migrating-to-faster-gates.webp?v=afa1d218944f",
+          "version": "afa1d218944f",
+          "width": 1200
+        }
+      ],
+      "pathname": "/migrating-to-faster-gates/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Migrate to parallel, cached gates"
+    },
     "/overview/": {
       "alt": "Overview — quality code-quality CLI",
       "description": "Understand what quality does and where it fits in your development workflow.",
