@@ -1524,6 +1524,12 @@ pub(crate) fn parse_output(
                 message = format!("{message} [{}]", tag.as_str());
             }
         }
+        // CSpell ends with its suggestion, `fix: (amount)`, which is not a rule.
+        if message.ends_with(" fix:") {
+            if let Some(suggestion) = rule.take() {
+                message = format!("{message} {suggestion}");
+            }
+        }
         diagnostics.push(Diagnostic {
             tool: tool.to_owned(),
             path: captures
@@ -2666,7 +2672,7 @@ mod tests {
             DiagnosticParser::Generic,
             "cspell",
             std::path::Path::new(PROJECT),
-            "src/a.rs:12:86 - Unknown word (Qualty)\nsrc/b.rs:3:1 - Unknown word (Qualty) fix: [Quality]",
+            "src/a.rs:12:86 - Unknown word (Qualty)\nsrc/b.rs:3:1 - Unknown word (Qualty) fix: [Quality]\nsrc/c.rs:1:1 - Unknown word (Qualty) fix: (Quality)",
             true,
         );
         assert_eq!((found[0].line, found[0].column), (Some(12), Some(86)));
@@ -2674,6 +2680,8 @@ mod tests {
         assert_eq!(found[0].rule.as_deref(), Some("Qualty"));
         assert_eq!(found[1].message, "Unknown word (Qualty) fix: [Quality]");
         assert_eq!(found[1].rule, None);
+        assert_eq!(found[2].message, "Unknown word (Qualty) fix: Quality");
+        assert_eq!(found[2].rule, None);
     }
 
     #[test]
