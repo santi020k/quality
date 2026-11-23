@@ -165,10 +165,39 @@ pub enum Command {
         #[command(subcommand)]
         command: ImpactCommand,
     },
+    /// Manage the repository-defined tasks in quality.yml.
+    Tasks {
+        #[command(subcommand)]
+        command: TasksCommand,
+    },
     /// Install and run package-manager-independent Git hooks.
     Hooks {
         #[command(subcommand)]
         command: HooksCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TasksCommand {
+    /// Split a serial package script (`a && b`, `run-s a b`) into ordered tasks.
+    Import {
+        /// Package script to split. Defaults to the detected repository gate.
+        script: Option<String>,
+        /// Print the plan and the resulting tasks without writing quality.yml.
+        #[arg(long)]
+        dry_run: bool,
+        /// Run the named step without waiting for earlier steps. Repeat or comma-separate IDs.
+        #[arg(long, value_name = "ID", value_delimiter = ',')]
+        independent: Vec<String>,
+        /// Also free read-only lint, type, format, spell, and unused-code checks from the order.
+        #[arg(long)]
+        independent_known: bool,
+        /// Replace existing tasks that use the same IDs.
+        #[arg(long)]
+        force: bool,
+        /// Choose which repository script is detected when SCRIPT is omitted.
+        #[arg(long, value_enum, default_value_t = GateProfile::Auto)]
+        gate: GateProfile,
     },
 }
 

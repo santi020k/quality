@@ -1,0 +1,909 @@
+//! Splits a serial package script into Quality tasks.
+//!
+//! A gate imported as one `pnpm run verify` task is a single opaque process, so
+//! nothing in it runs in parallel or is cached. This module reads a script that
+//! is a pure `&&` chain (or an `npm-run-all` list) and proposes one task per
+//! step. Semantics are never changed silently: steps keep their original order
+//! through `depends_on` unless the caller marks them independent, and anything
+//! that needs a shell to mean the same thing is refused or kept whole.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+use crate::cli::GateProfile;
+use crate::config::{Config, DiagnosticParser, TaskConfig};
+use crate::project::Project;
+
+type Scripts = serde_json::Map<String, serde_json::Value>;
+
+const MAX_DEPTH: usize = 8;
+const PACKAGE_MANAGERS: &[&str] = &["pnpm", "npm", "yarn", "bun", "npx", "pnpx", "bunx"];
+/// Package-manager commands that a same-named script does not replace.
+const MANAGER_BUILTINS: &[&str] = &[
+    "add", "audit", "bin", "cache", "config", "create", "dedupe", "deploy", "dlx", "env", "exec",
+    "fetch", "i", "import", "init", "install", "licenses", "link", "list", "ls", "outdated",
+    "pack", "patch", "prune", "publish", "rebuild", "remove", "root", "run", "setup", "store",
+    "up", "update", "why", "x",
+];
+
+/// One command of the original script, exactly as tokenized.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Step {
+    tokens: Vec<String>,
+}
+
+/// Steps that may run together; every stage waits for the one before it.
+type Stage = Vec<Step>;
+
+#[derive(Clone, Debug)]
+pub struct PlannedTask {
+    pub id: String,
+    pub source: String,
+    pub task: TaskConfig,
+    /// Why the step is free of the original order, when it is.
+    pub independent: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportPlan {
+    pub script: String,
+    pub manager: String,
+    pub tasks: Vec<PlannedTask>,
+    /// The single-process task this import supersedes, when one exists.
+    pub replaces: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ImportOptions {
+    pub script: Option<String>,
+    pub gate: GateProfile,
+    pub independent: Vec<String>,
+    pub independent_known: bool,
+}
+
+pub fn plan(project: &Project, config: &Config, options: &ImportOptions) -> Result<ImportPlan> {
+    let path = project.root.join("package.json");
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
+    let manifest: serde_json::Value = serde_json::from_str(&text)
+        .with_context(|| format!("invalid JSON in {}", path.display()))?;
+    let scripts = manifest
+        .get("scripts")
+        .and_then(serde_json::Value::as_object)
+        .context("package.json declares no scripts")?;
+    let manager = crate::config::package_manager(project, &manifest).to_owned();
+    let script = match &options.script {
+        Some(script) => script.clone(),
+        None => crate::config::gate_script(scripts, options.gate)
+            .context(
+                "no repository gate script was detected; name the script to import, for example `quality tasks import verify`",
+            )?
+            .to_owned(),
+    };
+    let command = scripts
+        .get(&script)
+        .and_then(serde_json::Value::as_str)
+        .with_context(|| format!("package.json has no `{script}` script"))?;
+    for hook in [format!("pre{script}"), format!("post{script}")] {
+        if scripts.contains_key(&hook) {
+            bail!(
+                "`{script}` has a `{hook}` lifecycle script; importing its steps would drop that script, so it is left unchanged"
+            );
+        }
+    }
+
+    let stages = expand(scripts, &manager, command, &mut vec![script.clone()])
+        .with_context(|| format!("`{script}` cannot be split safely"))?;
+    let total: usize = stages.iter().map(Vec::len).sum();
+    if total < 2 {
+        bail!("`{script}` runs a single command; there is nothing to split");
+    }
+
+    let replaces = config
+        .tasks
+        .iter()
+        .find(|(_, task)| {
+            task.command.as_os_str() == manager.as_str()
+                && task.args == ["run".to_owned(), script.clone()]
+        })
+        .map(|(id, _)| id.clone());
+    let mut reserved: BTreeSet<String> = crate::tools::catalog()
+        .into_iter()
+        .map(|tool| tool.id.to_owned())
+        .chain(config.custom_tools.keys().cloned())
+        .collect();
+
+    let mut tasks: Vec<PlannedTask> = Vec::new();
+    let mut previous: Vec<String> = Vec::new();
+    for stage in stages {
+        let mut current = Vec::new();
+        for step in stage {
+            let id = unique_id(&step_id(&step.tokens), &mut reserved);
+            let independent = if options.independent.contains(&id) {
+                Some("marked independent".to_owned())
+            } else if options.independent_known {
+                known_independent(scripts, &step.tokens, 0)
+                    .map(|kind| format!("known read-only {kind}"))
+            } else {
+                None
+            };
+            let (command, args) = task_command(project, &manager, &step.tokens);
+            let depends_on = if independent.is_some() {
+                Vec::new()
+            } else {
+                current.push(id.clone());
+                previous.clone()
+            };
+            tasks.push(PlannedTask {
+                source: render_tokens(&step.tokens),
+                task: TaskConfig {
+                    name: None,
+                    command,
+                    args,
+                    working_directory: None,
+                    required: true,
+                    extensions: Vec::new(),
+                    config_files: Vec::new(),
+                    parser: DiagnosticParser::Generic,
+                    timeout_seconds: None,
+                    depends_on,
+                    inputs: Vec::new(),
+                    cache: None,
+                },
+                id,
+                independent,
+            });
+        }
+        if !current.is_empty() {
+            previous = current;
+        }
+    }
+    let known: BTreeSet<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
+    if let Some(unknown) = options
+        .independent
+        .iter()
+        .find(|id| !known.contains(id.as_str()))
+    {
+        bail!(
+            "`--independent {unknown}` does not name a step; steps are: {}",
+            tasks
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    Ok(ImportPlan {
+        script,
+        manager,
+        tasks,
+        replaces,
+    })
+}
+
+pub fn render(plan: &ImportPlan) -> String {
+    let mut output = String::new();
+    let _ = writeln!(
+        output,
+        "Import plan for `{} run {}`: {} tasks",
+        plan.manager,
+        plan.script,
+        plan.tasks.len()
+    );
+    for (index, planned) in plan.tasks.iter().enumerate() {
+        let _ = writeln!(output, "\n{:>3}. {}", index + 1, planned.id);
+        let _ = writeln!(output, "     Step: {}", planned.source);
+        let _ = writeln!(
+            output,
+            "     Runs: {} {}",
+            planned.task.command.display(),
+            render_tokens(&planned.task.args)
+        );
+        let _ = match (&planned.independent, planned.task.depends_on.is_empty()) {
+            (Some(reason), _) => writeln!(output, "     Order: independent ({reason})"),
+            (None, true) => writeln!(output, "     Order: starts first"),
+            (None, false) => writeln!(
+                output,
+                "     Order: after {}",
+                planned.task.depends_on.join(", ")
+            ),
+        };
+    }
+    if let Some(replaced) = &plan.replaces {
+        let _ = writeln!(output, "\nReplaces the single-process task `{replaced}`.");
+    }
+    let ordered = plan
+        .tasks
+        .iter()
+        .filter(|task| task.independent.is_none())
+        .count();
+    let _ = writeln!(
+        output,
+        "\n{ordered} tasks keep the script's order through `depends_on`; {} run in parallel.",
+        plan.tasks.len() - ordered
+    );
+    output.push_str(
+        "Remove a `depends_on` entry only when that step does not need the earlier one's output.\n\
+         Add `inputs` to a task to let `quality check` reuse its pass while those files are unchanged.\n",
+    );
+    output
+}
+
+/// The `tasks:` entries the plan writes, for previews.
+pub fn render_tasks(plan: &ImportPlan) -> Result<String> {
+    let tasks: BTreeMap<&str, &TaskConfig> = plan
+        .tasks
+        .iter()
+        .map(|planned| (planned.id.as_str(), &planned.task))
+        .collect();
+    yaml_serde::to_string(&BTreeMap::from([("tasks", tasks)]))
+        .context("could not serialize the planned tasks")
+}
+
+/// Writes the planned tasks into `quality.yml`, keeping its leading comments.
+pub fn apply(root: &Path, mut config: Config, plan: &ImportPlan, force: bool) -> Result<PathBuf> {
+    if let Some(replaced) = &plan.replaces {
+        config.tasks.remove(replaced);
+    }
+    for planned in &plan.tasks {
+        if config.tasks.contains_key(&planned.id) && !force {
+            bail!(
+                "task `{}` already exists in quality.yml; pass --force to replace it",
+                planned.id
+            );
+        }
+        config
+            .tasks
+            .insert(planned.id.clone(), planned.task.clone());
+    }
+    config.validate()?;
+    let path = root.join("quality.yml");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let mut text: String = existing
+        .lines()
+        .take_while(|line| line.starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    if text.is_empty() {
+        text.push_str(
+            "# yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json\n",
+        );
+    }
+    text.push_str(&yaml_serde::to_string(&config).context("could not serialize configuration")?);
+    crate::atomic::write(&path, text.as_bytes())
+        .with_context(|| format!("could not write {}", path.display()))?;
+    Ok(path)
+}
+
+/// Expands a script into ordered stages, inlining nested serial scripts.
+fn expand(
+    scripts: &Scripts,
+    manager: &str,
+    command: &str,
+    visiting: &mut Vec<String>,
+) -> Result<Vec<Stage>> {
+    let mut stages = Vec::new();
+    for step in split_chain(command)? {
+        if let Some((parallel, names)) = run_all_scripts(&step.tokens) {
+            if names.iter().all(|name| scripts.contains_key(name)) {
+                let steps: Vec<Step> = names
+                    .iter()
+                    .map(|name| Step {
+                        tokens: vec![manager.to_owned(), "run".to_owned(), name.clone()],
+                    })
+                    .collect();
+                if parallel {
+                    stages.push(steps);
+                } else {
+                    for step in steps {
+                        stages.extend(expand_step(scripts, manager, step, visiting)?);
+                    }
+                }
+                continue;
+            }
+        }
+        stages.extend(expand_step(scripts, manager, step, visiting)?);
+    }
+    Ok(stages)
+}
+
+/// Inlines `<manager> run <script>` when that script is itself a safe chain
+/// without lifecycle scripts; otherwise the step stays one task.
+fn expand_step(
+    scripts: &Scripts,
+    manager: &str,
+    step: Step,
+    visiting: &mut Vec<String>,
+) -> Result<Vec<Stage>> {
+    let Some(name) = invoked_script(scripts, &step.tokens) else {
+        return Ok(vec![vec![step]]);
+    };
+    let lifecycle = [format!("pre{name}"), format!("post{name}")]
+        .iter()
+        .any(|hook| scripts.contains_key(hook));
+    if lifecycle || visiting.len() >= MAX_DEPTH || visiting.iter().any(|seen| seen == name) {
+        return Ok(vec![vec![step]]);
+    }
+    let Some(command) = scripts.get(name).and_then(serde_json::Value::as_str) else {
+        return Ok(vec![vec![step]]);
+    };
+    visiting.push(name.to_owned());
+    let nested = expand(scripts, manager, command, visiting);
+    visiting.pop();
+    match nested {
+        Ok(stages) if stages.iter().map(Vec::len).sum::<usize>() > 1 => Ok(stages),
+        // A single command or a script that needs a shell keeps running as written.
+        _ => Ok(vec![vec![step]]),
+    }
+}
+
+/// The script a step runs when it is exactly `<manager> run <name>` or the
+/// `<manager> <name>` shorthand, with no extra flags or arguments.
+fn invoked_script<'a>(scripts: &Scripts, tokens: &'a [String]) -> Option<&'a str> {
+    let name = match tokens {
+        [manager, run, name]
+            if matches!(manager.as_str(), "pnpm" | "npm" | "yarn" | "bun")
+                && matches!(run.as_str(), "run" | "run-script") =>
+        {
+            name
+        }
+        [manager, name]
+            if matches!(manager.as_str(), "pnpm" | "yarn" | "bun")
+                && !MANAGER_BUILTINS.contains(&name.as_str()) =>
+        {
+            name
+        }
+        _ => return None,
+    };
+    (!name.starts_with('-') && scripts.contains_key(name)).then_some(name.as_str())
+}
+
+/// Recognizes `run-s a b`, `run-p a b`, and `npm-run-all [-s|-p] a b`. Returns
+/// whether the listed scripts run in parallel. Other flags, glob patterns, and
+/// scripts with arguments keep the step whole.
+fn run_all_scripts(tokens: &[String]) -> Option<(bool, Vec<String>)> {
+    let (command, rest) = tokens.split_first()?;
+    let (mut parallel, mut flag_seen) = match command.as_str() {
+        "run-s" => (false, true),
+        "run-p" => (true, true),
+        "npm-run-all" | "npm-run-all2" => (false, false),
+        _ => return None,
+    };
+    let mut names = Vec::new();
+    for token in rest {
+        match token.as_str() {
+            "-s" | "--serial" | "--sequential" | "-p" | "--parallel" => {
+                if flag_seen || !names.is_empty() {
+                    return None;
+                }
+                flag_seen = true;
+                parallel = matches!(token.as_str(), "-p" | "--parallel");
+            }
+            name if name.starts_with('-') || name.contains(['*', ' ', '{', '}']) => return None,
+            name => names.push(name.to_owned()),
+        }
+    }
+    (!names.is_empty()).then_some((parallel, names))
+}
+
+/// Splits a script on top-level `&&`, refusing anything only a shell can run.
+fn split_chain(command: &str) -> Result<Vec<Step>> {
+    let mut steps = Vec::new();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut characters = command.chars().peekable();
+    let finish_token = |token: &mut Option<String>, tokens: &mut Vec<String>| {
+        if let Some(value) = token.take() {
+            tokens.push(value);
+        }
+    };
+    while let Some(character) = characters.next() {
+        match character {
+            '\'' => {
+                let value = token.get_or_insert_with(String::new);
+                loop {
+                    match characters.next() {
+                        Some('\'') => break,
+                        Some(inner) => value.push(inner),
+                        None => bail!("it has an unterminated quote"),
+                    }
+                }
+            }
+            '"' => {
+                let value = token.get_or_insert_with(String::new);
+                loop {
+                    match characters.next() {
+                        Some('"') => break,
+                        Some(inner @ ('$' | '`' | '\\')) => {
+                            bail!("it uses shell syntax `{inner}` inside double quotes")
+                        }
+                        Some(inner) => value.push(inner),
+                        None => bail!("it has an unterminated quote"),
+                    }
+                }
+            }
+            '&' if characters.peek() == Some(&'&') => {
+                characters.next();
+                finish_token(&mut token, &mut tokens);
+                if tokens.is_empty() {
+                    bail!("it has an empty command next to `&&`");
+                }
+                steps.push(Step {
+                    tokens: std::mem::take(&mut tokens),
+                });
+            }
+            character if character.is_whitespace() => finish_token(&mut token, &mut tokens),
+            '|' | ';' | '&' | '(' | ')' | '<' | '>' | '`' | '$' | '*' | '?' | '{' | '}' | '\\'
+            | '!' => bail!("it uses shell syntax `{character}`, which a task cannot reproduce"),
+            '~' | '#' if token.is_none() => {
+                bail!("it uses shell syntax `{character}`, which a task cannot reproduce")
+            }
+            character => token.get_or_insert_with(String::new).push(character),
+        }
+    }
+    finish_token(&mut token, &mut tokens);
+    if tokens.is_empty() {
+        bail!("it has an empty command");
+    }
+    steps.push(Step { tokens });
+    for step in &steps {
+        let first = step.tokens[0].as_str();
+        if first.contains('=') {
+            bail!("it sets an environment variable inline (`{first}`)");
+        }
+        if matches!(
+            first,
+            "cd" | "export" | "set" | "unset" | "source" | "." | "exit" | "exec"
+        ) {
+            bail!("it uses the shell builtin `{first}`, which changes later steps");
+        }
+    }
+    Ok(steps)
+}
+
+/// Package scripts resolve commands from `node_modules/.bin`; tasks do not, so
+/// a bare command is run through the package manager to keep that lookup.
+fn task_command(project: &Project, manager: &str, tokens: &[String]) -> (PathBuf, Vec<String>) {
+    let first = tokens[0].as_str();
+    if PACKAGE_MANAGERS.contains(&first) {
+        return (PathBuf::from(first), tokens[1..].to_vec());
+    }
+    match manager {
+        "pnpm" | "yarn" => {
+            let mut args = vec!["exec".to_owned()];
+            args.extend(tokens.iter().cloned());
+            (PathBuf::from(manager), args)
+        }
+        // `npm exec` and `bun x` may download a missing package; use the
+        // installed binary directly instead.
+        _ => {
+            let local = Path::new("node_modules/.bin").join(first);
+            let command = if !first.contains('/') && project.root.join(&local).exists() {
+                local
+            } else {
+                PathBuf::from(first)
+            };
+            (command, tokens[1..].to_vec())
+        }
+    }
+}
+
+fn step_id(tokens: &[String]) -> String {
+    let scripted = match tokens {
+        [manager, run, name]
+            if PACKAGE_MANAGERS.contains(&manager.as_str())
+                && matches!(run.as_str(), "run" | "run-script") =>
+        {
+            Some(name.as_str())
+        }
+        [manager, name]
+            if matches!(manager.as_str(), "pnpm" | "yarn" | "bun")
+                && !name.starts_with('-')
+                && !MANAGER_BUILTINS.contains(&name.as_str()) =>
+        {
+            Some(name.as_str())
+        }
+        _ => None,
+    };
+    let raw = scripted.map(str::to_owned).unwrap_or_else(|| {
+        let stem = |value: &str| {
+            Path::new(value)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or(value)
+                .to_owned()
+        };
+        let command = stem(&tokens[0]);
+        let generic = matches!(
+            command.as_str(),
+            "node" | "sh" | "bash" | "npx" | "pnpm" | "npm" | "yarn" | "bun" | "cargo" | "turbo"
+        );
+        match tokens[1..].iter().find(|token| !token.starts_with('-')) {
+            Some(argument) if generic => format!("{command}-{}", stem(argument)),
+            _ => command,
+        }
+    });
+    let mut id = String::new();
+    for character in raw.chars() {
+        let character = character.to_ascii_lowercase();
+        if character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_' {
+            id.push(character);
+        } else if !id.ends_with('-') {
+            id.push('-');
+        }
+    }
+    let id = id.trim_matches('-');
+    if id.is_empty() {
+        "step".to_owned()
+    } else {
+        id.to_owned()
+    }
+}
+
+fn unique_id(base: &str, reserved: &mut BTreeSet<String>) -> String {
+    let mut candidate = base.to_owned();
+    let mut suffix = 2;
+    while reserved.contains(&candidate) {
+        candidate = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    reserved.insert(candidate.clone());
+    candidate
+}
+
+/// Step kinds that only read the repository, so they need nothing an earlier
+/// step produced: linting, type checking without emit, format checks, spell
+/// checks, and unused-code checks. Anything that can write is excluded.
+fn known_independent(scripts: &Scripts, tokens: &[String], depth: usize) -> Option<&'static str> {
+    if let Some(name) = invoked_script(scripts, tokens) {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        let command = scripts.get(name)?.as_str()?;
+        let steps = split_chain(command).ok()?;
+        let [step] = steps.as_slice() else {
+            return None;
+        };
+        return known_independent(scripts, &step.tokens, depth + 1);
+    }
+    let (command, arguments) = tokens.split_first()?;
+    let has = |flags: &[&str]| {
+        arguments.iter().any(|argument| {
+            flags
+                .iter()
+                .any(|flag| argument == flag || argument.starts_with(&format!("{flag}=")))
+        })
+    };
+    let fixes = arguments
+        .iter()
+        .any(|argument| argument.starts_with("--fix") || argument.starts_with("--apply"));
+    let writes = fixes || has(&["--write", "-w", "--write-changes"]);
+    match command.as_str() {
+        "eslint" | "oxlint" | "stylelint" | "markdownlint" | "markdownlint-cli2" | "actionlint"
+        | "shellcheck"
+            if !writes =>
+        {
+            Some("lint")
+        }
+        "biome"
+            if !writes
+                && matches!(
+                    arguments.first().map(String::as_str),
+                    Some("check" | "lint" | "ci")
+                ) =>
+        {
+            Some("lint")
+        }
+        "tsc" | "vue-tsc" if has(&["--noEmit"]) && !has(&["-b", "--build"]) => Some("type check"),
+        "prettier" if !writes && has(&["--check", "-c", "--list-different", "-l"]) => {
+            Some("format check")
+        }
+        "cspell" | "codespell" | "typos" if !writes => Some("spell check"),
+        "knip" if !writes => Some("unused-code check"),
+        _ => None,
+    }
+}
+
+fn render_tokens(tokens: &[String]) -> String {
+    tokens
+        .iter()
+        .map(|token| {
+            if token.is_empty() || token.contains(char::is_whitespace) {
+                format!("'{token}'")
+            } else {
+                token.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(manifest: serde_json::Value) -> (tempfile::TempDir, Project) {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("package.json"), manifest.to_string()).unwrap();
+        let project = Project::discover(directory.path()).unwrap();
+        (directory, project)
+    }
+
+    fn planned(manifest: serde_json::Value, options: ImportOptions) -> Result<ImportPlan> {
+        let (_directory, project) = project(manifest);
+        plan(&project, &Config::default(), &options)
+    }
+
+    fn order(plan: &ImportPlan) -> Vec<(String, Vec<String>)> {
+        plan.tasks
+            .iter()
+            .map(|task| (task.id.clone(), task.task.depends_on.clone()))
+            .collect()
+    }
+
+    fn pair(id: &str, after: &[&str]) -> (String, Vec<String>) {
+        (
+            id.to_owned(),
+            after.iter().map(|value| (*value).to_owned()).collect(),
+        )
+    }
+
+    #[test]
+    fn a_chain_keeps_its_order_and_package_binary_lookup() {
+        let plan = planned(
+            serde_json::json!({
+                "packageManager": "pnpm@11.22.0",
+                "scripts": {
+                    "verify": "pnpm run lint && tsc --noEmit && pnpm build && node scripts/check.mjs 'two words'",
+                    "lint": "eslint .",
+                    "build": "vite build"
+                }
+            }),
+            ImportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(plan.script, "verify");
+        assert_eq!(
+            order(&plan),
+            [
+                pair("lint", &[]),
+                pair("tsc", &["lint"]),
+                pair("build", &["tsc"]),
+                pair("node-check", &["build"]),
+            ]
+        );
+        assert_eq!(plan.tasks[0].task.command, PathBuf::from("pnpm"));
+        assert_eq!(plan.tasks[0].task.args, ["run", "lint"]);
+        assert_eq!(plan.tasks[1].task.args, ["exec", "tsc", "--noEmit"]);
+        assert_eq!(plan.tasks[2].task.args, ["build"]);
+        assert_eq!(
+            plan.tasks[3].task.args,
+            ["exec", "node", "scripts/check.mjs", "two words"]
+        );
+        assert!(plan.tasks.iter().all(|task| task.task.inputs.is_empty()));
+        let text = render(&plan);
+        assert!(text.contains("Order: after lint"), "{text}");
+        assert!(text.contains("4 tasks keep the script's order"), "{text}");
+    }
+
+    #[test]
+    fn nested_chains_and_run_all_lists_are_inlined_in_order() {
+        let plan = planned(
+            serde_json::json!({
+                "packageManager": "pnpm@11.22.0",
+                "scripts": {
+                    "validate": "pnpm run check && run-p test:unit test:e2e && npm-run-all --serial docs pack",
+                    "check": "pnpm run lint && pnpm run typecheck",
+                    "lint": "eslint .",
+                    "typecheck": "tsc --noEmit",
+                    "test:unit": "vitest run",
+                    "test:e2e": "playwright test",
+                    "docs": "typedoc",
+                    "pack": "pnpm pack"
+                }
+            }),
+            ImportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            order(&plan),
+            [
+                pair("lint", &[]),
+                pair("typecheck", &["lint"]),
+                pair("test-unit", &["typecheck"]),
+                pair("test-e2e", &["typecheck"]),
+                pair("docs", &["test-unit", "test-e2e"]),
+                pair("pack", &["docs"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn independence_is_explicit_or_limited_to_known_read_only_steps() {
+        let manifest = serde_json::json!({
+            "packageManager": "pnpm@11.22.0",
+            "scripts": {
+                "verify": "pnpm run lint && pnpm run lint:fix && pnpm run typecheck && pnpm run format:check && pnpm run spell && knip && pnpm run build && pnpm run test",
+                "lint": "eslint . --max-warnings=0",
+                "lint:fix": "eslint . --fix",
+                "typecheck": "tsc --noEmit",
+                "format:check": "prettier --check .",
+                "spell": "cspell .",
+                "build": "tsc -b",
+                "test": "vitest run"
+            }
+        });
+        let known = planned(
+            manifest.clone(),
+            ImportOptions {
+                independent_known: true,
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            order(&known),
+            [
+                pair("lint", &[]),
+                pair("lint-fix", &[]),
+                pair("typecheck", &[]),
+                pair("format-check", &[]),
+                pair("spell", &[]),
+                pair("knip-2", &[]),
+                pair("build", &["lint-fix"]),
+                pair("test", &["build"]),
+            ]
+        );
+        assert!(
+            known.tasks[1].independent.is_none(),
+            "a fixer keeps its place"
+        );
+        assert_eq!(
+            known.tasks[0].independent.as_deref(),
+            Some("known read-only lint")
+        );
+
+        let explicit = planned(
+            manifest.clone(),
+            ImportOptions {
+                independent: vec!["spell".to_owned()],
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(order(&explicit)[4], pair("spell", &[]));
+        assert_eq!(order(&explicit)[5], pair("knip-2", &["format-check"]));
+
+        let unknown = planned(
+            manifest,
+            ImportOptions {
+                independent: vec!["missing".to_owned()],
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{unknown:#}").contains("does not name a step"));
+    }
+
+    #[test]
+    fn scripts_that_need_a_shell_are_refused_or_kept_whole() {
+        for (script, reason) in [
+            ("pnpm lint || true", "shell syntax `|`"),
+            ("pnpm lint; pnpm test", "shell syntax `;`"),
+            ("pnpm lint & pnpm test", "shell syntax `&`"),
+            ("cd app && pnpm test", "shell builtin `cd`"),
+            ("CI=1 pnpm test && pnpm lint", "environment variable"),
+            ("eslint src/*.ts && pnpm test", "shell syntax `*`"),
+            ("echo \"$HOME\" && pnpm test", "inside double quotes"),
+            ("pnpm lint && pnpm test > out.txt", "shell syntax `>`"),
+            ("pnpm lint && 'unterminated", "unterminated quote"),
+            ("pnpm lint && ", "empty command"),
+            ("pnpm lint", "nothing to split"),
+        ] {
+            let error = planned(
+                serde_json::json!({"scripts": {"verify": script, "lint": "eslint ."}}),
+                ImportOptions::default(),
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains(reason), "{script}: {error:#}");
+        }
+
+        let plan = planned(
+            serde_json::json!({
+                "packageManager": "pnpm@11.22.0",
+                "scripts": {
+                    "verify": "pnpm run shelly && pnpm run hooked && pnpm --filter app run test && pnpm run loop",
+                    "shelly": "eslint . | tee lint.log && echo done",
+                    "prehooked": "echo before",
+                    "hooked": "pnpm run a && pnpm run b",
+                    "loop": "pnpm run verify && pnpm run a",
+                    "a": "true",
+                    "b": "true"
+                }
+            }),
+            ImportOptions::default(),
+        )
+        .unwrap();
+        let ids: Vec<_> = plan.tasks.iter().map(|task| task.id.as_str()).collect();
+        assert_eq!(ids, ["shelly", "hooked", "pnpm-app", "verify", "a"]);
+        assert_eq!(plan.tasks[2].task.args, ["--filter", "app", "run", "test"]);
+    }
+
+    #[test]
+    fn lifecycle_scripts_missing_scripts_and_id_collisions_are_handled() {
+        let lifecycle = planned(
+            serde_json::json!({"scripts": {"verify": "pnpm a && pnpm b", "preverify": "echo"}}),
+            ImportOptions::default(),
+        )
+        .unwrap_err();
+        assert!(format!("{lifecycle:#}").contains("lifecycle script"));
+
+        let missing = planned(
+            serde_json::json!({"scripts": {"verify": "pnpm a && pnpm b"}}),
+            ImportOptions {
+                script: Some("release".to_owned()),
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{missing:#}").contains("no `release` script"));
+
+        let undetected = planned(
+            serde_json::json!({"scripts": {"build": "a && b"}}),
+            ImportOptions::default(),
+        )
+        .unwrap_err();
+        assert!(format!("{undetected:#}").contains("name the script to import"));
+
+        let plan = planned(
+            serde_json::json!({
+                "packageManager": "npm@11.0.0",
+                "scripts": {"verify": "eslint . && eslint tests && npm run eslint", "eslint": "eslint ."}
+            }),
+            ImportOptions::default(),
+        )
+        .unwrap();
+        let ids: Vec<_> = plan.tasks.iter().map(|task| task.id.as_str()).collect();
+        assert_eq!(ids, ["eslint-2", "eslint-3", "eslint-4"]);
+        assert_eq!(plan.tasks[0].task.command, PathBuf::from("eslint"));
+        assert_eq!(plan.tasks[0].task.args, ["."]);
+    }
+
+    #[test]
+    fn applying_replaces_the_imported_gate_and_keeps_other_configuration() {
+        let (directory, project) = project(serde_json::json!({
+            "packageManager": "pnpm@11.22.0",
+            "scripts": {"verify": "pnpm run lint && pnpm run test", "lint": "eslint .", "test": "vitest run"}
+        }));
+        let root = directory.path();
+        fs::write(
+            root.join("quality.yml"),
+            "# keep this header\nversion: 1\ntools:\n  eslint:\n    enabled: true\n    check: false\ntasks:\n  repository-check:\n    command: pnpm\n    args: [run, verify]\n  docs:\n    command: pnpm\n    args: [run, docs]\n",
+        )
+        .unwrap();
+        let config = Config::load_or_default(root).unwrap();
+        let plan = plan(&project, &config, &ImportOptions::default()).unwrap();
+        assert_eq!(plan.replaces.as_deref(), Some("repository-check"));
+        assert!(render_tasks(&plan).unwrap().contains("depends_on:"));
+
+        apply(root, config, &plan, false).unwrap();
+        let text = fs::read_to_string(root.join("quality.yml")).unwrap();
+        assert!(text.starts_with("# keep this header\n"), "{text}");
+        let written = Config::load_or_default(root).unwrap();
+        assert_eq!(
+            written.tasks.keys().collect::<Vec<_>>(),
+            ["docs", "lint", "test"]
+        );
+        assert_eq!(written.tasks["test"].depends_on, ["lint"]);
+        assert_eq!(written.tool("eslint").check, Some(false));
+
+        let again = super::plan(&project, &written, &ImportOptions::default()).unwrap();
+        let conflict = apply(root, written.clone(), &again, false).unwrap_err();
+        assert!(format!("{conflict:#}").contains("pass --force"));
+        apply(root, written, &again, true).unwrap();
+    }
+}

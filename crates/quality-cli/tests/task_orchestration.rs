@@ -486,3 +486,60 @@ fn eslint_uses_a_content_cache_unless_the_repository_opts_out() {
     assert!(!text.contains("--cache"), "{text}");
     assert!(text.contains("Cache: disabled for this run"), "{text}");
 }
+
+#[test]
+fn tasks_import_previews_then_writes_an_equivalent_ordered_gate() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("package.json"),
+        json!({
+            "packageManager": "npm@11.0.0",
+            "scripts": {
+                "verify": "npm run build && npm run test",
+                "build": "touch built.txt",
+                "test": "test -f built.txt"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(quality(root, &["init"]).status.success());
+    let before = fs::read_to_string(root.join("quality.yml")).unwrap();
+    assert!(before.contains("repository-check"), "{before}");
+
+    let preview = quality(root, &["tasks", "import", "--dry-run"]);
+    let text = String::from_utf8_lossy(&preview.stdout);
+    assert!(preview.status.success(), "{preview:?}");
+    assert!(
+        text.contains("Import plan for `npm run verify`: 2 tasks"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Replaces the single-process task `repository-check`"),
+        "{text}"
+    );
+    assert!(text.contains("depends_on:"), "{text}");
+    assert_eq!(
+        fs::read_to_string(root.join("quality.yml")).unwrap(),
+        before
+    );
+
+    let refused = quality(root, &["tasks", "import", "--independent", "nope"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(
+        fs::read_to_string(root.join("quality.yml")).unwrap(),
+        before
+    );
+
+    let written = quality(root, &["tasks", "import"]);
+    assert!(written.status.success(), "{written:?}");
+    let after = fs::read_to_string(root.join("quality.yml")).unwrap();
+    assert!(!after.contains("repository-check"), "{after}");
+    assert!(after.starts_with("# yaml-language-server"), "{after}");
+
+    let plan = quality(root, &["check", "--dry-run"]);
+    let text = String::from_utf8_lossy(&plan.stdout);
+    assert!(text.contains("RUN test"), "{text}");
+    assert!(text.contains("After: build"), "{text}");
+}

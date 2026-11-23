@@ -13,6 +13,7 @@ mod process;
 mod project;
 mod repositories;
 mod runner;
+mod task_import;
 mod tools;
 mod version_pin;
 
@@ -24,7 +25,7 @@ use clap::{CommandFactory, Parser};
 
 use crate::cli::{
     AdapterSelection, BaselineCommand, CiCommand, Cli, Command, HooksCommand, InstructionsFormat,
-    PresetCommand,
+    PresetCommand, TasksCommand,
 };
 use crate::config::Config;
 use crate::project::Project;
@@ -410,6 +411,41 @@ fn run() -> Result<()> {
             unreachable!("repositories return before project discovery")
         }
         Command::Impact { .. } => unreachable!("impact returns before project discovery"),
+        Command::Tasks {
+            command:
+                TasksCommand::Import {
+                    script,
+                    dry_run,
+                    independent,
+                    independent_known,
+                    force,
+                    gate,
+                },
+        } => {
+            let config = Config::load_or_default(&root)?;
+            let plan = task_import::plan(
+                &project,
+                &config,
+                &task_import::ImportOptions {
+                    script,
+                    gate,
+                    independent,
+                    independent_known,
+                },
+            )?;
+            print!("{}", task_import::render(&plan));
+            if dry_run {
+                println!("\nPreview only; quality.yml would gain:\n");
+                print!("{}", task_import::render_tasks(&plan)?);
+            } else {
+                let path = task_import::apply(&root, config, &plan, force)?;
+                println!("\nUpdated {}", display_path(&path));
+                println!(
+                    "quality.yml was rewritten from its parsed form; comments below the header are not kept."
+                );
+                println!("Next: quality check --dry-run --explain && quality check");
+            }
+        }
         Command::Hooks { command } => {
             let config = Config::load_or_default(&root)?;
             match command {

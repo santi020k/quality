@@ -285,7 +285,7 @@ impl Config {
         Ok(())
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let supported: Vec<_> = crate::tools::catalog()
             .into_iter()
             .map(|tool| tool.id)
@@ -703,6 +703,29 @@ fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskC
     let text = fs::read_to_string(path).ok()?;
     let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     let scripts = manifest.get("scripts")?.as_object()?;
+    let script = gate_script(scripts, gate)?;
+
+    Some(TaskConfig {
+        name: Some(format!("Repository check ({script})")),
+        command: PathBuf::from(package_manager(project, &manifest)),
+        args: vec!["run".to_owned(), script.to_owned()],
+        working_directory: None,
+        required: true,
+        extensions: Vec::new(),
+        config_files: Vec::new(),
+        parser: DiagnosticParser::Generic,
+        timeout_seconds: None,
+        depends_on: Vec::new(),
+        inputs: Vec::new(),
+        cache: None,
+    })
+}
+
+/// The package script `quality init` would import as the repository gate.
+pub(crate) fn gate_script(
+    scripts: &serde_json::Map<String, serde_json::Value>,
+    gate: GateProfile,
+) -> Option<&'static str> {
     let candidates: &[&str] = match gate {
         GateProfile::Auto => &[
             "verify:quality",
@@ -728,24 +751,9 @@ fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskC
             "check",
         ],
     };
-    let script = candidates.iter().copied().find_map(|name| {
+    candidates.iter().copied().find_map(|name| {
         scripts.get(name)?.as_str()?;
         (!script_invokes_quality(scripts, name, &mut BTreeSet::new())).then_some(name)
-    })?;
-
-    Some(TaskConfig {
-        name: Some(format!("Repository check ({script})")),
-        command: PathBuf::from(package_manager(project, &manifest)),
-        args: vec!["run".to_owned(), script.to_owned()],
-        working_directory: None,
-        required: true,
-        extensions: Vec::new(),
-        config_files: Vec::new(),
-        parser: DiagnosticParser::Generic,
-        timeout_seconds: None,
-        depends_on: Vec::new(),
-        inputs: Vec::new(),
-        cache: None,
     })
 }
 
@@ -876,7 +884,7 @@ fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
     .collect()
 }
 
-fn package_manager<'a>(project: &Project, manifest: &'a serde_json::Value) -> &'a str {
+pub(crate) fn package_manager<'a>(project: &Project, manifest: &'a serde_json::Value) -> &'a str {
     manifest
         .get("packageManager")
         .and_then(|value| value.as_str())

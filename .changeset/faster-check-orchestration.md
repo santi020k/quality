@@ -22,3 +22,10 @@ The ESLint adapter now passes `--cache --cache-strategy content` with a location
 under the Quality cache directory unless its arguments are customized. ESLint's
 cache keys each file on its own contents, so type-aware or cross-file rules can
 reuse a stale result; set `tools.eslint.cache: false` for such configurations.
+
+Add `quality tasks import [SCRIPT]`, which splits a serial package script (a pure
+`&&` chain, `run-s`, `run-p`, or `npm-run-all` list, including nested scripts)
+into one task per step. The original order is preserved with `depends_on`;
+`--independent ID` frees a named step, and `--independent-known` frees only
+read-only lint, type, format, spell, and unused-code checks. Scripts that need a
+shell are refused or kept as one task. `--dry-run` prints the plan.
