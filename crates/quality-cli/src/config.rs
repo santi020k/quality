@@ -90,7 +90,8 @@ pub struct ToolConfig {
     /// Maximum runtime for each invocation of this adapter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
-    /// Set to false to stop Quality from enabling the adapter's own cache.
+    /// Set to true to let Quality enable the adapter's own file cache (ESLint).
+    /// Off by default: a per-file cache is unsound for type-aware rules.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<bool>,
 }

@@ -553,10 +553,13 @@ impl Tool {
     }
 }
 
-/// Turns on ESLint's own cache under the Quality cache directory. Content
-/// hashing keeps it valid on fresh CI checkouts, where modification times
-/// differ. Customized arguments are left alone: they may already configure a
-/// cache, or wrap ESLint in a command that would not understand the flags.
+/// Turns on ESLint's own cache under the Quality cache directory when the
+/// repository sets `tools.eslint.cache: true`. It is opt-in because ESLint
+/// caches each file by its own contents: a type-aware or cross-file rule can
+/// reuse a stale pass after another file changes. Content hashing keeps the
+/// cache valid on fresh CI checkouts, where modification times differ.
+/// Customized arguments are left alone: they may already configure a cache,
+/// or wrap ESLint in a command that would not understand the flags.
 pub fn enable_adapter_cache(
     id: &str,
     config: &ToolConfig,
@@ -571,7 +574,7 @@ pub fn enable_adapter_cache(
     };
     if id != "eslint"
         || customized
-        || config.cache == Some(false)
+        || config.cache != Some(true)
         || invocation
             .args
             .iter()

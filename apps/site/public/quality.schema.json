@@ -177,7 +177,7 @@
         "format_args": { "$ref": "#/$defs/stringArray" },
         "fix_args": { "$ref": "#/$defs/stringArray" },
         "timeout_seconds": { "type": "integer", "minimum": 1 },
-        "cache": { "description": "Set to false to stop Quality from enabling the adapter's own cache (ESLint).", "type": "boolean" }
+        "cache": { "description": "Set to true to enable the adapter's own file cache (ESLint only). Off by default: ESLint caches each file by its own contents, so type-aware or cross-file rules can reuse a stale result.", "type": "boolean", "default": false }
       }
     },
     "task": {

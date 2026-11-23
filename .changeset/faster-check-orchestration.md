@@ -18,10 +18,14 @@ Reports gain the run's wall time, a `cached` marker, and a `skipped` list, and
 readable runs inside GitHub Actions now write the per-adapter timing table to
 the job summary, slowest first.
 
-The ESLint adapter now passes `--cache --cache-strategy content` with a location
-under the Quality cache directory unless its arguments are customized. ESLint's
-cache keys each file on its own contents, so type-aware or cross-file rules can
-reuse a stale result; set `tools.eslint.cache: false` for such configurations.
+The ESLint adapter can use ESLint's own cache, but only when
+`tools.eslint.cache: true` is set: it then passes
+`--cache --cache-strategy content` with a location under the Quality cache
+directory, unless its arguments are customized or the cache is disabled. It is
+off by default because ESLint caches each file by its own contents, so
+type-aware or cross-file rules (the default in
+`@santi020k/eslint-config-basic`) can reuse a stale pass after another file
+changes. Enable it only for configurations whose rules read one file at a time.
 
 Add `quality tasks import [SCRIPT]`, which splits a serial package script (a pure
 `&&` chain, `run-s`, `run-p`, or `npm-run-all` list, including nested scripts)

@@ -442,7 +442,7 @@ fn github_actions_runs_get_a_timing_summary_in_readable_mode() {
 }
 
 #[test]
-fn eslint_uses_a_content_cache_unless_the_repository_opts_out() {
+fn eslint_uses_a_content_cache_only_when_the_repository_opts_in() {
     let plan = |tool: Value, args: &[&str]| {
         let directory = repository(json!({"version": 1, "tools": {"eslint": tool}}));
         let mut arguments = vec!["check", "--dry-run"];
@@ -452,7 +452,12 @@ fn eslint_uses_a_content_cache_unless_the_repository_opts_out() {
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
 
-    let cached = plan(json!({"enabled": true}), &[]);
+    // Off by default: a per-file cache is unsound for type-aware rules.
+    let default = plan(json!({"enabled": true}), &[]);
+    assert!(default.contains("RUN eslint"), "{default}");
+    assert!(!default.contains("--cache"), "{default}");
+
+    let cached = plan(json!({"enabled": true, "cache": true}), &[]);
     assert!(
         cached.contains(r#""--cache", "--cache-location""#),
         "{cached}"
@@ -464,10 +469,10 @@ fn eslint_uses_a_content_cache_unless_the_repository_opts_out() {
     );
 
     for (tool, args) in [
-        (json!({"enabled": true}), vec!["--no-cache"]),
+        (json!({"enabled": true, "cache": true}), vec!["--no-cache"]),
         (json!({"enabled": true, "cache": false}), vec![]),
         (
-            json!({"enabled": true, "check_args": ["run", "lint"], "command": "pnpm"}),
+            json!({"enabled": true, "cache": true, "check_args": ["run", "lint"], "command": "pnpm"}),
             vec![],
         ),
     ] {
@@ -478,7 +483,7 @@ fn eslint_uses_a_content_cache_unless_the_repository_opts_out() {
     let directory = repository(json!({
         "version": 1,
         "cache": {"enabled": false},
-        "tools": {"eslint": {"enabled": true}},
+        "tools": {"eslint": {"enabled": true, "cache": true}},
         "tasks": {"lint": counting("lint.log", json!({"inputs": ["src/"]}))}
     }));
     let disabled = quality(directory.path(), &["check", "--dry-run", "--explain"]);
@@ -548,7 +553,7 @@ fn tasks_import_previews_then_writes_an_equivalent_ordered_gate() {
 fn adapter_caches_written_by_fixes_stay_out_of_git_status() {
     let directory = repository(json!({
         "version": 1,
-        "tools": {"eslint": {"enabled": true, "required": false, "command": "sh"}}
+        "tools": {"eslint": {"enabled": true, "required": false, "command": "sh", "cache": true}}
     }));
     let root = directory.path();
     let output = quality(root, &["fix", "--format", "json"]);
@@ -565,4 +570,18 @@ fn adapter_caches_written_by_fixes_stay_out_of_git_status() {
         .output()
         .unwrap();
     assert!(status.stdout.is_empty(), "{status:?}");
+}
+
+#[test]
+fn fixes_do_not_create_an_eslint_cache_by_default() {
+    let directory = repository(json!({
+        "version": 1,
+        "tools": {"eslint": {"enabled": true, "required": false, "command": "sh"}}
+    }));
+    let root = directory.path();
+    let output = quality(root, &["fix", "--format", "json"]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let command = report["results"][0]["command"].as_str().unwrap();
+    assert!(!command.contains("--cache"), "{command}");
+    assert!(!root.join(".quality").exists());
 }

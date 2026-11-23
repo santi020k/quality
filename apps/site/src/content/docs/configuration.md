@@ -142,12 +142,34 @@ directory to start fresh. The cache requires a Git work tree; elsewhere tasks
 simply run. An input edited while its task is running can be recorded against
 the earlier contents, so avoid editing inputs mid-run.
 
-The ESLint adapter uses the same directory for ESLint's own cache
-(`--cache --cache-location .quality/cache/eslint/ --cache-strategy content`)
-unless `check_args` or `fix_args` are customized. ESLint caches each file by its
-own contents, so rules that read other files (type-aware rules, import
-resolution) can reuse a stale result after a dependency changes. Set
-`tools.eslint.cache: false` for such configurations.
+### ESLint's file cache is opt-in
+
+Quality does not pass cache flags to ESLint unless you ask for them:
+
+```yaml
+tools:
+  eslint:
+    cache: true
+```
+
+With that setting the adapter adds
+`--cache --cache-location .quality/cache/eslint/ --cache-strategy content` to
+checks and fixes. It stays off when `check_args` or `fix_args` are customized,
+when `cache.enabled` is `false`, and for `quality check --no-cache`.
+
+**Do not enable it with type-aware linting.** ESLint caches each file by that
+file's own contents. A rule that reads other files can therefore report a stale
+pass: change a type in `a.ts`, and an unchanged `b.ts` that now misuses it is
+served from cache as clean. This applies to typescript-eslint's typed rules
+(`projectService` or `parserOptions.project`, `strictTypeChecked`,
+`recommendedTypeChecked`), which `@santi020k/eslint-config-basic` enables by
+default, and to cross-file rules such as `import/no-cycle` or
+`import/no-unresolved`.
+
+It is safe to enable only when every rule decides a file from that file alone,
+for example a purely syntactic configuration with no typed rules and no import
+resolution. When in doubt, leave it off: a slower correct lint beats a fast
+stale one.
 
 ### Split an imported gate
 
