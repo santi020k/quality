@@ -241,10 +241,67 @@ fn init_preserves_the_canonical_repository_check() {
     let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
     assert!(config.contains("eslint:"));
     assert!(config.contains("check: false"));
-    assert!(config.contains("repository-check:"));
-    assert!(config.contains("name: Repository check (verify)"));
-    assert!(config.contains("command: pnpm"));
-    assert!(config.contains("- verify"));
+    // A pure serial chain becomes one task per step, in its original order.
+    assert!(!config.contains("repository-check:"), "{config}");
+    assert!(config.contains("The `verify` script was split"), "{config}");
+    assert!(config.contains("--independent-known"), "{config}");
+    let parsed: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+    assert_eq!(
+        parsed["tasks"]["lint"]["args"],
+        serde_json::json!(["run", "lint"])
+    );
+    assert!(parsed["tasks"]["lint"].get("depends_on").is_none());
+    assert_eq!(
+        parsed["tasks"]["typecheck"]["depends_on"],
+        serde_json::json!(["lint"])
+    );
+    assert!(parsed["tasks"]["typecheck"].get("inputs").is_none());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("split into 2 ordered tasks"), "{text}");
+    assert!(text.contains("declaring `inputs`"), "{text}");
+
+    // Re-running never rewrites an existing configuration implicitly.
+    let again = quality(temp.path(), &["init"]);
+    assert!(!again.status.success());
+    assert_eq!(
+        fs::read_to_string(temp.path().join("quality.yml")).unwrap(),
+        config
+    );
+}
+
+#[test]
+fn init_keeps_a_gate_that_needs_a_shell_as_one_task() {
+    for script in [
+        "pnpm run lint | tee lint.log",
+        "pnpm run lint || true",
+        "CI=1 pnpm run lint && pnpm run typecheck",
+        "eslint .",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("package.json"),
+            serde_json::json!({
+                "packageManager": "pnpm@11.0.0",
+                "scripts": {"verify": script},
+                "devDependencies": {"eslint": "9.0.0"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let output = quality(temp.path(), &["init"]);
+
+        assert!(output.status.success(), "{script}");
+        let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
+        assert!(config.contains("repository-check:"), "{script}: {config}");
+        assert!(config.contains("name: Repository check (verify)"));
+        assert!(config.contains("command: pnpm"));
+        assert!(config.contains("- verify"));
+        assert!(config.contains("check: false"));
+        assert!(!config.contains("depends_on"), "{script}: {config}");
+        assert!(!config.contains("was split"), "{script}: {config}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("ordered tasks"));
+    }
 }
 
 #[test]
@@ -265,7 +322,17 @@ fn init_selects_fast_and_full_repository_gates_explicitly() {
     let full = quality(temp.path(), &["init", "--dry-run", "--gate", "full"]);
     assert!(full.status.success());
     let full = String::from_utf8_lossy(&full.stdout);
-    assert!(full.contains("Repository check (verify:full)"));
+    // `verify:full` is a serial chain, so its steps are imported in order.
+    assert!(
+        full.contains("The `verify:full` script was split"),
+        "{full}"
+    );
+    assert!(!full.contains("Repository check"), "{full}");
+    let parsed: serde_json::Value = yaml_serde::from_str(&full).unwrap();
+    assert_eq!(
+        parsed["tasks"]["build"]["depends_on"],
+        serde_json::json!(["test"])
+    );
 }
 
 #[test]

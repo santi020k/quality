@@ -8,8 +8,13 @@ description: Command reference for the quality CLI.
 Detect intentionally configured analyzers and write a starter `quality.yml`.
 Existing configuration is not overwritten implicitly. A root
 `verify:quality`, `verify`, `validate`, `check`, `pre-push`, or `prepush`
-package script is preserved as the canonical `repository-check` task without
-duplicating analyzer checks.
+package script becomes the repository gate without duplicating analyzer
+checks. When that script is a pure serial chain (`a && b`, `run-s a b`), it is
+imported as one task per step with `depends_on` keeping the original order, so
+nothing changes meaning. A script that needs a shell stays one
+`repository-check` task that runs it as written. The generated file and the
+command output point to `quality tasks import --independent-known --force` and
+to declaring `inputs` as the next steps toward parallel, cached runs.
 Otherwise, a root `typecheck` or `type-check` script becomes a change-aware
 task.
 

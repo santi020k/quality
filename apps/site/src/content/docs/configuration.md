@@ -173,10 +173,12 @@ stale one.
 
 ### Split an imported gate
 
-`quality init` imports a `verify`, `validate`, or `check` script as one
-`repository-check` task. When that script is a serial chain, Quality can only
-start one process, so nothing in it runs in parallel or is cached.
-`quality tasks import` rewrites it as one task per step:
+`quality init` now imports a serial `verify`, `validate`, or `check` script as
+one task per step, in its original order. Configurations written by earlier
+releases, and scripts imported whole, have a single `repository-check` task
+instead: Quality can only start one process for it, so nothing in it runs in
+parallel or is cached. `quality tasks import` rewrites it as one task per step,
+and is also how you relax the order of a gate `init` already split:
 
 ```sh
 quality tasks import --dry-run          # print the plan and the resulting tasks
@@ -209,8 +211,9 @@ so `node_modules/.bin` still resolves. The import replaces the matching
 caching), and rewrites `quality.yml` from its parsed form, keeping only the
 leading comment block.
 
-During initialization, a canonical root package script is added as
-`repository-check` when available. Detected analyzers receive `check: false`
+During initialization, a canonical root package script is imported when
+available: as ordered tasks when it is a pure serial chain, otherwise as one
+`repository-check` task. Detected analyzers receive `check: false`
 so that script remains the source of truth without sacrificing `quality
 format` or `quality fix`. If no composite script exists, `typecheck` or
 `type-check` is imported separately and analyzers continue to check normally.

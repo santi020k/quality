@@ -93,6 +93,23 @@ fn run() -> Result<()> {
             } else {
                 config::write_initial_with_gate(&path, &project, force, gate)?;
                 println!("Created {}", display_path(&path));
+                let config = Config::load_or_default(&root)?;
+                if config
+                    .tasks
+                    .values()
+                    .any(|task| !task.depends_on.is_empty())
+                {
+                    println!(
+                        "The repository gate was split into {} ordered tasks; its original order is kept.",
+                        config.tasks.len()
+                    );
+                    println!(
+                        "Speed it up: `quality tasks import --independent-known --force` runs read-only checks in parallel,"
+                    );
+                    println!(
+                        "and declaring `inputs` on a task lets unchanged runs reuse its pass."
+                    );
+                }
                 println!("Next: quality doctor && quality check");
             }
         }

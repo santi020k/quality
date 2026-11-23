@@ -46,3 +46,9 @@ restores and saves the Quality result cache, and Playwright browsers are cached
 by the installed Playwright version (the action accepts `playwright-browsers`
 too). The workflow also accepts `pull-request-command` with `QUALITY_BASE_REF`
 for changed-file checks and `quality-version` to install an exact release.
+
+`quality init` (and a preset applied to a repository without tasks) now imports
+a gate script that is a pure serial chain as one task per step, in its original
+order, instead of one opaque `repository-check` task. Scripts that need a shell
+are still imported whole, and an existing `quality.yml` is never rewritten
+unless `--force` is passed.

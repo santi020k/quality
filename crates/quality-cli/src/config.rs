@@ -604,7 +604,8 @@ pub fn merge_preset_text_with_gate(
     profile: crate::cli::PresetProfile,
 ) -> Result<String> {
     let mut config = Config::load_or_default(&project.root)?;
-    let canonical_script_detected = detect_repository_check(project, gate).is_some();
+    let gate_tasks = detect_gate_tasks(project, gate, &config);
+    let canonical_script_detected = gate_tasks.is_some();
     for id in selected_tools {
         let mut tool = config.tools.get(id).cloned().unwrap_or_default();
         tool.enabled = Some(true);
@@ -614,9 +615,11 @@ pub fn merge_preset_text_with_gate(
         }
         config.tools.insert(id.clone(), tool);
     }
+    let mut split = None;
     if config.tasks.is_empty() {
-        if let Some(task) = detect_repository_check(project, gate) {
-            config.tasks.insert("repository-check".to_owned(), task);
+        if let Some(gate_tasks) = gate_tasks {
+            config.tasks = gate_tasks.tasks;
+            split = gate_tasks.split;
         } else if let Some(task) = detect_typecheck(project) {
             config.tasks.insert("typecheck".to_owned(), task);
         }
@@ -638,6 +641,9 @@ pub fn merge_preset_text_with_gate(
     text.push_str(&format!(
         "# Generated from the `{profile}` preset; rerun `quality preset update` to refresh it.\n"
     ));
+    if let Some(script) = &split {
+        text.push_str(&split_gate_comment(script));
+    }
     text.push_str(&yaml_serde::to_string(&config).context("could not serialize configuration")?);
     Ok(text)
 }
@@ -648,8 +654,8 @@ fn policy_text_with_tools(
     selected_tools: &BTreeSet<String>,
     preset: Option<crate::cli::PresetProfile>,
 ) -> Result<String> {
-    let repository_task = detect_repository_check(project, gate);
-    let canonical_script_detected = repository_task.is_some();
+    let gate_tasks = detect_gate_tasks(project, gate, &Config::default());
+    let canonical_script_detected = gate_tasks.is_some();
     let mut tools = BTreeMap::new();
     for tool in crate::tools::catalog() {
         if selected_tools.contains(tool.id) {
@@ -666,8 +672,10 @@ fn policy_text_with_tools(
         }
     }
     let mut tasks = BTreeMap::new();
-    if let Some(task) = repository_task {
-        tasks.insert("repository-check".to_owned(), task);
+    let mut split = None;
+    if let Some(gate_tasks) = gate_tasks {
+        tasks = gate_tasks.tasks;
+        split = gate_tasks.split;
     } else if let Some(task) = detect_typecheck(project) {
         tasks.insert("typecheck".to_owned(), task);
     }
@@ -695,8 +703,50 @@ fn policy_text_with_tools(
             "# Generated from the `{profile}` preset; rerun `quality preset apply {profile}` to refresh it.\n"
         ));
     }
+    if let Some(script) = &split {
+        text.push_str(&split_gate_comment(script));
+    }
     text.push_str(&yaml_serde::to_string(&config).context("could not serialize configuration")?);
     Ok(text)
+}
+
+struct GateTasks {
+    tasks: BTreeMap<String, TaskConfig>,
+    /// The script whose steps became separate tasks, when it could be split.
+    split: Option<String>,
+}
+
+/// The repository gate as tasks. A script that is a pure serial chain becomes
+/// one task per step in its original order; anything that needs a shell stays
+/// one `repository-check` task that runs the script as written.
+fn detect_gate_tasks(project: &Project, gate: GateProfile, config: &Config) -> Option<GateTasks> {
+    let whole = detect_repository_check(project, gate)?;
+    let options = crate::task_import::ImportOptions {
+        gate,
+        ..Default::default()
+    };
+    Some(match crate::task_import::plan(project, config, &options) {
+        Ok(plan) => GateTasks {
+            tasks: plan
+                .tasks
+                .into_iter()
+                .map(|planned| (planned.id, planned.task))
+                .collect(),
+            split: Some(plan.script),
+        },
+        Err(_) => GateTasks {
+            tasks: BTreeMap::from([("repository-check".to_owned(), whole)]),
+            split: None,
+        },
+    })
+}
+
+fn split_gate_comment(script: &str) -> String {
+    format!(
+        "# The `{script}` script was split into one task per step; `depends_on` keeps its order.\n\
+         # `quality tasks import {script} --independent-known --force` frees read-only checks to\n\
+         # run in parallel, and `inputs` on a task lets unchanged runs reuse its pass.\n"
+    )
 }
 
 fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskConfig> {

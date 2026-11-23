@@ -388,9 +388,12 @@ Use `quality init --dry-run` to review the complete generated policy before
 writing or replacing `quality.yml`.
 
 When the root package defines `verify:quality`, `verify`, `validate`, `check`,
-`pre-push`, or `prepush`, initialization preserves the first matching script as a
-`repository-check` task. Direct analyzer checks are disabled to avoid running
-the same work twice, while their format and fix operations remain available:
+`pre-push`, or `prepush`, initialization imports the first matching script as
+the repository gate. A pure serial chain (`a && b`) becomes one task per step
+with `depends_on` preserving its order; a script that needs a shell is kept as
+a single `repository-check` task, shown below. Direct analyzer checks are
+disabled to avoid running the same work twice, while their format and fix
+operations remain available:
 
 ```yaml
 version: 1

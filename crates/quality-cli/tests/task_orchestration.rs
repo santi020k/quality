@@ -509,7 +509,12 @@ fn tasks_import_previews_then_writes_an_equivalent_ordered_gate() {
         .to_string(),
     )
     .unwrap();
-    assert!(quality(root, &["init"]).status.success());
+    // A configuration written by an earlier release: the gate is one opaque task.
+    fs::write(
+        root.join("quality.yml"),
+        "# yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json\nversion: 1\ntasks:\n  repository-check:\n    command: npm\n    args: [run, verify]\n",
+    )
+    .unwrap();
     let before = fs::read_to_string(root.join("quality.yml")).unwrap();
     assert!(before.contains("repository-check"), "{before}");
 
