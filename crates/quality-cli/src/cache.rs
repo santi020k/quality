@@ -105,10 +105,6 @@ impl TaskCache {
         }
     }
 
-    pub fn directory(&self) -> &Path {
-        &self.directory
-    }
-
     /// Computes the invocation's key, or explains why it cannot be cached.
     pub fn key(&self, invocation: &Invocation, dependency_keys: &[String]) -> Result<String> {
         let spec = invocation

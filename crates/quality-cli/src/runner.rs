@@ -487,16 +487,18 @@ pub fn execute(
         only: selection.only.clone(),
         exclude: selection.exclude.clone(),
     });
-    let cache = cache_directory
-        .filter(|_| matches!(operation, Operation::Check))
-        .map(|directory| TaskCache::new(&project.root, directory));
-    if let Some(cache) = &cache {
+    // Adapter caches are written during fixes too, so the directory must ignore
+    // itself before any tool creates files in it.
+    if let Some(directory) = &cache_directory {
         if invocations.iter().any(uses_cache_directory) {
-            if let Err(error) = crate::cache::prepare_directory(cache.directory()) {
+            if let Err(error) = crate::cache::prepare_directory(directory) {
                 eprintln!("Warning: could not prepare the quality cache: {error:#}");
             }
         }
     }
+    let cache = cache_directory
+        .filter(|_| matches!(operation, Operation::Check))
+        .map(|directory| TaskCache::new(&project.root, directory));
     let execution = run_invocations(&project.root, invocations, fail_fast, settings, cache);
     let mut report = RunReport::new(execution.results, scope, settings);
     report.skipped = execution.skipped;

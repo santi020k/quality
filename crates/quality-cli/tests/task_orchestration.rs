@@ -543,3 +543,26 @@ fn tasks_import_previews_then_writes_an_equivalent_ordered_gate() {
     assert!(text.contains("RUN test"), "{text}");
     assert!(text.contains("After: build"), "{text}");
 }
+
+#[test]
+fn adapter_caches_written_by_fixes_stay_out_of_git_status() {
+    let directory = repository(json!({
+        "version": 1,
+        "tools": {"eslint": {"enabled": true, "required": false, "command": "sh"}}
+    }));
+    let root = directory.path();
+    let output = quality(root, &["fix", "--format", "json"]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let command = report["results"][0]["command"].as_str().unwrap();
+    assert!(command.contains("--cache-location"), "{command}");
+    assert_eq!(
+        fs::read_to_string(root.join(".quality/cache/.gitignore")).unwrap(),
+        "*\n"
+    );
+    let status = Command::new("git")
+        .args(["status", "--porcelain", "--", ".quality"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(status.stdout.is_empty(), "{status:?}");
+}
