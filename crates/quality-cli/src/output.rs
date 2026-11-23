@@ -28,7 +28,11 @@ pub fn print_run(
 ) -> Result<()> {
     match format {
         OutputFormat::Pretty => {
-            print_pretty_run(report, report_level);
+            if crate::term::terminal().rich {
+                print_rich_run(report, report_level, root);
+            } else {
+                print_pretty_run(report, report_level);
+            }
             // The job summary carries per-task timing for runs that keep readable logs.
             if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
                 write_github_summary(report, report_level, fail_level)?;
@@ -44,13 +48,17 @@ pub fn print_run(
             serde_json::to_string_pretty(&to_sarif(report, report_level, root))?
         ),
         OutputFormat::Github => print_github_run(report, report_level, fail_level, root)?,
+        OutputFormat::Editor => print!("{}", render_editor_run(report, report_level)),
     }
     Ok(())
 }
 
 pub fn print_doctor(report: &DoctorReport, format: OutputFormat) -> Result<()> {
     match format {
-        OutputFormat::Pretty => {
+        OutputFormat::Pretty if crate::term::terminal().rich => {
+            print_rich_doctor(report, crate::term::terminal());
+        }
+        OutputFormat::Pretty | OutputFormat::Editor => {
             println!("Project: {}", report.root);
             println!("Config:  {}", report.config);
             println!();
@@ -1301,6 +1309,547 @@ fn sarif_level(severity: &str) -> &str {
     }
 }
 
+/// The severity mark of a diagnostic: a red cross, a yellow triangle, or a blue dot.
+fn severity_mark(severity: &str, term: &crate::term::Terminal) -> String {
+    let (style, symbols) = (term.style, term.symbols);
+    match severity.to_ascii_lowercase().as_str() {
+        "error" => style.red(symbols.cross),
+        "warning" => style.yellow(symbols.warning),
+        _ => style.accent(symbols.info),
+    }
+}
+
+/// Above this many visible diagnostics the code is left out, so the report stays a list.
+const FRAME_LIMIT: usize = 30;
+
+/// The full report for a person at a terminal: a mark for each tool, each diagnostic
+/// with the line of code it points at, then a summary with a pass or fail badge.
+fn print_rich_run(report: &RunReport, report_level: Severity, root: &Path) {
+    let term = crate::term::terminal();
+    let (style, symbols) = (term.style, term.symbols);
+    if report.results.is_empty() {
+        print_pretty_run(report, report_level);
+        return;
+    }
+    if let Some((base, files)) = report.scope.as_ref().and_then(changed_scope) {
+        println!(
+            "{}",
+            style.dim(&format!("Changed files: {files} against {base}"))
+        );
+    }
+    if let Some(scope) = report
+        .scope
+        .as_ref()
+        .filter(|scope| !scope.only.is_empty() || !scope.exclude.is_empty())
+    {
+        println!(
+            "{}",
+            style.dim(&format!("Adapters: {}", selection_description(scope)))
+        );
+    }
+    if report.scope.is_some() {
+        println!();
+    }
+    let width = report
+        .results
+        .iter()
+        .map(|result| result.name.chars().count())
+        .chain(report.skipped.iter().map(|task| task.name.chars().count()))
+        .chain(
+            report
+                .unchanged
+                .iter()
+                .map(|task| task.name.chars().count()),
+        )
+        .max()
+        .unwrap_or(0)
+        .clamp(8, 24);
+    let name = |text: &str| crate::term::pad(&crate::term::truncate(text, width), width);
+    let visible_total: usize = report
+        .results
+        .iter()
+        .map(|result| {
+            result
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| report_level.includes(&diagnostic.severity))
+                .count()
+        })
+        .sum();
+    let frames = visible_total <= FRAME_LIMIT;
+    let mut sources: BTreeMap<String, Option<String>> = BTreeMap::new();
+
+    for result in &report.results {
+        let seconds = format!("{:.2}s", result.duration_ms as f64 / 1000.0);
+        match result.status {
+            Status::Passed if result.cached => println!(
+                "{} {}  {}",
+                style.accent(symbols.tick),
+                name(&result.name),
+                style.dim("cached")
+            ),
+            Status::Passed => println!(
+                "{} {}  {}",
+                style.accent(symbols.tick),
+                name(&result.name),
+                style.dim(&seconds)
+            ),
+            Status::Missing => {
+                if let Some(guidance) = &result.guidance {
+                    println!(
+                        "{} {}  {}",
+                        style.red(symbols.cross),
+                        name(&result.name),
+                        style.red("missing")
+                    );
+                    println!("    {} {guidance}", style.accent(symbols.arrow));
+                } else {
+                    println!(
+                        "{} {}  {}",
+                        style.dim(symbols.skip),
+                        name(&result.name),
+                        style.dim("missing, optional")
+                    );
+                }
+            }
+            Status::Failed => {
+                let category = match result.failure_kind {
+                    Some(FailureKind::Environment) => " (environment)",
+                    Some(FailureKind::Toolchain) => " (toolchain)",
+                    Some(FailureKind::Code) | None => "",
+                };
+                println!(
+                    "{} {}  {}{}",
+                    style.red(symbols.cross),
+                    style.bold(&name(&result.name)),
+                    style.dim(&seconds),
+                    style.yellow(category)
+                );
+                let visible: Vec<_> = result
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| report_level.includes(&diagnostic.severity))
+                    .collect();
+                for diagnostic in visible.iter().take(20) {
+                    let location = match (&diagnostic.path, diagnostic.line, diagnostic.column) {
+                        (Some(path), Some(line), Some(column)) => format!("{path}:{line}:{column}"),
+                        (Some(path), Some(line), None) => format!("{path}:{line}"),
+                        (Some(path), None, None) => path.clone(),
+                        _ => String::new(),
+                    };
+                    let rule = diagnostic
+                        .rule
+                        .as_ref()
+                        .map(|rule| format!("  {}", style.dim(rule)))
+                        .unwrap_or_default();
+                    let mark = severity_mark(&diagnostic.severity, term);
+                    // Where and which rule on one line, what is wrong on the next, as pawl prints it.
+                    if location.is_empty() {
+                        println!("    {mark} {}{rule}", diagnostic.message);
+                    } else {
+                        println!("    {mark} {}{rule}", style.bold(&location));
+                        for line in diagnostic.message.lines() {
+                            println!("      {line}");
+                        }
+                    }
+                    if let (true, Some(path), Some(line)) =
+                        (frames, &diagnostic.path, diagnostic.line)
+                    {
+                        let source = sources
+                            .entry(path.clone())
+                            .or_insert_with(|| fs::read_to_string(root.join(path)).ok());
+                        if let Some(source) = source {
+                            let paint = |text: &str| match diagnostic.severity.as_str() {
+                                "error" => style.red(text),
+                                "warning" => style.yellow(text),
+                                _ => style.accent(text),
+                            };
+                            for line in crate::term::code_frame(
+                                source,
+                                line,
+                                diagnostic.column,
+                                term.width,
+                                style,
+                                symbols,
+                                paint,
+                            ) {
+                                println!("{line}");
+                            }
+                        }
+                    }
+                }
+                if visible.len() > 20 {
+                    println!(
+                        "    {}",
+                        style.dim(&format!("and {} more", visible.len() - 20))
+                    );
+                }
+                if result.diagnostics.len() == 1 && result.diagnostics[0].path.is_none() {
+                    for line in result.output.lines().skip(1).take(8) {
+                        println!("    {}", style.dim(line));
+                    }
+                }
+            }
+        }
+    }
+    for skipped in &report.skipped {
+        println!(
+            "{} {}  {}",
+            style.yellow(symbols.skip),
+            name(&skipped.name),
+            style.yellow(&format!("did not run: {}", skipped.reason))
+        );
+    }
+    for unchanged in &report.unchanged {
+        println!(
+            "{} {}  {}",
+            style.dim(symbols.skip),
+            name(&unchanged.name),
+            style.dim(&format!("unchanged: {}", unchanged.reason))
+        );
+    }
+    if report.suppressed > 0 {
+        println!(
+            "{} {}  {}",
+            style.dim(symbols.skip),
+            name("Baseline"),
+            style.dim(&format!("{} existing findings hidden", report.suppressed))
+        );
+    }
+
+    let passed = report
+        .results
+        .iter()
+        .filter(|result| matches!(result.status, Status::Passed))
+        .count();
+    let optional = report
+        .results
+        .iter()
+        .filter(|result| matches!(result.status, Status::Missing) && result.guidance.is_none())
+        .count();
+    let failed = report.results.len() - passed - optional;
+    let badge = |kind: &str| -> String {
+        if style.level == 0 {
+            return match kind {
+                "PASS" => style.accent(symbols.tick),
+                _ => style.red(symbols.cross),
+            };
+        }
+        match kind {
+            "PASS" => style.accent_badge(" PASS "),
+            _ => style.error_badge(" FAIL "),
+        }
+    };
+    println!();
+    if !report.skipped.is_empty() {
+        println!(
+            "{} {}",
+            badge("FAIL"),
+            style.bold(&format!(
+                "{failed} of {} tools found problems, and {} did not run.",
+                report.results.len(),
+                report.skipped.len()
+            ))
+        );
+    } else if failed == 0 {
+        let optional = if optional == 0 {
+            String::new()
+        } else {
+            format!(", {optional} optional ones not installed")
+        };
+        println!(
+            "{} {}",
+            badge("PASS"),
+            style.bold(&format!("{passed} tools passed{optional}."))
+        );
+    } else {
+        println!(
+            "{} {}",
+            badge("FAIL"),
+            style.bold(&format!(
+                "{failed} of {} tools found problems.",
+                report.results.len()
+            ))
+        );
+    }
+    if report.summary.diagnostics > 0 {
+        let mut counts = Vec::new();
+        if report.summary.errors > 0 {
+            counts.push(style.red(&plural(report.summary.errors, "error")));
+        }
+        if report.summary.warnings > 0 {
+            counts.push(style.yellow(&plural(report.summary.warnings, "warning")));
+        }
+        if report.summary.info > 0 {
+            counts.push(style.accent(&format!("{} info", report.summary.info)));
+        }
+        println!(
+            "  {} in {}",
+            counts.join(", "),
+            plural(report.summary.files.len(), "file")
+        );
+    }
+    let cached = report.cached();
+    println!(
+        "  {}",
+        style.dim(&format!(
+            "Ran {} in {:.1}s{}.",
+            plural(report.results.len(), "tool"),
+            report.duration_ms as f64 / 1000.0,
+            if cached == 0 {
+                String::new()
+            } else {
+                format!(", {cached} from cache")
+            }
+        ))
+    );
+}
+
+/// "a", "a and b", "a, b and c".
+fn join_and(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn plural(count: usize, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
+
+/// The doctor's report for a person: each tool with a mark, then the preset.
+fn print_rich_doctor(report: &DoctorReport, term: &crate::term::Terminal) {
+    let (style, symbols) = (term.style, term.symbols);
+    println!(
+        "{} doctor  {}",
+        style.accent_badge(" quality "),
+        style.dim(env!("CARGO_PKG_VERSION"))
+    );
+    println!();
+    println!("{}  {}", style.dim("Project"), report.root);
+    println!("{}  {}", style.dim("Config "), report.config);
+    println!();
+    println!("{}", style.bold("Tools"));
+    let width = report
+        .tools
+        .iter()
+        .map(|entry| entry.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(8, 24);
+    let name = |text: &str| crate::term::pad(text, width);
+    // In a repo pawl manages, Quality leaves the JavaScript engines to pawl on purpose.
+    let left_to_pawl = |entry: &crate::runner::DoctorEntry| {
+        report.pawl
+            && matches!(
+                entry.tool.as_str(),
+                "biome" | "oxlint" | "eslint" | "prettier"
+            )
+    };
+    let pawl: Vec<&str> = report
+        .tools
+        .iter()
+        .filter(|entry| !entry.enabled && !entry.detected && left_to_pawl(entry))
+        .map(|entry| entry.name.as_str())
+        .collect();
+    let unused: Vec<&str> = report
+        .tools
+        .iter()
+        .filter(|entry| !entry.enabled && !entry.detected && !left_to_pawl(entry))
+        .map(|entry| entry.name.as_str())
+        .collect();
+    for entry in &report.tools {
+        if !entry.enabled && !entry.detected {
+            continue;
+        } else if !entry.enabled {
+            println!(
+                "  {} {}  {}",
+                style.dim(symbols.skip),
+                style.dim(&name(&entry.name)),
+                style.dim("disabled")
+            );
+        } else if !entry.check_enabled {
+            let reason = if entry.format_or_fix_available {
+                "check off; format and fix run"
+            } else {
+                "check off"
+            };
+            println!(
+                "  {} {}  {}",
+                style.dim(symbols.skip),
+                name(&entry.name),
+                style.dim(reason)
+            );
+        } else if entry.available {
+            println!(
+                "  {} {}  {}",
+                style.accent(symbols.tick),
+                name(&entry.name),
+                style.dim(&entry.command)
+            );
+        } else if entry.required {
+            println!(
+                "  {} {}  {}",
+                style.red(symbols.cross),
+                name(&entry.name),
+                style.red("missing")
+            );
+            if let Some(guidance) = &entry.guidance {
+                println!("    {} {guidance}", style.accent(symbols.arrow));
+            }
+        } else {
+            println!(
+                "  {} {}  {}",
+                style.yellow(symbols.warning),
+                name(&entry.name),
+                style.yellow("missing, optional")
+            );
+        }
+    }
+    if !pawl.is_empty() {
+        println!(
+            "  {} {}  {}",
+            style.accent(symbols.info),
+            name("pawl"),
+            style.dim(&format!("runs {} with its own baseline", join_and(&pawl)))
+        );
+    }
+    if !unused.is_empty() {
+        println!(
+            "  {} {}",
+            style.dim(symbols.skip),
+            style.dim(&format!("Not used here: {}", unused.join(", ")))
+        );
+    }
+    if let Some(preset) = &report.preset {
+        println!();
+        println!("{}", style.bold("Preset"));
+        match preset.state.as_str() {
+            "current" => println!(
+                "  {} {} {}",
+                style.accent(symbols.tick),
+                preset.profile,
+                style.dim(&format!("catalog {}, current", preset.catalog_version))
+            ),
+            "update-available" => {
+                println!(
+                    "  {} {} {}",
+                    style.yellow(symbols.warning),
+                    preset.profile,
+                    style.yellow(&format!(
+                        "catalog {} → {}, update available",
+                        preset.catalog_version, preset.current_catalog_version
+                    ))
+                );
+                for issue in &preset.issues {
+                    println!("    {} {issue}", style.yellow(symbols.warning));
+                }
+                println!(
+                    "    {} Run {} to review the changes.",
+                    style.accent(symbols.arrow),
+                    style.bold("quality preset update --dry-run")
+                );
+            }
+            _ => {
+                println!(
+                    "  {} {}",
+                    style.red(symbols.cross),
+                    style.red("incompatible")
+                );
+                for issue in &preset.issues {
+                    println!("    {} {issue}", style.red(symbols.cross));
+                }
+            }
+        }
+    }
+    println!();
+    if report.has_errors() {
+        println!(
+            "{} {}",
+            style.red(symbols.cross),
+            style.bold("Some required tools are missing.")
+        );
+    } else {
+        println!(
+            "{} {}",
+            style.accent(symbols.tick),
+            style.bold("Ready to check.")
+        );
+    }
+}
+
+/// One line per diagnostic in the shape compilers print, which problem matchers, Vim's
+/// quickfix list and Emacs's compilation mode read, the same shape as pawl's editor
+/// format, so one matcher reads both:
+///
+/// ```text
+/// src/main.rs:3:9: warning: unused variable: `value` [clippy::unused_variables]
+/// ```
+///
+/// What has no file starts with `quality:`, so a tool that failed without a finding,
+/// or a required tool that is missing, still shows in the output.
+fn render_editor_run(report: &RunReport, report_level: Severity) -> String {
+    let mut text = String::new();
+    let one_line = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
+    for result in &report.results {
+        if matches!(result.status, Status::Missing) {
+            if let Some(guidance) = &result.guidance {
+                let _ = writeln!(
+                    text,
+                    "quality: error: {} is not installed. {} [{}]",
+                    result.name,
+                    one_line(guidance),
+                    result.tool
+                );
+            }
+            continue;
+        }
+        for diagnostic in result
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| report_level.includes(&diagnostic.severity))
+        {
+            let severity = match diagnostic.severity.to_ascii_lowercase().as_str() {
+                "error" => "error",
+                "warning" => "warning",
+                _ => "info",
+            };
+            let tag = diagnostic
+                .rule
+                .clone()
+                .unwrap_or_else(|| result.tool.clone());
+            match &diagnostic.path {
+                Some(path) => {
+                    let _ = writeln!(
+                        text,
+                        "{path}:{}:{}: {severity}: {} [{tag}]",
+                        diagnostic.line.unwrap_or(1).max(1),
+                        diagnostic.column.unwrap_or(1).max(1),
+                        one_line(&diagnostic.message)
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        text,
+                        "quality: {severity}: {}: {} [{tag}]",
+                        result.name,
+                        one_line(&diagnostic.message)
+                    );
+                }
+            }
+        }
+    }
+    for skipped in &report.skipped {
+        let _ = writeln!(
+            text,
+            "quality: error: {} did not run: {} [{}]",
+            skipped.name, skipped.reason, skipped.tool
+        );
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1478,6 +2027,51 @@ mod tests {
             cached: false,
             baseline_safe: executed,
         }
+    }
+
+    #[test]
+    fn editor_output_prints_compiler_lines_and_keeps_failures_without_a_file_visible() {
+        let diagnostic =
+            |path: Option<&str>, severity: &str, message: &str, rule: Option<&str>| Diagnostic {
+                tool: "example".to_owned(),
+                path: path.map(str::to_owned),
+                line: path.map(|_| 3),
+                column: path.map(|_| 7),
+                severity: severity.to_owned(),
+                message: message.to_owned(),
+                rule: rule.map(str::to_owned),
+            };
+        let mut failed = tool_result(true);
+        failed.status = Status::Failed;
+        failed.diagnostics = vec![
+            diagnostic(
+                Some("src/a.rs"),
+                "warning",
+                "unused\n  variable",
+                Some("clippy::unused"),
+            ),
+            diagnostic(Some("src/b.rs"), "info", "a note", None),
+            diagnostic(None, "error", "crashed", None),
+        ];
+        let report = RunReport::new(
+            vec![failed, tool_result(false)],
+            None,
+            crate::runner::ExecutionSettings::default(),
+        );
+        assert_eq!(
+            render_editor_run(&report, Severity::Info),
+            "src/a.rs:3:7: warning: unused variable [clippy::unused]\n\
+             src/b.rs:3:7: info: a note [example]\n\
+             quality: error: Example: crashed [example]\n\
+             quality: error: Example is not installed. install example [example]\n"
+        );
+        assert_eq!(
+            render_editor_run(&report, Severity::Warning)
+                .lines()
+                .count(),
+            3,
+            "the report level leaves the info out"
+        );
     }
 
     #[test]

@@ -307,6 +307,9 @@ pub struct DoctorReport {
     pub tools: Vec<DoctorEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preset: Option<crate::presets::PresetDoctorStatus>,
+    /// Pawl manages the JavaScript engines here, so Quality leaves them to it.
+    #[serde(skip)]
+    pub pawl: bool,
 }
 
 impl DoctorReport {
@@ -443,6 +446,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         },
         tools: entries,
         preset: crate::presets::doctor_status(project),
+        pawl: crate::tools::detects_pawl(project),
     }
 }
 
@@ -578,6 +582,11 @@ pub(crate) fn run_invocations(
         .map(|cache| plan_cache(cache, &invocations, &present))
         .unwrap_or_default();
     let cache = cache.map(Arc::new);
+    crate::progress::plan(
+        invocations
+            .iter()
+            .map(|invocation| (invocation.id.as_str(), invocation.name.as_str())),
+    );
     let mut waiting = invocations;
     let mut passed = BTreeSet::new();
     let mut blocked = BTreeSet::new();
@@ -636,6 +645,7 @@ pub(crate) fn run_invocations(
                 if let Some(dependency) = blocker {
                     let invocation = waiting.remove(index);
                     blocked.insert(invocation.id.clone());
+                    crate::progress::skipped(&invocation.id);
                     skipped.push(SkippedTask {
                         reason: format!("dependency `{dependency}` did not pass"),
                         tool: invocation.id,
@@ -647,6 +657,7 @@ pub(crate) fn run_invocations(
                 } else if let Some(entry) = plan.hits.remove(&waiting[index].id) {
                     let invocation = waiting.remove(index);
                     passed.insert(invocation.id.clone());
+                    crate::progress::finished(&invocation.id, true, 0, true);
                     results.push(cached_result(invocation, &entry));
                     progressed = true;
                 } else if fail_fast && running > 0 {
@@ -654,6 +665,7 @@ pub(crate) fn run_invocations(
                 } else {
                     let invocation = waiting.remove(index);
                     let key = plan.keys.remove(&invocation.id);
+                    crate::progress::started(&invocation.id);
                     running += 1;
                     if job_sender.send((invocation, key)).is_err() {
                         running -= 1;
@@ -669,6 +681,16 @@ pub(crate) fn run_invocations(
             break;
         };
         running -= 1;
+        if matches!(result.status, Status::Missing) {
+            crate::progress::skipped(&result.tool);
+        } else {
+            crate::progress::finished(
+                &result.tool,
+                matches!(result.status, Status::Passed),
+                result.duration_ms,
+                false,
+            );
+        }
         if matches!(result.status, Status::Passed) {
             passed.insert(result.tool.clone());
         } else {
@@ -993,6 +1015,9 @@ fn collect_invocations(
     invocations
 }
 
+/// The variable that sets pawl's output format when no `--format` is given.
+const PAWL_FORMAT: &str = "PAWL_FORMAT";
+
 fn run_one(
     root: &std::path::Path,
     invocation: Invocation,
@@ -1002,6 +1027,12 @@ fn run_one(
     let command_display = format_command(&invocation);
     let timeout = settings.timeout_seconds.or(invocation.timeout_seconds);
     let mut command = Command::new(&invocation.command);
+    // Pawl, run by a task or an adapter, prints one `file:line:col: severity: message [rule]`
+    // line per finding, which the generic parser reads as a diagnostic. A value the user or
+    // the invocation sets wins.
+    if std::env::var_os(PAWL_FORMAT).is_none() {
+        command.env(PAWL_FORMAT, "editor");
+    }
     command
         .args(&invocation.args)
         .envs(&invocation.env)
@@ -1420,7 +1451,53 @@ pub(crate) fn parse_output(
         .lines()
         .filter(|line| !line.trim().is_empty())
         .collect();
+    // Rust prints a finding over several lines: `warning: message` or `error[E0308]: message`,
+    // then `--> path:line:column`. The pointer takes the heading's severity and message.
+    let mut heading: Option<(String, String, Option<String>)> = None;
+    // Clippy names its lint in a help link after the pointer: `...index.html#needless_return`.
+    let mut last_rust: Option<usize> = None;
     for line in &meaningful_lines {
+        if let Some(captures) = clippy_link_pattern().captures(line.trim()) {
+            if let Some(diagnostic) = last_rust
+                .take()
+                .and_then(|index| diagnostics.get_mut(index))
+            {
+                let diagnostic: &mut Diagnostic = diagnostic;
+                if diagnostic.rule.is_none() {
+                    diagnostic.rule = Some(format!("clippy::{}", &captures["lint"]));
+                }
+            }
+            continue;
+        }
+        if let Some(captures) = rust_heading_pattern().captures(line.trim_end()) {
+            heading = Some((
+                captures["severity"].to_owned(),
+                captures["message"].to_owned(),
+                captures.name("code").map(|value| value.as_str().to_owned()),
+            ));
+            continue;
+        }
+        if let Some(captures) = rust_pointer_pattern().captures(line.trim()) {
+            if let Some((severity, message, code)) = heading.take() {
+                let position = |name: &str| {
+                    captures
+                        .name(name)
+                        .and_then(|value| value.as_str().parse::<u64>().ok())
+                        .filter(|position| *position > 0)
+                };
+                last_rust = Some(diagnostics.len());
+                diagnostics.push(Diagnostic {
+                    tool: tool.to_owned(),
+                    path: Some(normalize_path(root, working_directory, &captures["path"])),
+                    line: position("line"),
+                    column: position("column"),
+                    severity,
+                    message,
+                    rule: code,
+                });
+            }
+            continue;
+        }
         let Some(captures) = pattern.captures(line.trim()) else {
             continue;
         };
@@ -1432,6 +1509,21 @@ pub(crate) fn parse_output(
                 .filter(|position| *position > 0)
         };
         let source_line = position("line");
+        // `(rule)` as most tools print it, or `[rule]` after a severity, as compilers, pawl
+        // and Quality's own editor format print it. Without a severity a bracket is text,
+        // such as CSpell's `fix: [hello]`.
+        let mut message = captures
+            .name("message")
+            .map(|value| value.as_str().to_owned())
+            .unwrap_or_else(|| (*line).to_owned());
+        let mut rule = captures.name("rule").map(|value| value.as_str().to_owned());
+        if let Some(tag) = captures.name("tag") {
+            if captures.name("severity").is_some() {
+                rule = Some(tag.as_str().to_owned());
+            } else {
+                message = format!("{message} [{}]", tag.as_str());
+            }
+        }
         diagnostics.push(Diagnostic {
             tool: tool.to_owned(),
             path: captures
@@ -1445,11 +1537,8 @@ pub(crate) fn parse_output(
                 Some(severity) => severity.to_owned(),
                 None => "warning".to_owned(),
             },
-            message: captures
-                .name("message")
-                .map(|value| value.as_str().to_owned())
-                .unwrap_or_else(|| (*line).to_owned()),
-            rule: captures.name("rule").map(|value| value.as_str().to_owned()),
+            message,
+            rule,
         });
     }
     let fully_parsed =
@@ -1601,11 +1690,38 @@ fn parser_name(parser: DiagnosticParser) -> &'static str {
     }
 }
 
+/// The first line of a Rust diagnostic: `warning: unneeded `return` statement` or `error[E0308]: ...`.
+fn rust_heading_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"^(?P<severity>warning|error)(?:\[(?P<code>[^\]]+)\])?: (?P<message>.+)$")
+            .expect("valid Rust heading regular expression")
+    })
+}
+
+/// Clippy's link to the lint it reports, which names the lint.
+fn clippy_link_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"^= help: for further information visit https://rust-lang\.github\.io/rust-clippy/\S*#(?P<lint>[a-z0-9_]+)$")
+            .expect("valid Clippy link regular expression")
+    })
+}
+
+/// Where a Rust diagnostic points: `--> src/lib.rs:3:5`.
+fn rust_pointer_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"^-->\s+(?P<path>.+?):(?P<line>\d+):(?P<column>\d+)$")
+            .expect("valid Rust pointer regular expression")
+    })
+}
+
 fn diagnostic_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
         Regex::new(
-            r"^(?P<path>.*?):(?P<line>\d+)(?::(?P<column>\d+))?:\s*(?:(?P<severity>warning|error|info|style):\s*)?(?P<message>.*?)(?:\s+\((?P<rule>[^()]+)\))?$",
+            r"^(?P<path>.*?):(?P<line>\d+)(?::(?P<column>\d+))?(?::\s*|\s+-\s+)(?:(?P<severity>warning|error|info|style):\s*)?(?P<message>.*?)(?:\s+\((?P<rule>[^()]+)\)|\s+\[(?P<tag>[^\[\]]+)\])?$",
         )
         .expect("valid diagnostic regular expression")
     })
@@ -2518,6 +2634,74 @@ mod tests {
         assert_eq!((found[0].line, found[0].column), (None, None));
         assert_eq!((found[1].line, found[1].column), (None, None));
         assert_eq!((found[2].line, found[2].column), (Some(3), None));
+    }
+
+    #[test]
+    fn generic_findings_read_rules_in_brackets_as_pawl_prints_them() {
+        let (found, _) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "pawl",
+            std::path::Path::new(PROJECT),
+            "src/a.ts:3:7: error: Unexpected debugger. [biome:suspicious/noDebugger]\n\
+             pawl: error: No biome.json found. [pawl/setup:biome-config-missing]\n\
+             src/b.ts:1:1: warning: Unexpected any. (no-explicit-any)",
+            true,
+        );
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].path.as_deref(), Some("src/a.ts"));
+        assert_eq!((found[0].line, found[0].column), (Some(3), Some(7)));
+        assert_eq!(found[0].severity, "error");
+        assert_eq!(found[0].message, "Unexpected debugger.");
+        assert_eq!(
+            found[0].rule.as_deref(),
+            Some("biome:suspicious/noDebugger")
+        );
+        assert_eq!(found[1].rule.as_deref(), Some("no-explicit-any"));
+    }
+
+    // cspell:ignore Qualty
+    #[test]
+    fn generic_findings_read_a_column_before_a_dash_as_cspell_prints_it() {
+        let (found, _) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "cspell",
+            std::path::Path::new(PROJECT),
+            "src/a.rs:12:86 - Unknown word (Qualty)\nsrc/b.rs:3:1 - Unknown word (Qualty) fix: [Quality]",
+            true,
+        );
+        assert_eq!((found[0].line, found[0].column), (Some(12), Some(86)));
+        assert_eq!(found[0].message, "Unknown word");
+        assert_eq!(found[0].rule.as_deref(), Some("Qualty"));
+        assert_eq!(found[1].message, "Unknown word (Qualty) fix: [Quality]");
+        assert_eq!(found[1].rule, None);
+    }
+
+    #[test]
+    fn generic_findings_pair_a_rust_heading_with_its_pointer_and_clippy_lint() {
+        let (found, baseline_safe) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "cargo-clippy",
+            std::path::Path::new(PROJECT),
+            "    Checking ledger v0.1.0\n\
+             error: unneeded `return` statement\n \
+             --> src/lib.rs:3:5\n  \
+             |\n\
+             3 |     return sum;\n  \
+             |     ^^^^^^^^^^^\n  \
+             = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#needless_return\n\
+             error[E0308]: mismatched types\n \
+             --> src/main.rs:9:13\n\
+             error: could not compile `ledger` (lib) due to 2 previous errors",
+            true,
+        );
+        assert!(!baseline_safe);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].path.as_deref(), Some("src/lib.rs"));
+        assert_eq!((found[0].line, found[0].column), (Some(3), Some(5)));
+        assert_eq!(found[0].message, "unneeded `return` statement");
+        assert_eq!(found[0].rule.as_deref(), Some("clippy::needless_return"));
+        assert_eq!(found[1].rule.as_deref(), Some("E0308"));
+        assert_eq!(found[1].severity, "error");
     }
 
     #[test]

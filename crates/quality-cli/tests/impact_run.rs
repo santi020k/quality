@@ -25,6 +25,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 
 fn quality(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
         .args(args)

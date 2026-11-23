@@ -17,6 +17,8 @@ fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     ] {
         command.env_remove(variable);
     }
+    // A person's run, whatever coding agent runs the tests.
+    command.env("QUALITY_AGENT", "0");
     command
 }
 
@@ -3761,4 +3763,92 @@ fn check_preview_keeps_forced_analyzers_without_workspace_markers() {
             "{adapter}: {text}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn pawl_findings_from_a_task_reach_the_report_with_their_files_and_rules() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    // A stand-in for pawl: it prints in the format PAWL_FORMAT asks for.
+    let command = temp.path().join("pawl.sh");
+    fs::write(
+        &command,
+        "#!/bin/sh\nif [ \"$PAWL_FORMAT\" = editor ]; then\n  echo 'web/a.ts:3:7: error: Unexpected debugger. [biome:suspicious/noDebugger]'\nelse\n  echo 'web/a.ts:3:7  error  biome   suspicious/noDebugger'\nfi\nexit 1\n",
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&command).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&command, permissions).unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\noutput: pretty\ntools: {}\ntasks:\n  pawl:\n    name: Pawl\n    command: ./pawl.sh\n",
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &report["results"][0]["diagnostics"][0];
+    assert_eq!(diagnostic["path"], "web/a.ts");
+    assert_eq!(diagnostic["line"], 3);
+    assert_eq!(diagnostic["column"], 7);
+    assert_eq!(diagnostic["rule"], "biome:suspicious/noDebugger");
+
+    let editor = quality(temp.path(), &["check", "--format", "editor"]);
+    assert_eq!(
+        String::from_utf8_lossy(&editor.stdout),
+        "web/a.ts:3:7: error: Unexpected debugger. [biome:suspicious/noDebugger]\n"
+    );
+}
+
+#[test]
+fn a_coding_agent_gets_the_agent_report_unless_a_format_is_given() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\noutput: pretty\ntools: {}\n",
+    )
+    .unwrap();
+    let run = |agent: &str, args: &[&str]| {
+        let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
+        // Only the variable each case sets says who runs Quality, whatever agent runs the tests.
+        for variable in [
+            "QUALITY_AGENT",
+            "AGENT",
+            "AI_AGENT",
+            "AMP_CURRENT_THREAD_ID",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CURSOR_AGENT",
+            "QWEN_CODE",
+            "GEMINI_CLI",
+            "CODEX_SANDBOX",
+            "CODEX_THREAD_ID",
+            "CODEX_CI",
+            "AUGMENT_AGENT",
+            "CLINE_ACTIVE",
+            "OPENCODE_CLIENT",
+            "ANTIGRAVITY_AGENT",
+        ] {
+            command.env_remove(variable);
+        }
+        command
+            .env("CLAUDECODE", agent)
+            .arg("--root")
+            .arg(temp.path())
+            .args(args)
+            .output()
+            .expect("quality should execute")
+    };
+
+    let agent = String::from_utf8_lossy(&run("1", &["check"]).stdout).into_owned();
+    assert!(agent.starts_with("# Quality report"), "{agent}");
+    let doctor = String::from_utf8_lossy(&run("1", &["doctor"]).stdout).into_owned();
+    assert!(!doctor.starts_with("Project:"), "{doctor}");
+    let asked =
+        String::from_utf8_lossy(&run("1", &["check", "--format", "json"]).stdout).into_owned();
+    assert!(asked.trim_start().starts_with('{'), "{asked}");
+    let person = String::from_utf8_lossy(&run("", &["check"]).stdout).into_owned();
+    assert!(!person.starts_with("# Quality report"), "{person}");
 }

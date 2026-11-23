@@ -9,10 +9,17 @@ ignorePaths:
   - "**/target/**"
   - pnpm-lock.yaml
 words:
+  - CLAUDECODE
+  - COLORTERM
+  - ghostty
   - libc
+  - OPENCODE
+  - Qwen
   - SIGCONT
   - SIGTSTP
   - SIGTTIN
+  - TIOCGWINSZ
+  - truecolor
   - TSTP
   - sigaction
   - Uninit
@@ -38,6 +45,8 @@ words:
   - Komori
   - memudo
   - roadscore
+  - Vercel
+  - winsize
   - workscene
   - ACMR
   - actionlint

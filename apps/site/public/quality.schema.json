@@ -13,7 +13,7 @@
     },
     "output": {
       "description": "Default output format for checks.",
-      "enum": ["pretty", "agent", "json", "sarif", "github"],
+      "enum": ["pretty", "agent", "editor", "json", "sarif", "github"],
       "default": "pretty"
     },
     "baseline": {

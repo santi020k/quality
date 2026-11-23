@@ -5,11 +5,25 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
+/// The colors of `--help`: Quality's blue for headings and commands, gray for placeholders.
+pub const HELP_STYLES: clap::builder::Styles = {
+    use clap::builder::styling::{AnsiColor, Styles};
+    Styles::styled()
+        .header(AnsiColor::BrightCyan.on_default().bold())
+        .usage(AnsiColor::BrightCyan.on_default().bold())
+        .literal(AnsiColor::BrightCyan.on_default())
+        .placeholder(AnsiColor::BrightBlack.on_default())
+        .error(AnsiColor::Red.on_default().bold())
+        .valid(AnsiColor::Green.on_default())
+        .invalid(AnsiColor::Yellow.on_default())
+};
+
 #[derive(Debug, Parser)]
 #[command(
     name = "quality",
     version,
-    about = "One code-quality workflow for every project"
+    about = "One code-quality workflow for every project",
+    styles = HELP_STYLES
 )]
 pub struct Cli {
     /// Project directory. Defaults to the current directory.
@@ -41,8 +55,9 @@ pub enum Command {
     },
     /// Check installed tools and project configuration.
     Doctor {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Pretty)]
-        format: OutputFormat,
+        /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Run every applicable analyzer.
     Check {
@@ -594,6 +609,8 @@ pub enum OutputFormat {
     Pretty,
     /// Emit compact, bounded Markdown for AI coding agents.
     Agent,
+    /// Emit `file:line:col: severity: message [rule]` lines for editor problem matchers.
+    Editor,
     Json,
     Sarif,
     /// Emit GitHub Actions workflow commands for inline annotations.

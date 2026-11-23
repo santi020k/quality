@@ -10,10 +10,12 @@ mod local_ci;
 mod output;
 mod presets;
 mod process;
+mod progress;
 mod project;
 mod repositories;
 mod runner;
 mod task_import;
+mod term;
 mod tools;
 mod version_pin;
 
@@ -21,7 +23,7 @@ use std::env;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use clap::{CommandFactory, Parser};
+use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{
     AdapterSelection, BaselineCommand, CiCommand, Cli, Command, HooksCommand, InstructionsFormat,
@@ -40,13 +42,48 @@ fn main() {
         }
     };
     if let Err(error) = run() {
-        eprintln!("quality: {error:#}");
+        let term = term::terminal();
+        if term.rich {
+            eprintln!(
+                "{} {}",
+                term.style.red(term.symbols.cross),
+                term.style.red(&format!("{error:#}"))
+            );
+        } else {
+            eprintln!("quality: {error:#}");
+        }
         std::process::exit(2);
     }
 }
 
+/// The report format: `--format` when given, the agent report when a coding agent
+/// runs Quality, and otherwise `output` from quality.yml.
+fn resolve_format(flag: Option<cli::OutputFormat>, config: &Config) -> cli::OutputFormat {
+    flag.or_else(|| {
+        term::terminal()
+            .agent
+            .is_some()
+            .then_some(cli::OutputFormat::Agent)
+    })
+    .unwrap_or(config.output_format())
+}
+
+/// Live progress for the operations that run tools, in the report a person reads.
+fn live_progress(format: cli::OutputFormat, verb: &'static str) -> Option<progress::Live> {
+    matches!(format, cli::OutputFormat::Pretty)
+        .then(|| progress::start(term::terminal(), verb))
+        .flatten()
+}
+
 fn run() -> Result<()> {
-    let cli = Cli::parse();
+    // A coding agent reads help without colors, whatever its terminal says.
+    let color = if term::terminal().agent.is_some() {
+        clap::ColorChoice::Never
+    } else {
+        clap::ColorChoice::Auto
+    };
+    let cli = Cli::from_arg_matches(&Cli::command().color(color).get_matches())
+        .unwrap_or_else(|error| error.exit());
     if let Command::Completions { shell } = &cli.command {
         clap_complete::generate(
             *shell,
@@ -143,6 +180,11 @@ fn run() -> Result<()> {
         Command::Doctor { format } => {
             let config = Config::load_or_default(&root)?;
             let report = runner::doctor(&project, &config);
+            let format = format.unwrap_or(if term::terminal().agent.is_some() {
+                cli::OutputFormat::Agent
+            } else {
+                cli::OutputFormat::Pretty
+            });
             output::print_doctor(&report, format)?;
             if report.has_errors() {
                 std::process::exit(1);
@@ -177,7 +219,9 @@ fn run() -> Result<()> {
                 )?;
                 return Ok(());
             }
-            let mut report = runner::execute(
+            let format = resolve_format(format, &config);
+            let live = live_progress(format, "Checking");
+            let report = runner::execute(
                 &project,
                 &config,
                 runner::Operation::Check,
@@ -188,13 +232,15 @@ fn run() -> Result<()> {
                     cache: !no_cache,
                     ..execution_settings(execution, require_checks)
                 },
-            )?;
+            );
+            drop(live);
+            let mut report = report?;
             baseline::apply(&mut report, &config.baseline_path(&root))?;
             present_run(
                 &root,
                 &report,
                 runner::Operation::Check,
-                format.unwrap_or(config.output_format()),
+                format,
                 report_path,
                 report_level,
                 fail_level,
@@ -219,6 +265,15 @@ fn run() -> Result<()> {
                 runner::Operation::Format
             };
             let changes = discover_changes(&root, changed.as_deref())?;
+            let format = resolve_format(format, &config);
+            let live = live_progress(
+                format,
+                if check {
+                    "Checking formatting"
+                } else {
+                    "Formatting"
+                },
+            );
             let report = runner::execute(
                 &project,
                 &config,
@@ -227,12 +282,14 @@ fn run() -> Result<()> {
                 changes.as_ref(),
                 &adapters,
                 execution_settings(execution, false),
-            )?;
+            );
+            drop(live);
+            let report = report?;
             present_run(
                 &root,
                 &report,
                 operation,
-                format.unwrap_or(config.output_format()),
+                format,
                 report_path,
                 cli::Severity::Info,
                 cli::Severity::Info,
@@ -251,6 +308,8 @@ fn run() -> Result<()> {
             let config = Config::load_or_default(&root)?;
             let adapters = prepare_selection(&config, adapters)?;
             let changes = discover_changes(&root, changed.as_deref())?;
+            let format = resolve_format(format, &config);
+            let live = live_progress(format, "Fixing");
             let report = runner::execute(
                 &project,
                 &config,
@@ -259,12 +318,14 @@ fn run() -> Result<()> {
                 changes.as_ref(),
                 &adapters,
                 execution_settings(execution, false),
-            )?;
+            );
+            drop(live);
+            let report = report?;
             present_run(
                 &root,
                 &report,
                 runner::Operation::Fix,
-                format.unwrap_or(config.output_format()),
+                format,
                 report_path,
                 cli::Severity::Info,
                 cli::Severity::Info,

@@ -1189,7 +1189,7 @@ fn detects_oxlint_configuration(project: &Project) -> bool {
 /// itself and applies its own baseline ratchet. Its repositories leave those
 /// engines to Pawl unless `quality.yml` enables an adapter explicitly, so the
 /// same files are not checked twice against two different baselines.
-fn detects_pawl(project: &Project) -> bool {
+pub(crate) fn detects_pawl(project: &Project) -> bool {
     package_manifest_uses(project, PAWL_PACKAGE)
         || package_scripts_mention(project, "pawl")
         || project

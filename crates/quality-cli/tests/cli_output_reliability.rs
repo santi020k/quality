@@ -17,6 +17,7 @@ const NODE_WARNING: &str =
 fn quality(root: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_quality"));
     command
+        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
         .args(args)

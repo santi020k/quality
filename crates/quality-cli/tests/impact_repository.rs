@@ -39,6 +39,7 @@ fn plan_for(path: &str) -> Value {
     git(root, &["add", "."]);
     git(root, &["commit", "--quiet", "-m", "Change"]);
     let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
         .args(["impact", "plan", "--base", &base, "--format", "json"])

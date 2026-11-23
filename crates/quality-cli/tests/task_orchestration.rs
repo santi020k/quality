@@ -29,6 +29,7 @@ fn git(root: &Path, args: &[&str]) {
 
 fn quality(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
         .args(args)
@@ -299,6 +300,7 @@ fn failures_are_never_cached_and_the_cache_can_be_disabled_or_moved() {
 
     let elsewhere = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
         .args(["check", "--format", "json"])
@@ -403,6 +405,7 @@ fn github_actions_runs_get_a_timing_summary_in_readable_mode() {
     let summary = root.join("summary.md");
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
             .arg("--root")
             .arg(root)
             .arg("check")

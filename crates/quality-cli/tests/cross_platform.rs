@@ -3,6 +3,7 @@ use std::process::{Command, Output};
 
 fn quality(root: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
         .args(args)
