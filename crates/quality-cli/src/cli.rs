@@ -170,11 +170,36 @@ pub enum Command {
         #[command(subcommand)]
         command: TasksCommand,
     },
+    /// Inspect, prune, or clear the result cache.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
     /// Install and run package-manager-independent Git hooks.
     Hooks {
         #[command(subcommand)]
         command: HooksCommand,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CacheCommand {
+    /// Print the resolved cache directory.
+    Dir,
+    /// Remove cached results that are old or beyond the entry limit.
+    Prune {
+        /// Remove results not written or reused within this many days.
+        #[arg(long, value_name = "DAYS", default_value = "30")]
+        max_age_days: u64,
+        /// Keep at most this many of the most recently used results.
+        #[arg(long, value_name = "COUNT", default_value = "5000")]
+        max_entries: usize,
+        /// Report what would be removed without deleting anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove every cached result and adapter cache.
+    Clear,
 }
 
 #[derive(Debug, Subcommand)]

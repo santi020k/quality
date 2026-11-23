@@ -144,8 +144,10 @@ Results are small JSON files under `.quality/cache`; `cache.directory` or the
 `QUALITY_CACHE_DIR` environment variable moves it, and `cache.enabled: false`
 or `quality check --no-cache` turns reuse off. The directory writes its own
 `.gitignore`, so it never appears in `git status`; adding `.quality/` to the
-repository's `.gitignore` is harmless and makes the intent explicit. Delete the
-directory to start fresh. The cache requires a Git work tree; elsewhere tasks
+repository's `.gitignore` is harmless and makes the intent explicit. Every
+distinct combination of inputs adds one entry, so a long-lived directory grows:
+`quality cache prune` removes results unused for 30 days and keeps at most the
+5000 most recently used, and `quality cache clear` starts fresh. The cache requires a Git work tree; elsewhere tasks
 simply run. An input edited while its task is running can be recorded against
 the earlier contents, so avoid editing inputs mid-run.
 

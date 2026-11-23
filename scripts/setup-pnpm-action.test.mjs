@@ -162,3 +162,13 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   assert.match(documentation, /task-cache-save: default-branch/);
   assert.match(documentation, /quality-cache: true/);
 });
+
+test("the reusable workflow bounds the Quality cache before it is saved", async () => {
+  const reusableWorkflow = await readFile(reusableWorkflowPath, "utf8");
+  const prune = reusableWorkflow.indexOf("- name: Prune Quality result cache");
+  const command = reusableWorkflow.indexOf("- name: Run repository command");
+
+  assert.ok(command > 0 && prune > command, "pruning must follow the repository command");
+  assert.match(reusableWorkflow, /if: always\(\) && inputs\.quality-cache\n/);
+  assert.match(reusableWorkflow, /quality cache prune \|\| true/);
+});

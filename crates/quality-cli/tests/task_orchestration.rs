@@ -710,3 +710,45 @@ fn changed_runs_select_tasks_by_their_declared_inputs() {
     let (_, excluded) = report(root, &["--changed", "--no-cache", "--exclude", "docs"]);
     assert_eq!(unchanged(&excluded), ["build", "e2e"]);
 }
+
+#[test]
+fn cache_commands_report_prune_and_clear_the_result_cache() {
+    let directory = repository(json!({
+        "version": 1,
+        "cache": {"directory": ".cache/quality"},
+        "tasks": {"lint": counting("lint.log", json!({"inputs": ["src/"]}))}
+    }));
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    assert_eq!(report(root, &[]).0, Some(0));
+
+    let located = quality(root, &["cache", "dir"]);
+    let location = String::from_utf8_lossy(&located.stdout);
+    assert!(location.trim().ends_with(".cache/quality"), "{location}");
+
+    let preview = quality(root, &["cache", "prune", "--max-entries", "0", "--dry-run"]);
+    let text = String::from_utf8_lossy(&preview.stdout);
+    assert!(
+        text.contains("Would remove 1 cached results; 0 kept"),
+        "{text}"
+    );
+    assert_eq!(result(&report(root, &[]).1, "lint")["cached"], true);
+
+    let kept = quality(root, &["cache", "prune"]);
+    let text = String::from_utf8_lossy(&kept.stdout);
+    assert!(text.contains("Removed 0 cached results; 1 kept"), "{text}");
+
+    let pruned = quality(root, &["cache", "prune", "--max-entries", "0"]);
+    assert!(pruned.status.success(), "{pruned:?}");
+    assert!(result(&report(root, &[]).1, "lint").get("cached").is_none());
+    assert_eq!(runs(root, "lint.log"), 2);
+
+    let cleared = quality(root, &["cache", "clear"]);
+    let text = String::from_utf8_lossy(&cleared.stdout);
+    assert!(text.contains("Removed "), "{text}");
+    assert!(!root.join(".cache/quality/tasks").exists());
+    assert_eq!(runs(root, "lint.log"), 2);
+    let again = quality(root, &["cache", "clear"]);
+    assert!(String::from_utf8_lossy(&again.stdout).contains("already empty"));
+    assert!(result(&report(root, &[]).1, "lint").get("cached").is_none());
+}

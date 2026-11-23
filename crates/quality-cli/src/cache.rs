@@ -186,9 +186,17 @@ impl TaskCache {
     }
 
     pub fn lookup(&self, key: &str, tool: &str) -> Option<CacheEntry> {
-        let bytes = fs::read(self.entry_path(key)).ok()?;
+        let path = self.entry_path(key);
+        let bytes = fs::read(&path).ok()?;
         let entry: CacheEntry = serde_json::from_slice(&bytes).ok()?;
-        (entry.schema_version == ENTRY_SCHEMA_VERSION && entry.tool == tool).then_some(entry)
+        if entry.schema_version != ENTRY_SCHEMA_VERSION || entry.tool != tool {
+            return None;
+        }
+        // A reused result counts as recently used, so pruning by age keeps it.
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
+        Some(entry)
     }
 
     pub fn store(&self, key: &str, tool: &str, command: &str, duration_ms: u128) -> Result<()> {
@@ -290,6 +298,125 @@ impl TaskCache {
         );
         String::from_utf8(output.stdout).context("Git returned non-UTF-8 digests")
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PruneOutcome {
+    pub removed: usize,
+    pub kept: usize,
+}
+
+/// Removes cached task results last written or reused before `now - max_age`,
+/// then the least recently used ones beyond `max_entries`. Stale temporary
+/// files left by an interrupted write go with them.
+pub fn prune(
+    directory: &Path,
+    max_age: std::time::Duration,
+    max_entries: usize,
+    dry_run: bool,
+    now: std::time::SystemTime,
+) -> Result<PruneOutcome> {
+    let tasks = directory.join("tasks");
+    let mut entries = Vec::new();
+    match fs::read_dir(&tasks) {
+        Ok(listing) => {
+            for entry in listing {
+                let entry = entry.with_context(|| format!("could not read {}", tasks.display()))?;
+                let metadata = entry.metadata()?;
+                if metadata.is_file() {
+                    let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
+                    entries.push((modified, entry.path()));
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not read {}", tasks.display()));
+        }
+    }
+    // Newest first; the path breaks ties so the outcome is deterministic.
+    entries.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    let mut outcome = PruneOutcome {
+        removed: 0,
+        kept: 0,
+    };
+    for (modified, path) in entries {
+        let expired = now.duration_since(modified).is_ok_and(|age| age > max_age);
+        let result = path
+            .extension()
+            .is_some_and(|extension| extension == "json");
+        if result && !expired && outcome.kept < max_entries {
+            outcome.kept += 1;
+            continue;
+        }
+        if !result && !expired {
+            // A write that is still in progress.
+            continue;
+        }
+        if !dry_run {
+            fs::remove_file(&path)
+                .with_context(|| format!("could not remove {}", path.display()))?;
+        }
+        outcome.removed += 1;
+    }
+    Ok(outcome)
+}
+
+/// Removes the directories Quality itself creates, and nothing else: a
+/// misconfigured cache path must never delete unrelated files.
+pub fn clear(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut removed = Vec::new();
+    for name in ["tasks", "eslint"] {
+        let path = directory.join(name);
+        match fs::remove_dir_all(&path) {
+            Ok(()) => removed.push(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not remove {}", path.display()));
+            }
+        }
+    }
+    Ok(removed)
+}
+
+pub fn run(root: &Path, config: &CacheConfig, command: crate::cli::CacheCommand) -> Result<()> {
+    use crate::cli::CacheCommand;
+
+    let directory = resolve_directory(root, config);
+    match command {
+        CacheCommand::Dir => println!("{}", directory.display()),
+        CacheCommand::Prune {
+            max_age_days,
+            max_entries,
+            dry_run,
+        } => {
+            let max_age = std::time::Duration::from_secs(max_age_days.saturating_mul(86_400));
+            let outcome = prune(
+                &directory,
+                max_age,
+                max_entries,
+                dry_run,
+                std::time::SystemTime::now(),
+            )?;
+            println!(
+                "{} {} cached results; {} kept in {}",
+                if dry_run { "Would remove" } else { "Removed" },
+                outcome.removed,
+                outcome.kept,
+                directory.display()
+            );
+        }
+        CacheCommand::Clear => {
+            let removed = clear(&directory)?;
+            if removed.is_empty() {
+                println!("The cache in {} is already empty.", directory.display());
+            }
+            for path in removed {
+                println!("Removed {}", path.display());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether a changed path is one of the dependency or runtime pins that join
@@ -634,6 +761,90 @@ mod tests {
         );
         fs::write(cache.entry_path(&key), "{").unwrap();
         assert!(cache.lookup(&key, "lint").is_none());
+    }
+
+    fn aged(cache: &TaskCache, key: &str, now: std::time::SystemTime, days: u64) {
+        cache.store(key, "lint", "pnpm run lint", 1).unwrap();
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(cache.entry_path(key))
+            .unwrap();
+        file.set_modified(now - std::time::Duration::from_secs(days * 86_400))
+            .unwrap();
+    }
+
+    #[test]
+    fn pruning_removes_expired_then_least_recently_used_results() {
+        let directory = repository();
+        let root = directory.path();
+        let cache = cache(root);
+        let now = std::time::SystemTime::now();
+        let day = std::time::Duration::from_secs(86_400);
+        let keys: Vec<String> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|letter| letter.repeat(40))
+            .collect();
+        for (key, days) in keys.iter().zip([1, 2, 3, 40, 50]) {
+            aged(&cache, key, now, days);
+        }
+        let cache_directory = root.join(DEFAULT_DIRECTORY);
+
+        let preview = prune(&cache_directory, day * 30, 2, true, now).unwrap();
+        assert_eq!(
+            preview,
+            PruneOutcome {
+                removed: 3,
+                kept: 2
+            }
+        );
+        assert!(keys.iter().all(|key| cache.entry_path(key).exists()));
+
+        // Reusing a result refreshes it, so it outlives a newer unused one.
+        assert!(cache.lookup(&keys[3], "lint").is_some());
+        let outcome = prune(&cache_directory, day * 30, 2, false, now + day).unwrap();
+        assert_eq!(
+            outcome,
+            PruneOutcome {
+                removed: 3,
+                kept: 2
+            }
+        );
+        let survivors: Vec<_> = keys
+            .iter()
+            .filter(|key| cache.entry_path(key).exists())
+            .collect();
+        assert_eq!(survivors, [&keys[0], &keys[3]]);
+        assert!(cache_directory.join(".gitignore").exists());
+
+        let nothing = prune(&root.join("missing"), day, 1, false, now).unwrap();
+        assert_eq!(
+            nothing,
+            PruneOutcome {
+                removed: 0,
+                kept: 0
+            }
+        );
+    }
+
+    #[test]
+    fn clearing_removes_only_the_directories_quality_creates() {
+        let directory = repository();
+        let root = directory.path();
+        let cache = cache(root);
+        cache
+            .store(&"a".repeat(40), "lint", "pnpm run lint", 1)
+            .unwrap();
+        let cache_directory = root.join(DEFAULT_DIRECTORY);
+        write(&cache_directory, "eslint/.cache_1", "{}");
+        write(&cache_directory, "unrelated/keep.txt", "mine");
+
+        let removed = clear(&cache_directory).unwrap();
+        assert_eq!(removed.len(), 2);
+        assert!(!cache_directory.join("tasks").exists());
+        assert!(!cache_directory.join("eslint").exists());
+        assert!(cache_directory.join("unrelated/keep.txt").exists());
+        assert!(cache_directory.join(".gitignore").exists());
+        assert!(clear(&cache_directory).unwrap().is_empty());
     }
 
     #[test]

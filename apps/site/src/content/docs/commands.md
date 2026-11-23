@@ -157,6 +157,22 @@ JSON reports carry `duration_ms` per result and for the run, `cached`, and
 per-adapter timing table, slowest first, to the job summary. See
 [configuration](/configuration) for `depends_on`, `inputs`, and the cache.
 
+## `quality cache`
+
+```sh
+quality cache dir
+quality cache prune [--max-age-days 30] [--max-entries 5000] [--dry-run]
+quality cache clear
+```
+
+`dir` prints the resolved cache directory (`QUALITY_CACHE_DIR`, then
+`cache.directory`, then `.quality/cache`). `prune` removes task results that
+were neither written nor reused within the age limit, then the least recently
+used results beyond the entry limit; reusing a result refreshes it. `clear`
+removes every cached result and adapter cache. Both delete only the `tasks` and
+`eslint` directories Quality creates, so a mistaken cache path cannot remove
+other files.
+
 ## `quality tasks import`
 
 ```sh

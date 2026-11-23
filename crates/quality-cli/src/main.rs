@@ -79,6 +79,10 @@ fn run() -> Result<()> {
     if let Command::Impact { command } = cli.command {
         return impact::run(&root, command);
     }
+    if let Command::Cache { command } = cli.command {
+        let config = Config::load_or_default(&root)?;
+        return cache::run(&root, &config.cache, command);
+    }
     let project = Project::discover(&root)?;
 
     match cli.command {
@@ -428,6 +432,7 @@ fn run() -> Result<()> {
             unreachable!("repositories return before project discovery")
         }
         Command::Impact { .. } => unreachable!("impact returns before project discovery"),
+        Command::Cache { .. } => unreachable!("cache returns before project discovery"),
         Command::Tasks {
             command:
                 TasksCommand::Import {

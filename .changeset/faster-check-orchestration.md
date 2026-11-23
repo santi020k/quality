@@ -59,3 +59,8 @@ none of whose inputs changed is reported under `unchanged` (pretty, agent, JSON,
 and the job summary) instead of running, unless a selected task depends on it.
 Lockfile, `package.json`, runtime-pin, and `quality.yml` changes still select
 every such task. Tasks without `inputs` behave as before.
+
+Add `quality cache dir`, `quality cache prune` (age and entry limits, with
+`--dry-run`), and `quality cache clear`. Reusing a result refreshes it, and the
+reusable workflow prunes before the cache is saved, so a persisted cache
+directory stays bounded.

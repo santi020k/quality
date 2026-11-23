@@ -222,6 +222,13 @@ jobs:
   `quality-cache-save: always`. Entries are content-addressed, so a restored
   cache is only ever reused for identical inputs. Set `quality-cache-path` when
   the repository moves the directory.
+- **Pruning**: the workflow runs `quality cache prune` after the command, so
+  the saved cache keeps only results written or reused in the last 30 days, at
+  most 5000 of them. The key ends in the commit SHA with an
+  operating-system, architecture, and namespace prefix as the restore key, so
+  each default-branch run restores the newest cache, adds its own results, and
+  saves a pruned copy. With the composite action, add the step yourself after
+  your checks: `run: quality cache prune`, guarded by `if: always()`.
 - **Playwright browsers** are cached by the Playwright version resolved from the
   installed dependency (`playwright --version`) and the browser list, so a
   lockfile change that leaves Playwright alone keeps the cache.
