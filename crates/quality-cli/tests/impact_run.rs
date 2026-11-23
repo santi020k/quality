@@ -1,0 +1,224 @@
+//! `quality impact run` executes the plan that `impact plan` computes.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn quality(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_quality"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("QUALITY_CACHE_DIR")
+        .env_remove("QUALITY_CACHE_SALT")
+        .output()
+        .unwrap()
+}
+
+fn shell(script: &str) -> Value {
+    json!({"command": "sh", "args": ["-c", script]})
+}
+
+fn node(mut base: Value, extra: Value) -> Value {
+    base.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    base
+}
+
+/// Commits a policy, then a change under `app/`, and returns the base revision.
+fn repository(nodes: Value) -> (tempfile::TempDir, String) {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    git(root, &["init", "--quiet"]);
+    git(root, &["config", "user.name", "Impact tests"]);
+    git(root, &["config", "user.email", "impact@example.invalid"]);
+    fs::write(
+        root.join("quality-impact.json"),
+        json!({
+            "schema_version": 1,
+            "global_inputs": ["quality-impact.json", ".gitignore"],
+            "nodes": nodes
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(root.join(".gitignore"), "*.log\nbuilt.txt\n").unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs/guide.md"), "guide\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "Policy"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::write(root.join("app/main.ts"), "export {};\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "Change"]);
+    (temporary, base)
+}
+
+fn runs(root: &Path, log: &str) -> usize {
+    fs::read_to_string(root.join(log))
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+#[test]
+fn runs_selected_nodes_in_order_and_produces_verifiable_results() {
+    let (temporary, base) = repository(json!({
+        "build": node(shell("echo run >> build.log; touch built.txt"), json!({"inputs": ["app/"]})),
+        "test": node(shell("test -f built.txt"), json!({"depends_on": ["build"]})),
+        "lint": node(shell("echo run >> lint.log"), json!({"inputs": ["app/"]})),
+        "docs": node(shell("echo run >> docs.log"), json!({"inputs": ["docs/"]}))
+    }));
+    let root = temporary.path();
+    let arguments = [
+        "impact",
+        "run",
+        "--base",
+        &base,
+        "--cache",
+        "--plan",
+        "plan.json",
+        "--results",
+        "results.json",
+    ];
+    let first = quality(root, &arguments);
+    assert!(first.status.success(), "{first:?}");
+    let text = String::from_utf8_lossy(&first.stdout);
+    assert!(
+        text.contains("Impact run: Affected (3 selected, 1 skipped by the plan)"),
+        "{text}"
+    );
+    assert!(text.contains("Time: "), "{text}");
+    assert_eq!(runs(root, "docs.log"), 0, "unaffected nodes do not run");
+
+    let results: Value =
+        serde_json::from_slice(&fs::read(root.join("results.json")).unwrap()).unwrap();
+    assert_eq!(results["results"].as_array().unwrap().len(), 3);
+    assert!(
+        results["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|result| result["status"] == "passed" && result["exit_code"] == 0)
+    );
+    let verified = quality(
+        root,
+        &[
+            "impact",
+            "verify",
+            "--plan",
+            "plan.json",
+            "--results",
+            "results.json",
+        ],
+    );
+    assert!(verified.status.success(), "{verified:?}");
+
+    let second = quality(root, &arguments);
+    assert!(second.status.success(), "{second:?}");
+    let text = String::from_utf8_lossy(&second.stdout);
+    assert!(text.contains("(1 cached)"), "{text}");
+    assert_eq!(
+        runs(root, "lint.log"),
+        1,
+        "an unchanged node reuses its pass"
+    );
+    assert_eq!(
+        runs(root, "build.log"),
+        2,
+        "a node whose dependent must run is executed again"
+    );
+
+    let uncached = quality(
+        root,
+        &["impact", "run", "--base", &base, "--format", "json"],
+    );
+    assert!(uncached.status.success(), "{uncached:?}");
+    let report: Value = serde_json::from_slice(&uncached.stdout).unwrap();
+    assert_eq!(report["summary"]["passed"], 3);
+    assert_eq!(runs(root, "lint.log"), 2, "the cache is opt-in");
+}
+
+#[test]
+fn a_failed_node_skips_its_dependents_and_cannot_be_verified() {
+    let (temporary, base) = repository(json!({
+        "build": node(shell("exit 1"), json!({"inputs": ["app/"]})),
+        "test": node(shell("echo run >> test.log"), json!({"depends_on": ["build"]}))
+    }));
+    let root = temporary.path();
+    let output = quality(
+        root,
+        &[
+            "impact",
+            "run",
+            "--base",
+            &base,
+            "--plan",
+            "plan.json",
+            "--results",
+            "results.json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(runs(root, "test.log"), 0);
+    let results: Value =
+        serde_json::from_slice(&fs::read(root.join("results.json")).unwrap()).unwrap();
+    assert_eq!(
+        results["results"],
+        json!([
+            {"id": "build", "status": "failed", "exit_code": null},
+            {"id": "test", "status": "skipped", "exit_code": null}
+        ])
+    );
+    let verified = quality(
+        root,
+        &[
+            "impact",
+            "verify",
+            "--plan",
+            "plan.json",
+            "--results",
+            "results.json",
+        ],
+    );
+    assert_eq!(verified.status.code(), Some(1), "{verified:?}");
+}
+
+#[test]
+fn full_runs_select_every_node_and_a_base_is_otherwise_required() {
+    let (temporary, _base) = repository(json!({
+        "docs": node(shell("echo run >> docs.log"), json!({"inputs": ["docs/"]})),
+        "audit": node(shell("echo run >> audit.log"), json!({"always": true}))
+    }));
+    let root = temporary.path();
+    let missing = quality(root, &["impact", "run"]);
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+
+    for _ in 0..2 {
+        let output = quality(root, &["impact", "run", "--full", "--cache"]);
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(runs(root, "docs.log"), 1);
+    assert_eq!(runs(root, "audit.log"), 2, "always nodes are never cached");
+}

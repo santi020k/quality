@@ -219,6 +219,33 @@ pub enum ImpactCommand {
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
         format: CiOutputFormat,
     },
+    /// Plan committed changes, then run the selected nodes in dependency order.
+    Run {
+        #[arg(long, default_value = "quality-impact.json", value_name = "PATH")]
+        config: PathBuf,
+        #[arg(long, required_unless_present = "full", value_name = "REF")]
+        base: Option<String>,
+        #[arg(long, default_value = "HEAD", value_name = "REF")]
+        head: String,
+        #[arg(long, value_enum, default_value_t = ImpactComparison::MergeBase)]
+        comparison: ImpactComparison,
+        /// Select every configured node, regardless of changed paths.
+        #[arg(long)]
+        full: bool,
+        #[command(flatten)]
+        execution: ExecutionOptions,
+        /// Reuse clean passes of nodes whose declared and global inputs are unchanged.
+        #[arg(long)]
+        cache: bool,
+        /// Write the executed plan for `quality impact verify`.
+        #[arg(long, value_name = "PATH")]
+        plan: Option<PathBuf>,
+        /// Write one result per selected node for `quality impact verify`.
+        #[arg(long, value_name = "PATH")]
+        results: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
     /// Reject missing, stale, malformed, failed, or skipped planned results.
     Verify {
         #[arg(long, value_name = "PATH")]

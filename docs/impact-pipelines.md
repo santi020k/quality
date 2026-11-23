@@ -45,7 +45,27 @@ path is an explicit assertion that it cannot affect any configured check.
 
 ## Execute and verify
 
-Planning never executes commands. A trusted workflow consumes selected nodes
+`quality impact plan` never executes commands. `quality impact run` computes
+the same plan and runs its selected nodes through Quality's worker pool: a node
+starts once the nodes it depends on have passed, independent nodes run in
+parallel (`--jobs` bounds them), and the dependents of a failed node are
+skipped, which fails the run.
+
+```sh
+quality impact run --base origin/main --plan plan.json --results results.json
+quality impact run --full
+```
+
+`--plan` and `--results` write the files `quality impact verify` reads, with one
+`passed`, `failed`, or `skipped` record per selected node. `--cache` is opt-in:
+a node that declares `inputs` then reuses a clean pass while those inputs, every
+global input, the impact configuration, and the repository's lockfiles and
+runtime pins are unchanged. `always` nodes and nodes without inputs run every
+time, and a cached node runs again whenever a node that depends on it must run.
+A reused pass is recorded as `passed`; leave `--cache` off when the results are
+release-qualification evidence that must come from this run.
+
+A workflow may instead consume the plan itself: it reads the selected nodes
 and their dependency batches, runs the declared commands, and records results.
 Use Turbo for workspace parallelism and separate jobs for different platforms.
 Never execute a plan downloaded from an untrusted contributor with credentials.

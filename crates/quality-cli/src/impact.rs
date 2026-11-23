@@ -1,16 +1,20 @@
-//! Deterministic, committed-source impact plans. Execution and caches stay with
-//! repository commands; result records are bindings, not signed attestations.
+//! Deterministic, committed-source impact plans. `impact run` executes a plan
+//! through the shared worker pool; result records are bindings, not signed
+//! attestations.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::cache::{CacheSpec, TaskCache};
 use crate::cli::{CiOutputFormat, ImpactCommand, ImpactComparison};
+use crate::runner::{ExecutionSettings, RunReport};
+use crate::tools::Invocation;
 
 const SCHEMA_VERSION: u8 = 1;
 const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
@@ -153,7 +157,7 @@ struct SkippedNode {
     reason: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ImpactResults {
     schema_version: u8,
@@ -162,7 +166,7 @@ struct ImpactResults {
     results: Vec<NodeResult>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct NodeResult {
     id: String,
@@ -170,7 +174,7 @@ struct NodeResult {
     exit_code: Option<i32>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ResultStatus {
     Passed,
@@ -220,6 +224,69 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 CiOutputFormat::Pretty => print_plan(&plan),
             }
         }
+        ImpactCommand::Run {
+            config,
+            base,
+            head,
+            comparison,
+            full,
+            execution,
+            cache,
+            plan: plan_path,
+            results: results_path,
+            format,
+        } => {
+            let (config_path, config) = load_config(root, &config)?;
+            let plan = create_plan(
+                root,
+                config_path,
+                config,
+                base.as_deref(),
+                &head,
+                comparison,
+                full,
+            )?;
+            let defaults = ExecutionSettings::default();
+            let settings = ExecutionSettings {
+                jobs: execution
+                    .jobs
+                    .map_or(defaults.jobs, std::num::NonZeroUsize::get),
+                timeout_seconds: execution.timeout_seconds.map(std::num::NonZeroU64::get),
+                max_output_bytes: execution.max_output_bytes.get(),
+                require_checks: false,
+                cache,
+            };
+            let report = execute_plan(root, &plan, settings)?;
+            if let Some(path) = plan_path {
+                crate::atomic::write(&root.join(path), &serde_json::to_vec_pretty(&plan)?)?;
+            }
+            if let Some(path) = results_path {
+                let results = plan_results(&plan, &report)?;
+                crate::atomic::write(&root.join(path), &serde_json::to_vec_pretty(&results)?)?;
+            }
+            match format {
+                CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                CiOutputFormat::Pretty => {
+                    println!(
+                        "Impact run: {:?} ({} selected, {} skipped by the plan)",
+                        plan.mode,
+                        plan.selected.len(),
+                        plan.skipped.len()
+                    );
+                    crate::output::print_run(
+                        &report,
+                        crate::runner::Operation::Check,
+                        crate::cli::OutputFormat::Pretty,
+                        crate::cli::Severity::Info,
+                        crate::cli::Severity::Info,
+                        root,
+                    )?;
+                }
+            }
+            if report.failed() {
+                std::process::exit(1);
+            }
+        }
         ImpactCommand::Verify {
             plan,
             results,
@@ -251,6 +318,99 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Runs the plan's selected nodes through the shared worker pool. A node
+/// starts after its dependencies pass. With the cache enabled, a node that
+/// declares inputs reuses a clean pass while those inputs, every global input,
+/// and the impact configuration are unchanged; `always` nodes and nodes
+/// without inputs run every time.
+fn execute_plan(root: &Path, plan: &ImpactPlan, settings: ExecutionSettings) -> Result<RunReport> {
+    let started = std::time::Instant::now();
+    let quality_config = crate::config::Config::load_or_default(root)?;
+    let invocations = plan
+        .selected
+        .iter()
+        .map(|node| {
+            let declared = &plan.config.nodes[&node.id];
+            let cacheable = !declared.always && !declared.inputs.is_empty();
+            Invocation {
+                id: node.id.clone(),
+                name: node.id.clone(),
+                command: PathBuf::from(&node.command),
+                working_directory: node
+                    .working_directory
+                    .as_ref()
+                    .map_or_else(|| root.to_path_buf(), |directory| root.join(directory)),
+                args: node.args.clone(),
+                env: BTreeMap::new(),
+                parser: crate::config::DiagnosticParser::Generic,
+                required: true,
+                install_hint: format!(
+                    "Install or configure the `{}` command declared in {}.",
+                    node.command, plan.config_path
+                ),
+                timeout_seconds: None,
+                depends_on: node.depends_on.clone(),
+                cache: cacheable.then(|| CacheSpec {
+                    inputs: declared
+                        .inputs
+                        .iter()
+                        .chain(&plan.config.global_inputs)
+                        .cloned()
+                        .collect(),
+                    config_files: vec![plan.config_path.clone()],
+                }),
+            }
+        })
+        .collect();
+    let cache = (settings.cache && quality_config.cache.enabled).then(|| {
+        TaskCache::new(
+            root,
+            crate::cache::resolve_directory(root, &quality_config.cache),
+        )
+    });
+    let execution = crate::runner::run_invocations(root, invocations, false, settings, cache);
+    let mut report = RunReport::new(execution.results, None, settings);
+    report.skipped = execution.skipped;
+    report.duration_ms = started.elapsed().as_millis();
+    Ok(report)
+}
+
+/// One record per selected node, in the shape `quality impact verify` reads.
+fn plan_results(plan: &ImpactPlan, report: &RunReport) -> Result<ImpactResults> {
+    let head = plan
+        .source
+        .head
+        .clone()
+        .context("results need a resolved head revision; the plan could not resolve one")?;
+    let results = plan
+        .selected
+        .iter()
+        .map(|node| {
+            let passed = report.results.iter().any(|result| {
+                result.tool == node.id && matches!(result.status, crate::runner::Status::Passed)
+            });
+            let ran = report.results.iter().any(|result| result.tool == node.id);
+            NodeResult {
+                id: node.id.clone(),
+                status: if passed {
+                    ResultStatus::Passed
+                } else if ran {
+                    ResultStatus::Failed
+                } else {
+                    ResultStatus::Skipped
+                },
+                exit_code: passed.then_some(0),
+            }
+        })
+        .collect();
+    Ok(ImpactResults {
+        schema_version: SCHEMA_VERSION,
+        plan_id: plan.plan_id.clone(),
+        head,
+        results,
+    })
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
