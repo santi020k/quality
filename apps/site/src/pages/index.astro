@@ -1,5 +1,6 @@
 ---
 import { ButtonLink, Code, CodeTabs, Icon, RevealGroup, ScrollReveal } from '@santi020k/lumen-astro';
+import RunReplay from '../components/RunReplay.astro';
 import SiteLayout from '../layouts/SiteLayout.astro';
 
 const features = [
@@ -107,9 +108,18 @@ const exampleOutput = '$ quality check --changed origin/main\n\n  ✓ SwiftLint\
 		</div>
 	</section>
 
+	<section class="section replay-section" aria-labelledby="replay-title">
+		<div class="section-head">
+			<p class="section-eyebrow"><span>03</span> With a coding agent</p>
+			<h2 class="section-title" id="replay-title">One run.<br /><span>Every finding in one place.</span></h2>
+			<p class="section-lede">An agent changes Rust and TypeScript, runs <code>quality check --changed</code>, and fixes what Clippy, CSpell, and Pawl report. The tools run together; the agent reads one report.</p>
+		</div>
+		<RunReplay />
+	</section>
+
 	<section class="section workflow-section" aria-labelledby="workflow-title">
 		<div class="section-head">
-			<p class="section-eyebrow"><span>03</span> Under the hood</p>
+			<p class="section-eyebrow"><span>04</span> Under the hood</p>
 			<h2 class="section-title" id="workflow-title">Native tools in.<br /><span>One answer out.</span></h2>
 			<p class="section-lede">A thin orchestration layer, with each analyzer’s behavior as the source of truth. No AI service in the checking path.</p>
 		</div>
@@ -121,7 +131,7 @@ const exampleOutput = '$ quality check --changed origin/main\n\n  ✓ SwiftLint\
 	</section>
 
 	<section class="section guides-section" aria-labelledby="guides-title">
-		<div class="guides-heading"><div><p class="section-eyebrow"><span>04</span> Keep going</p><h2 class="section-title" id="guides-title">Make it your workflow.</h2></div><ButtonLink class="home-secondary" href="/overview/" variant="unstyled">Read the docs<Icon name="arrow-up-right" decorative /></ButtonLink></div>
+		<div class="guides-heading"><div><p class="section-eyebrow"><span>05</span> Keep going</p><h2 class="section-title" id="guides-title">Make it your workflow.</h2></div><ButtonLink class="home-secondary" href="/overview/" variant="unstyled">Read the docs<Icon name="arrow-up-right" decorative /></ButtonLink></div>
 		<div class="home-docs-links">
 			{guides.map((guide) => (
 				<a class="guide-link" href={guide.href}>
@@ -197,6 +207,9 @@ const exampleOutput = '$ quality check --changed origin/main\n\n  ✓ SwiftLint\
 	.quickstart-code > p { margin: 1rem 0 0; color: hsl(var(--ink-soft)); font-size: .6875rem; line-height: 1.8; }
 	.quickstart-code > p a { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; color: hsl(var(--ink)); text-underline-offset: .25em; }
 	.quickstart-code > p a :global(svg) { width: .9rem; height: .9rem; }
+	.replay-section .section-head { margin-bottom: 3rem; }
+	.replay-section .section-lede { max-width: 38rem; }
+	.section-lede code { color: hsl(var(--ink)); font: .8125rem var(--ui-font-mono); }
 	.workflow-section { display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(3rem, 6vw, 6rem); }
 	.workflow-steps { margin: 0; padding: 0; list-style: none; }
 	.workflow-step { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 1rem; border-top: 1px solid hsl(var(--line) / .7); padding-block: 1.5rem; }
