@@ -64,3 +64,7 @@ Add `quality cache dir`, `quality cache prune` (age and entry limits, with
 `--dry-run`), and `quality cache clear`. Reusing a result refreshes it, and the
 reusable workflow prunes before the cache is saved, so a persisted cache
 directory stays bounded.
+
+The Action gains `cache-directory` (also an output), `no-cache`, and
+`prune-cache` inputs. Their defaults keep the previous behavior, and
+`--no-cache` is passed only on request so older pinned CLI versions still work.

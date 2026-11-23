@@ -96,6 +96,7 @@ export function checkArguments(inputs: {
   jobs: string;
   timeoutSeconds: string;
   maxOutputBytes: string;
+  noCache?: boolean;
 }): string[] {
   const args = [
     "check",
@@ -111,6 +112,8 @@ export function checkArguments(inputs: {
   if (inputs.timeoutSeconds) args.push("--timeout-seconds", inputs.timeoutSeconds);
   if (inputs.maxOutputBytes) args.push("--max-output-bytes", inputs.maxOutputBytes);
   if (inputs.sarif) args.push("--report", inputs.sarif);
+  // Only passed on request, so releases that predate the cache keep working.
+  if (inputs.noCache) args.push("--no-cache");
   if (inputs.changedOnly && inputs.base) {
     if (inputs.base.startsWith("-") || /[\u0000-\u001f\u007f]/u.test(inputs.base)) {
       throw new Error("base must be a Git revision, not a command-line option or control character");

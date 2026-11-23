@@ -64,6 +64,32 @@ that actually ran, and duration is reported even if installation or execution
 fails. On pull requests the Action compares against `origin/$GITHUB_BASE_REF`;
 on pushes without a base it checks the complete project.
 
+To reuse task results between runs, restore the result cache before the Action
+and let it prune what is saved. Requires a CLI release with the result cache:
+
+```yaml
+- uses: actions/cache@v6
+  with:
+    path: .quality/cache
+    key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+    restore-keys: |
+      quality-cache-${{ runner.os }}-${{ runner.arch }}-
+
+- uses: santi020k/quality@v<release>
+  with:
+    cache-directory: .quality/cache
+    prune-cache: true
+```
+
+`cache-directory` is relative to `working-directory`, is passed to the CLI as
+`QUALITY_CACHE_DIR`, and is echoed as an absolute path in the `cache-directory`
+output. Leave it empty to use the repository's own configuration.
+`prune-cache: true` runs `quality cache prune` after the checks so the saved
+directory stays bounded; a CLI without that command only produces a warning.
+`no-cache: true` passes `--no-cache`. To keep pull requests from saving, use
+`actions/cache/restore` on `pull_request` events and `actions/cache` on the
+default branch. All three inputs default to the previous behavior.
+
 An unsuccessful check may reflect policy findings or analyzer failures. When
 the CLI cannot complete, the Action retains its exit code and error context. `require-checks`
 defaults to true; `jobs`, `timeout-seconds`, and `max-output-bytes` expose the

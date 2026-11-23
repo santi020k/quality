@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   binaryVersion: "quality 1.0.0\n",
   inputs: new Map<string, string>(),
   changedOnly: false,
+  enabled: new Set<string>(),
   readFile: vi.fn<(file: string, encoding?: string) => Promise<string | Buffer>>(),
   chmod: vi.fn<() => Promise<void>>(),
   mkdtemp: vi.fn<(prefix: string) => Promise<string>>(),
@@ -38,7 +39,8 @@ vi.mock("@actions/core", () => ({
     };
     return mocks.inputs.get(name) ?? inputs[name] ?? "";
   },
-  getBooleanInput: (name: string): boolean => name === "require-checks" || (name === "changed-only" && mocks.changedOnly),
+  getBooleanInput: (name: string): boolean =>
+    name === "require-checks" || (name === "changed-only" && mocks.changedOnly) || mocks.enabled.has(name),
   info: vi.fn<(message: string) => void>(),
   warning: mocks.warning,
   setFailed: mocks.setFailed,
@@ -65,6 +67,7 @@ beforeEach(() => {
   mocks.find.mockReturnValue("/cached-quality");
   mocks.inputs.clear();
   mocks.changedOnly = false;
+  mocks.enabled.clear();
   mocks.binaryVersion = "quality 1.0.0\n";
   mocks.checkResult = { exitCode: 0, stdout: "", stderr: "" };
   mocks.getExecOutput.mockImplementation(async (_binary, args) => args?.[0] === "--version"
@@ -328,4 +331,58 @@ it("preserves the original failure if temporary report cleanup also fails", asyn
   await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
   expect(mocks.setFailed).toHaveBeenCalledExactlyOnceWith("binary cannot start");
   expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining("temporary quality report"));
+});
+
+it("leaves the result cache to the repository configuration by default", async () => {
+  await import("./main.js");
+  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+  expect(mocks.getExecOutput).toHaveBeenCalledTimes(2);
+  const [, args, options] = mocks.getExecOutput.mock.calls[1] ?? [];
+  expect(args).not.toContain("--no-cache");
+  expect(options?.env?.QUALITY_CACHE_DIR).toBeUndefined();
+  expect(mocks.setOutput).not.toHaveBeenCalledWith("cache-directory", expect.anything());
+});
+
+it("points the CLI at the requested cache directory and reports its absolute path", async () => {
+  mocks.inputs.set("working-directory", "packages/app");
+  mocks.inputs.set("cache-directory", ".cache/quality");
+  await import("./main.js");
+  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+  const directory = path.resolve("/workspace", "packages/app", ".cache/quality");
+  expect(mocks.getExecOutput.mock.calls[1]?.[2]?.env?.QUALITY_CACHE_DIR).toBe(directory);
+  expect(mocks.setOutput).toHaveBeenCalledWith("cache-directory", directory);
+});
+
+it("disables the result cache only on request", async () => {
+  mocks.enabled.add("no-cache");
+  await import("./main.js");
+  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+  expect(mocks.getExecOutput.mock.calls[1]?.[1]).toContain("--no-cache");
+});
+
+it.each([0, 1])("prunes the result cache after checking (check exit %i)", async (exitCode) => {
+  mocks.enabled.add("prune-cache");
+  mocks.inputs.set("cache-directory", ".quality/cache");
+  mocks.checkResult.exitCode = exitCode;
+  await import("./main.js");
+  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+  expect(mocks.getExecOutput).toHaveBeenCalledTimes(3);
+  const [, args, options] = mocks.getExecOutput.mock.calls[2] ?? [];
+  expect(args).toEqual(["cache", "prune"]);
+  expect(options?.env?.QUALITY_CACHE_DIR).toBe(path.resolve("/workspace", ".quality/cache"));
+  expect(options?.ignoreReturnCode).toBe(true);
+});
+
+it("warns without failing when an older CLI cannot prune", async () => {
+  mocks.enabled.add("prune-cache");
+  mocks.getExecOutput.mockImplementation(async (_binary, args) => {
+    if (args?.[0] === "--version") return { exitCode: 0, stdout: mocks.binaryVersion, stderr: "" };
+    if (args?.[0] === "cache") return { exitCode: 2, stdout: "", stderr: "unrecognized subcommand" };
+    return mocks.checkResult;
+  });
+  await import("./main.js");
+  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+  expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining("Could not prune"));
+  expect(mocks.setFailed).not.toHaveBeenCalled();
+  expect(mocks.setOutput).toHaveBeenCalledWith("findings", 0);
 });

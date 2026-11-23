@@ -207,3 +207,20 @@ describe("summarizeSarifReport", () => {
     expect(() => summarizeSarifReport(report)).toThrow(detail);
   });
 });
+
+it("adds --no-cache only when requested", () => {
+  const inputs = {
+    base: "",
+    changedOnly: false,
+    reportLevel: "warning",
+    failLevel: "warning",
+    sarif: "",
+    requireChecks: false,
+    jobs: "",
+    timeoutSeconds: "",
+    maxOutputBytes: "",
+  };
+  expect(checkArguments(inputs)).not.toContain("--no-cache");
+  expect(checkArguments({ ...inputs, noCache: false })).not.toContain("--no-cache");
+  expect(checkArguments({ ...inputs, noCache: true })).toContain("--no-cache");
+});

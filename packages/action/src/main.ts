@@ -108,6 +108,20 @@ async function run(): Promise<void> {
     const sarif = temporaryReportDirectory
       ? path.join(temporaryReportDirectory, "quality.sarif")
       : path.resolve(workingDirectory, sarifInput);
+    const cacheDirectoryInput = core.getInput("cache-directory");
+    const cacheDirectory = cacheDirectoryInput
+      ? resolveProjectPath(workingDirectory, cacheDirectoryInput)
+      : "";
+    // The CLI reads this variable before its own configuration, so the
+    // directory restored by the workflow is the one the checks use.
+    const environment: Record<string, string> = {};
+    for (const [name, value] of Object.entries(process.env)) {
+      if (value !== undefined) environment[name] = value;
+    }
+    if (cacheDirectory) {
+      environment.QUALITY_CACHE_DIR = cacheDirectory;
+      core.setOutput("cache-directory", cacheDirectory);
+    }
     const args = checkArguments({
       base,
       changedOnly,
@@ -118,12 +132,25 @@ async function run(): Promise<void> {
       jobs: core.getInput("jobs"),
       timeoutSeconds: core.getInput("timeout-seconds"),
       maxOutputBytes: core.getInput("max-output-bytes"),
+      noCache: core.getBooleanInput("no-cache"),
     });
     const binary = await installQuality(version);
     const result = await exec.getExecOutput(binary, args, {
       cwd: workingDirectory,
+      env: environment,
       ignoreReturnCode: true,
     });
+
+    if (core.getBooleanInput("prune-cache")) {
+      const pruned = await exec.getExecOutput(binary, ["cache", "prune"], {
+        cwd: workingDirectory,
+        env: environment,
+        ignoreReturnCode: true,
+      });
+      if (pruned.exitCode !== 0) {
+        core.warning("Could not prune the quality result cache; it was left unchanged.");
+      }
+    }
 
     if (result.exitCode !== 0 && result.exitCode !== 1) {
       core.setFailed(actionFailureMessage(result.exitCode, result.stderr));
