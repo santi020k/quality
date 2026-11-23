@@ -1,0 +1,24 @@
+---
+"@quality/cli": minor
+"@quality/action": minor
+---
+
+Make `quality check` gates faster without changing existing configurations.
+
+Tasks accept `depends_on`, `inputs`, and `cache`. Independent tasks keep running
+in parallel; a task with `depends_on` starts only after those tasks pass, and is
+reported as skipped (failing the run) when one does not. A task that declares
+`inputs` reuses its last clean pass while those files, its command, its
+dependencies, and the repository's lockfiles and runtime pins are unchanged.
+Tasks without `inputs` are never cached. Results live under `.quality/cache`
+(`cache.directory` or `QUALITY_CACHE_DIR` moves it, `cache.enabled: false` or
+`--no-cache` turns it off). The cache needs a Git work tree.
+
+Reports gain the run's wall time, a `cached` marker, and a `skipped` list, and
+readable runs inside GitHub Actions now write the per-adapter timing table to
+the job summary, slowest first.
+
+The ESLint adapter now passes `--cache --cache-strategy content` with a location
+under the Quality cache directory unless its arguments are customized. ESLint's
+cache keys each file on its own contents, so type-aware or cross-file rules can
+reuse a stale result; set `tools.eslint.cache: false` for such configurations.

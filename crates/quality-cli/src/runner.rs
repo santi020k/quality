@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -9,6 +9,7 @@ use anyhow::Result;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::cache::{CacheEntry, TaskCache};
 use crate::changes::ChangeSet;
 use crate::cli::{AdapterSelection, Severity};
 use crate::config::{Config, DiagnosticParser};
@@ -83,10 +84,21 @@ pub struct ToolResult {
     pub output_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<String>,
+    /// The pass was reused from the result cache instead of running the command.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cached: bool,
     #[serde(skip)]
     pub baseline_safe: bool,
     #[serde(skip)]
     pub executed: bool,
+}
+
+/// A task that never started because a task it depends on did not pass.
+#[derive(Clone, Debug, Serialize)]
+pub struct SkippedTask {
+    pub tool: String,
+    pub name: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -95,6 +107,8 @@ pub struct ExecutionSettings {
     pub timeout_seconds: Option<u64>,
     pub max_output_bytes: usize,
     pub require_checks: bool,
+    /// Reuse and record task results, and enable adapter caches.
+    pub cache: bool,
 }
 
 impl Default for ExecutionSettings {
@@ -104,6 +118,7 @@ impl Default for ExecutionSettings {
             timeout_seconds: None,
             max_output_bytes: 1024 * 1024,
             require_checks: false,
+            cache: true,
         }
     }
 }
@@ -117,6 +132,12 @@ pub struct RunReport {
     pub scope: Option<RunScope>,
     #[serde(default)]
     pub suppressed: usize,
+    /// Tasks that did not start because a dependency did not pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedTask>,
+    /// Wall-clock time of the whole run; per-result durations overlap when parallel.
+    #[serde(default)]
+    pub duration_ms: u128,
     #[serde(skip)]
     pub execution: ExecutionSettings,
 }
@@ -163,6 +184,8 @@ impl RunReport {
             summary: RunSummary::default(),
             scope,
             suppressed: 0,
+            skipped: Vec::new(),
+            duration_ms: 0,
             execution,
         };
         report.refresh_summary();
@@ -224,16 +247,24 @@ impl RunReport {
     }
 
     pub fn failed(&self) -> bool {
-        self.results.iter().any(|result| {
-            matches!(result.status, Status::Failed)
-                || (matches!(result.status, Status::Missing) && result.guidance.is_some())
-        })
+        !self.skipped.is_empty()
+            || self.results.iter().any(|result| {
+                matches!(result.status, Status::Failed)
+                    || (matches!(result.status, Status::Missing) && result.guidance.is_some())
+            })
     }
 
+    /// A run with skipped tasks never passes: a gate that did not run cannot vouch for anything.
     pub fn failed_at(&self, level: Severity) -> bool {
-        self.results
-            .iter()
-            .any(|result| Self::result_failed_at(result, level))
+        !self.skipped.is_empty()
+            || self
+                .results
+                .iter()
+                .any(|result| Self::result_failed_at(result, level))
+    }
+
+    pub fn cached(&self) -> usize {
+        self.results.iter().filter(|result| result.cached).count()
     }
 
     pub fn result_failed_at(result: &ToolResult, level: Severity) -> bool {
@@ -420,13 +451,34 @@ pub fn execute(
     settings: ExecutionSettings,
 ) -> Result<RunReport> {
     if settings.require_checks
-        && collect_invocations(project, config, operation, None, selection).is_empty()
+        && collect_invocations(project, config, operation, None, selection, None).is_empty()
     {
         anyhow::bail!(
             "no configured adapters can run this operation; configure a check or remove `--require-checks`"
         );
     }
-    let invocations = collect_invocations(project, config, operation, changes, selection);
+    let started = Instant::now();
+    let cache_directory = (settings.cache && config.cache.enabled)
+        .then(|| crate::cache::resolve_directory(&project.root, &config.cache));
+    let mut invocations = collect_invocations(
+        project,
+        config,
+        operation,
+        changes,
+        selection,
+        cache_directory.as_deref(),
+    );
+    if changes.is_some() {
+        let complete = collect_invocations(
+            project,
+            config,
+            operation,
+            None,
+            selection,
+            cache_directory.as_deref(),
+        );
+        include_prerequisites(&mut invocations, complete);
+    }
     let scope = (changes.is_some() || !selection.is_empty()).then(|| RunScope {
         mode: changes.map(|_| "changed"),
         base: changes.map(|changes| changes.base.clone()),
@@ -435,46 +487,298 @@ pub fn execute(
         only: selection.only.clone(),
         exclude: selection.exclude.clone(),
     });
-
-    if fail_fast {
-        let mut results = Vec::new();
-        for invocation in invocations {
-            let result = run_one(&project.root, invocation, settings);
-            let failed = RunReport::result_failed_at(&result, Severity::Info);
-            results.push(result);
-            if failed {
-                break;
+    let cache = cache_directory
+        .filter(|_| matches!(operation, Operation::Check))
+        .map(|directory| TaskCache::new(&project.root, directory));
+    if let Some(cache) = &cache {
+        if invocations.iter().any(uses_cache_directory) {
+            if let Err(error) = crate::cache::prepare_directory(cache.directory()) {
+                eprintln!("Warning: could not prepare the quality cache: {error:#}");
             }
         }
-        return Ok(RunReport::new(results, scope, settings));
     }
+    let execution = run_invocations(&project.root, invocations, fail_fast, settings, cache);
+    let mut report = RunReport::new(execution.results, scope, settings);
+    report.skipped = execution.skipped;
+    report.duration_ms = started.elapsed().as_millis();
+    Ok(report)
+}
 
-    let count = invocations.len();
-    if count == 0 {
-        return Ok(RunReport::new(Vec::new(), scope, settings));
+fn uses_cache_directory(invocation: &Invocation) -> bool {
+    invocation.cache.is_some() || invocation.args.iter().any(|arg| arg == "--cache-location")
+}
+
+/// A changed-file run keeps the tasks that selected tasks depend on, so a
+/// build still precedes the test that needs it.
+fn include_prerequisites(selected: &mut Vec<Invocation>, complete: Vec<Invocation>) {
+    loop {
+        let present: BTreeSet<String> = selected.iter().map(|item| item.id.clone()).collect();
+        let wanted: BTreeSet<String> = selected
+            .iter()
+            .flat_map(|invocation| invocation.depends_on.iter().cloned())
+            .filter(|id| !present.contains(id))
+            .collect();
+        let additions: Vec<_> = complete
+            .iter()
+            .filter(|invocation| wanted.contains(&invocation.id))
+            .cloned()
+            .collect();
+        if additions.is_empty() {
+            break;
+        }
+        selected.extend(additions);
     }
-    let queue = Arc::new(Mutex::new(VecDeque::from(invocations)));
-    let (sender, receiver) = mpsc::channel();
-    for _ in 0..count.min(settings.jobs.max(1)) {
-        let sender = sender.clone();
-        let root = project.root.clone();
-        let queue = Arc::clone(&queue);
+}
+
+pub(crate) struct Execution {
+    pub results: Vec<ToolResult>,
+    pub skipped: Vec<SkippedTask>,
+}
+
+/// Runs invocations through the worker pool in dependency order. A task
+/// starts only after every dependency in this run passed; otherwise it is
+/// skipped. Cached passes are reused without starting a process.
+pub(crate) fn run_invocations(
+    root: &std::path::Path,
+    invocations: Vec<Invocation>,
+    fail_fast: bool,
+    settings: ExecutionSettings,
+    cache: Option<TaskCache>,
+) -> Execution {
+    let present: BTreeSet<String> = invocations.iter().map(|item| item.id.clone()).collect();
+    let mut plan = cache
+        .as_ref()
+        .map(|cache| plan_cache(cache, &invocations, &present))
+        .unwrap_or_default();
+    let cache = cache.map(Arc::new);
+    let mut waiting = invocations;
+    let mut passed = BTreeSet::new();
+    let mut blocked = BTreeSet::new();
+    let mut results = Vec::new();
+    let mut skipped = Vec::new();
+
+    let workers = if fail_fast {
+        1
+    } else {
+        waiting.len().min(settings.jobs.max(1))
+    };
+    let (job_sender, job_receiver) = mpsc::channel::<(Invocation, Option<String>)>();
+    let job_receiver = Arc::new(Mutex::new(job_receiver));
+    let (result_sender, result_receiver) = mpsc::channel();
+    for _ in 0..workers {
+        let job_receiver = Arc::clone(&job_receiver);
+        let result_sender = result_sender.clone();
+        let root = root.to_path_buf();
+        let cache = cache.clone();
         thread::spawn(move || {
             loop {
-                let invocation = queue.lock().ok().and_then(|mut queue| queue.pop_front());
-                let Some(invocation) = invocation else {
+                let job = job_receiver.lock().ok().and_then(|jobs| jobs.recv().ok());
+                let Some((invocation, key)) = job else {
                     break;
                 };
-                if sender.send(run_one(&root, invocation, settings)).is_err() {
+                let result = run_one(&root, invocation, settings);
+                if let (Some(cache), Some(key)) = (&cache, key) {
+                    record_success(cache, &key, &result);
+                }
+                if result_sender.send(result).is_err() {
                     break;
                 }
             }
         });
     }
-    drop(sender);
-    let mut results: Vec<_> = receiver.iter().take(count).collect();
-    results.sort_by(|left, right| left.tool.cmp(&right.tool));
-    Ok(RunReport::new(results, scope, settings))
+    drop(result_sender);
+
+    let mut running = 0_usize;
+    let mut stopped = false;
+    loop {
+        // Settle everything that no longer needs a process, then start what is ready.
+        let mut progressed = true;
+        while progressed && !stopped {
+            progressed = false;
+            let mut index = 0;
+            while index < waiting.len() {
+                let dependencies: Vec<&String> = waiting[index]
+                    .depends_on
+                    .iter()
+                    .filter(|dependency| present.contains(*dependency))
+                    .collect();
+                let blocker = dependencies
+                    .iter()
+                    .find(|id| blocked.contains(**id))
+                    .map(|id| (*id).clone());
+                if let Some(dependency) = blocker {
+                    let invocation = waiting.remove(index);
+                    blocked.insert(invocation.id.clone());
+                    skipped.push(SkippedTask {
+                        reason: format!("dependency `{dependency}` did not pass"),
+                        tool: invocation.id,
+                        name: invocation.name,
+                    });
+                    progressed = true;
+                } else if !dependencies.iter().all(|id| passed.contains(*id)) {
+                    index += 1;
+                } else if let Some(entry) = plan.hits.remove(&waiting[index].id) {
+                    let invocation = waiting.remove(index);
+                    passed.insert(invocation.id.clone());
+                    results.push(cached_result(invocation, &entry));
+                    progressed = true;
+                } else if fail_fast && running > 0 {
+                    index += 1;
+                } else {
+                    let invocation = waiting.remove(index);
+                    let key = plan.keys.remove(&invocation.id);
+                    running += 1;
+                    if job_sender.send((invocation, key)).is_err() {
+                        running -= 1;
+                    }
+                    progressed = true;
+                }
+            }
+        }
+        if running == 0 {
+            break;
+        }
+        let Ok(result) = result_receiver.recv() else {
+            break;
+        };
+        running -= 1;
+        if matches!(result.status, Status::Passed) {
+            passed.insert(result.tool.clone());
+        } else {
+            blocked.insert(result.tool.clone());
+        }
+        let failed = RunReport::result_failed_at(&result, Severity::Info);
+        results.push(result);
+        if fail_fast && failed {
+            stopped = true;
+        }
+    }
+    drop(job_sender);
+    if !stopped {
+        // Unreachable for validated configuration; never report an unstarted task as fine.
+        skipped.extend(waiting.into_iter().map(|invocation| SkippedTask {
+            reason: "its dependencies never completed".to_owned(),
+            tool: invocation.id,
+            name: invocation.name,
+        }));
+    }
+    if !fail_fast {
+        results.sort_by(|left, right| left.tool.cmp(&right.tool));
+    }
+    skipped.sort_by(|left, right| left.tool.cmp(&right.tool));
+    Execution { results, skipped }
+}
+
+#[derive(Default)]
+struct CachePlan {
+    /// Keys of cacheable invocations that must run and may be recorded.
+    keys: BTreeMap<String, String>,
+    /// Invocations whose pass is reused.
+    hits: BTreeMap<String, CacheEntry>,
+}
+
+/// Decides, before anything runs, which invocations are served from cache.
+/// A key includes the keys of the invocation's dependencies, so a task is
+/// cacheable only when everything it depends on is. A task with dependents is
+/// reused only when all of them are too: a dependent that runs may need the
+/// files its dependency produces.
+fn plan_cache(
+    cache: &TaskCache,
+    invocations: &[Invocation],
+    present: &BTreeSet<String>,
+) -> CachePlan {
+    let mut keys: BTreeMap<String, String> = BTreeMap::new();
+    let mut settled: BTreeSet<&str> = BTreeSet::new();
+    while settled.len() < invocations.len() {
+        let mut progressed = false;
+        for invocation in invocations {
+            if settled.contains(invocation.id.as_str())
+                || !invocation.depends_on.iter().all(|dependency| {
+                    !present.contains(dependency) || settled.contains(dependency.as_str())
+                })
+            {
+                continue;
+            }
+            settled.insert(&invocation.id);
+            progressed = true;
+            // A dependency outside this run was not verified, so the result is not reusable.
+            let dependency_keys: Option<Vec<String>> = invocation
+                .depends_on
+                .iter()
+                .map(|dependency| keys.get(dependency).cloned())
+                .collect();
+            if let (Some(_), Some(dependency_keys)) = (&invocation.cache, dependency_keys) {
+                match cache.key(invocation, &dependency_keys) {
+                    Ok(key) => {
+                        keys.insert(invocation.id.clone(), key);
+                    }
+                    Err(error) => eprintln!(
+                        "Note: `{}` is not cached this run: {error:#}",
+                        invocation.id
+                    ),
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    let mut hits: BTreeMap<String, CacheEntry> = keys
+        .iter()
+        .filter_map(|(id, key)| Some((id.clone(), cache.lookup(key, id)?)))
+        .collect();
+    loop {
+        let demoted: Vec<&String> = invocations
+            .iter()
+            .filter(|invocation| !hits.contains_key(&invocation.id))
+            .flat_map(|invocation| &invocation.depends_on)
+            .filter(|dependency| hits.contains_key(*dependency))
+            .collect();
+        if demoted.is_empty() {
+            break;
+        }
+        for id in demoted {
+            hits.remove(id);
+        }
+    }
+    CachePlan { keys, hits }
+}
+
+/// Records only clean passes: nothing to replay, nothing a later run could miss.
+fn record_success(cache: &TaskCache, key: &str, result: &ToolResult) {
+    if !matches!(result.status, Status::Passed)
+        || !result.diagnostics.is_empty()
+        || result.output_truncated
+    {
+        return;
+    }
+    if let Err(error) = cache.store(key, &result.tool, &result.command, result.duration_ms) {
+        eprintln!(
+            "Warning: could not record the cached result for `{}`: {error:#}",
+            result.tool
+        );
+    }
+}
+
+fn cached_result(invocation: Invocation, entry: &CacheEntry) -> ToolResult {
+    ToolResult {
+        command: format_command(&invocation),
+        tool: invocation.id,
+        name: invocation.name,
+        status: Status::Passed,
+        failure_kind: None,
+        duration_ms: 0,
+        diagnostics: Vec::new(),
+        output: format!(
+            "[quality: reused a cached pass that originally took {} ms]\n",
+            entry.duration_ms
+        ),
+        output_truncated: false,
+        guidance: None,
+        cached: true,
+        baseline_safe: true,
+        executed: true,
+    }
 }
 
 /// Build a read-only preview through the same invocation builder used by execution.
@@ -485,13 +789,18 @@ pub fn print_check_plan(
     selection: &AdapterSelection,
     require_checks: bool,
     explain: bool,
+    use_cache: bool,
 ) -> Result<()> {
+    let cache_directory = (use_cache && config.cache.enabled)
+        .then(|| crate::cache::resolve_directory(&project.root, &config.cache));
+    let cache_directory = cache_directory.as_deref();
     let candidates = collect_invocations(
         project,
         config,
         Operation::Check,
         None,
         &AdapterSelection::default(),
+        cache_directory,
     );
     if require_checks
         && !candidates.iter().any(|invocation| {
@@ -502,7 +811,25 @@ pub fn print_check_plan(
             "no configured adapters can run this operation; configure a check or remove `--require-checks`"
         );
     }
-    let selected = collect_invocations(project, config, Operation::Check, changes, selection);
+    let mut selected = collect_invocations(
+        project,
+        config,
+        Operation::Check,
+        changes,
+        selection,
+        cache_directory,
+    );
+    if changes.is_some() {
+        let complete = collect_invocations(
+            project,
+            config,
+            Operation::Check,
+            None,
+            selection,
+            cache_directory,
+        );
+        include_prerequisites(&mut selected, complete);
+    }
     println!("Check plan (preview only; analyzers are not executed)");
     if let Some(changes) = changes {
         println!("Base: {}", changes.base);
@@ -533,6 +860,20 @@ pub fn print_check_plan(
             println!("  Arguments: {:?}", invocation.args);
             if !invocation.env.is_empty() {
                 println!("  Environment: {:?}", invocation.env);
+            }
+            if !invocation.depends_on.is_empty() {
+                println!("  After: {}", invocation.depends_on.join(", "));
+            }
+            if explain {
+                println!(
+                    "  Cache: {}",
+                    match (&invocation.cache, cache_directory) {
+                        (Some(_), Some(_)) =>
+                            "reuses a pass while its declared inputs are unchanged",
+                        (Some(_), None) => "disabled for this run",
+                        (None, _) => "never cached (no declared inputs)",
+                    }
+                );
             }
             if explain {
                 let reason = if changes.is_none() {
@@ -597,10 +938,20 @@ fn collect_invocations(
     operation: Operation,
     changes: Option<&ChangeSet>,
     selection: &AdapterSelection,
+    cache_directory: Option<&std::path::Path>,
 ) -> Vec<Invocation> {
     let mut invocations: Vec<_> = tools::catalog()
         .into_iter()
-        .flat_map(|tool| tool.invocations(project, &config.tool(tool.id), operation, changes))
+        .flat_map(|tool| {
+            let policy = config.tool(tool.id);
+            let mut invocations = tool.invocations(project, &policy, operation, changes);
+            if let Some(directory) = cache_directory {
+                for invocation in &mut invocations {
+                    tools::enable_adapter_cache(tool.id, &policy, operation, directory, invocation);
+                }
+            }
+            invocations
+        })
         .collect();
     invocations.extend(config.tasks.iter().filter_map(|(id, task_config)| {
         tools::task_invocation(id, task_config, project, operation, changes)
@@ -694,6 +1045,7 @@ fn run_one(
                     output_truncated,
                     guidance: cleanup_error
                         .map(|error| format!("could not terminate analyzer processes: {error}")),
+                    cached: false,
                     baseline_safe: false,
                     executed: true,
                 };
@@ -747,6 +1099,7 @@ fn run_one(
                 output: display_output(combined, output_truncated, limit),
                 output_truncated,
                 guidance: None,
+                cached: false,
                 baseline_safe,
                 executed: true,
             }
@@ -778,6 +1131,7 @@ fn run_one(
                 output: String::new(),
                 output_truncated: false,
                 guidance,
+                cached: false,
                 baseline_safe: false,
                 executed: false,
             }
@@ -801,6 +1155,7 @@ fn run_one(
             output: error.to_string(),
             output_truncated: false,
             guidance: None,
+            cached: false,
             baseline_safe: false,
             executed: false,
         },
@@ -832,6 +1187,7 @@ fn execution_error(
         output: error.to_string(),
         output_truncated: false,
         guidance: None,
+        cached: false,
         baseline_safe: false,
         executed: true,
     }

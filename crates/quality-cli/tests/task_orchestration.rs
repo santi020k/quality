@@ -1,0 +1,488 @@
+//! Task ordering, the result cache, timing reports, and adapter caches.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+
+fn repository(config: Value) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "--quiet"]);
+    fs::write(root.join("quality.yml"), config.to_string()).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/a.ts"), "export const a = 1;\n").unwrap();
+    directory
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+fn quality(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_quality"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("GITHUB_STEP_SUMMARY")
+        .env_remove("QUALITY_CACHE_DIR")
+        .env_remove("QUALITY_CACHE_SALT")
+        .output()
+        .unwrap()
+}
+
+fn report(root: &Path, args: &[&str]) -> (Option<i32>, Value) {
+    let mut arguments = vec!["check", "--format", "json"];
+    arguments.extend(args);
+    let output = quality(root, &arguments);
+    let report = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    (output.status.code(), report)
+}
+
+/// A task that appends one line to `log` each time it really runs.
+fn counting(log: &str, extra: Value) -> Value {
+    let mut task = json!({
+        "command": "sh",
+        "args": ["-c", format!("echo run >> {log}")]
+    });
+    task.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    task
+}
+
+fn runs(root: &Path, log: &str) -> usize {
+    fs::read_to_string(root.join(log))
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+fn result<'a>(report: &'a Value, tool: &str) -> &'a Value {
+    report["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|result| result["tool"] == tool)
+        .unwrap_or_else(|| panic!("no result for {tool}: {report}"))
+}
+
+#[test]
+fn dependent_tasks_wait_for_their_dependencies_and_report_wall_time() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "a-test": {
+                "command": "sh",
+                "args": ["-c", "test -f built.txt"],
+                "depends_on": ["z-build"]
+            },
+            "z-build": {"command": "sh", "args": ["-c", "sleep 0.2; touch built.txt"]},
+            "lint": {"command": "sh", "args": ["-c", "true"]}
+        }
+    }));
+    let (code, report) = report(directory.path(), &[]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["summary"]["passed"], 3);
+    assert!(report["duration_ms"].as_u64().unwrap() >= 200);
+    assert!(report.get("skipped").is_none());
+
+    let output = quality(directory.path(), &["check"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("Time: "), "{text}");
+    assert!(text.contains("across 3 tools"), "{text}");
+}
+
+#[test]
+fn a_failed_dependency_skips_its_dependents_and_fails_the_run() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "build": {"command": "sh", "args": ["-c", "echo broken; exit 1"]},
+            "test": counting("test.log", json!({"depends_on": ["build"]})),
+            "e2e": counting("e2e.log", json!({"depends_on": ["test"]})),
+            "lint": counting("lint.log", json!({}))
+        }
+    }));
+    let root = directory.path();
+    let (code, report) = report(root, &[]);
+    assert_eq!(code, Some(1), "{report}");
+    let skipped: Vec<_> = report["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(skipped, ["e2e", "test"]);
+    assert_eq!(
+        report["skipped"][1]["reason"],
+        "dependency `build` did not pass"
+    );
+    assert_eq!(runs(root, "test.log"), 0);
+    assert_eq!(runs(root, "e2e.log"), 0);
+    assert_eq!(runs(root, "lint.log"), 1);
+
+    let output = quality(root, &["check"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("skipped (dependency `build` did not pass)"),
+        "{text}"
+    );
+    assert!(text.contains("2 did not run"), "{text}");
+
+    let agent = quality(root, &["check", "--format", "agent"]);
+    let text = String::from_utf8_lossy(&agent.stdout);
+    assert!(text.contains("Status: **failed**"), "{text}");
+    assert!(text.contains("- Skipped: test (dependency"), "{text}");
+}
+
+#[test]
+fn skipped_tasks_fail_even_when_the_fail_level_tolerates_the_dependency() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "lint": {
+                "command": "sh",
+                "args": ["-c", "echo 'src/a.ts:1:1: warning: tolerated'; exit 1"]
+            },
+            "test": counting("test.log", json!({"depends_on": ["lint"]}))
+        }
+    }));
+    let (code, report) = report(directory.path(), &["--fail-level", "error"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["skipped"][0]["tool"], "test");
+}
+
+#[test]
+fn fail_fast_follows_dependency_order() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "a-test": counting("order.log", json!({"depends_on": ["z-build"]})),
+            "z-build": {"command": "sh", "args": ["-c", "test ! -f order.log"]}
+        }
+    }));
+    let (code, report) = report(directory.path(), &["--fail-fast"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["results"][0]["tool"], "z-build");
+    assert_eq!(report["results"][1]["tool"], "a-test");
+}
+
+#[test]
+fn invalid_task_graphs_and_inputs_are_rejected() {
+    for (tasks, message) in [
+        (
+            json!({"a": {"command": "true", "depends_on": ["missing"]}}),
+            "not a configured task",
+        ),
+        (
+            json!({"a": {"command": "true", "depends_on": ["a"]}}),
+            "cannot depend on itself",
+        ),
+        (
+            json!({
+                "a": {"command": "true", "depends_on": ["b"]},
+                "b": {"command": "true", "depends_on": ["a"]}
+            }),
+            "form a cycle",
+        ),
+        (
+            json!({"a": {"command": "true", "inputs": ["../outside"]}}),
+            "invalid input",
+        ),
+        (
+            json!({"a": {"command": "true", "inputs": [":!src"]}}),
+            "invalid input",
+        ),
+        (
+            json!({"a": {"command": "true", "cache": true}}),
+            "without `inputs`",
+        ),
+    ] {
+        let directory = repository(json!({"version": 1, "tasks": tasks}));
+        let output = quality(directory.path(), &["check"]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(message), "{message}: {error}");
+    }
+}
+
+#[test]
+fn tasks_with_inputs_reuse_a_pass_until_an_input_changes() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "lint": counting("lint.log", json!({"inputs": ["src/"]})),
+            "audit": counting("audit.log", json!({}))
+        }
+    }));
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+
+    let (code, first) = report(root, &[]);
+    assert_eq!(code, Some(0), "{first}");
+    assert!(result(&first, "lint").get("cached").is_none());
+    assert_eq!(
+        fs::read_to_string(root.join(".quality/cache/.gitignore")).unwrap(),
+        "*\n"
+    );
+
+    let (code, second) = report(root, &[]);
+    assert_eq!(code, Some(0));
+    assert_eq!(result(&second, "lint")["cached"], true);
+    assert_eq!(result(&second, "lint")["status"], "passed");
+    assert!(result(&second, "audit").get("cached").is_none());
+    assert_eq!(runs(root, "lint.log"), 1);
+    assert_eq!(
+        runs(root, "audit.log"),
+        2,
+        "tasks without inputs always run"
+    );
+
+    let output = quality(root, &["check"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("cached"), "{text}");
+    assert!(text.contains("(1 cached)"), "{text}");
+
+    let (_, uncached) = report(root, &["--no-cache"]);
+    assert!(result(&uncached, "lint").get("cached").is_none());
+    assert_eq!(runs(root, "lint.log"), 2);
+
+    fs::write(root.join("README.md"), "unrelated\n").unwrap();
+    let (_, unrelated) = report(root, &[]);
+    assert_eq!(result(&unrelated, "lint")["cached"], true);
+
+    fs::write(root.join("src/a.ts"), "export const a = 2;\n").unwrap();
+    let (_, edited) = report(root, &[]);
+    assert!(result(&edited, "lint").get("cached").is_none());
+    assert_eq!(runs(root, "lint.log"), 3);
+}
+
+#[test]
+fn failures_are_never_cached_and_the_cache_can_be_disabled_or_moved() {
+    let directory = repository(json!({
+        "version": 1,
+        "cache": {"directory": ".cache/quality"},
+        "tasks": {
+            "flaky": {
+                "command": "sh",
+                "args": ["-c", "echo run >> flaky.log; test -f fixed"],
+                "inputs": ["src/"]
+            },
+            "opted-out": counting("opted-out.log", json!({"inputs": ["src/"], "cache": false}))
+        }
+    }));
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "*.log\nfixed\n").unwrap();
+
+    assert_eq!(report(root, &[]).0, Some(1));
+    assert_eq!(report(root, &[]).0, Some(1));
+    assert_eq!(runs(root, "flaky.log"), 2, "a failure must run again");
+
+    fs::write(root.join("fixed"), "").unwrap();
+    assert_eq!(report(root, &[]).0, Some(0));
+    let (_, cached) = report(root, &[]);
+    assert_eq!(result(&cached, "flaky")["cached"], true);
+    assert_eq!(runs(root, "flaky.log"), 3);
+    assert_eq!(runs(root, "opted-out.log"), 4);
+    assert!(root.join(".cache/quality/tasks").is_dir());
+    assert!(!root.join(".quality").exists());
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+        .arg("--root")
+        .arg(root)
+        .args(["check", "--format", "json"])
+        .env("QUALITY_CACHE_DIR", elsewhere.path())
+        .output()
+        .unwrap();
+    let moved: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(result(&moved, "flaky").get("cached").is_none());
+    assert!(elsewhere.path().join("tasks").is_dir());
+}
+
+#[test]
+fn a_cached_dependency_runs_again_when_a_dependent_must_run() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "build": counting("build.log", json!({"inputs": ["src/"]})),
+            "test": counting("test.log", json!({"inputs": ["src/", "tests/"], "depends_on": ["build"]})),
+            "no-inputs": counting("no-inputs.log", json!({"depends_on": ["test"]}))
+        }
+    }));
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(root.join("tests/a.test.ts"), "one\n").unwrap();
+
+    assert_eq!(report(root, &[]).0, Some(0));
+    // `no-inputs` always runs, so everything it depends on runs with it.
+    let (_, second) = report(root, &[]);
+    assert!(result(&second, "build").get("cached").is_none());
+    assert_eq!(runs(root, "build.log"), 2);
+
+    let (_, selected) = report(root, &["--exclude", "no-inputs"]);
+    assert_eq!(result(&selected, "build")["cached"], true);
+    assert_eq!(result(&selected, "test")["cached"], true);
+
+    fs::write(root.join("tests/a.test.ts"), "two\n").unwrap();
+    let (_, edited) = report(root, &["--exclude", "no-inputs"]);
+    assert!(result(&edited, "build").get("cached").is_none());
+    assert!(result(&edited, "test").get("cached").is_none());
+    assert_eq!(runs(root, "build.log"), 3);
+
+    // A dependency left out of the run was not verified, so nothing is reused.
+    let (_, alone) = report(root, &["--only", "test"]);
+    assert!(result(&alone, "test").get("cached").is_none());
+    let (_, alone_again) = report(root, &["--only", "test"]);
+    assert!(result(&alone_again, "test").get("cached").is_none());
+}
+
+#[test]
+fn changed_runs_keep_the_prerequisites_of_selected_tasks() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "build": {
+                "command": "sh",
+                "args": ["-c", "touch built.txt"],
+                "extensions": ["rs"]
+            },
+            "test": {
+                "command": "sh",
+                "args": ["-c", "test -f built.txt"],
+                "extensions": ["ts"],
+                "depends_on": ["build"]
+            }
+        }
+    }));
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "built.txt\n.quality/\n").unwrap();
+    git(root, &["add", "."]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Quality",
+            "-c",
+            "user.email=quality@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            "initial",
+        ],
+    );
+    fs::write(root.join("src/a.ts"), "export const a = 3;\n").unwrap();
+    let (code, report) = report(root, &["--changed"]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["summary"]["passed"], 2);
+}
+
+#[test]
+fn github_actions_runs_get_a_timing_summary_in_readable_mode() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "slow": {"command": "sh", "args": ["-c", "sleep 0.2"], "inputs": ["src/"]},
+            "quick": {"command": "sh", "args": ["-c", "true"]},
+            "broken": {"command": "sh", "args": ["-c", "exit 1"]},
+            "after": {"command": "sh", "args": ["-c", "true"], "depends_on": ["broken"]}
+        }
+    }));
+    let root = directory.path();
+    let summary = root.join("summary.md");
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(root)
+            .arg("check")
+            .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_STEP_SUMMARY", &summary)
+            .env_remove("QUALITY_CACHE_DIR")
+            .output()
+            .unwrap()
+    };
+    run();
+    let first = fs::read_to_string(&summary).unwrap();
+    assert!(
+        first.contains("| Adapter | Result | Findings | Duration |"),
+        "{first}"
+    );
+    let rows: Vec<_> = first
+        .lines()
+        .filter(|line| line.starts_with("| "))
+        .collect();
+    assert!(rows[2].starts_with("| slow |"), "slowest first: {first}");
+    assert!(
+        first.contains("⏭️ Skipped: dependency `broken` did not pass"),
+        "{first}"
+    );
+    assert!(first.contains("Time: "), "{first}");
+
+    fs::remove_file(&summary).unwrap();
+    run();
+    let second = fs::read_to_string(&summary).unwrap();
+    assert!(second.contains("| slow | ♻️ Cached |"), "{second}");
+    assert!(second.contains("(1 cached)"), "{second}");
+
+    let local = quality(root, &["check"]);
+    assert_eq!(local.status.code(), Some(1));
+    fs::remove_file(&summary).unwrap();
+    assert!(!summary.exists(), "no summary outside GitHub Actions");
+}
+
+#[test]
+fn eslint_uses_a_content_cache_unless_the_repository_opts_out() {
+    let plan = |tool: Value, args: &[&str]| {
+        let directory = repository(json!({"version": 1, "tools": {"eslint": tool}}));
+        let mut arguments = vec!["check", "--dry-run"];
+        arguments.extend(args);
+        let output = quality(directory.path(), &arguments);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let cached = plan(json!({"enabled": true}), &[]);
+    assert!(
+        cached.contains(r#""--cache", "--cache-location""#),
+        "{cached}"
+    );
+    assert!(cached.contains(".quality/cache/eslint/"), "{cached}");
+    assert!(
+        cached.contains(r#""--cache-strategy", "content", ".", "--format", "json""#),
+        "{cached}"
+    );
+
+    for (tool, args) in [
+        (json!({"enabled": true}), vec!["--no-cache"]),
+        (json!({"enabled": true, "cache": false}), vec![]),
+        (
+            json!({"enabled": true, "check_args": ["run", "lint"], "command": "pnpm"}),
+            vec![],
+        ),
+    ] {
+        let plain = plan(tool, &args);
+        assert!(!plain.contains("--cache"), "{plain}");
+    }
+
+    let directory = repository(json!({
+        "version": 1,
+        "cache": {"enabled": false},
+        "tools": {"eslint": {"enabled": true}},
+        "tasks": {"lint": counting("lint.log", json!({"inputs": ["src/"]}))}
+    }));
+    let disabled = quality(directory.path(), &["check", "--dry-run", "--explain"]);
+    let text = String::from_utf8_lossy(&disabled.stdout);
+    assert!(!text.contains("--cache"), "{text}");
+    assert!(text.contains("Cache: disabled for this run"), "{text}");
+}

@@ -1,5 +1,6 @@
 mod atomic;
 mod baseline;
+mod cache;
 mod changes;
 mod cli;
 mod config;
@@ -137,6 +138,7 @@ fn run() -> Result<()> {
             report_level,
             fail_level,
             require_checks,
+            no_cache,
         } => {
             let config = Config::load_or_default(&root)?;
             let adapters = prepare_selection(&config, adapters)?;
@@ -149,6 +151,7 @@ fn run() -> Result<()> {
                     &adapters,
                     require_checks,
                     explain,
+                    !no_cache,
                 )?;
                 return Ok(());
             }
@@ -159,7 +162,10 @@ fn run() -> Result<()> {
                 fail_fast,
                 changes.as_ref(),
                 &adapters,
-                execution_settings(execution, require_checks),
+                runner::ExecutionSettings {
+                    cache: !no_cache,
+                    ..execution_settings(execution, require_checks)
+                },
             )?;
             baseline::apply(&mut report, &config.baseline_path(&root))?;
             present_run(
@@ -371,7 +377,11 @@ fn run() -> Result<()> {
                     false,
                     None,
                     &AdapterSelection::default(),
-                    execution_settings(execution, false),
+                    // A baseline records what the analyzers report now, never a reused pass.
+                    runner::ExecutionSettings {
+                        cache: false,
+                        ..execution_settings(execution, false)
+                    },
                 )?;
                 let path = output
                     .map(|path| {
@@ -446,6 +456,7 @@ fn execution_settings(
         timeout_seconds: options.timeout_seconds.map(std::num::NonZeroU64::get),
         max_output_bytes: options.max_output_bytes.get(),
         require_checks,
+        cache: defaults.cache,
     }
 }
 

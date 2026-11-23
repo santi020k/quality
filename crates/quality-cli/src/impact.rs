@@ -665,7 +665,7 @@ fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
     Ok(value)
 }
 
-fn git_command(root: &Path) -> Command {
+pub(crate) fn git_command(root: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(root);
     for key in [

@@ -76,6 +76,9 @@ pub enum Command {
         /// Fail when no check adapters are configured, while allowing changed scopes to skip work.
         #[arg(long)]
         require_checks: bool,
+        /// Run every task and adapter from scratch; neither read nor write the result cache.
+        #[arg(long)]
+        no_cache: bool,
     },
     /// Format the project or verify formatting without changing files.
     Format {

@@ -34,6 +34,10 @@ pub struct Invocation {
     pub required: bool,
     pub install_hint: String,
     pub timeout_seconds: Option<u64>,
+    /// Invocation IDs that must pass first; IDs absent from a run are ignored.
+    pub depends_on: Vec<String>,
+    /// Present only when the invocation declares what decides its result.
+    pub cache: Option<crate::cache::CacheSpec>,
 }
 
 impl Tool {
@@ -233,6 +237,8 @@ impl Tool {
             required: config.required.unwrap_or(true),
             install_hint: self.install_hint.to_owned(),
             timeout_seconds: config.timeout_seconds,
+            depends_on: Vec::new(),
+            cache: None,
         })
     }
 
@@ -547,6 +553,47 @@ impl Tool {
     }
 }
 
+/// Turns on ESLint's own cache under the Quality cache directory. Content
+/// hashing keeps it valid on fresh CI checkouts, where modification times
+/// differ. Customized arguments are left alone: they may already configure a
+/// cache, or wrap ESLint in a command that would not understand the flags.
+pub fn enable_adapter_cache(
+    id: &str,
+    config: &ToolConfig,
+    operation: Operation,
+    cache_directory: &Path,
+    invocation: &mut Invocation,
+) {
+    let customized = match operation {
+        Operation::Check => config.check_args.is_some(),
+        Operation::Fix => config.fix_args.is_some(),
+        Operation::CheckFormat | Operation::Format => return,
+    };
+    if id != "eslint"
+        || customized
+        || config.cache == Some(false)
+        || invocation
+            .args
+            .iter()
+            .any(|argument| argument.starts_with("--cache") || argument == "--no-cache")
+    {
+        return;
+    }
+    let mut location = cache_directory.join("eslint").display().to_string();
+    location.push('/');
+    // Options lead so changed-file paths stay the trailing arguments.
+    invocation.args.splice(
+        0..0,
+        [
+            "--cache".to_owned(),
+            "--cache-location".to_owned(),
+            location,
+            "--cache-strategy".to_owned(),
+            "content".to_owned(),
+        ],
+    );
+}
+
 pub fn external_detects(project: &Project, config: &ExternalToolConfig) -> bool {
     config.extensions.is_empty()
         || config
@@ -608,6 +655,11 @@ pub fn task_invocation(
             "Install or configure the `{id}` command declared under `tasks` in quality.yml."
         ),
         timeout_seconds: config.timeout_seconds,
+        depends_on: config.depends_on.clone(),
+        cache: config.cacheable().then(|| crate::cache::CacheSpec {
+            inputs: config.inputs.clone(),
+            config_files: config.config_files.clone(),
+        }),
     })
 }
 
@@ -697,6 +749,8 @@ pub fn external_invocation(
             )
         }),
         timeout_seconds: config.timeout_seconds,
+        depends_on: Vec::new(),
+        cache: None,
     })
 }
 

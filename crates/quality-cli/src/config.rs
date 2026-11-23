@@ -21,6 +21,34 @@ pub struct Config {
     pub hooks: BTreeMap<String, HookConfig>,
     #[serde(rename = "custom", skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_tools: BTreeMap<String, ExternalToolConfig>,
+    /// Result-cache policy for tasks that declare `inputs`.
+    #[serde(skip_serializing_if = "CacheConfig::is_default")]
+    pub cache: CacheConfig,
+}
+
+/// Where and whether `quality check` reuses successful task results.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CacheConfig {
+    pub enabled: bool,
+    /// Repository-relative cache directory. `QUALITY_CACHE_DIR` overrides it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory: Option<PathBuf>,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            directory: None,
+        }
+    }
+}
+
+impl CacheConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for Config {
@@ -33,6 +61,7 @@ impl Default for Config {
             tasks: BTreeMap::new(),
             hooks: BTreeMap::new(),
             custom_tools: BTreeMap::new(),
+            cache: CacheConfig::default(),
         }
     }
 }
@@ -61,6 +90,9 @@ pub struct ToolConfig {
     /// Maximum runtime for each invocation of this adapter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// Set to false to stop Quality from enabling the adapter's own cache.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -141,6 +173,24 @@ pub struct TaskConfig {
     pub parser: DiagnosticParser,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// Tasks that must pass before this one starts. A failed or skipped
+    /// dependency skips this task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// Repository-relative files, directories, or glob patterns whose contents
+    /// decide this task's result. Declaring inputs makes the task cacheable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    /// Set to false to always run a task that declares inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<bool>,
+}
+
+impl TaskConfig {
+    /// A task without declared inputs is never cached.
+    pub fn cacheable(&self) -> bool {
+        !self.inputs.is_empty() && self.cache != Some(false)
+    }
 }
 
 /// Version-controlled behavior for one Git hook event.
@@ -274,6 +324,31 @@ impl Config {
             }
             validate_extensions(id, "task", &task.extensions)?;
             validate_timeout(id, task.timeout_seconds)?;
+            for dependency in &task.depends_on {
+                if dependency == id {
+                    anyhow::bail!("task `{id}` cannot depend on itself");
+                }
+                if !self.tasks.contains_key(dependency) {
+                    anyhow::bail!(
+                        "task `{id}` depends on `{dependency}`, which is not a configured task"
+                    );
+                }
+            }
+            for input in &task.inputs {
+                validate_input(id, input)?;
+            }
+            if task.cache == Some(true) && task.inputs.is_empty() {
+                anyhow::bail!(
+                    "task `{id}` sets `cache: true` without `inputs`; declare the files that decide its result"
+                );
+            }
+        }
+        self.validate_task_order()?;
+        if let Some(directory) = &self.cache.directory {
+            validate_working_directory("cache", directory)?;
+            if directory.as_os_str().is_empty() {
+                anyhow::bail!("cache.directory must not be empty");
+            }
         }
         for (id, tool) in &self.custom_tools {
             if supported.contains(&id.as_str()) {
@@ -319,6 +394,64 @@ impl Config {
         }
         Ok(())
     }
+}
+
+impl Config {
+    /// Rejects dependency cycles so every task can eventually start.
+    fn validate_task_order(&self) -> Result<()> {
+        let mut complete = BTreeSet::new();
+        let mut pending: BTreeSet<&String> = self.tasks.keys().collect();
+        while !pending.is_empty() {
+            let ready: Vec<&String> = pending
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.tasks[*id]
+                        .depends_on
+                        .iter()
+                        .all(|dependency| complete.contains(dependency))
+                })
+                .collect();
+            if ready.is_empty() {
+                anyhow::bail!(
+                    "task dependencies form a cycle: {}",
+                    pending
+                        .iter()
+                        .map(|id| id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            for id in ready {
+                pending.remove(id);
+                complete.insert(id.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Inputs are Git pathspecs evaluated from the repository root, so they must
+/// stay inside it and must not use pathspec magic such as exclusions.
+pub(crate) fn validate_input(id: &str, input: &str) -> Result<()> {
+    use std::path::Component;
+
+    let path = Path::new(input);
+    if input.trim().is_empty()
+        || input.starts_with(':')
+        || input.starts_with('!')
+        || input.starts_with('-')
+        || input.contains(['\n', '\r', '\0'])
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::RootDir))
+    {
+        anyhow::bail!(
+            "invalid input `{input}` for `{id}`; use repository-relative files, directories, or glob patterns"
+        );
+    }
+    Ok(())
 }
 
 fn validate_hook_event(event: &str) -> Result<()> {
@@ -610,6 +743,9 @@ fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskC
         config_files: Vec::new(),
         parser: DiagnosticParser::Generic,
         timeout_seconds: None,
+        depends_on: Vec::new(),
+        inputs: Vec::new(),
+        cache: None,
     })
 }
 
@@ -647,6 +783,9 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
         ],
         parser: DiagnosticParser::Generic,
         timeout_seconds: None,
+        depends_on: Vec::new(),
+        inputs: Vec::new(),
+        cache: None,
     })
 }
 

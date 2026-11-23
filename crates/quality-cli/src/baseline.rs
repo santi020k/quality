@@ -201,6 +201,8 @@ mod tests {
             summary: Default::default(),
             scope: None,
             suppressed: 0,
+            skipped: Vec::new(),
+            duration_ms: 0,
             execution: Default::default(),
         };
         create(&initial, &path, false).unwrap();
@@ -211,6 +213,8 @@ mod tests {
             summary: Default::default(),
             scope: None,
             suppressed: 0,
+            skipped: Vec::new(),
+            duration_ms: 0,
             execution: Default::default(),
         };
         apply(&mut current, &path).unwrap();
@@ -285,6 +289,7 @@ mod tests {
             output: String::new(),
             output_truncated: false,
             guidance: None,
+            cached: false,
             baseline_safe: true,
             executed: true,
         }

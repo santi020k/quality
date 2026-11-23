@@ -61,6 +61,15 @@
       "additionalProperties": { "$ref": "#/$defs/hook" },
       "default": {}
     },
+    "cache": {
+      "description": "Result cache for tasks that declare inputs, and adapter caches.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "directory": { "description": "Repository-relative cache directory; QUALITY_CACHE_DIR overrides it.", "type": "string", "default": ".quality/cache" }
+      }
+    },
     "custom": {
       "description": "Custom file-oriented or project-wide analyzer adapters.",
       "type": "object",
@@ -167,7 +176,8 @@
         "check_args": { "$ref": "#/$defs/stringArray" },
         "format_args": { "$ref": "#/$defs/stringArray" },
         "fix_args": { "$ref": "#/$defs/stringArray" },
-        "timeout_seconds": { "type": "integer", "minimum": 1 }
+        "timeout_seconds": { "type": "integer", "minimum": 1 },
+        "cache": { "description": "Set to false to stop Quality from enabling the adapter's own cache (ESLint).", "type": "boolean" }
       }
     },
     "task": {
@@ -183,7 +193,17 @@
         "extensions": { "$ref": "#/$defs/extensions" },
         "config_files": { "$ref": "#/$defs/stringArray" },
         "parser": { "$ref": "#/$defs/parser" },
-        "timeout_seconds": { "type": "integer", "minimum": 1 }
+        "timeout_seconds": { "type": "integer", "minimum": 1 },
+        "depends_on": {
+          "description": "Tasks that must pass before this one starts. A failed or skipped dependency skips this task and fails the run.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/adapterId" }
+        },
+        "inputs": {
+          "description": "Repository-relative files, directories, or glob patterns whose contents decide the result. A task without inputs is never cached.",
+          "$ref": "#/$defs/stringArray"
+        },
+        "cache": { "description": "Set to false to always run a task that declares inputs.", "type": "boolean" }
       }
     },
     "customTool": {
