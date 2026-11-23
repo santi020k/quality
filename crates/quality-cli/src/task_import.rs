@@ -244,12 +244,28 @@ pub fn render_tasks(plan: &ImportPlan) -> Result<String> {
         .context("could not serialize the planned tasks")
 }
 
-/// Writes the planned tasks into `quality.yml`, keeping its leading comments.
-pub fn apply(root: &Path, mut config: Config, plan: &ImportPlan, force: bool) -> Result<PathBuf> {
+#[derive(Debug)]
+pub struct Applied {
+    pub path: PathBuf,
+    /// Whether the file was edited in place, keeping comments and formatting.
+    pub preserved: bool,
+}
+
+/// Writes the planned tasks into `quality.yml`. The existing text is edited in
+/// place — replaced entries removed, new ones appended to the `tasks` block —
+/// so comments, key order, and formatting elsewhere survive. The edit is used
+/// only when it parses to exactly the intended configuration; otherwise the
+/// file is rewritten from its parsed form, keeping the leading comment block.
+pub fn apply(root: &Path, mut config: Config, plan: &ImportPlan, force: bool) -> Result<Applied> {
+    let mut removed = BTreeSet::new();
     if let Some(replaced) = &plan.replaces {
         config.tasks.remove(replaced);
+        removed.insert(replaced.clone());
     }
     for planned in &plan.tasks {
+        if config.tasks.contains_key(&planned.id) {
+            removed.insert(planned.id.clone());
+        }
         if config.tasks.contains_key(&planned.id) && !force {
             bail!(
                 "task `{}` already exists in quality.yml; pass --force to replace it",
@@ -263,6 +279,21 @@ pub fn apply(root: &Path, mut config: Config, plan: &ImportPlan, force: bool) ->
     config.validate()?;
     let path = root.join("quality.yml");
     let existing = fs::read_to_string(&path).unwrap_or_default();
+    let expected = serde_json::to_value(&config)?;
+    let edited = edit_tasks_block(&existing, &removed, &plan.tasks).filter(|text| {
+        yaml_serde::from_str::<Config>(text)
+            .ok()
+            .and_then(|parsed| serde_json::to_value(parsed).ok())
+            .is_some_and(|parsed| parsed == expected)
+    });
+    if let Some(text) = edited {
+        crate::atomic::write(&path, text.as_bytes())
+            .with_context(|| format!("could not write {}", path.display()))?;
+        return Ok(Applied {
+            path,
+            preserved: true,
+        });
+    }
     let mut text: String = existing
         .lines()
         .take_while(|line| line.starts_with('#'))
@@ -276,7 +307,113 @@ pub fn apply(root: &Path, mut config: Config, plan: &ImportPlan, force: bool) ->
     text.push_str(&yaml_serde::to_string(&config).context("could not serialize configuration")?);
     crate::atomic::write(&path, text.as_bytes())
         .with_context(|| format!("could not write {}", path.display()))?;
-    Ok(path)
+    Ok(Applied {
+        path,
+        preserved: false,
+    })
+}
+
+fn indentation(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
+}
+
+/// Edits the top-level block-style `tasks:` mapping as text. Returns `None`
+/// for layouts it does not understand (flow style, tabs, quoted keys, a
+/// missing entry); the caller then falls back to rewriting the file.
+fn edit_tasks_block(
+    existing: &str,
+    removed: &BTreeSet<String>,
+    added: &[PlannedTask],
+) -> Option<String> {
+    if existing.trim().is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
+    let is_header = |line: &str| {
+        line.strip_prefix("tasks:")
+            .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with('#'))
+    };
+    let header = match lines.iter().position(|line| is_header(line)) {
+        Some(index) => index,
+        None => {
+            // An inline or quoted `tasks` key cannot be edited as a block.
+            if lines.iter().any(|line| {
+                line.starts_with("tasks")
+                    || line.starts_with("\"tasks")
+                    || line.starts_with("'tasks")
+            }) || !removed.is_empty()
+            {
+                return None;
+            }
+            lines.push("tasks:".to_owned());
+            lines.len() - 1
+        }
+    };
+    // The block runs to the last indented line before the next top-level key.
+    let mut end = header + 1;
+    for (index, line) in lines.iter().enumerate().skip(header + 1) {
+        if line.starts_with('\t') {
+            return None;
+        }
+        if is_blank(line) || line.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(' ') {
+            break;
+        }
+        end = index + 1;
+    }
+    let indent = lines[header + 1..end]
+        .iter()
+        .find(|line| !is_blank(line) && !line.trim_start().starts_with('#'))
+        .map_or(2, |line| indentation(line));
+
+    for id in removed {
+        let start = (header + 1..end).find(|index| {
+            let line = &lines[*index];
+            indentation(line) == indent
+                && line[indent..]
+                    .strip_prefix(id.as_str())
+                    .is_some_and(|rest| {
+                        rest.strip_prefix(':').is_some_and(|rest| {
+                            rest.trim().is_empty() || rest.trim_start().starts_with('#')
+                        })
+                    })
+        })?;
+        let stop = (start + 1..end)
+            .find(|index| !is_blank(&lines[*index]) && indentation(&lines[*index]) <= indent)
+            .unwrap_or(end);
+        // Blank lines that separated the entry from the next one stay behind.
+        let mut stop_trimmed = stop;
+        while stop_trimmed > start + 1 && is_blank(&lines[stop_trimmed - 1]) && stop != end {
+            stop_trimmed -= 1;
+        }
+        lines.drain(start..stop_trimmed);
+        end -= stop_trimmed - start;
+        // Do not leave two blank lines where the entry used to be.
+        if start < end && is_blank(&lines[start]) && is_blank(&lines[start - 1]) {
+            lines.remove(start);
+            end -= 1;
+        }
+    }
+
+    let mut insertion = Vec::new();
+    for planned in added {
+        let entry = yaml_serde::to_string(&BTreeMap::from([(&planned.id, &planned.task)])).ok()?;
+        // The serializer nests by two spaces; follow the file's own step.
+        insertion.extend(entry.lines().map(|line| {
+            let depth = indentation(line) / 2;
+            format!("{}{}", " ".repeat(indent * (depth + 1)), line.trim_start())
+        }));
+    }
+    lines.splice(end..end, insertion);
+    let mut text = lines.join("\n");
+    text.push('\n');
+    Some(text)
 }
 
 /// Expands a script into ordered stages, inlining nested serial scripts.
@@ -890,7 +1027,7 @@ mod tests {
         assert_eq!(plan.replaces.as_deref(), Some("repository-check"));
         assert!(render_tasks(&plan).unwrap().contains("depends_on:"));
 
-        apply(root, config, &plan, false).unwrap();
+        assert!(apply(root, config, &plan, false).unwrap().preserved);
         let text = fs::read_to_string(root.join("quality.yml")).unwrap();
         assert!(text.starts_with("# keep this header\n"), "{text}");
         let written = Config::load_or_default(root).unwrap();
@@ -904,6 +1041,107 @@ mod tests {
         let again = super::plan(&project, &written, &ImportOptions::default()).unwrap();
         let conflict = apply(root, written.clone(), &again, false).unwrap_err();
         assert!(format!("{conflict:#}").contains("pass --force"));
-        apply(root, written, &again, true).unwrap();
+        assert!(apply(root, written, &again, true).unwrap().preserved);
+    }
+
+    #[test]
+    fn applying_edits_the_tasks_block_in_place_and_keeps_comments() {
+        let (directory, project) = project(serde_json::json!({
+            "packageManager": "pnpm@11.22.0",
+            "scripts": {"verify": "pnpm run lint && pnpm run test", "lint": "eslint .", "test": "vitest run"}
+        }));
+        let root = directory.path();
+        let original = "# header\n\nversion: 1 # schema version\n\n# Analyzers\ntools:\n    eslint:\n        enabled: true   # keep formatting\n        check: false\n\n# Repository gates\ntasks:\n    # the docs build is slow\n    docs:\n        command: pnpm\n        args: [run, docs]\n\n    repository-check:\n        name: Gate\n        command: pnpm\n        args:\n            - run\n            - verify\n\n    # unrelated\n    audit:\n        command: pnpm\n        args: [audit]\n\n# Hooks stay last\nhooks:\n    pre-push:\n        steps:\n            - command: pnpm\n              args: [run, verify]\n";
+        fs::write(root.join("quality.yml"), original).unwrap();
+        let config = Config::load_or_default(root).unwrap();
+        let plan = plan(&project, &config, &ImportOptions::default()).unwrap();
+        assert!(apply(root, config, &plan, false).unwrap().preserved);
+        let text = fs::read_to_string(root.join("quality.yml")).unwrap();
+        for kept in [
+            "# header\n\nversion: 1 # schema version\n",
+            "        enabled: true   # keep formatting\n",
+            "    # the docs build is slow\n    docs:\n        command: pnpm\n        args: [run, docs]\n",
+            "    # unrelated\n    audit:\n",
+            "# Hooks stay last\nhooks:\n",
+        ] {
+            assert!(text.contains(kept), "missing {kept:?} in:\n{text}");
+        }
+        assert!(!text.contains("repository-check"), "{text}");
+        assert!(
+            text.contains("\n    lint:\n        command: pnpm\n"),
+            "{text}"
+        );
+        assert!(
+            text.find("    test:").unwrap() < text.find("# Hooks stay last").unwrap(),
+            "new tasks stay inside the tasks block:\n{text}"
+        );
+        let written = Config::load_or_default(root).unwrap();
+        assert_eq!(
+            written.tasks.keys().collect::<Vec<_>>(),
+            ["audit", "docs", "lint", "test"]
+        );
+        assert_eq!(written.tasks["test"].depends_on, ["lint"]);
+        assert_eq!(written.hooks["pre-push"].steps.len(), 1);
+    }
+
+    #[test]
+    fn applying_adds_a_tasks_block_or_falls_back_when_the_layout_is_unknown() {
+        let manifest = serde_json::json!({
+            "packageManager": "pnpm@11.22.0",
+            "scripts": {"verify": "pnpm run lint && pnpm run test", "lint": "eslint .", "test": "vitest run"}
+        });
+
+        // No tasks yet: the block is appended and everything else is untouched.
+        let (directory, project) = project(manifest.clone());
+        let root = directory.path();
+        fs::write(
+            root.join("quality.yml"),
+            "version: 1 # keep me\noutput: pretty",
+        )
+        .unwrap();
+        let config = Config::load_or_default(root).unwrap();
+        let plan = super::plan(&project, &config, &ImportOptions::default()).unwrap();
+        assert!(apply(root, config, &plan, false).unwrap().preserved);
+        let text = fs::read_to_string(root.join("quality.yml")).unwrap();
+        assert!(
+            text.starts_with("version: 1 # keep me\noutput: pretty\ntasks:\n  lint:\n"),
+            "{text}"
+        );
+
+        // Flow-style and quoted layouts are rewritten from the parsed form instead.
+        for layout in [
+            "# header\nversion: 1\ntasks: {repository-check: {command: pnpm, args: [run, verify]}}\n",
+            "# header\nversion: 1\ntasks:\n  \"repository-check\":\n    command: pnpm\n    args: [run, verify]\n",
+            "# header\nversion: 1\n\"tasks\":\n  repository-check:\n    command: pnpm\n    args: [run, verify]\n",
+        ] {
+            let (directory, project) = super::tests::project(manifest.clone());
+            let root = directory.path();
+            fs::write(root.join("quality.yml"), layout).unwrap();
+            let config = Config::load_or_default(root).unwrap();
+            let plan = super::plan(&project, &config, &ImportOptions::default()).unwrap();
+            assert_eq!(plan.replaces.as_deref(), Some("repository-check"));
+            let applied = apply(root, config, &plan, false).unwrap();
+            assert!(!applied.preserved, "{layout}");
+            let text = fs::read_to_string(root.join("quality.yml")).unwrap();
+            assert!(text.starts_with("# header\n"), "{text}");
+            let written = Config::load_or_default(root).unwrap();
+            assert_eq!(written.tasks.keys().collect::<Vec<_>>(), ["lint", "test"]);
+        }
+
+        // A new file has nothing to preserve.
+        let (directory, project) = super::tests::project(manifest);
+        let root = directory.path();
+        let plan = super::plan(&project, &Config::default(), &ImportOptions::default()).unwrap();
+        assert!(
+            !apply(root, Config::default(), &plan, false)
+                .unwrap()
+                .preserved
+        );
+        assert!(
+            Config::load_or_default(root)
+                .unwrap()
+                .tasks
+                .contains_key("lint")
+        );
     }
 }

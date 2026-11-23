@@ -32,7 +32,8 @@ Add `quality tasks import [SCRIPT]`, which splits a serial package script (a pur
 into one task per step. The original order is preserved with `depends_on`;
 `--independent ID` frees a named step, and `--independent-known` frees only
 read-only lint, type, format, spell, and unused-code checks. Scripts that need a
-shell are refused or kept as one task. `--dry-run` prints the plan.
+shell are refused or kept as one task. `--dry-run` prints the plan. Writing
+edits only the `tasks` block, so comments and formatting elsewhere survive.
 
 Add `quality impact run`, which computes the same plan as `quality impact plan`
 and executes its selected nodes in dependency order through the worker pool.

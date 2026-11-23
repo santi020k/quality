@@ -455,11 +455,17 @@ fn run() -> Result<()> {
                 println!("\nPreview only; quality.yml would gain:\n");
                 print!("{}", task_import::render_tasks(&plan)?);
             } else {
-                let path = task_import::apply(&root, config, &plan, force)?;
-                println!("\nUpdated {}", display_path(&path));
-                println!(
-                    "quality.yml was rewritten from its parsed form; comments below the header are not kept."
-                );
+                let applied = task_import::apply(&root, config, &plan, force)?;
+                println!("\nUpdated {}", display_path(&applied.path));
+                if applied.preserved {
+                    println!(
+                        "Only the tasks block changed; comments and formatting elsewhere are kept."
+                    );
+                } else {
+                    println!(
+                        "quality.yml uses a layout that could not be edited in place, so it was rewritten from its parsed form; comments below the header are not kept."
+                    );
+                }
                 println!("Next: quality check --dry-run --explain && quality check");
             }
         }

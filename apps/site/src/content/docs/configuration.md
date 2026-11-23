@@ -215,8 +215,13 @@ level and kept as one task when nested. A script with `pre`/`post` lifecycle
 scripts is never inlined. Bare commands run through `pnpm exec` or `yarn exec`
 so `node_modules/.bin` still resolves. The import replaces the matching
 `repository-check` task, never adds `inputs` (add them yourself to enable
-caching), and rewrites `quality.yml` from its parsed form, keeping only the
-leading comment block.
+caching), and edits only the `tasks` block of `quality.yml`: replaced entries
+are removed and the new tasks appended, so comments, key order, and formatting
+everywhere else are kept. The edit is applied only when the result parses to
+exactly the intended configuration. Layouts it cannot edit as text (a
+flow-style `tasks: {...}`, quoted keys, tab indentation) are rewritten from the
+parsed form instead, keeping the leading comment block, and the command says
+so.
 
 During initialization, a canonical root package script is imported when
 available: as ordered tasks when it is a pure serial chain, otherwise as one
