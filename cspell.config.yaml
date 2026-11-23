@@ -135,3 +135,13 @@ words:
   - tanstack
   - vite
   - webp
+  - bunx
+  - dedupe
+  - nvmrc
+  - pathspec
+  - pathspecs
+  - pnpx
+  - prehooked
+  - preverify
+  - shellcheck
+  - vitest

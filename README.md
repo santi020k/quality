@@ -205,6 +205,25 @@ quality check --report quality.sarif
 quality check --format github --report artifacts/quality.sarif
 ```
 
+## Faster gates
+
+A gate imported as one `pnpm run verify` task is a single process: nothing in it
+runs in parallel or is cached. Split it, then declare what each task reads:
+
+```bash
+quality tasks import --dry-run   # one task per step, original order kept
+quality tasks import
+quality check                    # independent tasks run in parallel
+```
+
+Tasks accept `depends_on` for ordering and `inputs` for the content-addressed
+result cache under `.quality/cache`; a task without `inputs` is never cached and
+`--no-cache` disables reuse. Reports show each task's wall time, and GitHub
+Actions runs get a timing table in the job summary. `quality impact run`
+executes an impact plan through the same pool. See the
+[configuration guide](https://quality.santi020k.com/configuration) and the
+[recommended CI workflow](https://quality.santi020k.com/github-actions).
+
 ## Impact planning
 
 Quality 2 adds `quality impact plan` and `quality impact verify` for committed-source

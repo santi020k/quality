@@ -655,7 +655,7 @@ pub(crate) fn run_invocations(
     }
     drop(job_sender);
     if !stopped {
-        // Unreachable for validated configuration; never report an unstarted task as fine.
+        // Unreachable for validated configuration; never report a task that did not start as fine.
         skipped.extend(waiting.into_iter().map(|invocation| SkippedTask {
             reason: "its dependencies never completed".to_owned(),
             tool: invocation.id,

@@ -5,6 +5,7 @@ node_modules/
 .env.*
 !.env.example
 .turbo/
+.quality/
 apps/site/dist/
 apps/site/.astro/
 apps/site/.astro-dist/

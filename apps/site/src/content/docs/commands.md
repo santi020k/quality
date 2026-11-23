@@ -143,6 +143,26 @@ Use `--require-checks` in CI to reject an empty policy. Changed-file mode may
 still complete successfully with zero executed tools when configured checks
 exist but none apply to the changed files.
 
+Tasks that declare `inputs` reuse their last clean pass while those inputs are
+unchanged; `--no-cache` runs everything from scratch and records nothing. Human
+output marks reused tasks as `cached`, lists tasks skipped because a dependency
+did not pass, and ends with the run's wall time next to the summed task time.
+JSON reports carry `duration_ms` per result and for the run, `cached`, and
+`skipped`. Inside GitHub Actions, readable and `github` output both append a
+per-adapter timing table, slowest first, to the job summary. See
+[configuration](/configuration) for `depends_on`, `inputs`, and the cache.
+
+## `quality tasks import`
+
+```sh
+quality tasks import [SCRIPT] [--dry-run] [--independent ID,...] [--independent-known] [--force] [--gate auto|fast|full]
+```
+
+Splits a serial package script into one task per step, preserving its order with
+`depends_on`. Without `SCRIPT`, the script `quality init` would import is used.
+`--dry-run` prints the plan without writing; `--force` replaces tasks that
+already use the same IDs. See [configuration](/configuration) for the rules.
+
 ## `quality format`
 
 Apply configured formatters:
@@ -255,6 +275,20 @@ status and timing changes. Automatic history omits command output and diagnostic
 [`quality local CI report schema`](/quality-local-ci.schema.json); do not commit
 reports from commands that may print sensitive information. JSON plans follow
 the [`local CI plan schema`](/quality-ci-plan.schema.json).
+
+## `quality impact run`
+
+```sh
+quality impact run --base origin/main --plan plan.json --results results.json
+quality impact run --full --cache --jobs 4
+```
+
+Computes the same plan as `quality impact plan` and runs its selected nodes in
+dependency order through the worker pool. Dependents of a failed node are
+skipped and the run fails. `--plan` and `--results` write the inputs of
+`quality impact verify`. `--cache` is opt-in and reuses clean passes of nodes
+whose inputs, global inputs, and impact configuration are unchanged; `always`
+nodes and nodes without inputs run every time.
 
 ## `quality impact plan` and `quality impact verify`
 

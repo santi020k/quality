@@ -85,6 +85,108 @@ direct child only. Output collection is bounded even when another process keeps
 an inherited pipe open. If tree cleanup fails, the report includes recovery
 guidance and the check remains failed.
 
+### Order, inputs, and the result cache
+
+A gate split into several tasks runs them in parallel. Declare `depends_on` when
+one task needs another's output, and `inputs` to let an unchanged task reuse its
+last pass:
+
+```yaml
+tasks:
+  lint:
+    command: pnpm
+    args: [run, lint]
+    inputs: [src/, eslint.config.js]
+  build:
+    command: pnpm
+    args: [run, build]
+    inputs: [src/, tsconfig.json]
+  test:
+    command: pnpm
+    args: [run, test]
+    depends_on: [build]
+    inputs: [src/, tests/]
+cache:
+  directory: .quality/cache
+```
+
+- `depends_on` lists other tasks. A task starts only after each of them passed.
+  When one fails, is missing, or was itself skipped, the dependent is reported as
+  skipped and the run fails: a gate that did not run cannot pass. Cycles, unknown
+  IDs, and self-references are rejected when the configuration loads. `--only`
+  and `--exclude` order only the selected tasks; a `--changed` run keeps the
+  prerequisites of every task it selects.
+- `inputs` are repository-relative files, directories, or glob patterns
+  (`src/**/*.ts`), resolved from the repository root. Git lists them, so ignored
+  build output never counts. Deleted and new files change the result.
+- A task **without `inputs` is never cached**. Set `cache: false` on a task to
+  keep its inputs documented but always run it.
+
+The cache key combines the contents of the declared inputs, the task's command,
+arguments, directory, and `config_files`, the keys of the tasks it depends on,
+the Quality version, the operating system and architecture, and every
+`package.json`, lockfile, and runtime pin (`.node-version`, `.nvmrc`,
+`.tool-versions`, `rust-toolchain*`, `turbo.json`) at the repository root or in
+the task's directory. Set `QUALITY_CACHE_SALT` for anything else that changes
+results, such as a runtime version chosen by CI. Only clean passes are stored:
+no failures, no diagnostics, no truncated output. A task that depends on an
+uncached task is not cached either, and a cached task runs again whenever a task
+that depends on it must run, because that task may need the files it produces.
+
+Results are small JSON files under `.quality/cache`; `cache.directory` or the
+`QUALITY_CACHE_DIR` environment variable moves it, and `cache.enabled: false`
+or `quality check --no-cache` turns reuse off. The directory writes its own
+`.gitignore`, so it never appears in `git status`; adding `.quality/` to the
+repository's `.gitignore` is harmless and makes the intent explicit. Delete the
+directory to start fresh. The cache requires a Git work tree; elsewhere tasks
+simply run. An input edited while its task is running can be recorded against
+the earlier contents, so avoid editing inputs mid-run.
+
+The ESLint adapter uses the same directory for ESLint's own cache
+(`--cache --cache-location .quality/cache/eslint/ --cache-strategy content`)
+unless `check_args` or `fix_args` are customized. ESLint caches each file by its
+own contents, so rules that read other files (type-aware rules, import
+resolution) can reuse a stale result after a dependency changes. Set
+`tools.eslint.cache: false` for such configurations.
+
+### Split an imported gate
+
+`quality init` imports a `verify`, `validate`, or `check` script as one
+`repository-check` task. When that script is a serial chain, Quality can only
+start one process, so nothing in it runs in parallel or is cached.
+`quality tasks import` rewrites it as one task per step:
+
+```sh
+quality tasks import --dry-run          # print the plan and the resulting tasks
+quality tasks import verify             # write quality.yml
+quality tasks import verify --independent-known
+quality tasks import verify --independent docs,spell
+```
+
+It accepts a script that is a pure `&&` chain, or a `run-s`, `run-p`, or
+`npm-run-all [-s|-p]` list, and follows `pnpm run <script>` steps into nested
+chains. By default every step depends on the step before it, which is exactly
+what `&&` does; `run-p` groups stay parallel. Nothing is reordered unless you
+ask:
+
+- `--independent ID` frees the named steps from the order.
+- `--independent-known` frees only steps that resolve to a read-only check:
+  ESLint, Oxlint, Biome, Stylelint, markdownlint, actionlint, or ShellCheck
+  without a fix flag; `tsc`/`vue-tsc` with `--noEmit`; Prettier with `--check`;
+  CSpell, codespell, or typos without a write flag; and Knip without `--fix`.
+  Builds, tests, and anything unrecognized keep their order. A type check that
+  needs declaration files produced by an earlier build still depends on it, so
+  review the plan before using this flag.
+
+Scripts that need a shell to mean the same thing (pipes, `||`, `;`, redirects,
+globs, variables, `cd`, inline environment variables) are refused at the top
+level and kept as one task when nested. A script with `pre`/`post` lifecycle
+scripts is never inlined. Bare commands run through `pnpm exec` or `yarn exec`
+so `node_modules/.bin` still resolves. The import replaces the matching
+`repository-check` task, never adds `inputs` (add them yourself to enable
+caching), and rewrites `quality.yml` from its parsed form, keeping only the
+leading comment block.
+
 During initialization, a canonical root package script is added as
 `repository-check` when available. Detected analyzers receive `check: false`
 so that script remains the source of truth without sacrificing `quality

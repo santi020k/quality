@@ -311,7 +311,7 @@ fn expand(
     Ok(stages)
 }
 
-/// Inlines `<manager> run <script>` when that script is itself a safe chain
+/// Expands `<manager> run <script>` in place when that script is itself a safe chain
 /// without lifecycle scripts; otherwise the step stays one task.
 fn expand_step(
     scripts: &Scripts,
