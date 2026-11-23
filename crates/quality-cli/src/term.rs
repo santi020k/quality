@@ -328,6 +328,26 @@ pub fn truncate(text: &str, width: usize) -> String {
     format!("{kept}…")
 }
 
+/// Break plain text into lines of at most `width` columns at spaces. A word longer than
+/// the width gets a line of its own.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 /// The line a diagnostic points at, with a mark under the token at its column:
 ///
 /// ```text
@@ -530,5 +550,20 @@ mod tests {
         assert_eq!(frame("  // TODO", 1, Some(1))[1], "        │   ^^");
         assert!(frame("a\n", 3, Some(1)).is_empty());
         assert_eq!(frame("say \"hi\" now", 1, Some(5))[1], "        │     ^^^^");
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces_and_keeps_long_words_whole() {
+        assert_eq!(
+            wrap("Not used here: SwiftLint, SwiftFormat, Android Lint", 20),
+            [
+                "Not used here:",
+                "SwiftLint,",
+                "SwiftFormat, Android",
+                "Lint"
+            ]
+        );
+        assert_eq!(wrap("a lengthiest b", 4), ["a", "lengthiest", "b"]);
+        assert!(wrap("  ", 10).is_empty());
     }
 }

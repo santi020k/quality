@@ -1639,6 +1639,9 @@ fn print_rich_doctor(report: &DoctorReport, term: &crate::term::Terminal) {
         .unwrap_or(0)
         .clamp(8, 24);
     let name = |text: &str| crate::term::pad(text, width);
+    // A tool installed in the project shows by its path in it, such as node_modules/.bin/cspell.
+    let root = format!("{}/", report.root.trim_end_matches('/'));
+    let command = |text: &str| text.strip_prefix(root.as_str()).unwrap_or(text).to_owned();
     // In a repo pawl manages, Quality leaves the JavaScript engines to pawl on purpose.
     let left_to_pawl = |entry: &crate::runner::DoctorEntry| {
         report.pawl
@@ -1686,7 +1689,7 @@ fn print_rich_doctor(report: &DoctorReport, term: &crate::term::Terminal) {
                 "  {} {}  {}",
                 style.accent(symbols.tick),
                 name(&entry.name),
-                style.dim(&entry.command)
+                style.dim(&command(&entry.command))
             );
         } else if entry.required {
             println!(
@@ -1716,11 +1719,15 @@ fn print_rich_doctor(report: &DoctorReport, term: &crate::term::Terminal) {
         );
     }
     if !unused.is_empty() {
-        println!(
-            "  {} {}",
-            style.dim(symbols.skip),
-            style.dim(&format!("Not used here: {}", unused.join(", ")))
-        );
+        // A long list wraps under its own text, not under the mark.
+        let text = format!("Not used here: {}", unused.join(", "));
+        for (index, line) in crate::term::wrap(&text, term.width.saturating_sub(4))
+            .iter()
+            .enumerate()
+        {
+            let mark = if index == 0 { symbols.skip } else { " " };
+            println!("  {} {}", style.dim(mark), style.dim(line));
+        }
     }
     if let Some(preset) = &report.preset {
         println!();
