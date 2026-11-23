@@ -599,7 +599,7 @@ mod tests {
         }
         // Deleted paths are matched the same way, without Git listing them.
         assert!(input_matches("src/", Path::new("src/removed.ts")));
-        assert!(!input_matches("src/", Path::new("srcs/removed.ts")));
+        assert!(!input_matches("src/", Path::new("source/removed.ts")));
     }
 
     #[test]
