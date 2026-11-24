@@ -340,6 +340,14 @@ skipped and the run fails. `--plan` and `--results` write the inputs of
 whose inputs, global inputs, and impact configuration are unchanged; `always`
 nodes and nodes without inputs run every time.
 
+`--results` requires a clean committed checkout at the planned HEAD both before
+execution and before writing artifacts. Tracked edits, unexpected untracked
+files, hidden index flags, submodule changes, or a command that changes HEAD
+prevent commit-bound results from being written. Only the designated plan and
+results artifacts and ignored build outputs are allowed. Omit `--results` for
+local checks of uncommitted work; those checks do not produce commit-bound
+validation evidence.
+
 ## `quality impact plan` and `quality impact verify`
 
 Quality 2 plans committed-source validation graphs without executing commands:

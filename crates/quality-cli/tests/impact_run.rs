@@ -223,3 +223,93 @@ fn full_runs_select_every_node_and_a_base_is_otherwise_required() {
     assert_eq!(runs(root, "docs.log"), 1);
     assert_eq!(runs(root, "audit.log"), 2, "always nodes are never cached");
 }
+
+fn attested_run(root: &Path) -> Output {
+    quality(
+        root,
+        &[
+            "impact",
+            "run",
+            "--full",
+            "--plan",
+            "plan.json",
+            "--results",
+            "results.json",
+        ],
+    )
+}
+
+fn assert_no_bound_artifacts(root: &Path, output: &Output) {
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!root.join("results.json").exists());
+    assert!(!root.join("plan.json").exists());
+}
+
+#[test]
+fn dirty_source_cannot_produce_results_for_the_committed_failing_script() {
+    let (temporary, _) = repository(json!({"test": shell("sh test.sh")}));
+    let root = temporary.path();
+    fs::write(root.join("test.sh"), "exit 1\n").unwrap();
+    git(root, &["add", "test.sh"]);
+    git(root, &["commit", "--quiet", "-m", "Failing script"]);
+    fs::write(root.join("test.sh"), "echo ran >> test.log; exit 0\n").unwrap();
+    let output = attested_run(root);
+    assert_no_bound_artifacts(root, &output);
+    assert_eq!(runs(root, "test.log"), 0);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("clean committed checkout"));
+    // Dirty local checks remain useful, but do not claim a committed result.
+    let local = quality(root, &["impact", "run", "--full"]);
+    assert!(local.status.success(), "{local:?}");
+    assert_eq!(runs(root, "test.log"), 1);
+}
+
+#[test]
+fn results_require_the_planned_head_before_execution() {
+    let (temporary, base) = repository(json!({"test": shell("echo ran >> test.log")}));
+    let root = temporary.path();
+    let output = quality(
+        root,
+        &[
+            "impact",
+            "run",
+            "--full",
+            "--head",
+            &base,
+            "--plan",
+            "plan.json",
+            "--results",
+            "results.json",
+        ],
+    );
+    assert_no_bound_artifacts(root, &output);
+    assert_eq!(runs(root, "test.log"), 0);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("HEAD does not match"));
+}
+
+#[test]
+fn hidden_tracked_edits_cannot_produce_results() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let (temporary, _) = repository(json!({"test": shell("echo ran >> test.log")}));
+        let root = temporary.path();
+        git(root, &["update-index", flag, "app/main.ts"]);
+        fs::write(root.join("app/main.ts"), "changed\n").unwrap();
+        let output = attested_run(root);
+        assert_no_bound_artifacts(root, &output);
+        assert_eq!(runs(root, "test.log"), 0);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("index flags"));
+    }
+}
+
+#[test]
+fn commands_that_change_source_or_head_cannot_emit_bound_results() {
+    for command in [
+        "echo changed >> app/main.ts",
+        "echo new > untracked.ts",
+        "git commit --quiet --allow-empty -m Command",
+    ] {
+        let (temporary, _) = repository(json!({"test": shell(command)}));
+        let root = temporary.path();
+        let output = attested_run(root);
+        assert_no_bound_artifacts(root, &output);
+    }
+}

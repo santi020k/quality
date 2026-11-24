@@ -280,7 +280,7 @@ pub enum ImpactCommand {
         /// Write the executed plan for `quality impact verify`.
         #[arg(long, value_name = "PATH")]
         plan: Option<PathBuf>,
-        /// Write one result per selected node for `quality impact verify`.
+        /// Write commit-bound results; requires a clean checkout at the planned HEAD before and after execution.
         #[arg(long, value_name = "PATH")]
         results: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]

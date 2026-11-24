@@ -256,7 +256,20 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 require_checks: false,
                 cache,
             };
+            let artifacts: Vec<PathBuf> = [plan_path.as_ref(), results_path.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(|path| root.join(path))
+                .collect();
+            if results_path.is_some() {
+                ensure_execution_source(root, &plan, &artifacts)?;
+            }
             let report = execute_plan(root, &plan, settings)?;
+            // Commands may edit source or switch HEAD. Never attach their
+            // outcome to the planned commit unless that checkout still holds.
+            if results_path.is_some() {
+                ensure_execution_source(root, &plan, &artifacts)?;
+            }
             if let Some(path) = plan_path {
                 crate::atomic::write(&root.join(path), &serde_json::to_vec_pretty(&plan)?)?;
             }
@@ -1007,6 +1020,26 @@ fn verify(root: &Path, plan: &ImpactPlan, results: &ImpactResults) -> Result<Ver
         checked_nodes: selected.len(),
         failures,
     })
+}
+
+fn ensure_execution_source(root: &Path, plan: &ImpactPlan, artifacts: &[PathBuf]) -> Result<()> {
+    let head = plan
+        .source
+        .head
+        .as_deref()
+        .context("commit-bound results require a resolved source revision")?;
+    ensure!(
+        resolve_revision(root, "HEAD")? == head,
+        "checkout HEAD does not match the impact plan revision; --results requires executing the planned commit"
+    );
+    // A first run has not written its artifacts yet. Existing designated
+    // artifacts remain allowed, while every other untracked source is rejected.
+    let existing: Vec<&Path> = artifacts
+        .iter()
+        .filter(|path| path.exists())
+        .map(PathBuf::as_path)
+        .collect();
+    ensure_clean_source(root, &existing)
 }
 
 fn ensure_clean_source(root: &Path, artifacts: &[&Path]) -> Result<()> {
