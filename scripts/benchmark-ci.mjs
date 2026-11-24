@@ -1,9 +1,18 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { cpus, platform, arch, tmpdir } from "node:os";
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { arch, cpus, platform, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 
 import { createPlan, gitEnvironment } from "./affected-ci.mjs";
 
@@ -17,11 +26,14 @@ const scenarios = [
 
 export function deterministicSteps(plan, validate) {
   if (plan.mode !== "full") return plan.steps.filter((step) => step.id !== "security");
-  return validate.split(" && ").map((command) => {
-    const match = /^pnpm run ([a-z:-]+)$/.exec(command);
-    if (!match) throw new Error(`Unsupported validation command in benchmark: ${command}`);
-    return { id: match[1], args: ["run", match[1]] };
-  }).filter((step) => step.id !== "check:security");
+  return validate
+    .split(" && ")
+    .map((stepCommand) => {
+      const match = /^pnpm run ([a-z:-]+)$/.exec(stepCommand);
+      if (!match) throw new Error(`Unsupported validation command in benchmark: ${stepCommand}`);
+      return { id: match[1], args: ["run", match[1]] };
+    })
+    .filter((step) => step.id !== "check:security");
 }
 
 function command(executable, args, cwd, env, log) {
@@ -34,33 +46,53 @@ function command(executable, args, cwd, env, log) {
 }
 
 function main() {
-  const { values } = parseArgs({ options: {
-    output: { type: "string" }, repetitions: { type: "string", default: "2" }, scenario: { type: "string" },
-  } });
+  const { values } = parseArgs({
+    options: {
+      output: { type: "string" },
+      repetitions: { type: "string", default: "2" },
+      scenario: { type: "string" },
+    },
+  });
   const repetitions = Number(values.repetitions);
-  if (!Number.isInteger(repetitions) || repetitions < 1 || repetitions > 10) throw new Error("Use 1–10 warm repetitions");
+  if (!Number.isInteger(repetitions) || repetitions < 1 || repetitions > 10)
+    throw new Error("Use 1–10 warm repetitions");
   const selected = scenarios.filter((scenario) => !values.scenario || scenario.name === values.scenario);
   if (selected.length === 0) throw new Error("Unknown benchmark scenario");
   const source = resolve(import.meta.dirname, "..");
   const gitPath = command("git", ["rev-parse", "--git-path", "quality/benchmarks"], source, gitEnvironment());
   if (gitPath.status !== 0) throw new Error("Benchmark needs a Git checkout");
-  const outputDirectory = values.output ? resolve(values.output) :
-    resolve(source, gitPath.output.trim(), new Date().toISOString().replaceAll(":", "-"));
+  const outputDirectory = values.output
+    ? resolve(values.output)
+    : resolve(source, gitPath.output.trim(), new Date().toISOString().replaceAll(":", "-"));
   mkdirSync(outputDirectory, { recursive: true });
   const temporary = mkdtempSync(join(tmpdir(), "quality-ci-benchmark-"));
   const cwd = join(temporary, "repository");
   mkdirSync(cwd);
-  const env = { ...gitEnvironment(), TURBO_TELEMETRY_DISABLED: "1", TURBO_CACHE: "local:rw", CARGO_TARGET_DIR: join(source, "target") };
-  for (const key of ["TURBO_SCM_BASE", "TURBO_SCM_HEAD", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_API"]) delete env[key];
-  const must = (executable, args, directory = cwd, log) => {
-    const result = command(executable, args, directory, env, log);
-    if (result.status !== 0) throw new Error(`${executable} ${args.join(" ")} failed; ${log ?? result.output.slice(-2000)}`);
+  const env = Object.fromEntries(
+    Object.entries({
+      ...gitEnvironment(),
+      TURBO_TELEMETRY_DISABLED: "1",
+      TURBO_CACHE: "local:rw",
+      CARGO_TARGET_DIR: join(source, "target"),
+    }).filter(([key]) => !["TURBO_SCM_BASE", "TURBO_SCM_HEAD", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_API"].includes(key)),
+  );
+  const must = (executable, args, directory, log) => {
+    const result = command(executable, args, directory ?? cwd, env, log);
+    if (result.status !== 0)
+      throw new Error(`${executable} ${args.join(" ")} failed; ${log ?? result.output.slice(-2000)}`);
     return result;
   };
   const report = {
-    version: 1, createdAt: new Date().toISOString(), node: process.version, platform: platform(), architecture: arch(),
-    cpu: cpus()[0]?.model, repetitions, measurements: [],
-    scope: "Deterministic validation only. Live audit and browser suite measured separately. Cold means an empty local Turbo task cache; dependencies and compiler caches are prewarmed. No remote cache.",
+    version: 1,
+    createdAt: new Date().toISOString(),
+    node: process.version,
+    platform: platform(),
+    architecture: arch(),
+    cpu: cpus()[0]?.model,
+    repetitions,
+    measurements: [],
+    scope:
+      "Deterministic validation only. Live audit and browser suite measured separately. Cold means an empty local Turbo task cache; dependencies and compiler caches are prewarmed. No remote cache.",
   };
   const save = () => writeFileSync(join(outputDirectory, "results.json"), `${JSON.stringify(report, null, 2)}\n`);
   try {
@@ -90,8 +122,14 @@ function main() {
       for (const step of deterministicSteps(plan, validate)) {
         const log = join(outputDirectory, `${name}-${step.id.replaceAll(":", "-")}.log`);
         const result = command("pnpm", step.args, cwd, { ...env, TURBO_CACHE_DIR: cache }, log);
-        steps.push({ id: step.id, seconds: result.seconds, status: result.status,
-          cache: result.output.replace(/\x1b\[[0-9;]*m/g, "").split("\n").filter((line) => /^\s*Cached:/.test(line)) });
+        steps.push({
+          id: step.id,
+          seconds: result.seconds,
+          status: result.status,
+          cache: stripVTControlCharacters(result.output)
+            .split("\n")
+            .filter((line) => /^\s*Cached:/.test(line)),
+        });
         if (result.status !== 0) throw new Error(`Benchmark step failed: ${log}`);
       }
       return { seconds: (performance.now() - start) / 1000, steps };
@@ -110,10 +148,21 @@ function main() {
         const modes = repetition % 2 === 0 ? ["full", "affected"] : ["affected", "full"];
         for (const mode of modes) {
           const name = `${scenario.name}-${mode}-${repetition}`;
-          const result = measure(mode === "full" ? full : affected, name, join(temporary, `${scenario.name}-${mode}-cache`));
-          const measurement = { scenario: scenario.name, mode, cache: repetition === 0 ? "cold" : "warm", repetition,
-            selectedMode: mode === "full" ? "full" : affected.mode, docsBrowser: mode === "full" || affected.docsBrowser,
-            planningSeconds: mode === "full" ? 0 : planningSeconds, ...result };
+          const result = measure(
+            mode === "full" ? full : affected,
+            name,
+            join(temporary, `${scenario.name}-${mode}-cache`),
+          );
+          const measurement = {
+            scenario: scenario.name,
+            mode,
+            cache: repetition === 0 ? "cold" : "warm",
+            repetition,
+            selectedMode: mode === "full" ? "full" : affected.mode,
+            docsBrowser: mode === "full" || affected.docsBrowser,
+            planningSeconds: mode === "full" ? 0 : planningSeconds,
+            ...result,
+          };
           report.measurements.push(measurement);
           save();
           console.log(`${name}: ${result.seconds.toFixed(2)}s (${measurement.selectedMode})`);
@@ -128,7 +177,9 @@ function main() {
     const browser = command("pnpm", ["test:site"], cwd, { ...env, CI: "true" }, join(outputDirectory, "browser.log"));
     report.browser = { seconds: browser.seconds, status: browser.status };
     save();
-    console.log(`Audit exit: ${audit.status}; browser exit: ${browser.status}. Results: ${join(outputDirectory, "results.json")}`);
+    console.log(
+      `Audit exit: ${audit.status}; browser exit: ${browser.status}. Results: ${join(outputDirectory, "results.json")}`,
+    );
     // Timing evidence is retained, but a failing gate is never reported as success.
     process.exitCode = audit.status || browser.status;
   } finally {
@@ -138,6 +189,10 @@ function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { main(); }
-  catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

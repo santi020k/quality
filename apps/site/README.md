@@ -32,12 +32,12 @@ It also exposes Markdown and language-model-friendly documentation endpoints fro
 
 ## Source map
 
-| Area | Responsibility |
-| --- | --- |
-| [src/content.config.ts](src/content.config.ts) | Documentation content collection. |
-| [src/pages](src/pages) | HTML, Markdown, sitemap, and language-model endpoints. |
-| [src/lib](src/lib) | Navigation and documentation helpers. |
-| [scripts](scripts) | Social image generation and link behavior. |
+| Area                                           | Responsibility                                         |
+| ---------------------------------------------- | ------------------------------------------------------ |
+| [src/content.config.ts](src/content.config.ts) | Documentation content collection.                      |
+| [src/pages](src/pages)                         | HTML, Markdown, sitemap, and language-model endpoints. |
+| [src/lib](src/lib)                             | Navigation and documentation helpers.                  |
+| [scripts](scripts)                             | Social image generation and link behavior.             |
 
 ## Verification
 
@@ -53,12 +53,12 @@ pointer and keyboard input, then checks the loaded controller without native com
 Run from the repository root after its documented setup. Use the Node.js and pnpm versions
 declared in the root [package.json](../../package.json).
 
-| Task | Command |
-| --- | --- |
-| Start local development | `pnpm --filter @quality/site run dev` |
+| Task                            | Command                                 |
+| ------------------------------- | --------------------------------------- |
+| Start local development         | `pnpm --filter @quality/site run dev`   |
 | Build or compile this workspace | `pnpm --filter @quality/site run build` |
-| Run workspace diagnostics | `pnpm --filter @quality/site run check` |
-| Run workspace tests | `pnpm --filter @quality/site run test` |
+| Run workspace diagnostics       | `pnpm --filter @quality/site run check` |
+| Run workspace tests             | `pnpm --filter @quality/site run test`  |
 
 ## Resources
 

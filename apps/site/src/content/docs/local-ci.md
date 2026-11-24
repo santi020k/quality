@@ -1,4 +1,5 @@
 ---
+
 title: Local CI and PR gates
 description: Run reproducible pull-request checks before pushing and inspect the remaining GitHub-only boundary.
 ---

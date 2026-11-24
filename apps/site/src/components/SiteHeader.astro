@@ -1,16 +1,15 @@
 ---
-import { Button, ButtonLink, Dialog, DialogClose, Icon, NavigationMenu, ThemeToggle } from '@santi020k/lumen-astro';
-import { docsGroups } from '../lib/docs-navigation';
+import { Button, ButtonLink, Dialog, DialogClose, Icon, NavigationMenu, ThemeToggle } from "@santi020k/lumen-astro";
+import { docsGroups } from "../lib/docs-navigation";
 
 const path = Astro.url.pathname;
 const links = [
-	{ label: 'Why quality', href: '/overview/' },
-	{ label: 'Documentation', href: '/getting-started/' },
-	{ label: 'Adapters', href: '/adapters/' },
+  { label: "Why quality", href: "/overview/" },
+  { label: "Documentation", href: "/getting-started/" },
+  { label: "Adapters", href: "/adapters/" },
 ];
-const isCurrent = (href: string) => href === '/getting-started/'
-	? path !== '/' && path !== '/overview/' && path !== '/adapters/'
-	: path === href;
+const isCurrent = (href: string) =>
+  href === "/getting-started/" ? path !== "/" && path !== "/overview/" && path !== "/adapters/" : path === href;
 ---
 
 <header class="site-header" data-site-header>

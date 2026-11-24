@@ -67,7 +67,11 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean", "default": true },
-        "directory": { "description": "Repository-relative cache directory; QUALITY_CACHE_DIR overrides it.", "type": "string", "default": ".quality/cache" }
+        "directory": {
+          "description": "Repository-relative cache directory; QUALITY_CACHE_DIR overrides it.",
+          "type": "string",
+          "default": ".quality/cache"
+        }
       }
     },
     "custom": {
@@ -156,6 +160,7 @@
         "generic",
         "codespell",
         "eslint-json",
+        "pawl-json",
         "github-annotations",
         "swiftlint-json",
         "ktlint-json",
@@ -177,7 +182,11 @@
         "format_args": { "$ref": "#/$defs/stringArray" },
         "fix_args": { "$ref": "#/$defs/stringArray" },
         "timeout_seconds": { "type": "integer", "minimum": 1 },
-        "cache": { "description": "Set to true to enable the adapter's own file cache (ESLint only). Off by default: ESLint caches each file by its own contents, so type-aware or cross-file rules can reuse a stale result.", "type": "boolean", "default": false }
+        "cache": {
+          "description": "Set to true to enable the adapter's own file cache (ESLint only). Off by default: ESLint caches each file by its own contents, so type-aware or cross-file rules can reuse a stale result.",
+          "type": "boolean",
+          "default": false
+        }
       }
     },
     "task": {

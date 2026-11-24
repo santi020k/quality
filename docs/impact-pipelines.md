@@ -75,9 +75,7 @@ Never execute a plan downloaded from an untrusted contributor with credentials.
   "schema_version": 1,
   "plan_id": "identity from the plan",
   "head": "resolved source revision from the plan",
-  "results": [
-    {"id": "site-build", "status": "passed", "exit_code": 0}
-  ]
+  "results": [{ "id": "site-build", "status": "passed", "exit_code": 0 }]
 }
 ```
 

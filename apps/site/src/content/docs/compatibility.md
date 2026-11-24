@@ -1,4 +1,5 @@
 ---
+
 title: Compatibility and support
 description: Understand quality's stable contracts, exit codes, supported platforms, and upgrade policy.
 ---
@@ -55,11 +56,11 @@ analyzer versions or generated policy, but `quality preset diff` and
 
 ## Exit codes
 
-| Code | Meaning |
-| ---: | --- |
-| `0` | The command completed and its selected policy was satisfied. |
-| `1` | The command completed but found diagnostics, missing required tools, failed configured checks, preset drift, or selected repository-audit conditions. |
-| `2` | The command could not complete because its invocation, configuration, project discovery, or I/O was invalid. |
+| Code | Meaning                                                                                                                                               |
+| ---: | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+|  `0` | The command completed and its selected policy was satisfied.                                                                                          |
+|  `1` | The command completed but found diagnostics, missing required tools, failed configured checks, preset drift, or selected repository-audit conditions. |
+|  `2` | The command could not complete because its invocation, configuration, project discovery, or I/O was invalid.                                          |
 
 Do not parse human-readable output to distinguish results. Use JSON or SARIF
 and inspect normalized statuses, `failure_kind`, diagnostics, and summaries.

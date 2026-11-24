@@ -44,9 +44,9 @@ Website and documentation: <https://quality.santi020k.com>
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v2.1.0
+- uses: santi020k/quality@v2.2.0
   with:
-    version: v2.1.0
+    version: v2.2.0
     changed-only: true
     report-level: warning
     fail-level: warning
@@ -107,8 +107,8 @@ Unix users can install a checksum-verified native binary without Rust:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/santi020k/quality/v2.1.0/install.sh \
-  | sh -s -- santi020k/quality v2.1.0
+  https://raw.githubusercontent.com/santi020k/quality/v2.2.0/install.sh \
+  | sh -s -- santi020k/quality v2.2.0
 ```
 
 Omit the version to install the latest release. Native archives are published for
@@ -234,26 +234,26 @@ for configuration, result contracts, adoption, and release boundaries.
 
 ## Supported adapters
 
-| Ecosystem | Analyzer | Check | Format/fix |
-| --- | --- | ---: | ---: |
-| Rust | Cargo fmt | yes | yes |
-| Rust | Clippy | yes | — |
-| Swift | SwiftLint | yes | fix |
-| Swift | SwiftFormat | yes | yes |
-| Android | Android Lint | yes | — |
-| Kotlin | detekt | yes | — |
-| Kotlin | ktlint | yes | yes |
-| JavaScript/TypeScript | ESLint | yes | fix |
-| JavaScript/TypeScript | Biome | yes | yes |
-| JavaScript/TypeScript | Oxlint | yes | fix |
-| Astro | Astro Check | yes | — |
-| JavaScript/TypeScript | Prettier | yes | yes |
-| Content | CSpell | yes | — |
-| Content | Codespell | yes | fix |
-| Content | Typos | yes | fix |
-| JavaScript/TypeScript | Knip | yes | — |
-| GitHub Actions | Actionlint | yes | — |
-| Web metadata | `@santi020k/og` | yes | — |
+| Ecosystem             | Analyzer        | Check | Format/fix |
+| --------------------- | --------------- | ----: | ---------: |
+| Rust                  | Cargo fmt       |   yes |        yes |
+| Rust                  | Clippy          |   yes |          — |
+| Swift                 | SwiftLint       |   yes |        fix |
+| Swift                 | SwiftFormat     |   yes |        yes |
+| Android               | Android Lint    |   yes |          — |
+| Kotlin                | detekt          |   yes |          — |
+| Kotlin                | ktlint          |   yes |        yes |
+| JavaScript/TypeScript | ESLint          |   yes |        fix |
+| JavaScript/TypeScript | Biome           |   yes |        yes |
+| JavaScript/TypeScript | Oxlint          |   yes |        fix |
+| Astro                 | Astro Check     |   yes |          — |
+| JavaScript/TypeScript | Prettier        |   yes |        yes |
+| Content               | CSpell          |   yes |          — |
+| Content               | Codespell       |   yes |        fix |
+| Content               | Typos           |   yes |        fix |
+| JavaScript/TypeScript | Knip            |   yes |          — |
+| GitHub Actions        | Actionlint      |   yes |          — |
+| Web metadata          | `@santi020k/og` |   yes |          — |
 
 **Pawl integration (beta, in progress):** repositories managed by
 [Pawl](https://pawl.santi020k.com) (`@santi020k/pawl`) leave Biome, Oxlint,
@@ -352,7 +352,7 @@ custom:
 
 With `file_mode: append`, changed source paths are appended to the configured
 arguments. Use `project` for analyzers that must always inspect the whole
-project. Supported parsers are `generic`, `codespell`, `eslint-json`,
+project. Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
 `github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, and
 `typos-json`. Generic diagnostics use the familiar format:
 
@@ -497,7 +497,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v2.1.0 --locked'
+  'cargo install --git https://github.com/your-org/quality --tag v2.2.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:
@@ -609,10 +609,10 @@ playground workflow automatically.
 
 ## Find your next step
 
-| Resource | Use it for |
-| --- | --- |
-| [Contributing](CONTRIBUTING.md) | Contributor setup and validation workflow. |
-| [Security policy](SECURITY.md) | Private vulnerability reporting and support boundaries. |
+| Resource                        | Use it for                                              |
+| ------------------------------- | ------------------------------------------------------- |
+| [Contributing](CONTRIBUTING.md) | Contributor setup and validation workflow.              |
+| [Security policy](SECURITY.md)  | Private vulnerability reporting and support boundaries. |
 
 ## Generated social images
 
@@ -625,3 +625,7 @@ copy, asset, renderer, or generator updates invalidate preview caches. Run
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+### This repository's policy
+
+`pnpm check` runs the required Pawl task alongside Rust, Astro, spelling, Action and workflow checks. `pnpm lint` runs the JavaScript and documentation policy directly; `pnpm lint:fix` applies safe fixes. Pawl uses Biome with `@santi020k/pawl-policy`, zero warnings and no baseline. Its declared source inputs let Quality skip unrelated changes and reuse successful checks. See [the lint boundaries](docs/lint-policy.md) for the framework and generated-file contracts.

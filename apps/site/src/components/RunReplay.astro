@@ -7,12 +7,12 @@
  * The page renders the finished session, so it reads in full without JavaScript. The script
  * plays it when it scrolls into view, and again on Replay; with reduced motion only on Replay.
  */
-import { runReplay } from '../lib/run-replay';
+import { runReplay } from "../lib/run-replay";
 
 // The finished panel shows the second run, each bar a share of that run's longest tool.
 const longest = Math.max(...runReplay.tools.map((tool) => tool.second.ms));
 const seconds = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
-const failing = runReplay.tools.filter((tool) => tool.first.status === 'failed').length;
+const failing = runReplay.tools.filter((tool) => tool.first.status === "failed").length;
 ---
 
 <figure class="replay" data-run-replay data-phase="done" aria-label="Example: a coding agent runs quality check, fixes three findings, and runs it again">

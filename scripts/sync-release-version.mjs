@@ -20,9 +20,7 @@ const changedFiles = new Set();
 
 if (!cargoVersion) throw new Error("Could not read the quality-cli Cargo version");
 if (actionPackage.version !== cliPackage.version) {
-  throw new Error(
-    `Release package versions differ: action=${actionPackage.version}, cli=${cliPackage.version}`,
-  );
+  throw new Error(`Release package versions differ: action=${actionPackage.version}, cli=${cliPackage.version}`);
 }
 
 if (!Number.isInteger(majorVersion) || !Number.isInteger(minorVersion)) {
@@ -38,9 +36,7 @@ async function synchronize(path, transform) {
   if (!checkOnly) await writeFile(path, expected);
 }
 
-await synchronize(cargoPath, (contents) =>
-  contents.replace(/^version = "[^"]+"$/m, `version = "${targetVersion}"`),
-);
+await synchronize(cargoPath, (contents) => contents.replace(/^version = "[^"]+"$/m, `version = "${targetVersion}"`));
 
 const releaseReferenceFiles = [
   "README.md",
@@ -51,9 +47,7 @@ const releaseReferenceFiles = [
 ];
 
 for (const path of releaseReferenceFiles) {
-  await synchronize(path, (contents) =>
-    replaceReleaseVersionReferences(contents, targetVersion),
-  );
+  await synchronize(path, (contents) => replaceReleaseVersionReferences(contents, targetVersion));
 }
 
 await synchronize("README.md", (contents) => {
@@ -94,16 +88,12 @@ if (majorVersion >= 1) {
   if (!releaseNotes) {
     throw new Error(`Could not read release notes for ${targetVersion}`);
   }
-  await synchronize("CHANGELOG.md", (contents) =>
-    ensureReleaseHeading(contents, targetVersion, releaseNotes),
-  );
+  await synchronize("CHANGELOG.md", (contents) => ensureReleaseHeading(contents, targetVersion, releaseNotes));
 }
 
 if (checkOnly) {
   if (changedFiles.size > 0) {
-    throw new Error(
-      `Release metadata does not match ${targetVersion}: ${[...changedFiles].join(", ")}`,
-    );
+    throw new Error(`Release metadata does not match ${targetVersion}: ${[...changedFiles].join(", ")}`);
   }
   process.stdout.write(`Release metadata agrees at ${targetVersion}.\n`);
 } else if (changedFiles.size > 0) {

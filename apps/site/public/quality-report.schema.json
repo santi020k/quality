@@ -25,7 +25,11 @@
       "type": "array",
       "items": { "$ref": "#/$defs/skippedTask" }
     },
-    "duration_ms": { "description": "Wall-clock time of the whole run in milliseconds.", "type": "integer", "minimum": 0 }
+    "duration_ms": {
+      "description": "Wall-clock time of the whole run in milliseconds.",
+      "type": "integer",
+      "minimum": 0
+    }
   },
   "$defs": {
     "skippedTask": {
@@ -78,7 +82,18 @@
     "summary": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tools", "passed", "failed", "missing", "diagnostics", "errors", "warnings", "info", "files", "rules"],
+      "required": [
+        "tools",
+        "passed",
+        "failed",
+        "missing",
+        "diagnostics",
+        "errors",
+        "warnings",
+        "info",
+        "files",
+        "rules"
+      ],
       "properties": {
         "tools": { "type": "integer", "minimum": 0 },
         "passed": { "type": "integer", "minimum": 0 },

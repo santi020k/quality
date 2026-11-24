@@ -701,3 +701,93 @@ fn default_comparisons_match_actual_executed_commands_after_an_early_failure() {
     assert!(matching.status.success(), "{}", describe(&matching));
     assert_eq!(json(&matching)["base"]["id"], "run-1000");
 }
+
+// Captured from Pawl 0.4's real Biome engine, with one representative finding.
+const PAWL_REPORT: &str = include_str!("fixtures/pawl-0.4-report.json");
+
+#[test]
+fn pawl_real_report_preserves_positions_engine_rules_and_warnings() {
+    let temp = tempfile::tempdir().unwrap();
+    write_task(
+        temp.path(),
+        &format!("{}; exit 1", print_line(PAWL_REPORT)),
+        "pawl-json",
+    );
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    let report = json(&output);
+    let result = &report["results"][0];
+    assert_eq!(result["failure_kind"], "code");
+    let diagnostic = &result["diagnostics"][0];
+    assert_eq!(diagnostic["path"], "packages/action/src/main.test.ts");
+    assert_eq!(diagnostic["line"], 189);
+    assert_eq!(diagnostic["column"], 37);
+    assert_eq!(diagnostic["severity"], "warning");
+    assert_eq!(diagnostic["rule"], "biome:suspicious/useAwait");
+}
+
+#[test]
+fn pawl_malformed_or_non_json_reports_fail_closed_even_on_success() {
+    for text in [
+        "",
+        "No findings",
+        "{}",
+        "{",
+        r#"{"findings":[{}],"setup":[]}"#,
+        r#"{"findings":[],"setup":[{}]}"#,
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        write_task(temp.path(), &print_line(text), "pawl-json");
+        let output = quality(temp.path(), &["check", "--format", "json"]);
+        assert!(!output.status.success(), "{}", describe(&output));
+        let report = json(&output);
+        assert_eq!(report["results"][0]["failure_kind"], "toolchain");
+        assert_eq!(
+            report["results"][0]["diagnostics"][0]["rule"],
+            "tool-output-unreadable"
+        );
+    }
+}
+
+#[test]
+fn pawl_setup_and_engine_failures_cannot_be_baselined() {
+    for (report, code) in [
+        (
+            r#"{"findings":[],"setup":[{"code":"engine-failed","message":"Biome failed","fix":"Reinstall Biome"}]}"#,
+            2,
+        ),
+        (
+            r#"{"findings":[],"setup":[{"code":"biome-missing","message":"Install Biome"}]}"#,
+            0,
+        ),
+        (r#"{"findings":[],"setup":[]}"#, 2),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        write_task(
+            temp.path(),
+            &format!("{}; exit {code}", print_line(report)),
+            "pawl-json",
+        );
+        let created = quality(temp.path(), &["baseline", "create"]);
+        assert!(!created.status.success(), "{}", describe(&created));
+        let output = quality(temp.path(), &["check", "--format", "json"]);
+        assert!(!output.status.success(), "{}", describe(&output));
+        assert_eq!(json(&output)["results"][0]["failure_kind"], "toolchain");
+    }
+}
+
+#[test]
+fn pawl_clean_report_passes() {
+    let temp = tempfile::tempdir().unwrap();
+    write_task(
+        temp.path(),
+        &print_line(r#"{"findings":[],"setup":[]}"#),
+        "pawl-json",
+    );
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(
+        json(&output)["results"][0]["diagnostics"],
+        serde_json::json!([])
+    );
+}

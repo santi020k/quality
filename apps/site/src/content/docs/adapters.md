@@ -1,30 +1,31 @@
 ---
+
 title: Built-in and custom adapters
 description: Supported analyzers and the extension model for additional tools.
 ---
 
 ## Built-in adapters
 
-| Ecosystem | Analyzer | Check | Format or fix |
-| --- | --- | :---: | :---: |
-| Rust | Cargo fmt | ✓ | format |
-| Rust | Clippy | ✓ | — |
-| Swift | SwiftLint | ✓ | fix |
-| Swift | SwiftFormat | ✓ | format |
-| Android | Android Lint | ✓ | — |
-| Kotlin | detekt | ✓ | — |
-| Kotlin | ktlint | ✓ | format |
-| JavaScript/TypeScript | ESLint | ✓ | fix |
-| JavaScript/TypeScript | Biome | ✓ | format and fix |
-| JavaScript/TypeScript | Oxlint | ✓ | fix |
-| Astro | Astro Check | ✓ | — |
-| JavaScript/TypeScript | Prettier | ✓ | format |
-| Content | CSpell | ✓ | — |
-| Content | Codespell | ✓ | fix |
-| Content | Typos | ✓ | fix |
-| JavaScript/TypeScript | Knip | ✓ | — |
-| GitHub Actions | Actionlint | ✓ | — |
-| Web metadata | `@santi020k/og` | ✓ | — |
+| Ecosystem             | Analyzer        | Check | Format or fix  |
+| --------------------- | --------------- | :---: | :------------: |
+| Rust                  | Cargo fmt       |   ✓   |     format     |
+| Rust                  | Clippy          |   ✓   |       —        |
+| Swift                 | SwiftLint       |   ✓   |      fix       |
+| Swift                 | SwiftFormat     |   ✓   |     format     |
+| Android               | Android Lint    |   ✓   |       —        |
+| Kotlin                | detekt          |   ✓   |       —        |
+| Kotlin                | ktlint          |   ✓   |     format     |
+| JavaScript/TypeScript | ESLint          |   ✓   |      fix       |
+| JavaScript/TypeScript | Biome           |   ✓   | format and fix |
+| JavaScript/TypeScript | Oxlint          |   ✓   |      fix       |
+| Astro                 | Astro Check     |   ✓   |       —        |
+| JavaScript/TypeScript | Prettier        |   ✓   |     format     |
+| Content               | CSpell          |   ✓   |       —        |
+| Content               | Codespell       |   ✓   |      fix       |
+| Content               | Typos           |   ✓   |      fix       |
+| JavaScript/TypeScript | Knip            |   ✓   |       —        |
+| GitHub Actions        | Actionlint      |   ✓   |       —        |
+| Web metadata          | `@santi020k/og` |   ✓   |       —        |
 
 Cargo workspaces, Astro applications, Swift packages, Xcode projects, and
 Android Gradle wrappers are located independently. In a monorepo, each adapter
@@ -120,25 +121,26 @@ tasks:
   pawl:
     name: Pawl
     command: pnpm
-    args: [exec, pawl, check]
+    args: [exec, pawl, check, --format, json]
+    parser: pawl-json
     extensions: [js, jsx, ts, tsx, mjs, cjs, mts, cts, json, css, astro, vue, svelte]
     config_files: [package.json, biome.json, .oxlintrc.json, pawl.config.ts, .pawl/baseline.json]
     required: true
 ```
 
-Quality sets `PAWL_FORMAT=editor` for every task and adapter it runs, unless the
-environment or the task already sets it. Pawl then prints one
-`path:line:column: error: message [rule]` line per finding, and Quality reads
-each one as a diagnostic with its file, position, and engine rule, such as
-`biome:suspicious/noDebugger`. Pawl's findings show with their code in the
-terminal report, in `--format agent`, `--format editor`, GitHub annotations,
-and SARIF. Pawl's own ratchet decides what is new, and its exit codes keep their
-meaning. Run on its own, Pawl prints its usual output.
+The `pawl-json` parser supports Pawl 0.4 reports, including file positions,
+engine rule identifiers, and setup diagnostics. Setup problems and exit code 2
+are toolchain failures, and cannot be absorbed by Quality's baseline. Malformed
+reports fail the check even when the process exits successfully. Pawl's own
+baseline remains responsible for its accepted findings.
 
-The planned adapter will run `pawl check --format json` on changed files,
-report each finding with its engine rule, apply `pawl fix` for `quality fix`,
-and report Pawl setup problems (exit code 2) as toolchain failures rather than
-code findings.
+Quality also supplies `PAWL_FORMAT=editor` as an optional compatibility hint,
+but Pawl 0.4 does not implement that environment variable. Use the explicit
+JSON command and parser above for structured diagnostics. Direct `pawl check`
+keeps its normal human-readable output.
+
+A dedicated adapter for automatic changed-file selection and `quality fix`
+remains planned; this integration runs Pawl as an explicit repository task.
 
 ## External adapters
 

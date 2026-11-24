@@ -26,6 +26,8 @@ pub const SALT_VARIABLE: &str = "QUALITY_CACHE_SALT";
 pub const DEFAULT_DIRECTORY: &str = ".quality/cache";
 
 const ENTRY_SCHEMA_VERSION: u8 = 1;
+const ESLINT_OWNER: &str = ".quality-eslint-owner";
+const ESLINT_OWNER_CONTENT: &str = "quality-eslint-cache-v1\n";
 /// Files that pin dependency resolution or the toolchain. Each one that
 /// exists at the repository root or in the task's directory joins the key.
 const PINNED_FILES: &[&str] = &[
@@ -94,6 +96,12 @@ pub fn prepare_directory(directory: &Path) -> Result<()> {
     if !ignore.exists() {
         crate::atomic::write(&ignore, b"*\n")?;
     }
+    let eslint = directory.join("eslint");
+    match fs::create_dir(&eslint) {
+        Ok(()) => fs::write(eslint.join(ESLINT_OWNER), ESLINT_OWNER_CONTENT)?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error).context("could not prepare the ESLint cache"),
+    }
     Ok(())
 }
 
@@ -116,6 +124,30 @@ impl TaskCache {
             .strip_prefix(&self.root)
             .unwrap_or(Path::new(""));
         let mut files = self.listed_inputs(&spec.inputs)?;
+        // Git never enumerates descendants of linked directories. A glob can
+        // therefore select nothing even though the analyzer reads external files.
+        // Conservatively inspect candidates beneath each pattern's literal prefix.
+        for path in self.listed_inputs(&["**".to_owned()])? {
+            let candidate = Path::new(&path);
+            let overlaps = spec.inputs.iter().any(|input| {
+                let prefix: PathBuf = Path::new(input.trim_start_matches("./"))
+                    .components()
+                    .take_while(|part| {
+                        !part.as_os_str().to_string_lossy().contains(['*', '?', '['])
+                    })
+                    .collect();
+                candidate.starts_with(&prefix) || prefix.starts_with(candidate)
+            });
+            if overlaps {
+                let absolute = self.root.join(candidate);
+                if fs::symlink_metadata(&absolute)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                    && !absolute.is_file()
+                {
+                    bail!("input scope overlaps symlink {path}; run without caching linked inputs");
+                }
+            }
+        }
         for directory in [Path::new(""), workspace] {
             for name in PINNED_FILES
                 .iter()
@@ -126,7 +158,7 @@ impl TaskCache {
                 if candidate
                     .components()
                     .all(|component| matches!(component, std::path::Component::Normal(_)))
-                    && self.root.join(&candidate).is_file()
+                    && self.root.join(&candidate).symlink_metadata().is_ok()
                 {
                     files.insert(portable(&candidate)?);
                 }
@@ -170,9 +202,7 @@ impl TaskCache {
                     return Err(error).with_context(|| format!("could not inspect input {path}"));
                 }
                 Ok(metadata) if metadata.file_type().is_symlink() => {
-                    let target = fs::read_link(&absolute)
-                        .with_context(|| format!("could not read link {path}"))?;
-                    field("link", &format!("{path}\0{}", target.display()));
+                    bail!("input {path} is a symlink; run without caching linked inputs");
                 }
                 Ok(metadata) if metadata.is_file() => regular.push(path.as_str()),
                 Ok(_) => bail!("input {path} is not a regular file (for example, a submodule)"),
@@ -307,8 +337,8 @@ pub struct PruneOutcome {
 }
 
 /// Removes cached task results last written or reused before `now - max_age`,
-/// then the least recently used ones beyond `max_entries`. Stale temporary
-/// files left by an interrupted write go with them.
+/// then the least recently used ones beyond `max_entries`. Unknown, damaged
+/// and temporary files are retained because their ownership is not proven.
 pub fn prune(
     directory: &Path,
     max_age: std::time::Duration,
@@ -317,13 +347,16 @@ pub fn prune(
     now: std::time::SystemTime,
 ) -> Result<PruneOutcome> {
     let tasks = directory.join("tasks");
+    if fs::symlink_metadata(&tasks).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        bail!("refusing to prune a symlinked task cache");
+    }
     let mut entries = Vec::new();
     match fs::read_dir(&tasks) {
         Ok(listing) => {
             for entry in listing {
                 let entry = entry.with_context(|| format!("could not read {}", tasks.display()))?;
                 let metadata = entry.metadata()?;
-                if metadata.is_file() {
+                if metadata.is_file() && recognized_task_entry(&entry.path()) {
                     let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
                     entries.push((modified, entry.path()));
                 }
@@ -362,17 +395,75 @@ pub fn prune(
     Ok(outcome)
 }
 
-/// Removes the directories Quality itself creates, and nothing else: a
-/// misconfigured cache path must never delete unrelated files.
+/// Only exact task-cache records prove ownership; neighboring files and legacy
+/// adapter directories must survive a misconfigured cache directory.
+fn recognized_task_entry(path: &Path) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if path.extension().is_none_or(|extension| extension != "json") || !valid_digest(name) {
+        return false;
+    }
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<CacheEntry>(&bytes).ok())
+        .is_some_and(|entry| entry.schema_version == ENTRY_SCHEMA_VERSION)
+}
+
 pub fn clear(directory: &Path) -> Result<Vec<PathBuf>> {
     let mut removed = Vec::new();
     for name in ["tasks", "eslint"] {
         let path = directory.join(name);
-        match fs::remove_dir_all(&path) {
-            Ok(()) => removed.push(path),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("could not remove {}", path.display()));
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            bail!("refusing to clear symlinked cache {}", path.display());
+        }
+        let listing = match fs::read_dir(&path) {
+            Ok(listing) => listing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).context("could not inspect the cache directory"),
+        };
+        let owned_eslint = name == "eslint"
+            && fs::symlink_metadata(path.join(ESLINT_OWNER))
+                .is_ok_and(|metadata| metadata.is_file())
+            && fs::read_to_string(path.join(ESLINT_OWNER))
+                .is_ok_and(|value| value == ESLINT_OWNER_CONTENT);
+        for entry in listing {
+            let entry = entry?;
+            let file = entry.path();
+            let owned = if name == "tasks" {
+                recognized_task_entry(&file)
+            } else {
+                owned_eslint
+                    && entry.file_type()?.is_file()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with(".cache_"))
+            };
+            if owned {
+                fs::remove_file(&file)
+                    .with_context(|| format!("could not remove {}", file.display()))?;
+                removed.push(file);
+            }
+        }
+        // Empty task directories may be retired after deleting owned records.
+        // Never recursively remove a directory containing unknown files.
+        if name == "tasks"
+            && removed
+                .iter()
+                .any(|file| file.parent() == Some(path.as_path()))
+        {
+            match fs::remove_dir(&path) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                    ) => {}
+                Err(error) => return Err(error).context("could not remove the empty task cache"),
             }
         }
     }
@@ -836,12 +927,16 @@ mod tests {
             .unwrap();
         let cache_directory = root.join(DEFAULT_DIRECTORY);
         write(&cache_directory, "eslint/.cache_1", "{}");
+        write(&cache_directory, "eslint/keep.txt", "mine");
+        write(&cache_directory, "tasks/readme.json", "{}");
         write(&cache_directory, "unrelated/keep.txt", "mine");
 
         let removed = clear(&cache_directory).unwrap();
         assert_eq!(removed.len(), 2);
-        assert!(!cache_directory.join("tasks").exists());
-        assert!(!cache_directory.join("eslint").exists());
+        assert!(!cache.entry_path(&"a".repeat(40)).exists());
+        assert!(!cache_directory.join("eslint/.cache_1").exists());
+        assert!(cache_directory.join("eslint/keep.txt").exists());
+        assert!(cache_directory.join("tasks/readme.json").exists());
         assert!(cache_directory.join("unrelated/keep.txt").exists());
         assert!(cache_directory.join(".gitignore").exists());
         assert!(clear(&cache_directory).unwrap().is_empty());

@@ -755,3 +755,97 @@ fn cache_commands_report_prune_and_clear_the_result_cache() {
     assert!(String::from_utf8_lossy(&again.stdout).contains("already empty"));
     assert!(result(&report(root, &[]).1, "lint").get("cached").is_none());
 }
+
+#[test]
+fn linked_inputs_never_reuse_a_pass_after_external_content_changes() {
+    for directory_link in [false, true] {
+        let external = tempfile::tempdir().unwrap();
+        fs::write(external.path().join("config.txt"), "good\n").unwrap();
+        let input = if directory_link {
+            "linked/**/*.txt"
+        } else {
+            "config.txt"
+        };
+        let read = if directory_link {
+            "linked/config.txt"
+        } else {
+            "config.txt"
+        };
+        let directory = repository(json!({"version": 1, "tasks": {
+            "lint": {"command": "sh", "args": ["-c", format!("test \"$(cat {read})\" = good")],
+                "inputs": [input], "cache": true}
+        }}));
+        let root = directory.path();
+        if directory_link {
+            std::os::unix::fs::symlink(external.path(), root.join("linked")).unwrap();
+        } else {
+            std::os::unix::fs::symlink(external.path().join("config.txt"), root.join("config.txt"))
+                .unwrap();
+        }
+        let (code, first) = report(root, &[]);
+        assert_eq!(code, Some(0), "{first}");
+        assert!(result(&first, "lint").get("cached").is_none());
+        fs::write(external.path().join("config.txt"), "bad\n").unwrap();
+        let (code, changed) = report(root, &[]);
+        assert_eq!(code, Some(1), "{changed}");
+        assert!(result(&changed, "lint").get("cached").is_none());
+    }
+}
+
+#[test]
+fn cache_cleanup_preserves_repository_tasks_and_unowned_adapter_files() {
+    let directory = repository(json!({"version": 1, "cache": {"directory": "."}}));
+    let root = directory.path();
+    fs::create_dir(root.join("tasks")).unwrap();
+    fs::create_dir(root.join("eslint")).unwrap();
+    for path in [
+        "tasks/release.json",
+        "tasks/publish.sh",
+        "eslint/.cache_legacy",
+    ] {
+        fs::write(root.join(path), "user-owned content\n").unwrap();
+    }
+    let cleared = quality(root, &["cache", "clear"]);
+    assert!(cleared.status.success(), "{cleared:?}");
+    let pruned = quality(
+        root,
+        &[
+            "cache",
+            "prune",
+            "--max-age-days",
+            "0",
+            "--max-entries",
+            "0",
+        ],
+    );
+    assert!(pruned.status.success(), "{pruned:?}");
+    for path in [
+        "tasks/release.json",
+        "tasks/publish.sh",
+        "eslint/.cache_legacy",
+    ] {
+        assert_eq!(
+            fs::read_to_string(root.join(path)).unwrap(),
+            "user-owned content\n"
+        );
+    }
+}
+
+#[test]
+fn cache_cleanup_refuses_symlinked_task_directories() {
+    let external = tempfile::tempdir().unwrap();
+    let directory = repository(json!({"version": 1, "cache": {"directory": "."}}));
+    fs::write(external.path().join("keep.txt"), "mine").unwrap();
+    std::os::unix::fs::symlink(external.path(), directory.path().join("tasks")).unwrap();
+    for arguments in [
+        vec!["cache", "clear"],
+        vec!["cache", "prune", "--max-entries", "0"],
+    ] {
+        let output = quality(directory.path(), &arguments);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(
+            fs::read_to_string(external.path().join("keep.txt")).unwrap(),
+            "mine"
+        );
+    }
+}

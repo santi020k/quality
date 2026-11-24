@@ -22,7 +22,7 @@ without exposing their values:
    branches for equivalent changes before retiring them.
 2. Add a Changeset for user-visible changes. The CLI and Action are a fixed
    version group and must remain on the same version. For this candidate, the
-   target is `2.1.0`; the documentation package has its own version.
+   target is `2.2.0`; the documentation package has its own version.
 3. Run `pnpm changeset status` and review the proposed versions. Run the documented
    `pnpm version-packages` generator on the release branch to update Cargo,
    installation examples, compatibility references, and changelogs together.
@@ -144,12 +144,12 @@ within each consumer's existing major version, and `pnpm check:security` reports
 no known vulnerabilities. These changes remain part of the prepared 1.4.0
 candidate; the generated release notes already include dependency remediation.
 
-| Dependency | Previous version | Patched version | Upstream security notes |
-| --- | --- | --- | --- |
-| launch-editor | 2.14.1 | 2.14.2 | [Windows argument escaping](https://github.com/advisories/GHSA-698v-4r3x-3vcv), [editor flag injection](https://github.com/advisories/GHSA-r825-w8mm-5pxw), [Windows file validation](https://github.com/advisories/GHSA-587h-7wmj-h5pm) |
-| Zod | 4.6.5 | 4.6.7 | [Collection bounds fix in 4.6.6](https://github.com/colinhacks/zod/releases/tag/v4.6.6) |
-| Undici | 6.29.0 / 7.29.1 / 8.11.2 | 6.29.1 / 7.30.1 / 8.12.3 | [6.x fixes](https://github.com/nodejs/undici/releases/tag/v6.29.1), [7.x fixes](https://github.com/nodejs/undici/releases/tag/v7.30.1), [8.x security fixes](https://github.com/nodejs/undici/releases/tag/v8.12.2) and [follow-up fixes](https://github.com/nodejs/undici/releases/tag/v8.12.3) |
-| fast-uri | 3.1.8 | 3.1.9 | [URI parsing security fixes](https://github.com/fastify/fast-uri/releases/tag/v3.1.9) |
+| Dependency    | Previous version         | Patched version          | Upstream security notes                                                                                                                                                                                                                                                                          |
+| ------------- | ------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| launch-editor | 2.14.1                   | 2.14.2                   | [Windows argument escaping](https://github.com/advisories/GHSA-698v-4r3x-3vcv), [editor flag injection](https://github.com/advisories/GHSA-r825-w8mm-5pxw), [Windows file validation](https://github.com/advisories/GHSA-587h-7wmj-h5pm)                                                         |
+| Zod           | 4.6.5                    | 4.6.7                    | [Collection bounds fix in 4.6.6](https://github.com/colinhacks/zod/releases/tag/v4.6.6)                                                                                                                                                                                                          |
+| Undici        | 6.29.0 / 7.29.1 / 8.11.2 | 6.29.1 / 7.30.2 / 8.12.3 | [6.x fixes](https://github.com/nodejs/undici/releases/tag/v6.29.1), [7.x fixes](https://github.com/nodejs/undici/releases/tag/v7.30.2), [8.x security fixes](https://github.com/nodejs/undici/releases/tag/v8.12.2) and [follow-up fixes](https://github.com/nodejs/undici/releases/tag/v8.12.3) |
+| fast-uri      | 3.1.8                    | 3.1.9                    | [URI parsing security fixes](https://github.com/fastify/fast-uri/releases/tag/v3.1.9)                                                                                                                                                                                                            |
 
 Versions and runtime requirements were checked against the official npm
 registry and upstream security notes. Miniflare pins its Undici dependency

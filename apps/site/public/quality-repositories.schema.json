@@ -19,7 +19,16 @@
     "repository": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "configured", "created", "status", "detected_adapters", "generated_tasks", "doctor_errors", "missing_toolchains"],
+      "required": [
+        "path",
+        "configured",
+        "created",
+        "status",
+        "detected_adapters",
+        "generated_tasks",
+        "doctor_errors",
+        "missing_toolchains"
+      ],
       "properties": {
         "path": { "type": "string" },
         "configured": { "type": "boolean" },

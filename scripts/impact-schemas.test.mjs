@@ -19,11 +19,13 @@ const ajv = new Ajv2020({ allErrors: true, strict: true });
 for (const filename of Object.values(names)) {
   ajv.addSchema(JSON.parse(readFileSync(join(repository, "apps/site/public", filename), "utf8")));
 }
-const validators = Object.fromEntries(Object.entries(names).map(([kind, filename]) => {
-  const validate = ajv.getSchema(`https://quality.santi020k.com/${filename}`);
-  assert.ok(validate, `compile ${filename}`);
-  return [kind, validate];
-}));
+const validators = Object.fromEntries(
+  Object.entries(names).map(([kind, filename]) => {
+    const validate = ajv.getSchema(`https://quality.santi020k.com/${filename}`);
+    assert.ok(validate, `compile ${filename}`);
+    return [kind, validate];
+  }),
+);
 
 function valid(kind, value) {
   assert.equal(validators[kind](value), true, JSON.stringify(validators[kind].errors));
@@ -66,7 +68,13 @@ const plan = {
   selected: [
     { id: "audit", command: "pnpm", args: ["audit"], depends_on: [], reasons: [{ kind: "always" }] },
     { id: "build", command: "pnpm", args: ["build"], depends_on: [], reasons: [{ kind: "input", path: "source.txt" }] },
-    { id: "browser", command: "pnpm", args: ["test:browser"], depends_on: ["build"], reasons: [{ kind: "dependent", node: "build" }] },
+    {
+      id: "browser",
+      command: "pnpm",
+      args: ["test:browser"],
+      depends_on: ["build"],
+      reasons: [{ kind: "dependent", node: "build" }],
+    },
   ],
   skipped: [],
   batches: [["audit", "build"], ["browser"]],
@@ -104,15 +112,40 @@ test("impact configuration enforces identifiers, paths, commands and argument co
   for (const id of ["", "Uppercase", "with space", "line\n"]) {
     invalid("config", { schema_version: 1, nodes: { [id]: { command: "check" } } }, `node: ${JSON.stringify(id)}`);
   }
-  for (const path of ["", "../escape", "/absolute", "src//", "src/*", "src/?", "src/[x]", "C:/repo", "src\\file", "src/../file", "src/./file", "src/\nfile"]) {
+  for (const path of [
+    "",
+    "../escape",
+    "/absolute",
+    "src//",
+    "src/*",
+    "src/?",
+    "src/[x]",
+    "C:/repo",
+    "src\\file",
+    "src/../file",
+    "src/./file",
+    "src/\nfile",
+  ]) {
     invalid("config", { ...config, global_inputs: [path] }, `input: ${JSON.stringify(path)}`);
   }
   for (const command of ["", " ", "\u00a0", "check\n", "check\u0000"]) {
     invalid("config", { schema_version: 1, nodes: { check: { command } } }, `command: ${JSON.stringify(command)}`);
   }
-  invalid("config", { schema_version: 1, nodes: { check: { command: "check", args: ["bad\u0000argument"] } } }, "NUL argument");
-  invalid("config", { schema_version: 1, nodes: { check: { command: "check", working_directory: "../outside" } } }, "escaping working directory");
-  invalid("config", { schema_version: 1, nodes: { check: { command: "check", unknown: true } } }, "unknown node property");
+  invalid(
+    "config",
+    { schema_version: 1, nodes: { check: { command: "check", args: ["bad\u0000argument"] } } },
+    "NUL argument",
+  );
+  invalid(
+    "config",
+    { schema_version: 1, nodes: { check: { command: "check", working_directory: "../outside" } } },
+    "escaping working directory",
+  );
+  invalid(
+    "config",
+    { schema_version: 1, nodes: { check: { command: "check", unknown: true } } },
+    "unknown node property",
+  );
   valid("config", {
     schema_version: 1,
     global_inputs: ["src/", "src/", "á file.ts"],
@@ -122,22 +155,54 @@ test("impact configuration enforces identifiers, paths, commands and argument co
 
 test("impact plans enforce reason variants, batches, identities and conservative modes", () => {
   for (const mutate of [
-    (value) => { value.plan_id = "git-blob:short"; },
-    (value) => { value.source.head = `${commit}\n`; },
-    (value) => { value.source.comparison = "unknown"; },
-    (value) => { value.selected[0].reasons = [{ kind: "unknown" }]; },
-    (value) => { value.selected[0].reasons = [{ kind: "input" }]; },
-    (value) => { value.selected[0].reasons = [{ kind: "always", path: "extra" }]; },
-    (value) => { value.selected[0].reasons = []; },
-    (value) => { value.batches = [[]]; },
-    (value) => { value.batches = [["audit", "audit"]]; },
-    (value) => { value.changed_paths = ["../outside"]; },
-    (value) => { value.changed_paths = ["source/"]; },
-    (value) => { value.changed_paths.push("source.txt"); },
-    (value) => { value.mode = "full"; },
-    (value) => { value.full_requested = true; },
-    (value) => { value.reasons = [{ kind: "explicit_full" }]; },
-    (value) => { delete value.config_path; },
+    (value) => {
+      value.plan_id = "git-blob:short";
+    },
+    (value) => {
+      value.source.head = `${commit}\n`;
+    },
+    (value) => {
+      value.source.comparison = "unknown";
+    },
+    (value) => {
+      value.selected[0].reasons = [{ kind: "unknown" }];
+    },
+    (value) => {
+      value.selected[0].reasons = [{ kind: "input" }];
+    },
+    (value) => {
+      value.selected[0].reasons = [{ kind: "always", path: "extra" }];
+    },
+    (value) => {
+      value.selected[0].reasons = [];
+    },
+    (value) => {
+      value.batches = [[]];
+    },
+    (value) => {
+      value.batches = [["audit", "audit"]];
+    },
+    (value) => {
+      value.changed_paths = ["../outside"];
+    },
+    (value) => {
+      value.changed_paths = ["source/"];
+    },
+    (value) => {
+      value.changed_paths.push("source.txt");
+    },
+    (value) => {
+      value.mode = "full";
+    },
+    (value) => {
+      value.full_requested = true;
+    },
+    (value) => {
+      value.reasons = [{ kind: "explicit_full" }];
+    },
+    (value) => {
+      delete value.config_path;
+    },
   ]) {
     const altered = structuredClone(plan);
     mutate(altered);
@@ -181,31 +246,53 @@ test("impact verification reports enforce counts and pass/failure consistency", 
   invalid("verification", { ...verification, checked_nodes: -1 }, "negative count");
   invalid("verification", { ...verification, checked_nodes: 0.5 }, "fractional count");
   invalid("verification", { ...verification, passed: false }, "failure without reasons");
-  invalid("verification", { ...verification, failures: [{ id: "audit", reason: "missing result" }] }, "success with failures");
-  invalid("verification", { ...verification, passed: false, failures: [{ id: "audit", reason: "unknown" }] }, "unknown failure reason");
+  invalid(
+    "verification",
+    { ...verification, failures: [{ id: "audit", reason: "missing result" }] },
+    "success with failures",
+  );
+  invalid(
+    "verification",
+    { ...verification, passed: false, failures: [{ id: "audit", reason: "unknown" }] },
+    "unknown failure reason",
+  );
   valid("verification", { ...verification, passed: false, failures: [{ id: "audit", reason: "missing result" }] });
 });
 
 test("real CLI affected/full plans and successful/failed verification conform to public schemas", () => {
   const root = mkdtempSync(join(tmpdir(), "quality-impact-schema-"));
-  const environment = { ...process.env };
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"]) {
-    delete environment[key];
-  }
+  const excluded = new Set([
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+  ]);
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !excluded.has(key)));
   function git(...args) {
     const output = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env: environment });
     assert.equal(output.status, 0, output.error?.message ?? output.stderr);
     return output.stdout.trim();
   }
   function quality(expectedExit, ...args) {
-    const output = spawnSync("cargo", ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "--root", root, ...args, "--format", "json"], {
-      cwd: repository,
-      encoding: "utf8",
-      env: environment,
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const output = spawnSync(
+      "cargo",
+      ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "--root", root, ...args, "--format", "json"],
+      {
+        cwd: repository,
+        encoding: "utf8",
+        env: environment,
+        maxBuffer: 16 * 1024 * 1024,
+      },
+    );
     assert.equal(output.status, expectedExit, output.error?.message ?? output.stderr);
-    return JSON.parse(output.stdout);
+    /** @type {unknown} */
+    const report = JSON.parse(output.stdout);
+    assert.ok(report !== null && typeof report === "object" && !Array.isArray(report));
+    return Object.fromEntries(Object.entries(report));
   }
   try {
     git("init", "--quiet");

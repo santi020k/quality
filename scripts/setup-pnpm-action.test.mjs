@@ -8,10 +8,9 @@ const reusableWorkflowPath = ".github/workflows/reusable-pnpm-ci.yml";
 
 test("the shared pnpm action forwards its registry URL through every Node setup path", async () => {
   const action = await readFile(actionPath, "utf8");
-  const registryForwards =
-    action.match(/^\s+registry-url: \$\{\{ inputs\.registry-url \}\}$/gm)?.length ?? 0;
+  const registryForwards = action.match(/^\s+registry-url: \$\{\{ inputs\.registry-url \}\}$/gm)?.length ?? 0;
 
-  assert.match(action, /^  registry-url:\n    description: .+$/m);
+  assert.match(action, /^ {2}registry-url:\n {4}description: .+$/m);
   assert.equal(registryForwards, 4);
 });
 
@@ -29,10 +28,7 @@ test("shared pnpm automation offers an opt-in, revision-safe task cache", async 
     assert.match(contents, /\$\{\{ github\.sha \}\}/);
     assert.match(contents, /\$\{\{ runner\.arch \}\}/);
     assert.match(contents, /hashFiles\(inputs\.node-version-file\)/);
-    assert.match(
-      contents,
-      /node-\$\{\{ inputs\.node-version \}\}-\$\{\{ hashFiles\(inputs\.node-version-file\) \}\}-/,
-    );
+    assert.match(contents, /node-\$\{\{ inputs\.node-version \}\}-\$\{\{ hashFiles\(inputs\.node-version-file\) \}\}-/);
   }
 
   assert.match(action, /task-cache-hit:/);
@@ -41,10 +37,7 @@ test("shared pnpm automation offers an opt-in, revision-safe task cache", async 
 test("the registry documentation keeps credentials in the consuming workflow", async () => {
   const documentation = await readFile(documentationPath, "utf8");
 
-  assert.match(
-    documentation,
-    /santi020k\/quality\/actions\/setup-pnpm@eec1701b98bcc0b76d36af288ee78a0369cd84cc/,
-  );
+  assert.match(documentation, /santi020k\/quality\/actions\/setup-pnpm@eec1701b98bcc0b76d36af288ee78a0369cd84cc/);
   assert.match(documentation, /registry-url: https:\/\/registry\.npmjs\.org/);
   assert.match(documentation, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
   assert.match(documentation, /dependency installation also requires a\nprivate registry/);
@@ -60,19 +53,22 @@ test("manual release and deployment runs require the main branch", async () => {
 
   for (const { path, entryJobs } of workflows) {
     const contents = await readFile(path, "utf8");
-    assert.match(contents, /^  workflow_dispatch:/m);
-    const jobs = contents.slice(contents.indexOf("\njobs:\n")).split(/(?=^  [a-z][a-z-]*:\n)/m);
+    assert.match(contents, /^ {2}workflow_dispatch:/m);
+    const jobs = contents.slice(contents.indexOf("\njobs:\n")).split(/(?=^ {2}[a-z][a-z-]*:\n)/m);
     for (const name of entryJobs) {
       const job = jobs.find((section) => section.startsWith(`  ${name}:\n`));
       assert.ok(job, `${path} must declare the ${name} entry job`);
-      assert.match(job, /^    if: github\.ref == 'refs\/heads\/main'(?: && needs\.eligibility\.outputs\.eligible == 'true')?$/m);
+      assert.match(
+        job,
+        /^ {4}if: github\.ref == 'refs\/heads\/main'(?: && needs\.eligibility\.outputs\.eligible == 'true')?$/m,
+      );
     }
   }
 });
 
 test("Rust audits reject warnings without giving pull requests write credentials", async () => {
   const workflow = await readFile(".github/workflows/rust-audit.yml", "utf8");
-  assert.match(workflow, /permissions:\n  contents: read\n/);
+  assert.match(workflow, /permissions:\n {2}contents: read\n/);
   assert.doesNotMatch(workflow, /: write|secrets\.|rustsec\/audit-check|--ignore/);
   assert.match(workflow, /cargo install cargo-audit --locked --version 0\.22\.2/);
   assert.match(workflow, /test "\$\(cargo-audit --version\)" = "cargo-audit 0\.22\.2"/);
@@ -84,14 +80,17 @@ test("ordinary PRs use their actual base while release and manual CI stay full",
   const workflow = await readFile(".github/workflows/ci.yml", "utf8");
   assert.match(workflow, /branches: \[main, "release\/v\*"\]/);
   assert.match(workflow, /QUALITY_CI_BASE: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
-  assert.match(workflow, /QUALITY_CI_FULL:.*github\.event_name == 'workflow_dispatch'.*startsWith\(github\.head_ref, 'release\/'\)/);
+  assert.match(
+    workflow,
+    /QUALITY_CI_FULL:.*github\.event_name == 'workflow_dispatch'.*startsWith\(github\.head_ref, 'release\/'\)/,
+  );
   assert.match(workflow, /pnpm changeset status --since="\$QUALITY_CI_BASE"/);
   assert.match(workflow, /if: github\.event_name == 'pull_request' && github\.head_ref/);
 });
 
 test("CodeQL refreshes the default branch baseline after merges", async () => {
   const workflow = await readFile(".github/workflows/codeql.yml", "utf8");
-  assert.match(workflow, /on:\n  push:\n    branches: \[main\]\n  pull_request:/);
+  assert.match(workflow, /on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:/);
 });
 
 test("shared pnpm automation restores caches without letting other refs save them", async () => {
@@ -99,8 +98,7 @@ test("shared pnpm automation restores caches without letting other refs save the
     readFile(actionPath, "utf8"),
     readFile(reusableWorkflowPath, "utf8"),
   ]);
-  const defaultBranch =
-    "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)";
+  const defaultBranch = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)";
 
   for (const contents of [action, reusableWorkflow]) {
     for (const input of [
@@ -113,11 +111,7 @@ test("shared pnpm automation restores caches without letting other refs save the
     ]) {
       assert.match(contents, new RegExp(`^\\s+${input}:$`, "m"));
     }
-    assert.equal(
-      contents.match(/uses: actions\/cache\/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/g)
-        ?.length,
-      2,
-    );
+    assert.equal(contents.match(/uses: actions\/cache\/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/g)?.length, 2);
     assert.ok(contents.includes(`inputs.task-cache-save == 'default-branch' && !(${defaultBranch})`));
     assert.ok(contents.includes(`inputs.quality-cache-save != 'always' && !(${defaultBranch})`));
     assert.match(
@@ -131,10 +125,10 @@ test("shared pnpm automation restores caches without letting other refs save the
     );
   }
 
-  assert.match(action, /^  task-cache-save:\n    description: .+\n    default: always$/m);
-  assert.match(action, /^  quality-cache:\n    description: .+\n    default: "false"$/m);
-  assert.match(reusableWorkflow, /^      task-cache-save:\n        description: .+\n        default: always$/m);
-  assert.match(reusableWorkflow, /^      quality-cache:\n        description: .+\n        default: false$/m);
+  assert.match(action, /^ {2}task-cache-save:\n {4}description: .+\n {4}default: always$/m);
+  assert.match(action, /^ {2}quality-cache:\n {4}description: .+\n {4}default: "false"$/m);
+  assert.match(reusableWorkflow, /^ {6}task-cache-save:\n {8}description: .+\n {8}default: always$/m);
+  assert.match(reusableWorkflow, /^ {6}quality-cache:\n {8}description: .+\n {8}default: false$/m);
   for (const output of ["quality-cache-hit", "playwright-version", "playwright-cache-hit"]) {
     assert.match(action, new RegExp(`^  ${output}:$`, "m"));
   }
@@ -146,13 +140,16 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
     readFile(documentationPath, "utf8"),
   ]);
 
-  assert.match(reusableWorkflow, /^      pull-request-command:$/m);
-  assert.match(reusableWorkflow, /^      quality-version:$/m);
+  assert.match(reusableWorkflow, /^ {6}pull-request-command:$/m);
+  assert.match(reusableWorkflow, /^ {6}quality-version:$/m);
   assert.match(
     reusableWorkflow,
     /QUALITY_CI_COMMAND: \$\{\{ github\.event_name == 'pull_request' && inputs\.pull-request-command != '' && inputs\.pull-request-command \|\| inputs\.command \}\}/,
   );
-  assert.match(reusableWorkflow, /QUALITY_BASE_REF: \$\{\{ github\.base_ref && format\('origin\/\{0\}', github\.base_ref\) \|\| '' \}\}/);
+  assert.match(
+    reusableWorkflow,
+    /QUALITY_BASE_REF: \$\{\{ github\.base_ref && format\('origin\/\{0\}', github\.base_ref\) \|\| '' \}\}/,
+  );
   assert.match(reusableWorkflow, /\[\[ ! "\$QUALITY_VERSION" =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
   assert.match(reusableWorkflow, /if: inputs\.quality-version != ''/);
 

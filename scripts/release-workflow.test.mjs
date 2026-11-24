@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -10,20 +10,23 @@ const workflow = readFileSync(".github/workflows/release.yml", "utf8");
 const notesScript = resolve("scripts/prepare-release-notes.mjs");
 
 function job(name) {
-  const section = workflow.split(/(?=^  [a-z][a-z-]*:\n)/m)
-    .find((part) => part.startsWith(`  ${name}:\n`));
+  const section = workflow.split(/(?=^ {2}[a-z][a-z-]*:\n)/m).find((part) => part.startsWith(`  ${name}:\n`));
   assert.ok(section, `Missing ${name} job`);
   return section;
 }
 
 function runStep(jobName, stepName) {
-  const section = job(jobName).split(/(?=^      - )/m)
+  const section = job(jobName)
+    .split(/(?=^ {6}- )/m)
     .find((part) => part.includes(`name: ${stepName}\n`));
   assert.ok(section, `Missing ${stepName} step`);
   const run = section.split("        run: |\n")[1];
   assert.ok(run, `Missing shell script for ${stepName}`);
-  return run.split("\n").filter((line) => line.startsWith("          "))
-    .map((line) => line.slice(10)).join("\n");
+  return run
+    .split("\n")
+    .filter((line) => line.startsWith("          "))
+    .map((line) => line.slice(10))
+    .join("\n");
 }
 
 function fixture(t) {
@@ -33,15 +36,26 @@ function fixture(t) {
   mkdirSync(bin);
   const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
   git("init", "--quiet");
-  git("-c", "user.name=Release test", "-c", "user.email=release@example.invalid",
-    "commit", "--quiet", "--allow-empty", "-m", "Fixture");
+  git(
+    "-c",
+    "user.name=Release test",
+    "-c",
+    "user.email=release@example.invalid",
+    "commit",
+    "--quiet",
+    "--allow-empty",
+    "-m",
+    "Fixture",
+  );
   const sha = git("rev-parse", "HEAD");
   const callsPath = join(directory, "gh-calls.jsonl");
   const outputPath = join(directory, "outputs");
   writeFileSync(callsPath, "");
   writeFileSync(outputPath, "");
-  writeFileSync(join(bin, "cargo"), '#!/bin/sh\nprintf \'%s\\n\' "$FAKE_CARGO_METADATA"\n', { mode: 0o755 });
-  writeFileSync(join(bin, "gh"), `#!/usr/bin/env node
+  writeFileSync(join(bin, "cargo"), "#!/bin/sh\nprintf '%s\\n' \"$FAKE_CARGO_METADATA\"\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(process.env.GH_CALLS, JSON.stringify(args) + "\\n");
@@ -76,7 +90,9 @@ if (args[0] === "api" && endpoint.includes("/commits/")) {
 } else if (args[0] === "api" && endpoint.endsWith("/releases/latest")) {
   reply({ tag_name: process.env.FAKE_LATEST_TAG }, process.env.FAKE_LATEST_EXISTS === "false" ? 404 : 200);
 }
-`, { mode: 0o755 });
+`,
+    { mode: 0o755 },
+  );
   const env = {
     ...process.env,
     PATH: `${bin}:${process.env.PATH}`,
@@ -100,17 +116,35 @@ if (args[0] === "api" && endpoint.includes("/commits/")) {
     FAKE_RELEASE_EXISTS: "false",
   };
   return {
-    directory, env, git, sha,
+    directory,
+    env,
+    git,
+    sha,
     run(jobName, stepName, overrides = {}) {
       return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", runStep(jobName, stepName)], {
-        cwd: directory, env: { ...env, ...overrides }, encoding: "utf8",
+        cwd: directory,
+        env: { ...env, ...overrides },
+        encoding: "utf8",
       });
     },
     calls() {
-      return readFileSync(callsPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+      return readFileSync(callsPath, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          const value = /** @type {unknown} */ (JSON.parse(line));
+          assert.ok(Array.isArray(value) && value.every((entry) => typeof entry === "string"));
+          return value.map(String);
+        });
     },
     outputs() {
-      return Object.fromEntries(readFileSync(outputPath, "utf8").trim().split("\n").map((line) => line.split("=")));
+      return Object.fromEntries(
+        readFileSync(outputPath, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => line.split("=")),
+      );
     },
   };
 }
@@ -120,7 +154,8 @@ function assertSuccess(result) {
 }
 
 test("prepared notes retain migration guidance and select only the exact version", () => {
-  const changelog = "# Changelog\n\n## Unreleased\n\nFuture.\n\n## 2.0.0\n\n### Major Changes\n\n- Migrate old config.\n\n## 2.0.0-rc.1\n\nPreview only.\n\n## 1.4.0\n\nOld.\n";
+  const changelog =
+    "# Changelog\n\n## Unreleased\n\nFuture.\n\n## 2.0.0\n\n### Major Changes\n\n- Migrate old config.\n\n## 2.0.0-rc.1\n\nPreview only.\n\n## 1.4.0\n\nOld.\n";
   assert.equal(prepareReleaseNotes(changelog, "2.0.0"), "### Major Changes\n\n- Migrate old config.\n");
   assert.equal(prepareReleaseNotes(changelog, "2.0.0-rc.1"), "Preview only.\n");
   assert.throws(() => prepareReleaseNotes(changelog, "3.0.0"), /no prepared release notes/);
@@ -147,9 +182,11 @@ for (const [version, prerelease] of [
 ]) {
   test(`release preparation classifies ${version} correctly`, (t) => {
     const f = fixture(t);
-    assertSuccess(f.run("prepare", "Resolve version", {
-      FAKE_CARGO_METADATA: JSON.stringify({ packages: [{ name: "quality-cli", version }] }),
-    }));
+    assertSuccess(
+      f.run("prepare", "Resolve version", {
+        FAKE_CARGO_METADATA: JSON.stringify({ packages: [{ name: "quality-cli", version }] }),
+      }),
+    );
     assert.deepEqual(f.outputs(), { version, tag: `v${version}`, prerelease, release: "true" });
   });
 }
@@ -157,13 +194,30 @@ for (const [version, prerelease] of [
 for (const annotated of [false, true]) {
   test(`preparation accepts matching ${annotated ? "annotated" : "lightweight"} tags and rejects a different commit`, (t) => {
     const f = fixture(t);
-    f.git("-c", "user.name=Release test", "-c", "user.email=release@example.invalid", "tag",
-      ...(annotated ? ["-a", "-m", "Prepared release"] : []), f.env.TAG);
+    f.git(
+      "-c",
+      "user.name=Release test",
+      "-c",
+      "user.email=release@example.invalid",
+      "tag",
+      ...(annotated ? ["-a", "-m", "Prepared release"] : []),
+      f.env.TAG,
+    );
     assertSuccess(f.run("prepare", "Resolve version"));
-    f.git("-c", "user.name=Release test", "-c", "user.email=release@example.invalid",
-      "commit", "--quiet", "--allow-empty", "-m", "Other commit");
+    f.git(
+      "-c",
+      "user.name=Release test",
+      "-c",
+      "user.email=release@example.invalid",
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "-m",
+      "Other commit",
+    );
     const failure = f.run("prepare", "Resolve version", {
-      GITHUB_SHA: f.git("rev-parse", "HEAD"), FAKE_RELEASE_EXISTS: "true",
+      GITHUB_SHA: f.git("rev-parse", "HEAD"),
+      FAKE_RELEASE_EXISTS: "true",
     });
     assert.equal(failure.status, 1);
     assert.match(failure.stdout, /Existing tag .* does not point to the release commit/);
@@ -173,12 +227,21 @@ for (const annotated of [false, true]) {
 test("publication creates an absent tag at the intended commit and never moves an existing wrong tag", (t) => {
   const f = fixture(t);
   assertSuccess(f.run("publish", "Ensure version tag matches release commit", { FAKE_TAG_EXISTS: "false" }));
-  assert.ok(f.calls().some((args) => args.includes("POST") && args.includes(`sha=${f.sha}`) && args.includes("ref=refs/tags/v2.0.0")));
+  assert.ok(
+    f
+      .calls()
+      .some((args) => args.includes("POST") && args.includes(`sha=${f.sha}`) && args.includes("ref=refs/tags/v2.0.0")),
+  );
   const before = f.calls().length;
   const failure = f.run("publish", "Ensure version tag matches release commit", { FAKE_TAG_SHA: "b".repeat(40) });
   assert.equal(failure.status, 1);
   assert.match(failure.stdout, /does not point to the release commit/);
-  assert.ok(f.calls().slice(before).every((args) => !args.includes("POST") && !args.includes("PATCH")));
+  assert.ok(
+    f
+      .calls()
+      .slice(before)
+      .every((args) => !args.includes("POST") && !args.includes("PATCH")),
+  );
 });
 
 test("an existing release at the intended commit remains eligible for smoke on push reruns", (t) => {
@@ -213,7 +276,10 @@ for (const prerelease of ["false", "true"]) {
 test("published smoke verifies both the remote tag and the Action checkout", (t) => {
   const f = fixture(t);
   assertSuccess(f.run("action-smoke", "Verify published release commit"));
-  for (const overrides of [{ FAKE_TAG_SHA: "b".repeat(40) }, { GITHUB_SHA: "b".repeat(40), FAKE_TAG_SHA: "b".repeat(40) }]) {
+  for (const overrides of [
+    { FAKE_TAG_SHA: "b".repeat(40) },
+    { GITHUB_SHA: "b".repeat(40), FAKE_TAG_SHA: "b".repeat(40) },
+  ]) {
     const failure = f.run("action-smoke", "Verify published release commit", overrides);
     assert.equal(failure.status, 1);
     assert.match(failure.stdout, /Published tag and Action checkout must match/);
@@ -229,12 +295,16 @@ test("publication fails before invoking GitHub when prepared notes are missing",
 
 test("stable promotion rechecks the tag and only updates latest after the major tag", (t) => {
   const f = fixture(t);
-  assertSuccess(f.run("promote-major-tag", "Update stable major tag and latest release", { VERSION: "2.1.0", TAG: "v2.1.0" }));
+  assertSuccess(
+    f.run("promote-major-tag", "Update stable major tag and latest release", { VERSION: "2.1.0", TAG: "v2.1.0" }),
+  );
   const calls = f.calls();
   assert.ok(calls.some((args) => args.includes("PATCH") && args.includes(`sha=${f.sha}`)));
   assert.deepEqual(calls.at(-1), ["release", "edit", "v2.1.0", "--repo", "fixture/quality", "--latest"]);
   const before = calls.length;
-  const failure = f.run("promote-major-tag", "Update stable major tag and latest release", { FAKE_TAG_SHA: "b".repeat(40) });
+  const failure = f.run("promote-major-tag", "Update stable major tag and latest release", {
+    FAKE_TAG_SHA: "b".repeat(40),
+  });
   assert.equal(failure.status, 1);
   assert.match(failure.stderr, /refusing release promotion/);
   assert.equal(f.calls().length, before + 1);
@@ -242,9 +312,13 @@ test("stable promotion rechecks the tag and only updates latest after the major 
 
 test("stable zero-major releases can become latest without creating a moving major tag", (t) => {
   const f = fixture(t);
-  assertSuccess(f.run("promote-major-tag", "Update stable major tag and latest release", {
-    VERSION: "0.9.0", TAG: "v0.9.0", FAKE_LATEST_EXISTS: "false",
-  }));
+  assertSuccess(
+    f.run("promote-major-tag", "Update stable major tag and latest release", {
+      VERSION: "0.9.0",
+      TAG: "v0.9.0",
+      FAKE_LATEST_EXISTS: "false",
+    }),
+  );
   assert.equal(f.calls().length, 3);
   assert.ok(f.calls().at(-1).includes("--latest"));
 });
@@ -255,35 +329,48 @@ function mutations(calls) {
 
 test("rerunning an older release leaves both newer release pointers unchanged", (t) => {
   const f = fixture(t);
-  assertSuccess(f.run("promote-major-tag", "Update stable major tag and latest release", {
-    FAKE_MAJOR_VERSION: "2.1.0", FAKE_LATEST_TAG: "v2.1.0",
-  }));
+  assertSuccess(
+    f.run("promote-major-tag", "Update stable major tag and latest release", {
+      FAKE_MAJOR_VERSION: "2.1.0",
+      FAKE_LATEST_TAG: "v2.1.0",
+    }),
+  );
   assert.deepEqual(mutations(f.calls()), []);
 });
 
 test("a lower-major backport advances its own alias without replacing latest", (t) => {
   const f = fixture(t);
-  assertSuccess(f.run("promote-major-tag", "Update stable major tag and latest release", {
-    VERSION: "2.0.1", TAG: "v2.0.1", FAKE_LATEST_TAG: "v3.0.0",
-  }));
-  assert.deepEqual(mutations(f.calls()), [[
-    "api", "--method", "PATCH", "repos/fixture/quality/git/refs/tags/v2", "-f", `sha=${f.sha}`, "-F", "force=true",
-  ]]);
+  assertSuccess(
+    f.run("promote-major-tag", "Update stable major tag and latest release", {
+      VERSION: "2.0.1",
+      TAG: "v2.0.1",
+      FAKE_LATEST_TAG: "v3.0.0",
+    }),
+  );
+  assert.deepEqual(mutations(f.calls()), [
+    ["api", "--method", "PATCH", "repos/fixture/quality/git/refs/tags/v2", "-f", `sha=${f.sha}`, "-F", "force=true"],
+  ]);
 });
 
 test("an already-current release performs no pointer mutations", (t) => {
   const f = fixture(t);
-  assertSuccess(f.run("promote-major-tag", "Update stable major tag and latest release", {
-    FAKE_MAJOR_SHA: f.sha, FAKE_LATEST_TAG: f.env.TAG,
-  }));
+  assertSuccess(
+    f.run("promote-major-tag", "Update stable major tag and latest release", {
+      FAKE_MAJOR_SHA: f.sha,
+      FAKE_LATEST_TAG: f.env.TAG,
+    }),
+  );
   assert.deepEqual(mutations(f.calls()), []);
 });
 
 test("the first stable release creates its absent alias and latest pointer", (t) => {
   const f = fixture(t);
-  assertSuccess(f.run("promote-major-tag", "Update stable major tag and latest release", {
-    FAKE_MAJOR_EXISTS: "false", FAKE_LATEST_EXISTS: "false",
-  }));
+  assertSuccess(
+    f.run("promote-major-tag", "Update stable major tag and latest release", {
+      FAKE_MAJOR_EXISTS: "false",
+      FAKE_LATEST_EXISTS: "false",
+    }),
+  );
   assert.equal(mutations(f.calls()).length, 2);
   assert.ok(mutations(f.calls())[0].includes("POST"));
   assert.ok(mutations(f.calls())[1].includes("--latest"));
@@ -316,7 +403,9 @@ test("API failures and unresolvable pointer versions fail before any promotion",
   for (const overrides of scenarios) {
     const f = fixture(t);
     const failure = f.run("promote-major-tag", "Update stable major tag and latest release", {
-      VERSION: "2.1.0", TAG: "v2.1.0", ...overrides,
+      VERSION: "2.1.0",
+      TAG: "v2.1.0",
+      ...overrides,
     });
     assert.equal(failure.status, 1, failure.stdout);
     assert.deepEqual(mutations(f.calls()), []);
@@ -325,10 +414,14 @@ test("API failures and unresolvable pointer versions fail before any promotion",
 
 test("version comparison does not round large SemVer components", (t) => {
   const f = fixture(t);
-  assertSuccess(f.run("promote-major-tag", "Update stable major tag and latest release", {
-    VERSION: "2.9007199254740993.0", TAG: "v2.9007199254740993.0",
-    FAKE_MAJOR_VERSION: "2.9007199254740992.0", FAKE_LATEST_TAG: "v2.9007199254740992.0",
-  }));
+  assertSuccess(
+    f.run("promote-major-tag", "Update stable major tag and latest release", {
+      VERSION: "2.9007199254740993.0",
+      TAG: "v2.9007199254740993.0",
+      FAKE_MAJOR_VERSION: "2.9007199254740992.0",
+      FAKE_LATEST_TAG: "v2.9007199254740992.0",
+    }),
+  );
   assert.equal(mutations(f.calls()).length, 2);
 });
 
@@ -336,12 +429,15 @@ test("workflow gates stable promotion on smoke and carries notes without running
   const publish = job("publish");
   assert.match(job("prepare"), /node scripts\/prepare-release-notes\.mjs/);
   assert.match(job("prepare"), /name: quality-release-notes/);
-  assert.match(publish, /name: quality-release-notes\n          path: release-notes/);
+  assert.match(publish, /name: quality-release-notes\n {10}path: release-notes/);
   assert.match(publish, /pattern: release-\*/);
   assert.match(job("action-smoke"), /ref: refs\/tags\/\$\{\{ needs\.prepare\.outputs\.tag \}\}/);
   const promote = job("promote-major-tag");
   assert.match(promote, /needs: \[prepare, action-smoke\]/);
-  assert.match(promote, /if: >-\n      always\(\) &&\n      needs\.prepare\.result == 'success' &&\n      needs\.action-smoke\.result == 'success' &&\n      needs\.prepare\.outputs\.prerelease == 'false'/);
+  assert.match(
+    promote,
+    /if: >-\n {6}always\(\) &&\n {6}needs\.prepare\.result == 'success' &&\n {6}needs\.action-smoke\.result == 'success' &&\n {6}needs\.prepare\.outputs\.prerelease == 'false'/,
+  );
   for (const privilegedJob of [publish, promote]) {
     assert.doesNotMatch(privilegedJob, /uses: actions\/checkout|node scripts\/|pnpm |cargo /);
   }

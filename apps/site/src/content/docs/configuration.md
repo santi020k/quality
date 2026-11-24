@@ -1,4 +1,5 @@
 ---
+
 title: Configuration
 description: Configure built-in and external quality analyzers.
 ---
@@ -147,8 +148,11 @@ or `quality check --no-cache` turns reuse off. The directory writes its own
 repository's `.gitignore` is harmless and makes the intent explicit. Every
 distinct combination of inputs adds one entry, so a long-lived directory grows:
 `quality cache prune` removes results unused for 30 days and keeps at most the
-5000 most recently used, and `quality cache clear` starts fresh. The cache requires a Git work tree; elsewhere tasks
-simply run. An input edited while its task is running can be recorded against
+5000 most recently used. `quality cache clear` removes recognized task records and
+owned ESLint cache files; legacy or unknown files remain untouched. The cache
+requires a Git work tree; elsewhere tasks simply run. Linked inputs, including
+directory links underneath input globs, run without result caching because Git
+does not prove the contents of their targets. An input edited while its task is running can be recorded against
 the earlier contents, so avoid editing inputs mid-run.
 
 ### ESLint's file cache is opt-in
@@ -252,7 +256,7 @@ hooks:
 GitHub Actions `run:` commands that a broader wrapper intentionally includes;
 it changes `quality ci plan` coverage only and never changes what is executed.
 `parser` normalizes failed output with the same `generic`, `codespell`,
-`eslint-json`, `github-annotations`, `swiftlint-json`, `ktlint-json`,
+`eslint-json`, `pawl-json`, `github-annotations`, `swiftlint-json`, `ktlint-json`,
 `santi-og-json`, and `typos-json` parsers available to repository tasks. The
 command must emit the format selected by the parser. Commands under `covers` must be non-empty single lines. See
 [Local CI and PR gates](/local-ci/) for execution and reporting behavior.

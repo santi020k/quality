@@ -1,4 +1,5 @@
 ---
+
 title: Commands
 description: Command reference for the quality CLI.
 ---
@@ -139,8 +140,9 @@ format when completeness or a versioned machine contract is required.
 `path:line:column: severity: message [rule]`, which editor problem matchers,
 Vim's quickfix list, and Emacs's compilation mode read. A required tool that is
 missing, or a failure without a file, prints as `quality: error: ...` so it
-stays visible. Pawl prints the same shape, so one VS Code problem matcher reads
-both tools.
+stays visible. For Pawl 0.4, configure `pawl check --format json` with the
+`pawl-json` task parser. Quality can then render those diagnostics in editor
+format; Pawl 0.4 itself does not support editor output.
 
 ### Output for people and coding agents
 
@@ -151,7 +153,7 @@ coding agent runs Quality, `check`, `format`, `fix`, and `doctor` default to
 `--format agent`, ahead of `output` in `quality.yml`, and `--help` has no
 colors. Quality recognizes Claude Code, Cursor, Codex, Gemini CLI, Amp, Qwen
 Code, Augment, Cline, OpenCode, and Antigravity by the variables they set, and
-the shared `AGENT` and `AI_AGENT`, the same way Pawl does.
+the shared `AGENT` and `AI_AGENT`.
 
 | Variable          | Effect                                            |
 | ----------------- | ------------------------------------------------- |
@@ -194,9 +196,11 @@ quality cache clear
 `cache.directory`, then `.quality/cache`). `prune` removes task results that
 were neither written nor reused within the age limit, then the least recently
 used results beyond the entry limit; reusing a result refreshes it. `clear`
-removes every cached result and adapter cache. Both delete only the `tasks` and
-`eslint` directories Quality creates, so a mistaken cache path cannot remove
-other files.
+removes recognized task-cache records and ESLint cache files in a directory
+created with Quality's ownership marker. Cleanup never recursively deletes a
+configured directory: unrelated files, damaged records, interrupted temporary
+files and legacy unmarked ESLint caches remain untouched. Symlinked cache
+subdirectories are refused. Review retained files manually before removing them.
 
 ## `quality tasks import`
 
@@ -368,7 +372,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v2.1.0 --locked'
+  'cargo install --git https://github.com/your-org/quality --tag v2.2.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

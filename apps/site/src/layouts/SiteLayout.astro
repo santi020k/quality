@@ -1,108 +1,120 @@
 ---
-import { SkipLink, Icon } from '@santi020k/lumen-astro';
-import { ClientRouter, fade } from 'astro:transitions';
-import SiteHeader from '../components/SiteHeader.astro';
-import UIPrimitives from '@santi020k/lumen-astro/runtime';
-import MetadataHead from '@santi020k/og/astro/head';
+import { ClientRouter, fade } from "astro:transitions";
+import { Icon, SkipLink } from "@santi020k/lumen-astro";
+import UIPrimitives from "@santi020k/lumen-astro/runtime";
+import MetadataHead from "@santi020k/og/astro/head";
 import {
-	articleSchema,
-	breadcrumbSchema,
-	composeJsonLd,
-	offerSchema,
-	organizationSchema,
-	serializeJsonLd,
-	softwareApplicationSchema,
-	webSiteSchema,
-} from '@santi020k/og/schema';
-import { defineSite } from '@santi020k/og/site';
-import { getSocialImagePath } from '../lib/social-image';
-import '../styles/global.css';
+  articleSchema,
+  breadcrumbSchema,
+  composeJsonLd,
+  offerSchema,
+  organizationSchema,
+  serializeJsonLd,
+  softwareApplicationSchema,
+  webSiteSchema,
+} from "@santi020k/og/schema";
+import { defineSite } from "@santi020k/og/site";
+import SiteHeader from "../components/SiteHeader.astro";
+import { getSocialImagePath } from "../lib/social-image";
+import "../styles/global.css";
 
 interface Props {
-	title?: string;
-	description?: string;
-	pageType?: 'article' | 'website';
-	sectionName?: string;
-	socialImageAlt?: string;
+  title?: string;
+  description?: string;
+  pageType?: "article" | "website";
+  sectionName?: string;
+  socialImageAlt?: string;
 }
 
 const {
-	title = 'quality — One quality command for every project',
-	description = 'Run trusted code-quality tools for Rust, Swift, Android, Kotlin, JavaScript, TypeScript, Astro, and more through one deterministic workflow.',
-	pageType = 'website',
-	sectionName,
-	socialImageAlt = `${sectionName ?? title} — quality code-quality CLI`,
+  title = "quality — One quality command for every project",
+  description = "Run trusted code-quality tools for Rust, Swift, Android, Kotlin, JavaScript, TypeScript, Astro, and more through one deterministic workflow.",
+  pageType = "website",
+  sectionName,
+  socialImageAlt = `${sectionName ?? title} — quality code-quality CLI`,
 } = Astro.props;
-const publicSiteUrl = Astro.site ?? new URL('https://quality.santi020k.com');
+const publicSiteUrl = Astro.site ?? new URL("https://quality.santi020k.com");
 const canonical = new URL(Astro.url.pathname, publicSiteUrl);
 const socialImage = new URL(getSocialImagePath(Astro.url.pathname), publicSiteUrl);
-const websiteId = new URL('/#website', publicSiteUrl).href;
-const softwareId = new URL('/#software', publicSiteUrl).href;
-const publisher = organizationSchema({ id: new URL('/#publisher', publicSiteUrl).href, name: 'Santiago Molina', url: 'https://santi020k.com' });
+const websiteId = new URL("/#website", publicSiteUrl).href;
+const softwareId = new URL("/#software", publicSiteUrl).href;
+const publisher = organizationSchema({
+  id: new URL("/#publisher", publicSiteUrl).href,
+  name: "Santiago Molina",
+  url: "https://santi020k.com",
+});
 const website = webSiteSchema({
-	description: 'A deterministic, multi-ecosystem code-quality CLI.',
-	id: websiteId,
-	inLanguage: 'en',
-	name: 'quality',
-	publisher,
-	url: new URL('/', publicSiteUrl),
+  description: "A deterministic, multi-ecosystem code-quality CLI.",
+  id: websiteId,
+  inLanguage: "en",
+  name: "quality",
+  publisher,
+  url: new URL("/", publicSiteUrl),
 });
-const software = softwareApplicationSchema({
-	applicationCategory: 'DeveloperApplication',
-	author: publisher,
-	description: 'A deterministic CLI that orchestrates code-quality tools across multiple programming ecosystems.',
-	downloadUrl: 'https://github.com/santi020k/quality/releases',
-	id: softwareId,
-	isAccessibleForFree: true,
-	name: 'quality',
-	offers: offerSchema({ currency: 'USD', price: 0 }),
-	operatingSystem: ['Linux', 'macOS', 'Windows'],
-	url: new URL('/', publicSiteUrl),
-}, {
-	alternateName: 'quality CLI',
-	applicationSubCategory: 'Code quality tool',
-	codeRepository: 'https://github.com/santi020k/quality',
-	license: 'https://opensource.org/license/mit',
-});
-const article = pageType === 'article'
-	? articleSchema({
-			description,
-			headline: sectionName ?? title,
-			id: `${canonical.href}#article`,
-			inLanguage: 'en',
-			isPartOf: website,
-			name: sectionName ?? title,
-			type: 'TechArticle',
-			url: canonical,
-		}, {
-			about: { '@id': softwareId, '@type': 'SoftwareApplication' },
-			mainEntityOfPage: canonical.href,
-		})
-	: undefined;
-const breadcrumbs = pageType === 'article'
-	? breadcrumbSchema([
-			{ name: 'quality', url: new URL('/', publicSiteUrl) },
-			{ name: sectionName ?? title, url: canonical },
-		])
-	: undefined;
+const software = softwareApplicationSchema(
+  {
+    applicationCategory: "DeveloperApplication",
+    author: publisher,
+    description: "A deterministic CLI that orchestrates code-quality tools across multiple programming ecosystems.",
+    downloadUrl: "https://github.com/santi020k/quality/releases",
+    id: softwareId,
+    isAccessibleForFree: true,
+    name: "quality",
+    offers: offerSchema({ currency: "USD", price: 0 }),
+    operatingSystem: ["Linux", "macOS", "Windows"],
+    url: new URL("/", publicSiteUrl),
+  },
+  {
+    alternateName: "quality CLI",
+    applicationSubCategory: "Code quality tool",
+    codeRepository: "https://github.com/santi020k/quality",
+    license: "https://opensource.org/license/mit",
+  },
+);
+const article =
+  pageType === "article"
+    ? articleSchema(
+        {
+          description,
+          headline: sectionName ?? title,
+          id: `${canonical.href}#article`,
+          inLanguage: "en",
+          isPartOf: website,
+          name: sectionName ?? title,
+          type: "TechArticle",
+          url: canonical,
+        },
+        {
+          about: { "@id": softwareId, "@type": "SoftwareApplication" },
+          mainEntityOfPage: canonical.href,
+        },
+      )
+    : undefined;
+const breadcrumbs =
+  pageType === "article"
+    ? breadcrumbSchema([
+        { name: "quality", url: new URL("/", publicSiteUrl) },
+        { name: sectionName ?? title, url: canonical },
+      ])
+    : undefined;
 const structuredData = serializeJsonLd(composeJsonLd(publisher, website, software, article, breadcrumbs));
 const site = defineSite({
-	locale: 'en_US',
-	publicImagePath: '/og/pages',
-	siteName: 'quality',
-	siteUrl: publicSiteUrl,
-	twitter: { creator: '@santi020k', site: '@santi020k' },
+  locale: "en_US",
+  publicImagePath: "/og/pages",
+  siteName: "quality",
+  siteUrl: publicSiteUrl,
+  twitter: { creator: "@santi020k", site: "@santi020k" },
 });
 const page = site.page({
-	...(pageType === 'article' ? { article: { section: 'Documentation' } } : {}),
-	authors: ['quality contributors'],
-	canonical,
-	description,
-	image: { alt: socialImageAlt, type: 'image/webp', url: socialImage },
-	pathname: Astro.url.pathname,
-	robots: { index: true, maxImagePreview: 'large', maxSnippet: -1, maxVideoPreview: -1 },
-	title,
-	type: pageType,
+  ...(pageType === "article" ? { article: { section: "Documentation" } } : {}),
+  authors: ["quality contributors"],
+  canonical,
+  description,
+  image: { alt: socialImageAlt, type: "image/webp", url: socialImage },
+  pathname: Astro.url.pathname,
+  robots: { index: true, maxImagePreview: "large", maxSnippet: -1, maxVideoPreview: -1 },
+  title,
+  type: pageType,
 });
 ---
 

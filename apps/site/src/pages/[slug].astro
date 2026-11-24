@@ -1,17 +1,17 @@
 ---
-import type { CollectionEntry } from 'astro:content';
-import { getCollection, render } from 'astro:content';
-import { Anchor, Breadcrumb, Collapsible, Icon, Pagination, ScrollProgress } from '@santi020k/lumen-astro';
-import SiteLayout from '../layouts/SiteLayout.astro';
-import { docsGroups, docsItems } from '../lib/docs-navigation';
+import type { CollectionEntry } from "astro:content";
+import { getCollection, render } from "astro:content";
+import { Anchor, Breadcrumb, Collapsible, Icon, Pagination, ScrollProgress } from "@santi020k/lumen-astro";
+import SiteLayout from "../layouts/SiteLayout.astro";
+import { docsGroups, docsItems } from "../lib/docs-navigation";
 
 export async function getStaticPaths() {
-	const entries = await getCollection('docs');
-	return entries.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+  const entries = await getCollection("docs");
+  return entries.map((document) => ({ params: { slug: document.id }, props: { entry: document } }));
 }
 
 interface Props {
-	entry: CollectionEntry<'docs'>;
+  entry: CollectionEntry<"docs">;
 }
 
 const { entry } = Astro.props;
@@ -22,8 +22,8 @@ const currentGroup = docsGroups.find((group) => group.items.some((item) => item.
 const previous = currentIndex > 0 ? docsItems[currentIndex - 1] : undefined;
 const next = currentIndex >= 0 ? docsItems[currentIndex + 1] : undefined;
 const pageHeadings = headings
-	.filter((heading) => heading.depth === 2)
-	.map((heading) => ({ href: `#${heading.slug}`, label: heading.text }));
+  .filter((heading) => heading.depth === 2)
+  .map((heading) => ({ href: `#${heading.slug}`, label: heading.text }));
 ---
 
 <SiteLayout title={title} description={entry.data.description} pageType="article" sectionName={entry.data.title}>

@@ -3,10 +3,7 @@
   "schema_version": 1,
   "catalog_version": 1,
   "profile": "recommended",
-  "ecosystems": [
-    "rust",
-    "github-actions"
-  ],
+  "ecosystems": ["rust", "github-actions"],
   "gate": "auto",
   "managed_files": {
     ".clippy.toml": "fnv1a64:6715afa5b588232c",

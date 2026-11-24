@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -29,9 +29,19 @@ function fixture(t, { dependent = false } = {}) {
   write("pnpm-workspace.yaml", "packages:\n  - apps/*\n  - crates/*\n  - packages/*\n");
   write("pnpm-lock.yaml", readFileSync(join(repository, "pnpm-lock.yaml"), "utf8"));
   write("turbo.json", JSON.stringify({ tasks: { build: { dependsOn: ["^build"] }, test: {} } }));
-  for (const [path, name] of [["apps/site", "@quality/site"], ["crates/quality-cli", "@quality/cli"], ["packages/action", "@quality/action"]]) {
-    write(`${path}/package.json`, JSON.stringify({ name, scripts: { build: "echo build", test: "echo test" },
-      ...(dependent && name === "@quality/site" ? { dependencies: { "@quality/action": "workspace:*" } } : {}) }));
+  for (const [path, name] of [
+    ["apps/site", "@quality/site"],
+    ["crates/quality-cli", "@quality/cli"],
+    ["packages/action", "@quality/action"],
+  ]) {
+    write(
+      `${path}/package.json`,
+      JSON.stringify({
+        name,
+        scripts: { build: "echo build", test: "echo test" },
+        ...(dependent && name === "@quality/site" ? { dependencies: { "@quality/action": "workspace:*" } } : {}),
+      }),
+    );
     write(`${path}/src/source.ts`);
   }
   write("README.md", "# Fixture\n");
@@ -52,8 +62,12 @@ test("includes committed, staged, unstaged, untracked, deleted and renamed paths
   renameSync(join(f.cwd, "apps/site/src/source.ts"), join(f.cwd, "apps/site/src/renamed.ts"));
   rmSync(join(f.cwd, "crates/quality-cli/src/source.ts"));
   assert.deepEqual(changedFiles(f.cwd, f.base).files, [
-    "README.md", "apps/site/src/new file.ts", "apps/site/src/renamed.ts", "apps/site/src/source.ts",
-    "crates/quality-cli/src/source.ts", "packages/action/src/source.ts",
+    "README.md",
+    "apps/site/src/new file.ts",
+    "apps/site/src/renamed.ts",
+    "apps/site/src/source.ts",
+    "crates/quality-cli/src/source.ts",
+    "packages/action/src/source.ts",
   ]);
 });
 
@@ -61,22 +75,37 @@ test("compares from the merge base without counting target-only changes", (t) =>
   const f = fixture(t);
   f.git("checkout", "-qb", "target");
   f.write("target-only.txt", "target\n");
-  f.git("add", "."); f.git("commit", "-qm", "Target change");
+  f.git("add", ".");
+  f.git("commit", "-qm", "Target change");
   f.git("checkout", "-qb", "feature", f.base);
   f.write("README.md", "# Feature\n");
   assert.deepEqual(changedFiles(f.cwd, "target").files, ["README.md"]);
 });
 
 test("shared configuration, templates, unknown paths and report schemas broaden validation", () => {
-  for (const file of ["pnpm-lock.yaml", "Cargo.lock", "Cargo.toml", "package.json", "quality.yml", "turbo.json",
-    "scripts/new.mjs", "templates/github-actions.yml", ".github/workflows/ci.yml", "new-workspace/file.ts",
-    "apps/site/public/quality-report.schema.json"]) {
+  for (const file of [
+    "pnpm-lock.yaml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "package.json",
+    "quality.yml",
+    "turbo.json",
+    "scripts/new.mjs",
+    "templates/github-actions.yml",
+    ".github/workflows/ci.yml",
+    "new-workspace/file.ts",
+    "apps/site/public/quality-report.schema.json",
+  ]) {
     assert.equal(classify([file]).fullReasons.length, 1, file);
   }
 });
 
 test("root documentation does not select workspace tasks; playground keeps its own checks", () => {
-  assert.deepEqual(classify(["README.md", "docs/benchmark.md", ".changeset/pilot.md"]), { packages: [], playground: false, fullReasons: [] });
+  assert.deepEqual(classify(["README.md", "docs/benchmark.md", ".changeset/pilot.md"]), {
+    packages: [],
+    playground: false,
+    fullReasons: [],
+  });
   assert.equal(classify(["playground/fixture/tool.py"]).playground, true);
 });
 
@@ -85,7 +114,10 @@ test("unknown or missing Git base falls back to full validation and browser chec
   const plan = createPlan({ cwd: f.cwd, base: "missing-ref" });
   assert.equal(plan.mode, "full");
   assert.equal(plan.docsBrowser, true);
-  assert.deepEqual(plan.steps.map((step) => step.args), [["run", "validate"]]);
+  assert.deepEqual(
+    plan.steps.map((step) => step.args),
+    [["run", "validate"]],
+  );
 });
 
 test("full mode preserves the canonical gate even on a clean checkout", (t) => {
@@ -101,8 +133,9 @@ test("Git discovery uses the requested checkout despite inherited hook variables
   f.write("README.md", "# Changed\n");
   const original = process.env.GIT_DIR;
   process.env.GIT_DIR = "/missing/git-directory";
-  try { assert.deepEqual(changedFiles(f.cwd, f.base).files, ["README.md"]); }
-  finally {
+  try {
+    assert.deepEqual(changedFiles(f.cwd, f.base).files, ["README.md"]);
+  } finally {
     if (original === undefined) delete process.env.GIT_DIR;
     else process.env.GIT_DIR = original;
   }
@@ -113,7 +146,10 @@ test("no changes still runs the live audit and repository contracts", (t) => {
   const plan = createPlan({ cwd: f.cwd, base: f.base });
   assert.equal(plan.mode, "affected");
   assert.equal(plan.docsBrowser, false);
-  assert.deepEqual(plan.steps.map((step) => step.id), ["check", "security", "versions"]);
+  assert.deepEqual(
+    plan.steps.map((step) => step.id),
+    ["check", "security", "versions"],
+  );
 });
 
 test("Turbo includes local Action edits and transitive site dependents", (t) => {
@@ -134,7 +170,10 @@ test("site edits select browser verification without CLI or Action checks", (t) 
   assert.equal(plan.mode, "affected");
   assert.deepEqual(plan.packages, ["@quality/site"]);
   assert.equal(plan.docsBrowser, true);
-  assert.deepEqual(plan.steps.map((step) => step.id), ["check", "packages", "security", "versions"]);
+  assert.deepEqual(
+    plan.steps.map((step) => step.id),
+    ["check", "packages", "security", "versions"],
+  );
 });
 
 test("CLI deletions select tests, playground and the full analyzer check", (t) => {
@@ -180,8 +219,18 @@ test("an unavailable Turbo installation broadens validation", (t) => {
 
 test("a failed task stops execution and preserves its exit code", () => {
   const calls = [];
-  const plan = { steps: [{ id: "first", args: ["first"], reason: "test" }, { id: "second", args: ["second"], reason: "test" }] };
-  const result = runPlan(plan, { execute: (command, args) => { calls.push([command, args]); return { status: 7 }; } });
+  const plan = {
+    steps: [
+      { id: "first", args: ["first"], reason: "test" },
+      { id: "second", args: ["second"], reason: "test" },
+    ],
+  };
+  const result = runPlan(plan, {
+    execute: (command, args) => {
+      calls.push([command, args]);
+      return { status: 7 };
+    },
+  });
   assert.equal(result.status, 7);
   assert.equal(calls.length, 1);
   assert.equal(result.steps.length, 1);

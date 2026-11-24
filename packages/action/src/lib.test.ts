@@ -1,11 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, it as test } from "vitest";
 import {
+  actionFailureMessage,
   cacheToolName,
   checkArguments,
-  actionFailureMessage,
   checksumFromFile,
-  releaseRepository,
   releaseBaseUrl,
+  releaseRepository,
   releaseTarget,
   releaseVersion,
   summarizeSarifReport,
@@ -41,11 +41,9 @@ describe("verifyBinaryVersion", () => {
   });
 });
 
-it("uses GitHub releases by default and normalizes a release base override", () => {
+test("uses GitHub releases by default and normalizes a release base override", () => {
   expect(releaseBaseUrl("acme/quality", undefined)).toBe("https://github.com/acme/quality");
-  expect(releaseBaseUrl("acme/quality", "http://127.0.0.1:8080///")).toBe(
-    "http://127.0.0.1:8080",
-  );
+  expect(releaseBaseUrl("acme/quality", "http://127.0.0.1:8080///")).toBe("http://127.0.0.1:8080");
 });
 
 describe("releaseTarget", () => {
@@ -72,12 +70,12 @@ describe("releaseRepository", () => {
   });
 });
 
-it("extracts the checksum for the requested asset", () => {
+test("extracts the checksum for the requested asset", () => {
   const hash = "a".repeat(64);
   expect(checksumFromFile(`${hash}  quality-linux.tar.gz\n`, "quality-linux.tar.gz")).toBe(hash);
 });
 
-it("builds a changed-file check without shell interpolation", () => {
+test("builds a changed-file check without shell interpolation", () => {
   expect(
     checkArguments({
       base: "origin/main",
@@ -111,14 +109,14 @@ it("builds a changed-file check without shell interpolation", () => {
   ]);
 });
 
-it("distinguishes unsuccessful checks from operational CLI failures", () => {
+test("distinguishes unsuccessful checks from operational CLI failures", () => {
   expect(actionFailureMessage(1, "")).toContain("checks failed");
   expect(actionFailureMessage(2, "quality: invalid configuration\n")).toBe(
     "quality could not complete (exit 2): quality: invalid configuration",
   );
 });
 
-it("rejects option-like base inputs without restricting Git revision expressions", () => {
+test("rejects option-like base inputs without restricting Git revision expressions", () => {
   const inputs = {
     base: "--dry-run",
     changedOnly: true,
@@ -148,19 +146,14 @@ describe("cacheToolName", () => {
     expect(cacheToolName("https://github.com/acme/quality")).not.toBe(
       cacheToolName("https://github.com/acme/quality-fork"),
     );
-    expect(cacheToolName("https://github.com/acme/quality")).not.toBe(
-      cacheToolName("http://127.0.0.1:8080"),
-    );
+    expect(cacheToolName("https://github.com/acme/quality")).not.toBe(cacheToolName("http://127.0.0.1:8080"));
   });
 });
 
 describe("summarizeSarifReport", () => {
   it("counts findings across every run, including ones excluded from the tool count", () => {
     const summary = summarizeSarifReport({
-      runs: [
-        { results: [{}, {}], properties: { qualityExecuted: false } },
-        { results: [{}] },
-      ],
+      runs: [{ results: [{}, {}], properties: { qualityExecuted: false } }, { results: [{}] }],
     });
     expect(summary).toEqual({ tools: 1, findings: 3 });
   });
@@ -170,9 +163,10 @@ describe("summarizeSarifReport", () => {
   });
 
   it("counts a run that executed successfully", () => {
-    expect(
-      summarizeSarifReport({ runs: [{ results: [], properties: { qualityExecuted: true } }] }),
-    ).toEqual({ tools: 1, findings: 0 });
+    expect(summarizeSarifReport({ runs: [{ results: [], properties: { qualityExecuted: true } }] })).toEqual({
+      tools: 1,
+      findings: 0,
+    });
   });
 
   it("excludes only a run explicitly marked as not executed, keeping its findings", () => {
@@ -198,17 +192,14 @@ describe("summarizeSarifReport", () => {
     [{ runs: [{ results: {} }] }, "runs[0].results is not an array"],
     [{ runs: [{ properties: "not-an-object" }] }, "runs[0].properties is not an object"],
     [{ runs: [{ properties: [] }] }, "runs[0].properties is not an object"],
-    [
-      { runs: [{ properties: { qualityExecuted: "false" } }] },
-      "runs[0].properties.qualityExecuted is not a boolean",
-    ],
+    [{ runs: [{ properties: { qualityExecuted: "false" } }] }, "runs[0].properties.qualityExecuted is not a boolean"],
   ];
   it.each(malformedReports)("rejects a malformed report (%#)", (report, detail) => {
     expect(() => summarizeSarifReport(report)).toThrow(detail);
   });
 });
 
-it("adds --no-cache only when requested", () => {
+test("adds --no-cache only when requested", () => {
   const inputs = {
     base: "",
     changedOnly: false,

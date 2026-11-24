@@ -1,52 +1,81 @@
 ---
-import { ButtonLink, Code, CodeTabs, Icon, RevealGroup, ScrollReveal } from '@santi020k/lumen-astro';
-import RunReplay from '../components/RunReplay.astro';
-import SiteLayout from '../layouts/SiteLayout.astro';
+import { ButtonLink, Code, CodeTabs, Icon, RevealGroup, ScrollReveal } from "@santi020k/lumen-astro";
+import RunReplay from "../components/RunReplay.astro";
+import SiteLayout from "../layouts/SiteLayout.astro";
 
 const features = [
-	{
-		icon: 'git-branch',
-		title: 'A shorter feedback loop.',
-		body: 'Check the files that changed. Run independent tools together. Keep project-wide analyzers at the scope they need.',
-		href: '/changed-files-and-baselines/',
-		label: 'Changed files and baselines',
-	},
-	{
-		icon: 'shield-check',
-		title: 'Adopt at your own pace.',
-		body: 'Start with your existing checks, generate an explicit policy, and baseline old findings while new regressions still fail.',
-		href: '/presets/',
-		label: 'Language-aware presets',
-	},
-	{
-		icon: 'message-square-code',
-		title: 'A result you can use.',
-		body: 'Take the same run from your terminal to a pull request, a SARIF report, or a coding agent. The underlying checks stay deterministic.',
-		href: '/github-actions/',
-		label: 'GitHub Actions integration',
-	},
+  {
+    icon: "git-branch",
+    title: "A shorter feedback loop.",
+    body: "Check the files that changed. Run independent tools together. Keep project-wide analyzers at the scope they need.",
+    href: "/changed-files-and-baselines/",
+    label: "Changed files and baselines",
+  },
+  {
+    icon: "shield-check",
+    title: "Adopt at your own pace.",
+    body: "Start with your existing checks, generate an explicit policy, and baseline old findings while new regressions still fail.",
+    href: "/presets/",
+    label: "Language-aware presets",
+  },
+  {
+    icon: "message-square-code",
+    title: "A result you can use.",
+    body: "Take the same run from your terminal to a pull request, a SARIF report, or a coding agent. The underlying checks stay deterministic.",
+    href: "/github-actions/",
+    label: "GitHub Actions integration",
+  },
 ];
 
 const commands = [
-	{ value: 'first-run', label: 'First run', language: 'bash', code: 'quality init\nquality doctor\nquality check' },
-	{ value: 'changes', label: 'Your changes', language: 'bash', code: 'quality check --changed\nquality format --changed\nquality check --changed origin/main' },
-	{ value: 'reports', label: 'A useful report', language: 'bash', code: 'quality check --format agent\nquality check --format json\nquality check --report quality.sarif' },
+  { value: "first-run", label: "First run", language: "bash", code: "quality init\nquality doctor\nquality check" },
+  {
+    value: "changes",
+    label: "Your changes",
+    language: "bash",
+    code: "quality check --changed\nquality format --changed\nquality check --changed origin/main",
+  },
+  {
+    value: "reports",
+    label: "A useful report",
+    language: "bash",
+    code: "quality check --format agent\nquality check --format json\nquality check --report quality.sarif",
+  },
 ];
 
 const steps = [
-	['Detect', 'Read repository intent and the ecosystems already in use.'],
-	['Resolve', 'Prefer the repository’s own tools and configuration.'],
-	['Run', 'Execute independent analyzers concurrently.'],
-	['Report', 'Bring findings and failures into one predictable result.'],
+  ["Detect", "Read repository intent and the ecosystems already in use."],
+  ["Resolve", "Prefer the repository’s own tools and configuration."],
+  ["Run", "Execute independent analyzers concurrently."],
+  ["Report", "Bring findings and failures into one predictable result."],
 ];
 
 const guides = [
-	{ label: 'Make it yours', title: 'Configuration', body: 'Tools, tasks, overrides, and one explicit policy.', href: '/configuration/', icon: 'sliders-horizontal' },
-	{ label: 'Before you push', title: 'Local CI', body: 'Run the local gate. Understand what stays in GitHub.', href: '/local-ci/', icon: 'git-pull-request' },
-	{ label: 'Beyond the built-ins', title: 'Adapters', body: 'Keep native analyzers and connect your own tools.', href: '/adapters/', icon: 'blocks' },
+  {
+    label: "Make it yours",
+    title: "Configuration",
+    body: "Tools, tasks, overrides, and one explicit policy.",
+    href: "/configuration/",
+    icon: "sliders-horizontal",
+  },
+  {
+    label: "Before you push",
+    title: "Local CI",
+    body: "Run the local gate. Understand what stays in GitHub.",
+    href: "/local-ci/",
+    icon: "git-pull-request",
+  },
+  {
+    label: "Beyond the built-ins",
+    title: "Adapters",
+    body: "Keep native analyzers and connect your own tools.",
+    href: "/adapters/",
+    icon: "blocks",
+  },
 ];
 
-const exampleOutput = '$ quality check --changed origin/main\n\n  ✓ SwiftLint\n  ✓ SwiftFormat\n  ✓ Android Lint\n  ✓ detekt\n  ✓ ESLint\n\nQuality checks passed (5 tools).';
+const exampleOutput =
+  "$ quality check --changed origin/main\n\n  ✓ SwiftLint\n  ✓ SwiftFormat\n  ✓ Android Lint\n  ✓ detekt\n  ✓ ESLint\n\nQuality checks passed (5 tools).";
 ---
 
 <SiteLayout>

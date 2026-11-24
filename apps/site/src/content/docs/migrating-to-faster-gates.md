@@ -1,4 +1,5 @@
 ---
+
 title: Migrate to parallel, cached gates
 description: Move a repository pinned to Quality 2.0 or 2.1 to ordered tasks, the result cache, and cached CI.
 ---
@@ -120,4 +121,5 @@ recommended keys.
 ## Roll back
 
 Restore the previous `quality.yml` and pins from Git. The cache directory is
-ignored by Git and safe to delete; `quality cache clear` removes it.
+ignored by Git; `quality cache clear` removes recognized Quality cache entries.
+It preserves unknown files and legacy unmarked adapter caches.

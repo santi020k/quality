@@ -109,6 +109,23 @@ pub fn plan(project: &Project, config: &Config, options: &ImportOptions) -> Resu
         .find(|(_, task)| {
             task.command.as_os_str() == manager.as_str()
                 && task.args == ["run".to_owned(), script.clone()]
+                // The imported script belongs to the root manifest. A matching
+                // command in another workspace is a different gate. Likewise,
+                // splitting a customized task must not discard its execution
+                // or selection policy; keep it for explicit reconciliation.
+                && task.working_directory.as_ref().is_none_or(|directory| {
+                    directory.components().all(|component| {
+                        matches!(component, std::path::Component::CurDir)
+                    })
+                })
+                && task.required
+                && task.parser == DiagnosticParser::Generic
+                && task.timeout_seconds.is_none()
+                && task.depends_on.is_empty()
+                && task.extensions.is_empty()
+                && task.config_files.is_empty()
+                && task.inputs.is_empty()
+                && task.cache.is_none()
         })
         .map(|(id, _)| id.clone());
     let mut reserved: BTreeSet<String> = crate::tools::catalog()
@@ -1008,6 +1025,45 @@ mod tests {
         assert_eq!(ids, ["eslint-2", "eslint-3", "eslint-4"]);
         assert_eq!(plan.tasks[0].task.command, PathBuf::from("eslint"));
         assert_eq!(plan.tasks[0].task.args, ["."]);
+    }
+
+    #[test]
+    fn importing_preserves_workspace_gates_and_custom_execution_policies() {
+        for policy in [
+            "working_directory: packages/api",
+            "required: false",
+            "parser: eslint-json",
+            "timeout_seconds: 30",
+            "depends_on: [prepare]",
+            "extensions: [ts]",
+            "config_files: [tsconfig.json]",
+            "inputs: ['src/**']",
+            "cache: false",
+        ] {
+            let (directory, project) = project(serde_json::json!({
+                "packageManager": "pnpm@11.22.0",
+                "scripts": {"verify": "pnpm run lint && pnpm run test", "lint": "eslint .", "test": "vitest run"}
+            }));
+            let root = directory.path();
+            fs::write(
+                root.join("quality.yml"),
+                format!("version: 1\ntasks:\n  existing-gate:\n    command: pnpm\n    args: [run, verify]\n    {policy}\n  prepare:\n    command: pnpm\n    args: [run, prepare]\n"),
+            )
+            .unwrap();
+            let config = Config::load_or_default(root).unwrap();
+            let original = serde_json::to_value(&config.tasks["existing-gate"]).unwrap();
+            let plan = plan(&project, &config, &ImportOptions::default()).unwrap();
+            assert!(plan.replaces.is_none(), "{policy}");
+            apply(root, config, &plan, false).unwrap();
+            let written = Config::load_or_default(root).unwrap();
+            assert_eq!(
+                serde_json::to_value(&written.tasks["existing-gate"]).unwrap(),
+                original,
+                "{policy}"
+            );
+            assert!(written.tasks.contains_key("lint"));
+            assert_eq!(written.tasks["test"].depends_on, ["lint"]);
+        }
     }
 
     #[test]

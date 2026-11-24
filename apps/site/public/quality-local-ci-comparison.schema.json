@@ -4,14 +4,7 @@
   "title": "quality local CI comparison",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "schema_version",
-    "base",
-    "head",
-    "duration_delta_ms",
-    "duration_delta_percent",
-    "steps"
-  ],
+  "required": ["schema_version", "base", "head", "duration_delta_ms", "duration_delta_percent", "steps"],
   "properties": {
     "schema_version": { "const": 1 },
     "base": { "$ref": "#/$defs/run" },

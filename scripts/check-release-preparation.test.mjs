@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,9 +9,20 @@ import { activeReleaseBranches, checkConsumedChangesets } from "./check-release-
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "quality-release-preparation-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   git("init", "--quiet");
-  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "Initial");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "--quiet",
+    "--allow-empty",
+    "-m",
+    "Initial",
+  );
   const base = git("rev-parse", "HEAD");
   git("update-ref", "refs/remotes/origin/main", base);
   return { root, git, base };
@@ -38,7 +49,17 @@ test("completed historical release branches do not block new version preparation
   f.git("update-ref", "refs/remotes/origin/release/v1.0.0", f.base);
   f.git("tag", "v1.0.0", f.base);
   assert.deepEqual(activeReleaseBranches(f.root), []);
-  f.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "New release work");
+  f.git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "--quiet",
+    "--allow-empty",
+    "-m",
+    "New release work",
+  );
   f.git("update-ref", "refs/remotes/origin/release/v1.0.0", f.git("rev-parse", "HEAD"));
   assert.deepEqual(activeReleaseBranches(f.root), ["release/v1.0.0"]);
 });
@@ -51,5 +72,8 @@ test("version preparation uses scoped API authentication without install scripts
   assert.match(workflow, /github-token: \$\{\{ secrets.CHANGESETS_TOKEN \|\| github.token \}\}/);
   assert.doesNotMatch(workflow, /push-with-git-cli: true|GITHUB_TOKEN:/);
   assert.match(workflow, /npm_config_ignore_scripts: "true"/);
-  assert.match(readFileSync(".github/workflows/ci.yml", "utf8"), /node scripts\/check-release-preparation.mjs consumed/);
+  assert.match(
+    readFileSync(".github/workflows/ci.yml", "utf8"),
+    /node scripts\/check-release-preparation.mjs consumed/,
+  );
 });

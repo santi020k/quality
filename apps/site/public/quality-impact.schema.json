@@ -29,10 +29,7 @@
       ]
     },
     "filePath": {
-      "allOf": [
-        { "$ref": "#/$defs/input" },
-        { "type": "string", "not": { "pattern": "/$" } }
-      ]
+      "allOf": [{ "$ref": "#/$defs/input" }, { "type": "string", "not": { "pattern": "/$" } }]
     },
     "workingDirectory": {
       "type": "string",
