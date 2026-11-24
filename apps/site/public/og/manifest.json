@@ -2,16 +2,16 @@
   "generatorVersion": "1.2.2",
   "routes": {
     "/": {
-      "alt": "One command. Every tool. — quality code-quality CLI",
-      "description": "Run trusted code-quality tools across programming ecosystems through one deterministic workflow.",
+      "alt": "Every check. One workflow. — quality code-quality CLI",
+      "description": "Coordinate linting, type checks, tests, and builds with your existing tools.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "index.webp",
           "primary": true,
-          "url": "/og/pages/index.webp?v=c0ee79737d38",
-          "version": "c0ee79737d38",
+          "url": "/og/pages/index.webp?v=ab352b758eda",
+          "version": "ab352b758eda",
           "width": 1200
         }
       ],
@@ -19,7 +19,7 @@
       "schemaTypes": [
         "SoftwareApplication"
       ],
-      "title": "One command. Every tool."
+      "title": "Every check. One workflow."
     },
     "/adapters/": {
       "alt": "Built-in and custom adapters — quality code-quality CLI",
@@ -30,8 +30,8 @@
           "height": 630,
           "output": "adapters.webp",
           "primary": true,
-          "url": "/og/pages/adapters.webp?v=bdd232441ab3",
-          "version": "bdd232441ab3",
+          "url": "/og/pages/adapters.webp?v=33fd0fd4508e",
+          "version": "33fd0fd4508e",
           "width": 1200
         }
       ],
@@ -50,8 +50,8 @@
           "height": 630,
           "output": "ai-agents.webp",
           "primary": true,
-          "url": "/og/pages/ai-agents.webp?v=02e5025931d9",
-          "version": "02e5025931d9",
+          "url": "/og/pages/ai-agents.webp?v=b6f5b14b7520",
+          "version": "b6f5b14b7520",
           "width": 1200
         }
       ],
@@ -70,8 +70,8 @@
           "height": 630,
           "output": "changed-files-and-baselines.webp",
           "primary": true,
-          "url": "/og/pages/changed-files-and-baselines.webp?v=8f1307cd8717",
-          "version": "8f1307cd8717",
+          "url": "/og/pages/changed-files-and-baselines.webp?v=04503095d1ff",
+          "version": "04503095d1ff",
           "width": 1200
         }
       ],
@@ -90,8 +90,8 @@
           "height": 630,
           "output": "commands.webp",
           "primary": true,
-          "url": "/og/pages/commands.webp?v=c06c4ee1ecb9",
-          "version": "c06c4ee1ecb9",
+          "url": "/og/pages/commands.webp?v=39d57f49c8bf",
+          "version": "39d57f49c8bf",
           "width": 1200
         }
       ],
@@ -110,8 +110,8 @@
           "height": 630,
           "output": "compatibility.webp",
           "primary": true,
-          "url": "/og/pages/compatibility.webp?v=6aa3b3660149",
-          "version": "6aa3b3660149",
+          "url": "/og/pages/compatibility.webp?v=1af09d509f52",
+          "version": "1af09d509f52",
           "width": 1200
         }
       ],
@@ -130,8 +130,8 @@
           "height": 630,
           "output": "configuration.webp",
           "primary": true,
-          "url": "/og/pages/configuration.webp?v=96dd8c00e472",
-          "version": "96dd8c00e472",
+          "url": "/og/pages/configuration.webp?v=4ab448418d1e",
+          "version": "4ab448418d1e",
           "width": 1200
         }
       ],
@@ -150,8 +150,8 @@
           "height": 630,
           "output": "getting-started.webp",
           "primary": true,
-          "url": "/og/pages/getting-started.webp?v=510d427a7495",
-          "version": "510d427a7495",
+          "url": "/og/pages/getting-started.webp?v=1368fcfdc1bb",
+          "version": "1368fcfdc1bb",
           "width": 1200
         }
       ],
@@ -170,8 +170,8 @@
           "height": 630,
           "output": "github-actions.webp",
           "primary": true,
-          "url": "/og/pages/github-actions.webp?v=d26015321807",
-          "version": "d26015321807",
+          "url": "/og/pages/github-actions.webp?v=3e5ef0c97c75",
+          "version": "3e5ef0c97c75",
           "width": 1200
         }
       ],
@@ -190,8 +190,8 @@
           "height": 630,
           "output": "local-ci.webp",
           "primary": true,
-          "url": "/og/pages/local-ci.webp?v=52cf2a67a303",
-          "version": "52cf2a67a303",
+          "url": "/og/pages/local-ci.webp?v=2a59542c1580",
+          "version": "2a59542c1580",
           "width": 1200
         }
       ],
@@ -210,8 +210,8 @@
           "height": 630,
           "output": "migrating-to-faster-gates.webp",
           "primary": true,
-          "url": "/og/pages/migrating-to-faster-gates.webp?v=ab39cd36683a",
-          "version": "ab39cd36683a",
+          "url": "/og/pages/migrating-to-faster-gates.webp?v=0d21ba7014cc",
+          "version": "0d21ba7014cc",
           "width": 1200
         }
       ],
@@ -230,8 +230,8 @@
           "height": 630,
           "output": "overview.webp",
           "primary": true,
-          "url": "/og/pages/overview.webp?v=9f12ba975bea",
-          "version": "9f12ba975bea",
+          "url": "/og/pages/overview.webp?v=d61dad4c9a7e",
+          "version": "d61dad4c9a7e",
           "width": 1200
         }
       ],
@@ -250,8 +250,8 @@
           "height": 630,
           "output": "presets.webp",
           "primary": true,
-          "url": "/og/pages/presets.webp?v=79c9a6020b52",
-          "version": "79c9a6020b52",
+          "url": "/og/pages/presets.webp?v=1a455deebc29",
+          "version": "1a455deebc29",
           "width": 1200
         }
       ],

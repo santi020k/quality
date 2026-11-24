@@ -21,6 +21,9 @@
 `quality` is one fast, predictable code-quality workflow for repositories that
 contain Rust, Swift, Android/Kotlin, Python, JavaScript, and Astro projects. It does not replace the
 ecosystem's best analyzers. It detects, runs, and explains them through one CLI.
+Add your type-check, test, and build scripts as repository tasks to bring the
+full validation gate together. [Pawl](https://pawl.santi020k.com) is an optional
+linting and formatting companion; Quality also works with your existing tools.
 
 Website and documentation: <https://quality.santi020k.com>
 

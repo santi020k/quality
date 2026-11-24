@@ -4,13 +4,13 @@ title: Overview
 description: Understand what quality does and where it fits in your development workflow.
 ---
 
-`quality` is a fast command-line orchestrator for code-quality tools across Rust, Swift, Android/Kotlin, Python, JavaScript, TypeScript, and Astro projects.
+`quality` coordinates repository validation: linting, type checks, tests, builds, and other checks you configure. It combines native analyzers with your existing scripts across languages and toolchains.
 
 It keeps each ecosystem's native analyzer as the source of truth. Instead of replacing Cargo, Clippy, SwiftLint, Android Lint, detekt, ktlint, ESLint, Astro Check, Prettier, CSpell, Codespell, Typos, Knip, Actionlint, or `@santi020k/og`, it gives them a shared workflow:
 
 1. Detect the ecosystems present in a repository.
 2. Resolve repository-local tools before global installations.
-3. Run independent analyzers concurrently.
+3. Run independent checks concurrently and respect configured task dependencies.
 4. Normalize findings, failures, and exit behavior.
 5. Report results for terminals, automation, and code review.
 
@@ -25,6 +25,28 @@ quality doctor
 quality check
 quality format --check
 ```
+
+## Linting policy and repository validation
+
+Quality coordinates the checks; each tool keeps its own rules and behavior. Use
+[repository tasks](/configuration/#repository-tasks) to include your type-check,
+test, and build scripts. These commands must be configured; Quality does not
+invent a test suite or build pipeline for your project.
+
+[Pawl](https://pawl.santi020k.com) is an optional companion for linting and
+formatting, with a baseline that accepts existing findings and blocks new ones.
+Its role is the linting policy, even when it runs tools for several languages.
+Quality's role is the broader repository gate.
+
+| What you need                                                        | Where it belongs                                                    |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Lint and format policy, with a baseline for existing findings        | Pawl or your preferred linting setup                                |
+| Coordinate linting with type checks, tests, builds, and other checks | Quality                                                             |
+| Both                                                                 | Run Pawl as one Quality task alongside your other configured checks |
+
+Neither tool requires the other. If you combine them, give each check one owner
+so an analyzer does not run twice. See [Pawl integration](/adapters/#pawl-integration-beta)
+for the configuration and current integration limits.
 
 ## Deterministic by design
 

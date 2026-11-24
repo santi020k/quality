@@ -98,6 +98,10 @@ for fast partial runs.
 > adapter is planned once Pawl's JSON report is stable; until then, the
 > behavior below is the only integration.
 
+Pawl handles linting and formatting policy; Quality coordinates the wider
+repository validation, including configured type checks, tests, and builds.
+Pawl is optional: keep your existing linting setup if it already fits.
+
 Pawl runs the JavaScript engines itself, against its own baseline in
 `.pawl/baseline.json`. Running them again from Quality would check the same
 files twice and fail on findings Pawl intentionally allows. A repository is
@@ -111,6 +115,14 @@ The decision applies to the whole repository: in a monorepo, one workspace
 that adopts Pawl turns off auto-detection of these four adapters for every
 workspace, and `quality doctor` lists them as not detected. Enable the adapters
 you still want Quality to run in `quality.yml`.
+
+If you also enable native-language tools in Pawl, choose one owner for each
+check. Quality's automatic exclusions cover only the four JavaScript adapters
+above. For example, if Pawl runs Clippy, set `tools.cargo-clippy.check: false`
+in `quality.yml`, and set `tools.cargo-fmt.check: false` if Pawl also owns the
+Rust formatting check. Alternatively, leave Rust checking out of Pawl's policy
+and let Quality run those tools. Keep the task's input selection broad enough to include
+every language Pawl checks; the example below scopes Pawl to web sources.
 
 Explicit configuration always wins. Run Pawl as a repository task, and enable
 an engine adapter only when you want Quality to run it in addition to Pawl:

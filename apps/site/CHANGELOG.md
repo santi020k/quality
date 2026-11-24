@@ -4,6 +4,9 @@
 
 ### Minor Changes
 
+- Clarify repository validation as Quality's role, with category-first homepage examples
+  and an optional Pawl recommendation for linting and formatting policy.
+
 - Refresh the homepage and documentation with a blue terminal hero, larger supporting text,
   simpler navigation, clearer article hierarchy, and responsive guide navigation. Preserve the
   interactive agent replay and Markdown endpoints. Update Lumen to 5.3.0, Astro to 7.4.13,

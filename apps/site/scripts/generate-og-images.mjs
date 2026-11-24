@@ -42,11 +42,11 @@ const docs = await Promise.all(
 const pages = [
   definePageMetadata({
     badge: "Code quality, orchestrated",
-    description: "Run trusted code-quality tools across programming ecosystems through one deterministic workflow.",
-    image: { alt: "One command. Every tool. — quality code-quality CLI", output: "index.webp" },
+    description: "Coordinate linting, type checks, tests, and builds with your existing tools.",
+    image: { alt: "Every check. One workflow. — quality code-quality CLI", output: "index.webp" },
     pathname: "/",
     schemaTypes: ["SoftwareApplication"],
-    title: "One command. Every tool.",
+    title: "Every check. One workflow.",
   }),
   ...docs,
 ];
