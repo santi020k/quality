@@ -1,5 +1,6 @@
 ---
 import { ButtonLink, Code, CodeTabs, Icon, RevealGroup, ScrollReveal } from "@santi020k/lumen-astro";
+import CompanionWorkflow from "../components/CompanionWorkflow.astro";
 import RunReplay from "../components/RunReplay.astro";
 import SiteLayout from "../layouts/SiteLayout.astro";
 
@@ -159,17 +160,7 @@ const exampleOutput =
 		</ol>
 	</section>
 
-	<section class="section companion-section" aria-labelledby="companion-title">
-		<div>
-			<p class="section-eyebrow">Works with your linting tools</p>
-			<h2 class="section-title" id="companion-title">Need a shared linting policy?</h2>
-			<p class="section-lede">Pawl brings linting, formatting, and a baseline that blocks new findings. Quality can run it alongside your type checks, tests, and builds. Use either on its own, or combine them when you need both.</p>
-		</div>
-		<div class="companion-links">
-			<ButtonLink class="home-secondary" href="https://pawl.santi020k.com" newTab variant="unstyled">Explore Pawl</ButtonLink>
-			<a class="companion-guide" href="/adapters/#pawl-integration-beta">Use them together</a>
-		</div>
-	</section>
+	<CompanionWorkflow />
 
 	<section class="section guides-section" aria-labelledby="guides-title">
 		<div class="guides-heading"><div><p class="section-eyebrow">Keep going</p><h2 class="section-title" id="guides-title">Make it your workflow.</h2></div><ButtonLink class="home-secondary" href="/overview/" variant="unstyled">Read the docs</ButtonLink></div>
@@ -260,11 +251,6 @@ const exampleOutput =
   .row-number { color: hsl(var(--brand)); font: 500 .875rem/1.8 var(--ui-font-mono); }
   .workflow-step h3 { margin: 0; font-size: 1rem; font-weight: 650; }
   .workflow-step p { margin: .4rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.7; }
-  .companion-section { display: flex; align-items: center; justify-content: space-between; gap: 2rem; border: 1px solid hsl(var(--line)); border-radius: .5rem; padding: 2rem; background: hsl(var(--surface-muted)); }
-  .companion-section .section-title { font-size: clamp(1.5rem, 2.5vw, 2rem); }
-  .companion-section .section-lede { max-width: 48rem; }
-  .companion-links { display: grid; justify-items: start; flex-shrink: 0; gap: .5rem; }
-  .companion-guide { display: inline-flex; align-items: center; min-height: 2.75rem; color: hsl(var(--brand)); font-size: .875rem; text-underline-offset: .25em; }
   .guides-section { border-top: 1px solid hsl(var(--line)); }
   .guides-heading { display: flex; align-items: end; justify-content: space-between; gap: 2rem; margin-bottom: 2rem; }
   .home-docs-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; }
@@ -275,7 +261,6 @@ const exampleOutput =
   .guide-link p { max-width: 30ch; margin: 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
   .guide-link:hover { border-color: hsl(var(--brand)); }
   @media (max-width: 62rem) {
-    .companion-section { align-items: start; flex-direction: column; }
     .home-hero { grid-template-columns: 1fr; gap: 2.5rem; padding-top: 3rem; }
     :global(.hero-preview) { width: 100%; max-width: 40rem; }
     .quickstart-inner, .workflow-section { grid-template-columns: 1fr; gap: 2.5rem; }

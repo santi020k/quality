@@ -221,8 +221,10 @@ test("Lumen command tabs support keyboard selection and copying after navigation
   await page.keyboard.press("ArrowRight");
   const changes = page.getByRole("tab", { name: "Your changes", exact: true });
   await expect(changes).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tabpanel").filter({ visible: true })).toContainText("quality format --changed");
-  await page.getByRole("tabpanel").filter({ visible: true }).getByRole("button").click();
+  await expect(page.locator(".quickstart-code").getByRole("tabpanel").filter({ visible: true })).toContainText(
+    "quality format --changed",
+  );
+  await page.locator(".quickstart-code").getByRole("tabpanel").filter({ visible: true }).getByRole("button").click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("quality format --changed");
   await page.getByRole("link", { name: "Get started", exact: true }).click();
   await expect(page).toHaveURL(/\/getting-started\//);
@@ -230,7 +232,30 @@ test("Lumen command tabs support keyboard selection and copying after navigation
   await page.goBack();
   await expect(page).toHaveURL("/");
   await page.getByRole("tab", { name: "A useful report", exact: true }).click();
-  await expect(page.getByRole("tabpanel").filter({ visible: true })).toContainText("quality check --format agent");
+  await expect(page.locator(".quickstart-code").getByRole("tabpanel").filter({ visible: true })).toContainText(
+    "quality check --format agent",
+  );
+});
+
+test("companion workflow examples switch and copy independently of quickstart", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  const companion = page.locator(".companion-section");
+  await companion.getByRole("tab", { name: "Your tools", exact: true }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(companion.getByRole("tab", { name: "With Pawl", exact: true })).toHaveAttribute("aria-selected", "true");
+  const panel = companion.getByRole("tabpanel").filter({ visible: true });
+  await expect(panel).toContainText("args: [exec, pawl, check]");
+  await expect(panel).toContainText("args: [run, verify]");
+  await panel.getByRole("button").click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("args: [exec, pawl, check]");
+  await expect(page.getByRole("tab", { name: "First run", exact: true })).toHaveAttribute("aria-selected", "true");
+  await companion.getByRole("tab", { name: "Run it", exact: true }).click();
+  await expect(panel).toContainText("quality doctor");
+  await expect(companion.getByRole("link", { name: "Explore Pawl", exact: true })).toHaveAttribute(
+    "href",
+    "https://pawl.santi020k.com",
+  );
 });
 
 test("motion-enabled navigation retains readable content and working controls", async ({ page }) => {

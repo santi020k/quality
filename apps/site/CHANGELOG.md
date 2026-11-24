@@ -4,6 +4,9 @@
 
 ### Minor Changes
 
+- Add an interactive companion section with setup examples for existing linting tools,
+  Pawl, and running the complete repository gate.
+
 - Clarify repository validation as Quality's role, with category-first homepage examples
   and an optional Pawl recommendation for linting and formatting policy.
 

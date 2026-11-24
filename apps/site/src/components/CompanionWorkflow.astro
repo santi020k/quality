@@ -1,0 +1,102 @@
+---
+import { ButtonLink, CodeTabs, Icon } from "@santi020k/lumen-astro";
+
+const verificationTask = `  verification:
+    command: pnpm
+    args: [run, verify]
+    required: true`;
+const examples = [
+  {
+    value: "existing",
+    label: "Your tools",
+    language: "yaml",
+    code: `version: 1
+tasks:
+  lint:
+    command: pnpm
+    args: [run, lint]
+    required: true
+${verificationTask}`,
+  },
+  {
+    value: "pawl",
+    label: "With Pawl",
+    language: "yaml",
+    code: `version: 1
+tasks:
+  pawl:
+    command: pnpm
+    args: [exec, pawl, check]
+    required: true
+${verificationTask}`,
+  },
+  {
+    value: "run",
+    label: "Run it",
+    language: "bash",
+    code: "# From your configured repository\nquality doctor\nquality check",
+  },
+];
+---
+
+<section class="companion-section" aria-labelledby="companion-title">
+  <div class="companion-copy">
+    <p class="companion-eyebrow"><Icon name="workflow" decorative /> A workflow that fits</p>
+    <h2 id="companion-title">Your linting setup.<br /><span>A wider quality gate.</span></h2>
+    <p class="companion-lede">Keep the tools you trust. Bring linting, type checks, tests, and builds together with Quality.</p>
+    <div class="usage-options">
+      <div class="usage-option">
+        <Icon name="terminal" decorative />
+        <div><h3>Use your existing tools</h3><p>Run your lint script alongside the rest of your validation. Your tools keep their rules.</p></div>
+      </div>
+      <div class="usage-option">
+        <Icon name="shield-check" decorative />
+        <div><h3>Add Pawl when you need a policy</h3><p>Pawl handles linting, formatting, and the baseline. Quality coordinates it with the other checks.</p></div>
+      </div>
+    </div>
+    <div class="companion-actions">
+      <ButtonLink href="https://pawl.santi020k.com" newTab variant="secondary">Explore Pawl</ButtonLink>
+      <a href="/adapters/#pawl-integration-beta">Integration guide</a>
+    </div>
+  </div>
+  <div class="usage-example">
+    <div class="example-heading"><Icon name="file-code" decorative /><span>Try it in your repository</span><span class="example-file">pnpm project</span></div>
+    <CodeTabs items={examples} ariaLabel="Repository workflow setup" codeLabel="Repository workflow example" wrap={false} />
+    <p class="example-note">Save a configuration as <code>quality.yml</code> with Quality installed. Your tools uses an existing <code>lint</code> script; With Pawl needs Pawl and its chosen tools. Both use a <code>verify</code> script for type checks, tests, and builds in the required order, without repeating linting or calling Quality itself.</p>
+  </div>
+  <div class="companion-footnote"><Icon name="check-check" decorative /><p>Independent tools. One owner per check. <a href="/adapters/#pawl-integration-beta">Disable duplicate adapters</a> when a task already runs them.</p></div>
+</section>
+
+<style>
+  .companion-section { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2.5rem 3.5rem; width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding: clamp(1.25rem, 3vw, 3rem); border: 1px solid hsl(var(--line)); border-top: 3px solid hsl(var(--brand)); border-radius: .75rem; background: hsl(var(--surface-muted)); }
+  .companion-copy, .usage-example { min-width: 0; }
+  .companion-eyebrow { display: flex; align-items: center; gap: .6rem; margin: 0 0 1.25rem; color: hsl(var(--brand)); font: 600 .8125rem/1.6 var(--ui-font-mono); }
+  .companion-eyebrow :global(svg) { width: 1.1rem; height: 1.1rem; }
+  h2 { margin: 0; font-size: clamp(1.8rem, 3vw, 2.65rem); font-weight: 650; letter-spacing: -.045em; line-height: 1.15; }
+  h2 span { color: hsl(var(--ink-soft)); }
+  .companion-lede { margin: 1.25rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
+  .usage-options { display: grid; gap: 1.5rem; margin-top: 2rem; }
+  .usage-option { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); gap: .85rem; }
+  .usage-option > :global(svg) { width: 1.35rem; height: 1.35rem; margin-top: .15rem; color: hsl(var(--brand)); }
+  h3 { margin: 0; font-size: 1rem; font-weight: 650; }
+  .usage-option p { margin: .5rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.65; }
+  .companion-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem 1.25rem; margin-top: 2rem; }
+  .companion-actions > a { display: inline-flex; align-items: center; min-height: 2.75rem; color: hsl(var(--brand)); font-size: .875rem; text-underline-offset: .25em; }
+  .example-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-bottom: .85rem; color: hsl(var(--ink-soft)); font-size: .8125rem; }
+  .example-heading :global(svg) { width: 1rem; height: 1rem; }
+  .example-file { margin-left: auto; font-family: var(--ui-font-mono); }
+  .usage-example :global([data-slot='code-tabs']) { overflow: hidden; border: 1px solid hsl(var(--line)); border-radius: .5rem; background: hsl(var(--surface)); }
+  .usage-example :global([role='tablist']) { overflow-x: auto; }
+  .usage-example :global([role='tab']) { min-height: 2.75rem; font-size: .875rem; }
+  .usage-example :global([data-slot='code']) { margin: 0; border: 0; border-radius: 0; }
+  .usage-example :global(pre) { min-height: 19rem; padding: 1.25rem; font-size: .875rem; line-height: 1.7; }
+  .usage-example :global([data-ui-code-copy]) { min-width: 2.75rem; min-height: 2.75rem; }
+  .example-note { margin: 1rem 0 0; color: hsl(var(--ink-soft)); font-size: .875rem; line-height: 1.7; }
+  .example-note code { color: hsl(var(--ink)); font: .875em var(--ui-font-mono); }
+  .companion-footnote { display: flex; grid-column: 1 / -1; align-items: start; gap: .65rem; border-top: 1px solid hsl(var(--line)); padding-top: 1.25rem; color: hsl(var(--ink-soft)); }
+  .companion-footnote :global(svg) { width: 1.2rem; height: 1.2rem; flex-shrink: 0; }
+  .companion-footnote p { margin: 0; font-size: .875rem; line-height: 1.6; }
+  .companion-footnote a { color: hsl(var(--brand)); text-underline-offset: .25em; }
+  @media (max-width: 62rem) { .companion-section { grid-template-columns: minmax(0, 1fr); gap: 2rem; } }
+  @media (max-width: 40rem) { .example-file { margin-left: 0; } .usage-example :global(pre) { padding: 1rem; } }
+</style>
