@@ -22,15 +22,15 @@ overrides:
 
 minimumReleaseAgeExclude:
   # Reviewed stable releases required by the Lumen upgrade and browser checks.
-  - "@santi020k/lumen-astro@5.2.0"
-  - "@santi020k/lumen-core@5.2.0"
-  - "@santi020k/lumen@5.2.0"
-  - astro@7.4.12
+  - "@santi020k/lumen-astro@5.3.0"
+  - "@santi020k/lumen-core@5.3.0"
+  - "@santi020k/lumen@5.3.0"
+  - astro@7.4.13
   - "@playwright/test@1.65.1"
   - playwright@1.65.1
   - playwright-core@1.65.1
   # OG 1.2 pins this reviewed renderer.
-  - "@santi020k/og@1.2.1"
+  - "@santi020k/og@1.2.2"
   - satori@0.36.0
   - "@cloudflare/workerd-darwin-64@1.20261116.1"
   - "@cloudflare/workerd-darwin-arm64@1.20261116.1"

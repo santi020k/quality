@@ -75,27 +75,27 @@ const guides = [
 ];
 
 const exampleOutput =
-  "$ quality check --changed origin/main\n\n  ✓ SwiftLint\n  ✓ SwiftFormat\n  ✓ Android Lint\n  ✓ detekt\n  ✓ ESLint\n\nQuality checks passed (5 tools).";
+  "$ quality check --changed\n\n  ✓ Clippy       Rust\n  ✓ Pawl         TypeScript\n  ✓ SwiftLint    Swift\n  ✓ CSpell       Spelling\n\nQuality checks passed (4 tools).";
 ---
 
 <SiteLayout>
-	<section class="home-hero" aria-labelledby="home-title">
+	<section class="home-hero" data-theme="dark" aria-labelledby="home-title">
 		<div class="hero-copy">
-			<p class="hero-kicker"><span aria-hidden="true"></span> Code quality, orchestrated</p>
-			<h1 class="hero-title" id="home-title">One command.<br /><span>Every tool.</span></h1>
-			<p class="hero-lede">Your tools already know good code.<br class="hero-linebreak" /> Give them one shared workflow.</p>
+			<p class="hero-kicker"><Icon name="terminal" decorative /> One workflow. Every ecosystem.</p>
+			<h1 class="hero-title" id="home-title">Your whole repo.<br /><span>One quality gate.</span></h1>
+			<p class="hero-lede">Keep the tools you trust.<br class="hero-linebreak" /> Bring every check together.</p>
 			<p class="hero-description">Run trusted analyzers across languages, repositories, and CI. Keep the checks explicit and the feedback useful.</p>
 			<div class="hero-actions">
-				<ButtonLink class="home-primary" href="/getting-started/" variant="unstyled">Get started<span class="action-arrow"><Icon name="arrow-up-right" decorative /></span></ButtonLink>
-				<ButtonLink class="home-secondary" href="https://github.com/santi020k/quality" newTab variant="unstyled">View source<Icon name="arrow-up-right" decorative /></ButtonLink>
+				<ButtonLink class="home-primary" href="/getting-started/" variant="unstyled">Get started</ButtonLink>
+				<ButtonLink class="home-secondary" href="https://github.com/santi020k/quality" newTab variant="unstyled">View source</ButtonLink>
 			</div>
 			<p class="hero-note"><Icon name="terminal" decorative /> Deterministic. Local. Yours.</p>
 		</div>
 
 		<ScrollReveal class="hero-preview" animation="fade" duration="standard" threshold={0}>
-			<div class="preview-caption"><span>A familiar place to start</span><span aria-hidden="true">01 / Terminal</span></div>
+			<div class="preview-caption"><span>YOUR REPOSITORY</span><span>Local → CI → Agent</span></div><div class="tool-inputs"><span>Rust / Clippy</span><span>TypeScript / Pawl</span><span>Swift / SwiftLint</span></div>
 			<Code class="hero-terminal" code={exampleOutput} language="console" label="Example · mixed repository" variant="block" wrap={false} />
-			<div class="preview-note"><Icon name="check-check" decorative /><p>Native tools.<br /><span>One clear answer.</span></p><a href="/overview/" aria-label="See how quality works"><Icon name="arrow-up-right" decorative /></a></div>
+			<div class="preview-note"><Icon name="check-check" decorative /><p>Native tools.<br /><span>One clear answer.</span></p><a href="/overview/">How it works</a></div>
 		</ScrollReveal>
 
 		<div class="hero-footnote"><span>Built for the whole repository</span><span>Open source / MIT</span></div>
@@ -107,16 +107,16 @@ const exampleOutput =
 
 	<section class="section features-section" aria-labelledby="features-title">
 		<div class="section-head">
-			<p class="section-eyebrow"><span>01</span> The everyday loop</p>
+			<p class="section-eyebrow">The everyday loop</p>
 			<h2 class="section-title" id="features-title">Less glue.<br /><span>Better signal.</span></h2>
 			<p class="section-lede">Keep the ecosystem tools you trust. Spend less time connecting them.</p>
 		</div>
 		<RevealGroup class="feature-list" animation="fade" stagger={35} duration="standard" threshold={0}>
-			{features.map((feature, index) => (
+			{features.map((feature) => (
 				<a class="feature-row" href={feature.href} aria-label={`${feature.title} ${feature.label}`}>
-					<span class="row-number">0{index + 1}</span>
+					<span class="feature-icon"><Icon name={feature.icon} decorative /></span>
 					<div><h3>{feature.title}</h3><p>{feature.body}</p></div>
-					<span class="row-icon"><Icon name={feature.icon} decorative /></span>
+
 				</a>
 			))}
 		</RevealGroup>
@@ -125,21 +125,21 @@ const exampleOutput =
 	<section class="quickstart-section" aria-labelledby="quickstart-title">
 		<div class="quickstart-inner">
 			<div class="quickstart-copy">
-				<p class="section-eyebrow"><span>02</span> Start with your repository</p>
+				<p class="section-eyebrow">Start with your repository</p>
 				<h2 class="section-title" id="quickstart-title">Three commands.<br /><span>A clearer routine.</span></h2>
 				<p class="section-lede">Initialize a policy, check your toolchain, then run it. Existing repository gates stay part of the workflow.</p>
-				<ButtonLink class="home-secondary" href="/getting-started/" variant="unstyled">Install quality<Icon name="arrow-up-right" decorative /></ButtonLink>
+				<ButtonLink class="home-secondary" href="/getting-started/" variant="unstyled">Install quality</ButtonLink>
 			</div>
 			<div class="quickstart-code">
 				<CodeTabs items={commands} ariaLabel="Quality workflow examples" codeLabel="Quality command example" wrap={false} />
-				<p>Run from the repository you want to check.<br /><a href="/commands/">Explore the command reference <Icon name="arrow-up-right" decorative /></a></p>
+				<p>Run from the repository you want to check.<br /><a href="/commands/">Explore the command reference </a></p>
 			</div>
 		</div>
 	</section>
 
 	<section class="section replay-section" aria-labelledby="replay-title">
 		<div class="section-head">
-			<p class="section-eyebrow"><span>03</span> With a coding agent</p>
+			<p class="section-eyebrow">With a coding agent</p>
 			<h2 class="section-title" id="replay-title">One run.<br /><span>Every finding in one place.</span></h2>
 			<p class="section-lede">An agent changes Rust and TypeScript, runs <code>quality check --changed</code>, and fixes what Clippy, CSpell, and Pawl report. The tools run together; the agent reads one report.</p>
 		</div>
@@ -148,7 +148,7 @@ const exampleOutput =
 
 	<section class="section workflow-section" aria-labelledby="workflow-title">
 		<div class="section-head">
-			<p class="section-eyebrow"><span>04</span> Under the hood</p>
+			<p class="section-eyebrow">Under the hood</p>
 			<h2 class="section-title" id="workflow-title">Native tools in.<br /><span>One answer out.</span></h2>
 			<p class="section-lede">A thin orchestration layer, with each analyzer’s behavior as the source of truth. No AI service in the checking path.</p>
 		</div>
@@ -160,12 +160,12 @@ const exampleOutput =
 	</section>
 
 	<section class="section guides-section" aria-labelledby="guides-title">
-		<div class="guides-heading"><div><p class="section-eyebrow"><span>05</span> Keep going</p><h2 class="section-title" id="guides-title">Make it your workflow.</h2></div><ButtonLink class="home-secondary" href="/overview/" variant="unstyled">Read the docs<Icon name="arrow-up-right" decorative /></ButtonLink></div>
+		<div class="guides-heading"><div><p class="section-eyebrow">Keep going</p><h2 class="section-title" id="guides-title">Make it your workflow.</h2></div><ButtonLink class="home-secondary" href="/overview/" variant="unstyled">Read the docs</ButtonLink></div>
 		<div class="home-docs-links">
 			{guides.map((guide) => (
 				<a class="guide-link" href={guide.href}>
 					<div class="guide-top"><span>{guide.label}</span><Icon name={guide.icon} decorative /></div>
-					<h3>{guide.title}</h3><p>{guide.body}</p><Icon class="guide-arrow" name="arrow-up-right" decorative />
+					<h3>{guide.title}</h3><p>{guide.body}</p>
 				</a>
 			))}
 		</div>
@@ -173,117 +173,110 @@ const exampleOutput =
 </SiteLayout>
 
 <style>
-	.home-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .85fr); column-gap: clamp(2rem, 5vw, 5rem); row-gap: 3.5rem; align-items: center; width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; border: 1px solid hsl(var(--line) / .65); border-radius: 1.75rem; background: hsl(var(--surface)); padding: clamp(2rem, 5.5vw, 5rem) clamp(1.5rem, 4.2vw, 4rem) 1.5rem; }
-	.hero-copy { min-width: 0; }
-	.hero-kicker { display: flex; align-items: center; gap: .65rem; margin: 0 0 2rem; color: hsl(var(--ink-soft)); font-size: .625rem; font-weight: 600; letter-spacing: .13em; text-transform: uppercase; }
-	.hero-kicker span { display: block; width: .4rem; height: .4rem; border-radius: 50%; background: hsl(var(--brand)); }
-	.hero-title { margin: 0; overflow-wrap: anywhere; font-size: clamp(3.2rem, 6vw, 5.5rem); font-weight: 600; letter-spacing: -.07em; line-height: 1.02; }
-	.hero-title > span { color: hsl(var(--brand)); }
-	.hero-lede { margin: 1.8rem 0 0; color: hsl(var(--ink)); font-size: clamp(1rem, 1.4vw, 1.15rem); font-weight: 450; line-height: 1.65; }
-	.hero-description { max-width: 29rem; margin: .9rem 0 0; color: hsl(var(--ink-soft)); font-size: .875rem; line-height: 1.85; }
-	.hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.4rem; margin-top: 1.8rem; }
-	:global(.home-primary) { display: inline-flex; align-items: center; justify-content: space-between; gap: 1.6rem; min-height: 3.25rem; border: 1px solid hsl(var(--ink)); border-radius: 1rem; background: hsl(var(--ink)); padding: .45rem .45rem .45rem 1.15rem; color: hsl(var(--canvas)); font-size: .8125rem; font-weight: 500; text-decoration: none; }
-	.action-arrow { display: grid; place-items: center; width: 2.3rem; height: 2.3rem; border-radius: .7rem; background: hsl(var(--canvas)); color: hsl(var(--ink)); }
-	.action-arrow :global(svg) { width: 1.1rem; height: 1.1rem; }
-	:global(.home-secondary) { display: inline-flex; align-items: center; justify-content: flex-start; gap: .7rem; min-height: 2.75rem; padding-block: .5rem; color: hsl(var(--ink)); font-size: .8125rem; font-weight: 500; text-decoration: none; }
-	:global(.home-secondary svg) { width: 1rem; height: 1rem; }
-	:global(.home-secondary:hover) { color: hsl(var(--brand)); }
-	.hero-note { display: flex; align-items: center; gap: .5rem; margin: 1.4rem 0 0; color: hsl(var(--ink-soft)); font-size: .6875rem; }
-	.hero-note :global(svg) { width: .95rem; height: .95rem; }
-	:global(.hero-preview) { min-width: 0; padding-top: 2.5rem; }
-	.preview-caption { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: .9rem; color: hsl(var(--ink-soft)); font-size: .625rem; line-height: 1.5; }
-	.preview-caption > span:last-child { font-family: var(--ui-font-mono); }
-	:global(.hero-terminal[data-slot='code']) { margin: 0; border-color: hsl(var(--line)); border-radius: 1rem; box-shadow: 0 1.5rem 3rem hsl(var(--ink) / .05); }
-	:global(.hero-terminal pre) { min-height: 18.5rem; padding: 1.6rem; font-size: clamp(.65rem, 1vw, .78rem); line-height: 1.95; }
-	.preview-note { display: flex; align-items: center; gap: .85rem; padding: 1.3rem .25rem 0; }
-	.preview-note > :global(svg) { flex: 0 0 auto; width: 2rem; height: 2rem; color: hsl(var(--brand)); }
-	.preview-note p { margin: 0; color: hsl(var(--ink)); font-size: .75rem; line-height: 1.6; }
-	.preview-note p > span { color: hsl(var(--ink-soft)); }
-	.preview-note a { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; margin-left: auto; border: 1px solid hsl(var(--line)); border-radius: 50%; color: hsl(var(--ink)); }
-	.preview-note a :global(svg) { width: 1rem; height: 1rem; }
-	.preview-note a:hover { border-color: hsl(var(--brand)); color: hsl(var(--brand)); }
-	.hero-footnote { display: flex; grid-column: 1 / -1; justify-content: space-between; gap: 1rem; border-top: 1px solid hsl(var(--line) / .65); padding-top: 1.3rem; color: hsl(var(--ink-soft)); font-size: .625rem; line-height: 1.5; }
-	.ecosystem-inner { display: flex; align-items: baseline; gap: 2.5rem; width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 2rem; }
-	.ecosystem-label { flex-shrink: 0; color: hsl(var(--ink-soft)); font-size: .625rem; }
-	.ecosystem-inner p { display: flex; flex-wrap: wrap; gap: .75rem 1.35rem; margin: 0; color: hsl(var(--ink)); font: 500 .6875rem/1.7 var(--ui-font-mono); }
-	.section { width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 6.5rem; }
-	.section-head { min-width: 0; }
-	.section-eyebrow { display: flex; align-items: center; gap: 1rem; margin: 0 0 1.8rem; color: hsl(var(--ink-soft)); font-size: .625rem; font-weight: 600; letter-spacing: .13em; text-transform: uppercase; }
-	.section-eyebrow > span { color: hsl(var(--brand)); font: 500 .6875rem var(--ui-font-mono); letter-spacing: 0; }
-	.section-title { margin: 0; color: hsl(var(--ink)); font-size: clamp(2.25rem, 4vw, 3.65rem); font-weight: 500; letter-spacing: -.065em; line-height: 1.08; }
-	.section-title > span { color: hsl(var(--ink-soft)); }
-	.section-lede { max-width: 26rem; margin: 1.4rem 0 0; color: hsl(var(--ink-soft)); font-size: .875rem; line-height: 1.85; }
-	.features-section { display: grid; grid-template-columns: .85fr 1.15fr; gap: clamp(3rem, 6vw, 6rem); }
-	:global(.feature-list) { display: grid; min-width: 0; }
-	.feature-row { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr) 1.8rem; gap: 1rem; border-top: 1px solid hsl(var(--line) / .7); padding-block: 1.8rem; text-decoration: none; }
-	.feature-row:last-child { border-bottom: 1px solid hsl(var(--line) / .7); }
-	.row-number { color: hsl(var(--brand)); font: 500 .6875rem/1.8 var(--ui-font-mono); }
-	.feature-row h3 { margin: 0; color: hsl(var(--ink)); font-size: 1.125rem; font-weight: 500; letter-spacing: -.035em; }
-	.feature-row p { margin: .7rem 0 0; color: hsl(var(--ink-soft)); font-size: .8125rem; line-height: 1.85; }
-	.row-icon { padding-top: .15rem; color: hsl(var(--ink-soft)); }
-	.row-icon :global(svg) { width: 1.2rem; height: 1.2rem; }
-	.feature-row:hover h3, .feature-row:hover .row-icon { color: hsl(var(--brand)); }
-	.quickstart-section { background: hsl(var(--surface-muted)); }
-	.quickstart-inner { display: grid; grid-template-columns: .9fr 1.1fr; align-items: center; gap: clamp(3rem, 6vw, 6rem); width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 6rem; }
-	.quickstart-copy :global(.home-secondary) { margin-top: 1.2rem; }
-	.quickstart-code { min-width: 0; }
-	.quickstart-code :global([data-slot='code-tabs']) { overflow: hidden; border-radius: 1rem; background: hsl(var(--surface)); }
-	.quickstart-code :global([role='tablist']) { overflow-x: auto; }
-	.quickstart-code :global([role='tab']) { min-height: 3rem; font-size: .75rem; }
-	.quickstart-code :global([data-slot='code']) { margin: 0; border: 0; border-radius: 0; }
-	.quickstart-code :global([data-ui-code-copy]) { min-width: 2.75rem; min-height: 2.75rem; }
-	.quickstart-code :global(pre) { min-height: 8.5rem; font-size: .8125rem; line-height: 2; }
-	.quickstart-code > p { margin: 1rem 0 0; color: hsl(var(--ink-soft)); font-size: .6875rem; line-height: 1.8; }
-	.quickstart-code > p a { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; color: hsl(var(--ink)); text-underline-offset: .25em; }
-	.quickstart-code > p a :global(svg) { width: .9rem; height: .9rem; }
-	.replay-section .section-head { margin-bottom: 3rem; }
-	.replay-section .section-lede { max-width: 38rem; }
-	.section-lede code { color: hsl(var(--ink)); font: .8125rem var(--ui-font-mono); }
-	.workflow-section { display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(3rem, 6vw, 6rem); }
-	.workflow-steps { margin: 0; padding: 0; list-style: none; }
-	.workflow-step { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 1rem; border-top: 1px solid hsl(var(--line) / .7); padding-block: 1.5rem; }
-	.workflow-step:last-child { border-bottom: 1px solid hsl(var(--line) / .7); }
-	.workflow-step h3 { margin: 0; color: hsl(var(--ink)); font-size: 1rem; font-weight: 500; }
-	.workflow-step p { margin: .45rem 0 0; color: hsl(var(--ink-soft)); font-size: .8125rem; line-height: 1.85; }
-	.guides-section { border-top: 1px solid hsl(var(--line) / .7); }
-	.guides-heading { display: flex; align-items: end; justify-content: space-between; gap: 2rem; margin-bottom: 2.75rem; }
-	.guides-heading .section-title { font-size: clamp(2.2rem, 3.5vw, 3.2rem); }
-	.home-docs-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2.25rem; }
-	.guide-link { position: relative; display: block; border-top: 1px solid hsl(var(--line) / .7); padding-block: 1.5rem 2rem; text-decoration: none; }
-	.guide-top { display: flex; justify-content: space-between; gap: 1rem; color: hsl(var(--ink-soft)); font-size: .625rem; }
-	.guide-top :global(svg) { width: 1rem; height: 1rem; color: hsl(var(--brand)); }
-	.guide-link h3 { margin: 2.2rem 0 .7rem; color: hsl(var(--ink)); font-size: 1.55rem; font-weight: 500; letter-spacing: -.055em; }
-	.guide-link p { max-width: 23ch; margin: 0; color: hsl(var(--ink-soft)); font-size: .8125rem; line-height: 1.85; }
-	.guide-link :global(.guide-arrow) { position: absolute; right: 0; bottom: 2.4rem; width: 1rem; height: 1rem; color: hsl(var(--ink)); }
-	.guide-link:hover h3, .guide-link:hover :global(.guide-arrow) { color: hsl(var(--brand)); }
-	@media (max-width: 62rem) {
-		.home-hero { grid-template-columns: 1fr; row-gap: 2.5rem; padding-top: 3rem; }
-		.hero-title { font-size: clamp(3rem, 8vw, 5.5rem); }
-		:global(.hero-preview) { width: 100%; max-width: 34rem; padding-top: 0; }
-		:global(.hero-terminal pre) { min-height: auto; font-size: .78rem; }
-		.hero-description { max-width: 34rem; }
-		.features-section, .quickstart-inner, .workflow-section { grid-template-columns: 1fr; gap: 3rem; }
-		.section-lede { max-width: 35rem; }
-		.ecosystem-inner { flex-direction: column; gap: .8rem; }
-		.home-docs-links { gap: 1.5rem; }
-	}
-	@media (max-width: 40rem) {
-		.home-hero { padding: 2.25rem 1.25rem 1.25rem; border-radius: 1.25rem; }
-		.hero-title { font-size: clamp(2.55rem, 10.8vw, 4.2rem); }
-		.hero-kicker { font-size: .575rem; letter-spacing: .1em; margin-bottom: 1.5rem; }
-		.hero-linebreak { display: none; }
-		.hero-actions { gap: .5rem 1rem; }
-		:global(.home-primary) { gap: 1rem; }
-		.preview-caption > span:last-child { display: none; }
-		:global(.hero-terminal pre) { padding: 1rem; font-size: .65rem; }
-		.hero-footnote { flex-wrap: wrap; gap: .5rem; }
-		.section, .quickstart-inner { padding-block: 4.5rem; }
-		.section-title { font-size: clamp(2rem, 8vw, 3rem); }
-		.feature-row { grid-template-columns: 1.3rem minmax(0, 1fr); gap: .7rem; }
-		.row-icon { display: none; }
-		.guides-heading { align-items: start; flex-direction: column; gap: 1rem; }
-		.home-docs-links { grid-template-columns: 1fr; gap: .5rem; }
-		.guide-link h3 { margin-top: 1.5rem; }
-		.guide-link p { max-width: 30ch; }
-	}
+  .home-hero {
+    display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: center;
+    gap: 4rem; padding: 5rem max(var(--site-gutter), calc((100% - var(--site-max)) / 2)) 1.5rem;
+    background-color: hsl(var(--canvas)); color: hsl(var(--ink));
+    background-image: linear-gradient(hsl(var(--line) / .16) 1px, transparent 1px), linear-gradient(90deg, hsl(var(--line) / .16) 1px, transparent 1px);
+    background-size: 3rem 3rem;
+  }
+  .hero-copy { min-width: 0; }
+  .hero-kicker { display: flex; align-items: center; gap: .65rem; margin: 0 0 1.8rem; color: hsl(var(--brand)); font: 500 .875rem/1.6 var(--ui-font-mono); }
+  .hero-kicker :global(svg) { width: 1rem; height: 1rem; flex-shrink: 0; }
+  .hero-title { margin: 0; overflow-wrap: anywhere; font-size: clamp(2.75rem, 4.8vw, 4.5rem); font-weight: 700; letter-spacing: -.055em; line-height: 1.08; }
+  .hero-title > span { color: hsl(var(--brand)); }
+  .hero-lede { margin: 1.75rem 0 0; font-size: 1.25rem; line-height: 1.6; }
+  .hero-description { max-width: 32rem; margin: .85rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
+  .hero-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 2rem; }
+  :global(.home-primary), :global(.home-secondary) { display: inline-flex; align-items: center; justify-content: center; min-height: 3rem; padding: .65rem 1.15rem; border: 1px solid hsl(var(--line)); border-radius: .4rem; font-size: .9375rem; font-weight: 600; text-decoration: none; }
+  :global(.home-primary) { background: hsl(var(--brand)); border-color: hsl(var(--brand)); color: hsl(var(--canvas)); }
+  :global(.home-primary:hover) { background: hsl(var(--ink)); border-color: hsl(var(--ink)); }
+  :global(.home-secondary) { color: hsl(var(--ink)); background: hsl(var(--surface)); }
+  :global(.home-secondary:hover) { border-color: hsl(var(--brand)); color: hsl(var(--brand)); }
+  .hero-note { display: flex; align-items: center; gap: .5rem; margin: 1.25rem 0 0; color: hsl(var(--ink-soft)); font-size: .8125rem; }
+  .hero-note :global(svg) { width: 1rem; height: 1rem; }
+  :global(.hero-preview) { min-width: 0; }
+  .preview-caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; margin-bottom: 1rem; color: hsl(var(--ink-soft)); font: .75rem/1.6 var(--ui-font-mono); }
+  .tool-inputs { display: flex; flex-wrap: wrap; gap: .5rem; padding-bottom: 1.4rem; }
+  .tool-inputs span { padding: .5rem .7rem; border: 1px solid hsl(var(--line)); border-radius: .35rem; background: hsl(var(--surface)); color: hsl(var(--ink-soft)); font: .8125rem/1.5 var(--ui-font-mono); }
+  :global(.hero-terminal[data-slot='code']) { margin: 0; border: 1px solid hsl(var(--line)); border-top: 2px solid hsl(var(--brand)); border-radius: .5rem; box-shadow: 0 1.5rem 4rem hsl(var(--canvas) / .5); }
+  :global(.hero-terminal pre) { min-height: 17rem; padding: 1.5rem; font-size: .875rem; line-height: 1.9; }
+  .preview-note { display: flex; align-items: center; gap: .75rem; padding-top: 1.25rem; }
+  .preview-note > :global(svg) { width: 1.5rem; height: 1.5rem; flex-shrink: 0; color: hsl(var(--success)); }
+  .preview-note p { margin: 0; font-size: .875rem; line-height: 1.5; }
+  .preview-note p > span { color: hsl(var(--ink-soft)); }
+  .preview-note a { margin-left: auto; padding-block: .75rem; color: hsl(var(--brand)); font-size: .875rem; text-underline-offset: .3em; }
+  .hero-footnote { display: flex; grid-column: 1 / -1; justify-content: space-between; flex-wrap: wrap; gap: .5rem; border-top: 1px solid hsl(var(--line)); padding-top: 1.25rem; color: hsl(var(--ink-soft)); font: .8125rem/1.6 var(--ui-font-mono); }
+  .ecosystem-band { border-bottom: 1px solid hsl(var(--line)); background: hsl(var(--surface-muted)); }
+  .ecosystem-inner { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1rem 2rem; width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 1.5rem; }
+  .ecosystem-label { color: hsl(var(--ink-muted)); font-size: .875rem; }
+  .ecosystem-inner p { display: flex; flex-wrap: wrap; gap: .75rem 1.4rem; margin: 0; font: 500 .875rem/1.7 var(--ui-font-mono); }
+  .section { width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 5rem; }
+  .section-head { min-width: 0; }
+  .section-eyebrow { margin: 0 0 1rem; color: hsl(var(--brand)); font: 600 .8125rem/1.6 var(--ui-font-mono); letter-spacing: .06em; text-transform: uppercase; }
+  .section-title { margin: 0; font-size: clamp(2rem, 3.2vw, 3rem); font-weight: 650; letter-spacing: -.045em; line-height: 1.15; }
+  .section-title > span { color: hsl(var(--ink-soft)); }
+  .section-lede { max-width: 34rem; margin: 1.2rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
+  .features-section > .section-head { display: grid; grid-template-columns: 1fr 1fr; gap: 0 3rem; align-items: end; margin-bottom: 2.5rem; }
+  .features-section .section-eyebrow { grid-column: 1 / -1; }
+  .features-section .section-lede { margin: 0; }
+  :global(.feature-list) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; }
+  .feature-row { display: block; padding: 1.5rem; border: 1px solid hsl(var(--line)); border-radius: .5rem; text-decoration: none; background: hsl(var(--surface)); }
+  .feature-icon { display: inline-flex; padding: .6rem; margin-bottom: 1.5rem; background: hsl(var(--brand-soft)); border-radius: .4rem; color: hsl(var(--brand)); }
+  .feature-icon :global(svg) { width: 1.35rem; height: 1.35rem; }
+  .feature-row h3 { margin: 0; font-size: 1.125rem; font-weight: 650; }
+  .feature-row p { margin: .75rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
+  .feature-row:hover { border-color: hsl(var(--brand)); }
+  .quickstart-section { background: hsl(var(--surface-muted)); border-block: 1px solid hsl(var(--line)); }
+  .quickstart-inner { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 4rem; width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 4rem; }
+  .quickstart-copy :global(.home-secondary) { margin-top: 1.5rem; }
+  .quickstart-code { min-width: 0; }
+  .quickstart-code :global([data-slot='code-tabs']) { overflow: hidden; border-radius: .5rem; background: hsl(var(--surface)); }
+  .quickstart-code :global([role='tablist']) { overflow-x: auto; }
+  .quickstart-code :global([role='tab']) { min-height: 3rem; font-size: .875rem; }
+  .quickstart-code :global([data-slot='code']) { margin: 0; border: 0; border-radius: 0; }
+  .quickstart-code :global([data-ui-code-copy]) { min-width: 2.75rem; min-height: 2.75rem; }
+  .quickstart-code :global(pre) { min-height: 9rem; font-size: .875rem; line-height: 2; }
+  .quickstart-code > p { margin: 1rem 0 0; color: hsl(var(--ink-soft)); font-size: .875rem; line-height: 1.8; }
+  .quickstart-code > p a { display: inline-flex; align-items: center; min-height: 2.75rem; color: hsl(var(--brand)); text-underline-offset: .25em; }
+  .replay-section .section-head { margin-bottom: 2.5rem; }
+  .replay-section .section-lede { max-width: 45rem; }
+  .section-lede code { color: hsl(var(--ink)); font: .875rem var(--ui-font-mono); }
+  .workflow-section { display: grid; grid-template-columns: 1fr 1fr; gap: 4rem; border-top: 1px solid hsl(var(--line)); }
+  .workflow-steps { margin: 0; padding: 0; list-style: none; }
+  .workflow-step { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 1rem; border-bottom: 1px solid hsl(var(--line)); padding-block: 1.25rem; }
+  .row-number { color: hsl(var(--brand)); font: 500 .875rem/1.8 var(--ui-font-mono); }
+  .workflow-step h3 { margin: 0; font-size: 1rem; font-weight: 650; }
+  .workflow-step p { margin: .4rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.7; }
+  .guides-section { border-top: 1px solid hsl(var(--line)); }
+  .guides-heading { display: flex; align-items: end; justify-content: space-between; gap: 2rem; margin-bottom: 2rem; }
+  .home-docs-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; }
+  .guide-link { display: block; border-top: 2px solid hsl(var(--line)); padding-block: 1.5rem; text-decoration: none; }
+  .guide-top { display: flex; justify-content: space-between; gap: 1rem; color: hsl(var(--ink-muted)); font-size: .875rem; }
+  .guide-top :global(svg) { width: 1.25rem; height: 1.25rem; color: hsl(var(--brand)); }
+  .guide-link h3 { margin: 1.5rem 0 .65rem; font-size: 1.5rem; font-weight: 600; letter-spacing: -.035em; }
+  .guide-link p { max-width: 30ch; margin: 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
+  .guide-link:hover { border-color: hsl(var(--brand)); }
+  @media (max-width: 62rem) {
+    .home-hero { grid-template-columns: 1fr; gap: 2.5rem; padding-top: 3rem; }
+    :global(.hero-preview) { width: 100%; max-width: 40rem; }
+    .quickstart-inner, .workflow-section { grid-template-columns: 1fr; gap: 2.5rem; }
+    :global(.feature-list) { grid-template-columns: 1fr; }
+    .feature-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.25rem; }
+    .feature-icon { align-self: start; margin: 0; }
+  }
+  @media (max-width: 40rem) {
+    .home-hero { padding-top: 2.5rem; }
+    .hero-title { font-size: clamp(2.25rem, 10vw, 3.75rem); }
+    .hero-lede { font-size: 1.125rem; }
+    .hero-kicker { font-size: .8125rem; }
+    .preview-caption > span:last-child { display: none; }
+    :global(.hero-terminal pre) { padding: 1rem; min-height: auto; }
+    .section, .quickstart-inner { padding-block: 3rem; }
+    .features-section > .section-head { grid-template-columns: 1fr; gap: 1rem; }
+    .features-section .section-eyebrow { margin: 0; }
+    .feature-row { padding: 1.25rem; }
+    .guides-heading { align-items: start; flex-direction: column; gap: 1rem; }
+    .home-docs-links { grid-template-columns: 1fr; gap: .5rem; }
+  }
 </style>

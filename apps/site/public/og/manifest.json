@@ -1,5 +1,5 @@
 {
-  "generatorVersion": "1.2.1",
+  "generatorVersion": "1.2.2",
   "routes": {
     "/": {
       "alt": "One command. Every tool. — quality code-quality CLI",
@@ -10,8 +10,8 @@
           "height": 630,
           "output": "index.webp",
           "primary": true,
-          "url": "/og/pages/index.webp?v=37e88cc01ed1",
-          "version": "37e88cc01ed1",
+          "url": "/og/pages/index.webp?v=c0ee79737d38",
+          "version": "c0ee79737d38",
           "width": 1200
         }
       ],
@@ -30,8 +30,8 @@
           "height": 630,
           "output": "adapters.webp",
           "primary": true,
-          "url": "/og/pages/adapters.webp?v=acfa7fc657ab",
-          "version": "acfa7fc657ab",
+          "url": "/og/pages/adapters.webp?v=bdd232441ab3",
+          "version": "bdd232441ab3",
           "width": 1200
         }
       ],
@@ -50,8 +50,8 @@
           "height": 630,
           "output": "ai-agents.webp",
           "primary": true,
-          "url": "/og/pages/ai-agents.webp?v=b18b42a9c561",
-          "version": "b18b42a9c561",
+          "url": "/og/pages/ai-agents.webp?v=02e5025931d9",
+          "version": "02e5025931d9",
           "width": 1200
         }
       ],
@@ -70,8 +70,8 @@
           "height": 630,
           "output": "changed-files-and-baselines.webp",
           "primary": true,
-          "url": "/og/pages/changed-files-and-baselines.webp?v=90376f49dc61",
-          "version": "90376f49dc61",
+          "url": "/og/pages/changed-files-and-baselines.webp?v=8f1307cd8717",
+          "version": "8f1307cd8717",
           "width": 1200
         }
       ],
@@ -90,8 +90,8 @@
           "height": 630,
           "output": "commands.webp",
           "primary": true,
-          "url": "/og/pages/commands.webp?v=b18aff59b2bf",
-          "version": "b18aff59b2bf",
+          "url": "/og/pages/commands.webp?v=c06c4ee1ecb9",
+          "version": "c06c4ee1ecb9",
           "width": 1200
         }
       ],
@@ -110,8 +110,8 @@
           "height": 630,
           "output": "compatibility.webp",
           "primary": true,
-          "url": "/og/pages/compatibility.webp?v=f028bcfa4937",
-          "version": "f028bcfa4937",
+          "url": "/og/pages/compatibility.webp?v=6aa3b3660149",
+          "version": "6aa3b3660149",
           "width": 1200
         }
       ],
@@ -130,8 +130,8 @@
           "height": 630,
           "output": "configuration.webp",
           "primary": true,
-          "url": "/og/pages/configuration.webp?v=6dedc26f4741",
-          "version": "6dedc26f4741",
+          "url": "/og/pages/configuration.webp?v=96dd8c00e472",
+          "version": "96dd8c00e472",
           "width": 1200
         }
       ],
@@ -150,8 +150,8 @@
           "height": 630,
           "output": "getting-started.webp",
           "primary": true,
-          "url": "/og/pages/getting-started.webp?v=0e4f63e00365",
-          "version": "0e4f63e00365",
+          "url": "/og/pages/getting-started.webp?v=510d427a7495",
+          "version": "510d427a7495",
           "width": 1200
         }
       ],
@@ -170,8 +170,8 @@
           "height": 630,
           "output": "github-actions.webp",
           "primary": true,
-          "url": "/og/pages/github-actions.webp?v=51ac615a5752",
-          "version": "51ac615a5752",
+          "url": "/og/pages/github-actions.webp?v=d26015321807",
+          "version": "d26015321807",
           "width": 1200
         }
       ],
@@ -190,8 +190,8 @@
           "height": 630,
           "output": "local-ci.webp",
           "primary": true,
-          "url": "/og/pages/local-ci.webp?v=d9c4b2ac511d",
-          "version": "d9c4b2ac511d",
+          "url": "/og/pages/local-ci.webp?v=52cf2a67a303",
+          "version": "52cf2a67a303",
           "width": 1200
         }
       ],
@@ -210,8 +210,8 @@
           "height": 630,
           "output": "migrating-to-faster-gates.webp",
           "primary": true,
-          "url": "/og/pages/migrating-to-faster-gates.webp?v=f7b9f3cecd23",
-          "version": "f7b9f3cecd23",
+          "url": "/og/pages/migrating-to-faster-gates.webp?v=ab39cd36683a",
+          "version": "ab39cd36683a",
           "width": 1200
         }
       ],
@@ -230,8 +230,8 @@
           "height": 630,
           "output": "overview.webp",
           "primary": true,
-          "url": "/og/pages/overview.webp?v=f0a19640f8c7",
-          "version": "f0a19640f8c7",
+          "url": "/og/pages/overview.webp?v=9f12ba975bea",
+          "version": "9f12ba975bea",
           "width": 1200
         }
       ],
@@ -250,8 +250,8 @@
           "height": 630,
           "output": "presets.webp",
           "primary": true,
-          "url": "/og/pages/presets.webp?v=7ddd6094b6a2",
-          "version": "7ddd6094b6a2",
+          "url": "/og/pages/presets.webp?v=79c9a6020b52",
+          "version": "79c9a6020b52",
           "width": 1200
         }
       ],

@@ -4,6 +4,11 @@
 
 ### Minor Changes
 
+- Refresh the homepage and documentation with a blue terminal hero, larger supporting text,
+  simpler navigation, clearer article hierarchy, and responsive guide navigation. Preserve the
+  interactive agent replay and Markdown endpoints. Update Lumen to 5.3.0, Astro to 7.4.13,
+  and OG to 1.2.2; keep TypeScript 6 for Astro Check compatibility.
+
 - Output made for whoever runs Quality, and Pawl's findings in its report.
 
   - **People.** In a terminal, `quality check`, `format`, and `fix` show a live list of the tools while they run, then each tool with a mark and its time, each diagnostic with the line of code it points at, and a pass or fail badge with the counts and the time. `quality doctor` marks each tool, puts the tools a repository does not use on one line, and says when Pawl runs the JavaScript engines. `--help` and errors have colors. Pipes and logs keep the plain report.
