@@ -16,15 +16,15 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
-    "@santi020k/lumen-astro": "5.2.0",
-    "astro": "^7.4.12"
+    "@santi020k/lumen-astro": "5.3.0",
+    "astro": "^7.4.13"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
     "@astrojs/markdown-satteri": "0.4.10",
-    "@axe-core/playwright": "4.14.0",
+    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.1",
-    "@santi020k/og": "1.2.1",
-    "typescript": "^6.0.3"
+    "@santi020k/og": "1.2.2",
+    "typescript": "^7.0.2"
   }
 }
