@@ -1,15 +1,9 @@
-<p align="center">
-  <a href="README.md">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
-      <img src="docs/assets/readme/hero-light.svg" alt="quality — One command. A clearer quality workflow." width="1200" height="360">
-    </picture>
-  </a>
-</p>
-
-<h1 align="center">quality</h1>
-
-<p align="center">One predictable quality workflow across languages and toolchains.</p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
+    <img src="docs/assets/readme/hero-light.svg" alt="Quality by santi020k" width="536">
+  </picture>
+</h1>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="license"></a>
@@ -35,7 +29,7 @@ Website and documentation: <https://quality.santi020k.com>
 [Issues](https://github.com/santi020k/quality/issues) ·
 [Contributing](CONTRIBUTING.md)
 
-> Status: `2.x` stable. Public CLI, configuration, report, and Action contracts follow the
+> Status: `3.x` stable. Public CLI, configuration, report, and Action contracts follow the
 > documented compatibility policy for this major release.
 
 **Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install for development](#install-for-development) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
@@ -47,9 +41,9 @@ Website and documentation: <https://quality.santi020k.com>
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v2.2.0
+- uses: santi020k/quality@v3.0.0
   with:
-    version: v2.2.0
+    version: v3.0.0
     changed-only: true
     report-level: warning
     fail-level: warning
@@ -110,8 +104,8 @@ Unix users can install a checksum-verified native binary without Rust:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/santi020k/quality/v2.2.0/install.sh \
-  | sh -s -- santi020k/quality v2.2.0
+  https://raw.githubusercontent.com/santi020k/quality/v3.0.0/install.sh \
+  | sh -s -- santi020k/quality v3.0.0
 ```
 
 Omit the version to install the latest release. Native archives are published for
@@ -258,11 +252,10 @@ for configuration, result contracts, adoption, and release boundaries.
 | GitHub Actions        | Actionlint      |   yes |          — |
 | Web metadata          | `@santi020k/og` |   yes |          — |
 
-**Pawl integration (beta, in progress):** repositories managed by
-[Pawl](https://pawl.santi020k.com) (`@santi020k/pawl`) leave Biome, Oxlint,
-ESLint, and Prettier to Pawl and its baseline ratchet unless `quality.yml`
-enables those adapters explicitly. A dedicated `pawl` adapter is planned; see
-[Pawl integration](https://quality.santi020k.com/adapters/#pawl-integration-beta).
+**Pawl integration.** Configure Pawl as a required task with the `pawl-json`
+parser to report findings and enforce its baseline and warning budget.
+Pawl detection disables automatic Biome, Oxlint, ESLint and Prettier checks
+across the repository. [Configure the task](https://quality.santi020k.com/adapters/#pawl-integration).
 
 ## Language-aware presets
 
@@ -500,7 +493,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v2.2.0 --locked'
+  'cargo install --git https://github.com/your-org/quality --tag v3.0.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:

@@ -1185,7 +1185,7 @@ fn detects_oxlint_configuration(project: &Project) -> bool {
         .any(|name| project.has_file(name))
 }
 
-/// Pawl (`@santi020k/pawl`, in beta) runs Biome, Oxlint, ESLint, and Prettier
+/// Pawl (`@santi020k/pawl`) runs Biome, Oxlint, ESLint, and Prettier
 /// itself and applies its own baseline ratchet. Its repositories leave those
 /// engines to Pawl unless `quality.yml` enables an adapter explicitly, so the
 /// same files are not checked twice against two different baselines.

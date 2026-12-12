@@ -17,6 +17,8 @@ use crate::process::AnalyzerProcess;
 use crate::project::Project;
 use crate::tools::{self, Invocation};
 
+mod pawl;
+
 type CapturedOutput = (Vec<u8>, bool);
 
 /// Captures a child's stdout/stderr on a background thread without ever
@@ -89,6 +91,9 @@ pub struct ToolResult {
     pub cached: bool,
     #[serde(skip)]
     pub baseline_safe: bool,
+    /// The tool already applied its own baseline and failure threshold.
+    #[serde(skip)]
+    pub owns_baseline: bool,
     #[serde(skip)]
     pub executed: bool,
 }
@@ -275,7 +280,8 @@ impl RunReport {
     pub fn result_failed_at(result: &ToolResult, level: Severity) -> bool {
         (matches!(result.status, Status::Missing) && result.guidance.is_some())
             || (matches!(result.status, Status::Failed)
-                && (!result.baseline_safe
+                && (result.owns_baseline
+                    || !result.baseline_safe
                     || result.diagnostics.is_empty()
                     || result
                         .diagnostics
@@ -825,6 +831,7 @@ fn cached_result(invocation: Invocation, entry: &CacheEntry) -> ToolResult {
         output_truncated: false,
         guidance: None,
         cached: true,
+        owns_baseline: invocation.parser == DiagnosticParser::PawlJson,
         baseline_safe: true,
         executed: true,
     }
@@ -1104,6 +1111,7 @@ fn run_one(
                     guidance: cleanup_error
                         .map(|error| format!("could not terminate analyzer processes: {error}")),
                     cached: false,
+                    owns_baseline: invocation.parser == DiagnosticParser::PawlJson,
                     baseline_safe: false,
                     executed: true,
                 };
@@ -1125,7 +1133,7 @@ fn run_one(
                     stderr: &stderr_text,
                     combined: &combined,
                 },
-                !status.success(),
+                status.code(),
             );
             let pawl_setup_failure = invocation.parser == DiagnosticParser::PawlJson
                 && (status.code() == Some(2)
@@ -1140,6 +1148,8 @@ fn run_one(
             } else if !status.success() {
                 let kind = if parsed.fully_parsed {
                     FailureKind::Code
+                } else if invocation.parser == DiagnosticParser::PawlJson {
+                    FailureKind::Toolchain
                 } else if parsed.unreadable {
                     // Unreadable structured output is not evidence of its contents.
                     classify_failure(&stderr_text)
@@ -1171,6 +1181,7 @@ fn run_one(
                 output_truncated,
                 guidance: None,
                 cached: false,
+                owns_baseline: invocation.parser == DiagnosticParser::PawlJson,
                 baseline_safe,
                 executed: true,
             }
@@ -1203,6 +1214,7 @@ fn run_one(
                 output_truncated: false,
                 guidance,
                 cached: false,
+                owns_baseline: invocation.parser == DiagnosticParser::PawlJson,
                 baseline_safe: false,
                 executed: false,
             }
@@ -1227,6 +1239,7 @@ fn run_one(
             output_truncated: false,
             guidance: None,
             cached: false,
+            owns_baseline: invocation.parser == DiagnosticParser::PawlJson,
             baseline_safe: false,
             executed: false,
         },
@@ -1259,6 +1272,7 @@ fn execution_error(
         output_truncated: false,
         guidance: None,
         cached: false,
+        owns_baseline: invocation.parser == DiagnosticParser::PawlJson,
         baseline_safe: false,
         executed: true,
     }
@@ -1407,8 +1421,12 @@ pub(crate) fn parse_output(
     root: &std::path::Path,
     working_directory: &std::path::Path,
     output: &ToolOutput<'_>,
-    synthesize_failure: bool,
+    exit_code: Option<i32>,
 ) -> ParsedOutput {
+    if parser == DiagnosticParser::PawlJson {
+        return pawl::parse(tool, root, working_directory, output, exit_code);
+    }
+    let synthesize_failure = exit_code != Some(0);
     let structured = parse_structured(parser, tool, root, working_directory, output.stdout);
     let resembles_structured = resembles_structured_output(parser, output.stdout);
     let parsed_structured = structured.is_some();
@@ -1604,7 +1622,6 @@ fn parse_structured(
     match parser {
         DiagnosticParser::Codespell => parse_codespell(tool, root, working_directory, stdout),
         DiagnosticParser::EslintJson => parse_eslint_json(tool, root, working_directory, stdout),
-        DiagnosticParser::PawlJson => parse_pawl_json(tool, root, working_directory, stdout),
         DiagnosticParser::SwiftlintJson => {
             parse_swiftlint_json(tool, root, working_directory, stdout)
         }
@@ -1614,7 +1631,7 @@ fn parse_structured(
         DiagnosticParser::GithubAnnotations => {
             parse_github_annotations(tool, root, working_directory, stdout)
         }
-        DiagnosticParser::Generic => None,
+        DiagnosticParser::Generic | DiagnosticParser::PawlJson => None,
     }
 }
 
@@ -1625,7 +1642,6 @@ fn parse_structured(
 fn resembles_structured_output(parser: DiagnosticParser, stdout: &str) -> bool {
     match parser {
         DiagnosticParser::EslintJson
-        | DiagnosticParser::PawlJson
         | DiagnosticParser::SwiftlintJson
         | DiagnosticParser::KtlintJson
         | DiagnosticParser::SantiOgJson
@@ -1634,7 +1650,8 @@ fn resembles_structured_output(parser: DiagnosticParser, stdout: &str) -> bool {
             .any(|line| line.trim_start().starts_with(['[', '{'])),
         DiagnosticParser::Codespell
         | DiagnosticParser::GithubAnnotations
-        | DiagnosticParser::Generic => false,
+        | DiagnosticParser::Generic
+        | DiagnosticParser::PawlJson => false,
     }
 }
 
@@ -1644,14 +1661,14 @@ fn resembles_structured_output(parser: DiagnosticParser, stdout: &str) -> bool {
 fn self_delimiting(parser: DiagnosticParser, stdout: &str) -> bool {
     match parser {
         DiagnosticParser::EslintJson
-        | DiagnosticParser::PawlJson
         | DiagnosticParser::SwiftlintJson
         | DiagnosticParser::SantiOgJson => true,
         DiagnosticParser::KtlintJson => stdout.trim_start().starts_with('['),
         DiagnosticParser::TyposJson
         | DiagnosticParser::Codespell
         | DiagnosticParser::GithubAnnotations
-        | DiagnosticParser::Generic => false,
+        | DiagnosticParser::Generic
+        | DiagnosticParser::PawlJson => false,
     }
 }
 
@@ -2066,80 +2083,6 @@ fn parse_ktlint_json(
     )
 }
 
-/// Pawl 0.4's public report. Deserialize every entry before returning any
-/// diagnostics: an invalid finding must never disappear from the check.
-fn parse_pawl_json(
-    tool: &str,
-    root: &std::path::Path,
-    working_directory: &std::path::Path,
-    output: &str,
-) -> Option<Vec<Diagnostic>> {
-    #[derive(Deserialize)]
-    struct Report {
-        findings: Vec<Finding>,
-        setup: Vec<Setup>,
-    }
-    #[derive(Deserialize)]
-    struct Finding {
-        file: String,
-        line: u64,
-        column: u64,
-        engine: String,
-        severity: FindingSeverity,
-        message: String,
-        #[serde(rename = "engineRule")]
-        engine_rule: String,
-        rule: String,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "lowercase")]
-    enum FindingSeverity {
-        Error,
-        Warn,
-    }
-    #[derive(Deserialize)]
-    struct Setup {
-        code: String,
-        message: String,
-        fix: Option<String>,
-    }
-    let report: Report = serde_json::from_str(output).ok()?;
-    let mut diagnostics: Vec<_> = report
-        .findings
-        .into_iter()
-        .map(|finding| Diagnostic {
-            tool: tool.to_owned(),
-            path: Some(normalize_path(root, working_directory, &finding.file)),
-            line: Some(finding.line),
-            column: Some(finding.column),
-            severity: match finding.severity {
-                FindingSeverity::Error => "error",
-                FindingSeverity::Warn => "warning",
-            }
-            .to_owned(),
-            message: finding.message,
-            rule: Some(if finding.engine == "pawl" {
-                finding.rule
-            } else {
-                format!("{}:{}", finding.engine, finding.engine_rule)
-            }),
-        })
-        .collect();
-    diagnostics.extend(report.setup.into_iter().map(|issue| Diagnostic {
-        tool: tool.to_owned(),
-        path: None,
-        line: None,
-        column: None,
-        severity: "error".to_owned(),
-        message: match issue.fix {
-            Some(fix) => format!("{}; {fix}", issue.message),
-            None => issue.message,
-        },
-        rule: Some(format!("pawl/setup:{}", issue.code)),
-    }));
-    Some(diagnostics)
-}
-
 fn parse_santi_og_json(
     tool: &str,
     root: &std::path::Path,
@@ -2323,7 +2266,7 @@ mod tests {
                 stderr,
                 combined: &combined,
             },
-            synthesize_failure,
+            Some(i32::from(synthesize_failure)),
         )
     }
 

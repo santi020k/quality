@@ -7,7 +7,7 @@ import { docsGroups, docsItems } from "../lib/docs-navigation";
 
 export async function getStaticPaths() {
   const entries = await getCollection("docs");
-  return entries.map((document) => ({ params: { slug: document.id }, props: { entry: document } }));
+  return entries.map((doc) => ({ params: { slug: doc.id }, props: { entry: doc } }));
 }
 
 interface Props {
@@ -16,9 +16,8 @@ interface Props {
 
 const { entry } = Astro.props;
 const { Content, headings } = await render(entry);
-const title = `${entry.data.title} — quality`;
+const title = `${entry.data.title} — Quality by santi020k`;
 const currentIndex = docsItems.findIndex((item) => item.slug === entry.id);
-const currentGroup = docsGroups.find((group) => group.items.some((item) => item.slug === entry.id));
 const previous = currentIndex > 0 ? docsItems[currentIndex - 1] : undefined;
 const next = currentIndex >= 0 ? docsItems[currentIndex + 1] : undefined;
 const pageHeadings = headings
@@ -41,7 +40,7 @@ const pageHeadings = headings
 					</nav>
 				</div>
 			))}
-			<a class="docs-sidebar-note" href="/ai-agents/"><Icon name="terminal" decorative /> Agent-friendly docs</a>
+			<a class="docs-sidebar-note" href="/ai-agents/">Working with an agent?<Icon name="arrow-up-right" decorative /></a>
 		</aside>
 
 		<Collapsible class="docs-mobile-nav">
@@ -63,17 +62,16 @@ const pageHeadings = headings
 		<article class="docs-article" aria-labelledby="docs-page-title">
 			<Breadcrumb class="docs-breadcrumb">
 				<ol>
-					<li><a href="/">quality</a></li>
+					<li><a href="/">Quality</a></li>
 					<li aria-current="page"><span>{entry.data.title}</span></li>
 				</ol>
 			</Breadcrumb>
 			<header class="docs-article-header">
-				<div class="docs-tools">
-					<p class="docs-eyebrow">{currentGroup?.label ?? 'Documentation'}</p>
-					<a href={`/${entry.id}.md`}><Icon name="file-code" decorative /> View Markdown</a>
-				</div>
 				<h1 id="docs-page-title">{entry.data.title}</h1>
 				<p class="docs-description">{entry.data.description}</p>
+				<div class="docs-tools">
+					<a href={`/${entry.id}.md`}><Icon name="file-code" decorative /> View Markdown</a>
+				</div>
 			</header>
 
 			{pageHeadings.length > 1 && (
@@ -87,13 +85,13 @@ const pageHeadings = headings
 			<Pagination class="docs-pagination" aria-label="Documentation pages">
 				{previous ? (
 					<a href={`/${previous.slug}/`}>
-						<span>Previous</span>
+						<span><Icon name="arrow-left" decorative /> Previous</span>
 						<strong>{previous.label}</strong>
 					</a>
 				) : <span />}
 				{next && (
 					<a class="docs-next" href={`/${next.slug}/`}>
-						<span>Next</span>
+						<span>Next <Icon name="arrow-right" decorative /></span>
 						<strong>{next.label}</strong>
 					</a>
 				)}
@@ -110,69 +108,61 @@ const pageHeadings = headings
 </SiteLayout>
 
 <style>
-	.docs-layout { display: grid; grid-template-columns: 14rem minmax(0, 1fr) 11rem; gap: clamp(2rem, 3vw, 3rem); width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 2rem 5rem; }
-	.docs-sidebar, .docs-toc { position: sticky; top: 6rem; align-self: start; max-height: calc(100dvh - 7.5rem); overflow-y: auto; scrollbar-width: thin; }
-	.docs-sidebar { border-right: 1px solid hsl(var(--line)); padding-right: 1.25rem; }
-	.docs-home { display: flex; align-items: center; gap: .65rem; min-height: 2.75rem; margin-bottom: 1.5rem; color: hsl(var(--ink)); font-size: .9375rem; font-weight: 650; text-decoration: none; }
+	.docs-layout { display: grid; grid-template-columns: 12.5rem minmax(0, 1fr) 11rem; gap: clamp(2rem, 3.7vw, 3.5rem); width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 3rem 6rem; }
+	.docs-sidebar, .docs-toc { align-self: start; min-width: 0; overflow-wrap: anywhere; }
+	.docs-home { display: flex; align-items: center; gap: .65rem; min-height: 2.75rem; margin-bottom: 1.6rem; color: hsl(var(--ink)); font-size: .8125rem; font-weight: 600; text-decoration: none; }
 	.docs-home :global(svg) { width: 1.1rem; height: 1.1rem; color: hsl(var(--brand)); }
-	.docs-group + .docs-group { margin-top: 1.5rem; }
-	.docs-group-title { margin: 0 0 .5rem; color: hsl(var(--ink)); font-size: .875rem; font-weight: 650; line-height: 1.5; }
-	.docs-nav { display: grid; gap: .125rem; }
-	.docs-nav a { display: flex; align-items: center; min-height: 2.75rem; border-left: 2px solid transparent; border-radius: 0 .375rem .375rem 0; padding: .5rem .75rem; color: hsl(var(--ink-soft)); font-size: .875rem; line-height: 1.5; text-decoration: none; transition: color 180ms, background-color 180ms; }
+	.docs-group + .docs-group { margin-top: 1.7rem; }
+	.docs-group-title { margin: 0 0 .7rem; color: hsl(var(--ink-soft)); font-size: .625rem; font-weight: 600; letter-spacing: .13em; text-transform: uppercase; }
+	.docs-nav { display: grid; gap: .15rem; }
+	.docs-nav a { display: flex; align-items: center; min-height: 2.75rem; border-left: 2px solid transparent; padding: .5rem .7rem; color: hsl(var(--ink-soft)); font-size: .8125rem; font-weight: 450; line-height: 1.5; text-decoration: none; transition: color 180ms, background-color 180ms; }
 	.docs-nav a:hover { color: hsl(var(--ink)); background: hsl(var(--surface-muted)); }
-	.docs-nav a[aria-current='page'] { border-left-color: hsl(var(--brand)); background: hsl(var(--brand-soft)); color: hsl(var(--brand)); font-weight: 650; }
-	.docs-sidebar-note { display: flex; align-items: center; gap: .65rem; min-height: 2.75rem; margin-top: 1.5rem; border-top: 1px solid hsl(var(--line)); padding-top: .75rem; color: hsl(var(--ink-soft)); font-size: .875rem; text-decoration: none; }
-	.docs-sidebar-note:hover { color: hsl(var(--brand)); }
-	.docs-sidebar-note :global(svg) { width: 1rem; height: 1rem; flex-shrink: 0; }
+	.docs-nav a[aria-current='page'] { border-left-color: hsl(var(--brand)); background: hsl(var(--brand-soft)); color: hsl(var(--brand)); font-weight: 600; }
+	.docs-sidebar-note { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 2.75rem; margin-top: 2rem; border-top: 1px solid hsl(var(--line) / .7); padding-top: .75rem; color: hsl(var(--ink-soft)); font-size: .6875rem; text-decoration: none; }
+	.docs-sidebar-note :global(svg) { width: .9rem; height: .9rem; }
 	.docs-article { min-width: 0; }
-	:global(.docs-breadcrumb) { margin-bottom: 1rem; font-size: .875rem; }
+	:global(.docs-breadcrumb) { margin-bottom: 2.2rem; font-size: .6875rem; }
 	:global(.docs-breadcrumb ol) { gap: 0; }
 	:global(.docs-breadcrumb li) { min-width: 0; min-height: 2.75rem; color: hsl(var(--ink-soft)); }
 	:global(.docs-breadcrumb li + li::before) { margin-inline: .65rem; }
 	:global(.docs-breadcrumb a) { display: inline-flex; align-items: center; min-height: 2.75rem; color: hsl(var(--ink-soft)); text-decoration: none; }
 	:global(.docs-breadcrumb [aria-current='page']) { color: hsl(var(--ink)); }
-	.docs-article-header { margin-bottom: 2rem; border-bottom: 1px solid hsl(var(--line)); padding-bottom: 1.5rem; }
-	.docs-eyebrow { margin: 0; color: hsl(var(--brand)); font: 600 .875rem/1.5 var(--ui-font-mono); }
-	.docs-article-header h1 { margin: .75rem 0 0; font-size: clamp(2.25rem, 3.6vw, 3.25rem); font-weight: 650; letter-spacing: -.045em; line-height: 1.12; overflow-wrap: anywhere; }
-	.docs-description { margin: 1rem 0 0; color: hsl(var(--ink-soft)); font-size: 1.125rem; line-height: 1.7; }
-	.docs-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; color: hsl(var(--ink-soft)); font-size: .875rem; }
-	.docs-tools a { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; border: 1px solid hsl(var(--line)); border-radius: .375rem; padding: .5rem .75rem; background: hsl(var(--surface)); font-weight: 500; text-decoration: none; }
-	.docs-tools a:hover { border-color: hsl(var(--brand)); color: hsl(var(--brand)); }
-	.docs-tools :global(svg) { width: 1rem; height: 1rem; }
-	.docs-toc { padding-left: 1rem; border-left: 1px solid hsl(var(--line)); }
+	.docs-article-header { border-top: 3px solid hsl(var(--ink)); padding-top: 1.5rem; margin-bottom: 2.5rem; border-bottom: 1px solid hsl(var(--line) / .7); }
+	.docs-article-header h1 { font-family: var(--display); margin: 0; font-size: clamp(2.35rem, 4.2vw, 3.65rem); font-weight: 500; letter-spacing: -.06em; line-height: 1.07; overflow-wrap: anywhere; }
+	.docs-description { margin: 1.35rem 0 1.5rem; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.85; }
+	.docs-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 1rem; padding-block: 1rem; color: hsl(var(--ink-soft)); font-size: .6875rem; }
+	.docs-tools a { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; font-weight: 500; text-decoration: none; }
+	.docs-tools a:hover { color: hsl(var(--brand)); }
+	.docs-tools :global(svg) { width: .95rem; height: .95rem; }
+	.docs-toc { margin-top: 4.9rem; padding-left: 1rem; border-left: 1px solid hsl(var(--line) / .7); }
 	.docs-toc :global([data-ui-anchor]), :global(.docs-mobile-toc [data-ui-anchor]) { border: 0; border-radius: 0; background: transparent; padding: 0; box-shadow: none; }
-	.docs-toc :global([data-ui-anchor] ol), :global(.docs-mobile-toc [data-ui-anchor] ol) { gap: .125rem; }
-	.docs-toc :global([data-ui-anchor] a), :global(.docs-mobile-toc [data-ui-anchor] a) { min-height: 2.75rem; border: 0; border-radius: .375rem; padding: .5rem 0; color: hsl(var(--ink-soft)); font-size: .875rem; line-height: 1.5; }
-	.docs-toc :global([data-ui-anchor] a[data-active='true']), :global(.docs-mobile-toc [data-ui-anchor] a[data-active='true']) { background: transparent; color: hsl(var(--brand)); font-weight: 600; }
-	:global(.docs-pagination) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid hsl(var(--line)); }
-	:global(.docs-pagination a) { display: grid; justify-content: start; align-content: start; gap: .5rem; min-height: 5.5rem; border: 1px solid hsl(var(--line)); border-radius: .5rem; background: hsl(var(--surface)); padding: 1rem; text-decoration: none; }
-	:global(.docs-pagination a > span) { color: hsl(var(--ink-soft)); font-size: .875rem; }
-	:global(.docs-pagination strong) { color: hsl(var(--ink)); font-size: 1rem; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
-	:global(.docs-pagination a:hover) { border-color: hsl(var(--brand)); }
+	.docs-toc :global([data-ui-anchor] ol), :global(.docs-mobile-toc [data-ui-anchor] ol) { gap: .15rem; }
+	.docs-toc :global([data-ui-anchor] a), :global(.docs-mobile-toc [data-ui-anchor] a) { min-height: 2.75rem; border: 0; border-radius: .375rem; padding: .5rem 0; font-size: .6875rem; line-height: 1.55; }
+	.docs-toc :global([data-ui-anchor] a[data-active='true']), :global(.docs-mobile-toc [data-ui-anchor] a[data-active='true']) { background: transparent; color: hsl(var(--brand)); }
+	:global(.docs-pagination) { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-top: 4rem; border-top: 1px solid hsl(var(--line) / .7); padding-top: 1.4rem; }
+	:global(.docs-pagination a) { display: grid; justify-content: start; gap: .7rem; min-height: 5rem; border: 0; border-radius: 0; background: transparent; padding: .5rem 0; text-decoration: none; }
+	:global(.docs-pagination a > span) { display: inline-flex; align-items: center; gap: .4rem; color: hsl(var(--ink-soft)); font-size: .6875rem; }
+	:global(.docs-pagination svg) { width: .9rem; height: .9rem; }
+	:global(.docs-pagination strong) { color: hsl(var(--ink)); font-size: .9375rem; font-weight: 500; line-height: 1.5; }
 	:global(.docs-pagination a:hover strong) { color: hsl(var(--brand)); }
 	:global(.docs-pagination .docs-next) { justify-content: end; justify-items: end; text-align: right; }
-	:global(.docs-mobile-nav), :global(.docs-mobile-toc) { display: none; }
+	:global(.docs-mobile-nav), :global(.docs-mobile-toc) { display: none; overflow: visible; }
 	@media (max-width: 72rem) {
-		.docs-layout { grid-template-columns: 13rem minmax(0, 1fr); max-width: 66rem; gap: 2rem; }
+		.docs-layout { grid-template-columns: 12rem minmax(0, 1fr); max-width: 66rem; gap: 2.5rem; }
 		.docs-toc { display: none; }
-		:global(.docs-mobile-toc) { display: block; margin-bottom: 2rem; border: 1px solid hsl(var(--line)); border-radius: .5rem; background: hsl(var(--surface-muted)); }
-		:global(.docs-mobile-toc summary) { min-height: 2.75rem; font-size: .875rem; font-weight: 600; }
+		:global(.docs-mobile-toc) { display: block; margin-bottom: 2rem; border: 1px solid hsl(var(--line) / .7); border-radius: .8rem; background: transparent; }
+		:global(.docs-mobile-toc summary) { font-size: .75rem; font-weight: 500; }
 		:global(.docs-mobile-toc [data-ui-anchor]) { padding-bottom: .8rem; }
 	}
 	@media (max-width: 52rem) {
-		.docs-layout { grid-template-columns: minmax(0, 1fr); max-width: 44rem; gap: 1.5rem; padding-block: 1.25rem 3rem; }
+		.docs-layout { grid-template-columns: minmax(0, 1fr); max-width: 44rem; gap: 2rem; padding-block: 1.5rem 4rem; }
 		.docs-sidebar { display: none; }
-		:global(.docs-mobile-nav) { display: block; min-width: 0; border: 1px solid hsl(var(--line)); border-radius: .5rem; background: hsl(var(--surface)); }
-		:global(.docs-mobile-nav summary) { min-height: 2.75rem; font-size: .875rem; font-weight: 600; }
-		.docs-mobile-groups { display: grid; gap: 1.5rem; padding-block: 1rem; }
+		:global(.docs-mobile-nav) { display: block; min-width: 0; border: 1px solid hsl(var(--line) / .7); border-radius: 1rem; background: hsl(var(--surface)); }
+		:global(.docs-mobile-nav summary) { font-size: .8125rem; font-weight: 500; }
+		.docs-mobile-groups { display: grid; gap: 1.5rem; padding-block: 1rem 1.5rem; }
 		.docs-mobile-groups .docs-group + .docs-group { margin-top: 0; }
-		:global(.docs-breadcrumb) { margin-bottom: .75rem; }
-		.docs-article-header h1 { font-size: clamp(2rem, 8vw, 3rem); }
-		.docs-description { font-size: 1rem; }
-	}
-	@media (max-width: 26rem) {
-		:global(.docs-pagination) { grid-template-columns: minmax(0, 1fr); }
-		:global(.docs-pagination > span:empty) { display: none; }
+		:global(.docs-breadcrumb) { margin-bottom: 1.5rem; }
+		.docs-article-header h1 { font-size: clamp(2.2rem, 8vw, 3.5rem); }
 	}
 	@media (prefers-reduced-motion: reduce) { .docs-nav a { transition: none; } }
 </style>

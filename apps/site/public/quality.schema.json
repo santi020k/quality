@@ -160,11 +160,11 @@
         "generic",
         "codespell",
         "eslint-json",
-        "pawl-json",
         "github-annotations",
         "swiftlint-json",
         "ktlint-json",
         "santi-og-json",
+        "pawl-json",
         "typos-json"
       ],
       "default": "generic"

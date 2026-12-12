@@ -33,35 +33,9 @@ tasks:
   pawl:
     name: Shared JavaScript and documentation policy
     command: pnpm
-    args: [exec, pawl, check, --format, json]
+    args: [exec, pawl, check, --ci, --format, json]
     required: true
     parser: pawl-json
-    inputs:
-      - "**/*.js"
-      - "**/*.jsx"
-      - "**/*.ts"
-      - "**/*.tsx"
-      - "**/*.mjs"
-      - "**/*.cjs"
-      - "**/*.mts"
-      - "**/*.cts"
-      - "**/*.json"
-      - "**/*.jsonc"
-      - "**/*.css"
-      - "**/*.html"
-      - "**/*.astro"
-      - "**/*.vue"
-      - "**/*.svelte"
-      - "**/*.md"
-      - "**/*.mdx"
-      - "**/*.yml"
-      - "**/*.yaml"
-      - "**/*.toml"
-      - "**/*.graphql"
-      - "**/*.gql"
-      - "**/*.svg"
-      - .gitignore
-    cache: true
   action-typecheck:
     name: GitHub Action type-check
     command: pnpm

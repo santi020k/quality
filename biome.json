@@ -51,7 +51,14 @@
         "useConsistentHeadingLevel": "error",
         "useFencedCodeLanguage": "error",
         "useIncludes": "warn",
-        "useNullishCoalescing": "warn",
+        "useNullishCoalescing": {
+          "level": "warn",
+          "options": {
+            "ignorePrimitives": {
+              "string": true
+            }
+          }
+        },
         "usePromiseRejectErrors": "error",
         "useStringStartsEndsWith": "warn"
       },
@@ -64,7 +71,7 @@
         "useImportType": {
           "level": "error",
           "options": {
-            "style": "inlineType"
+            "style": "auto"
           }
         },
         "useThrowNewError": "error"
@@ -101,6 +108,19 @@
           "playwright": "recommended"
         },
         "rules": {}
+      }
+    },
+    {
+      "includes": ["**/*.vue", "**/*.svelte", "**/*.astro"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedImports": "off"
+          },
+          "style": {
+            "useImportType": "off"
+          }
+        }
       }
     },
     {

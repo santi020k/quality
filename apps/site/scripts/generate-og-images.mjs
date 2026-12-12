@@ -6,6 +6,12 @@ import { definePageMetadata } from "@santi020k/og/metadata";
 import { definePresetConfig } from "@santi020k/og/presets";
 
 const root = path.resolve(import.meta.dirname, "..");
+const logo = "public/favicon.svg";
+const wordmarkPath = "public/logo.svg";
+const wordmark = (await readFile(path.join(root, wordmarkPath), "utf8")).replace(
+  "<svg ",
+  '<svg x="804" y="255" width="324" height="96" ',
+);
 const docsDirectory = path.join(root, "src", "content", "docs");
 
 const readFrontmatterField = (source, field) => {
@@ -31,7 +37,7 @@ const docs = await Promise.all(
       return definePageMetadata({
         badge: "Documentation",
         description: readFrontmatterField(source, "description"),
-        image: { alt: `${title} — quality code-quality CLI`, output: pathnameOutput(`/${slug}/`) },
+        image: { alt: `${title} — Quality by santi020k`, output: pathnameOutput(`/${slug}/`) },
         pathname: `/${slug}/`,
         schemaTypes: ["TechArticle"],
         title,
@@ -42,16 +48,17 @@ const docs = await Promise.all(
 const pages = [
   definePageMetadata({
     badge: "Code quality, orchestrated",
-    description: "Coordinate linting, type checks, tests, and builds with your existing tools.",
-    image: { alt: "Every check. One workflow. — quality code-quality CLI", output: "index.webp" },
+    description: "Run trusted code-quality tools across programming ecosystems through one deterministic workflow.",
+    image: { alt: "One command. Every tool. — Quality by santi020k", output: "index.webp" },
     pathname: "/",
     schemaTypes: ["SoftwareApplication"],
-    title: "Every check. One workflow.",
+    title: "One command. Every tool.",
   }),
   ...docs,
 ];
 
 export default definePresetConfig({
+  cache: { sources: [logo, wordmarkPath] },
   cards: createCards(
     pages,
     (page) => ({
@@ -75,21 +82,9 @@ export default definePresetConfig({
   clean: true,
   outputDirectory: "public/og/pages",
   preset: {
-    brand: { domain: "quality.santi020k.com", logo: "public/logo.svg", name: "quality" },
-    decoration: (_data, _context, { accent, theme }) => `
-			<g transform="translate(810 196)">
-				<rect width="286" height="270" rx="28" fill="${theme.panel}" stroke="${accent}" stroke-opacity="0.72"/>
-				<path d="M0 52h286" stroke="${accent}" stroke-opacity="0.42"/>
-				<circle cx="26" cy="26" r="5" fill="#fb7185"/><circle cx="46" cy="26" r="5" fill="#fbbf24"/><circle cx="66" cy="26" r="5" fill="#34d399"/>
-				<text x="92" y="31" fill="${theme.muted}" font-family="ui-monospace, monospace" font-size="12">quality check</text>
-				<g fill="none" stroke-linecap="round" stroke-width="7">
-					<path d="m32 94 7 7 14-17" stroke="#34d399"/><path d="M74 94h154" stroke="${theme.muted}"/>
-					<path d="m32 139 7 7 14-17" stroke="#34d399"/><path d="M74 139h128" stroke="${theme.muted}"/>
-					<path d="m32 184 7 7 14-17" stroke="#34d399"/><path d="M74 184h164" stroke="${theme.muted}"/>
-					<path d="m32 229 7 7 14-17" stroke="#34d399"/><path d="M74 229h108" stroke="${theme.muted}"/>
-				</g>
-			</g>`,
-    theme: { accent: "#2563eb", background: "#071329", panel: "#091a35" },
+    brand: { domain: "quality.santi020k.com", logo, name: "Quality by santi020k" },
+    decoration: () => `<rect x="784" y="181" width="364" height="244" rx="24" fill="#e0baf7"/>${wordmark}`,
+    theme: { accent: "#e0baf7", background: "#291027", foreground: "#faf3eb", muted: "#decbda", panel: "#452a41" },
   },
   root,
   routeManifest: { cacheBust: true, file: "public/og/manifest.json", publicPath: "/og/pages" },

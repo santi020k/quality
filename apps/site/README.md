@@ -1,8 +1,8 @@
 <p align="center">
   <a href="../../README.md">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/workspace-dark.svg">
-      <img src="../../docs/assets/readme/workspace-light.svg" alt="quality — One command. A clearer quality workflow." width="1200" height="220">
+      <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/hero-dark.svg">
+      <img src="../../docs/assets/readme/hero-light.svg" alt="Quality by santi020k" width="536">
     </picture>
   </a>
 </p>

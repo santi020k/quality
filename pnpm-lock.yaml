@@ -13,14 +13,17 @@ overrides:
   undici@>=7.0.0 <7.30.2: 7.30.2
   undici@>=8.0.0 <8.12.2: 8.12.3
   fast-uri@>=3.0.0 <3.1.9: 3.1.9
+  ws@>=8.0.0 <8.23.0: 8.23.2
+  svgo>css-what: 8.1.0
+  css-select@6>css-what: 8.1.0
 
 importers:
 
   .:
     devDependencies:
       '@biomejs/biome':
-        specifier: 2.6.8
-        version: 2.6.8
+        specifier: 2.6.10
+        version: 2.6.10
       '@changesets/cli':
         specifier: 3.0.3
         version: 3.0.3
@@ -28,11 +31,11 @@ importers:
         specifier: 1.1.0
         version: 1.1.0(typescript@7.0.2)
       '@santi020k/pawl':
-        specifier: 0.4.0
-        version: 0.4.0(@biomejs/biome@2.6.8)(prettier@3.9.10)
+        specifier: 1.0.0
+        version: 1.0.0(@biomejs/biome@2.6.10)(prettier@3.9.10)
       '@santi020k/pawl-policy':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 1.0.0
+        version: 1.0.0
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -49,8 +52,8 @@ importers:
   apps/site:
     dependencies:
       '@santi020k/lumen-astro':
-        specifier: 5.3.0
-        version: 5.3.0(astro@7.4.13(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.6.1)(yaml@2.9.1))
+        specifier: 6.1.0
+        version: 6.1.0(astro@7.4.13(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.6.1)(yaml@2.9.1))
       astro:
         specifier: ^7.4.13
         version: 7.4.13(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.6.1)(yaml@2.9.1)
@@ -337,71 +340,71 @@ packages:
     resolution: {integrity: sha512-WCsemW40Cpc6gouC1SrY6PBaZ+oLRlEVY9XBvZBI7il/HyUrb2nJ505wE1MHEFyDZNnrWDEuy4jL50WVHfTTSQ==}
     engines: {node: '>=6.9.0'}
 
-  '@biomejs/biome@2.6.8':
-    resolution: {integrity: sha512-kqZUFvX6/aYQOmzfRN5ANcfNS9wLH4aHLWWP/dQKyhRZVoA6rdWszA7DGugFcxPbMiznUyVYyukVl+ExZN4PQA==}
+  '@biomejs/biome@2.6.10':
+    resolution: {integrity: sha512-cpdkEmVimYKUOu9GtaDQs7HEPLknqyfBzlBONfkI05VGR7WkL0kTdQ9Fy/dl7S7Do8KDE3dxO7BJx4teWQRwoQ==}
     engines: {node: '>=14.21.3'}
     hasBin: true
 
-  '@biomejs/cli-android-arm64@2.6.8':
-    resolution: {integrity: sha512-X4JKPLK85kfUTwuuaORFplnBfGjKkp62PsFhhcL7F/Tpltc7pyUofjlkkMnlZZLWsifFl7LNB8ngVrwJg1uo1Q==}
+  '@biomejs/cli-android-arm64@2.6.10':
+    resolution: {integrity: sha512-VSeOiWI6nIKfqUnwTE9PIA5pzzVt/HGeYR+XR/sKZS2IK6Ow8XrHnYr21/G8gv49qKyJMIVGBg7LSQ+haYTLEQ==}
     engines: {node: '>=14.21.3'}
     cpu: [arm64]
     os: [android]
 
-  '@biomejs/cli-android-x64@2.6.8':
-    resolution: {integrity: sha512-C3Hk485vl+deEj53K08+SYYelPIPkdSZL3qHuD31Xi+qydVa4q2ze+aCYo1k3iJGWtvWtjHaGkDh7S2sX6wk8w==}
+  '@biomejs/cli-android-x64@2.6.10':
+    resolution: {integrity: sha512-2fDzSCkXkD3QdLP3KXVrZd9ZYzCf3RF4c1fJ8enTdBqo8osd4pxEgBOVdema45OXUqd2ETI9xMCAj4/jdv05Pw==}
     engines: {node: '>=14.21.3'}
     cpu: [x64]
     os: [android]
 
-  '@biomejs/cli-darwin-arm64@2.6.8':
-    resolution: {integrity: sha512-DHyj+JnRHcn4YdvpiqgTFZMYKSPELMCfFpNNlEuu1L8DKTGXhzW7raIwdsbo2Ie9nCljQLAQkVWQk/mwM0ueiA==}
+  '@biomejs/cli-darwin-arm64@2.6.10':
+    resolution: {integrity: sha512-BHQz2DiXPM8V5B+Mj2cp9+Jva1iMXARf3now7eCy78gtKweKWThvoBxGwWnRRaGtChVasZiKbOwKKfsie8tlBA==}
     engines: {node: '>=14.21.3'}
     cpu: [arm64]
     os: [darwin]
 
-  '@biomejs/cli-darwin-x64@2.6.8':
-    resolution: {integrity: sha512-QWWUPjlA0RnkkgYnFLUHZu+RrDc0FdK0A+wEPA+dENQJwsuSHMH89lspnAw2QUWWc9VHyfluGx1Xmp6Y2GZi8Q==}
+  '@biomejs/cli-darwin-x64@2.6.10':
+    resolution: {integrity: sha512-CbTvsWg1vO4d1Kqtik17RuRdkOkgcqfKvPfdfZa0LzSjexNNr4Jxlqu0T82htFhWwfApNKCmM3BzhJBThY+j5Q==}
     engines: {node: '>=14.21.3'}
     cpu: [x64]
     os: [darwin]
 
-  '@biomejs/cli-linux-arm64-musl@2.6.8':
-    resolution: {integrity: sha512-WB9PhOitX+bRc0G3+GNJGlvbKoWn3JoB9z4E04JQizIC9aPCQyIvwvWG7QZHxw6k20Fi+dHLmZ2fSEmBa9HqiA==}
+  '@biomejs/cli-linux-arm64-musl@2.6.10':
+    resolution: {integrity: sha512-7FQYizRztwR3EKHB5KvT5EsFaql3QRjebOzI7yM896Kt5dVa+bYNqK8wEXWD/sSaQr0p9Acj60w10Dw47OSb/g==}
     engines: {node: '>=14.21.3'}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@biomejs/cli-linux-arm64@2.6.8':
-    resolution: {integrity: sha512-0Bjim8lKwnrvXUHoI4k3Tb51BjoiLEwDnovCI8nSzkk6wj3dShiuAjrx6+X0Hjf4ejR1sRZgTQiSDHlpy9vB7w==}
+  '@biomejs/cli-linux-arm64@2.6.10':
+    resolution: {integrity: sha512-mgdDObU9esnB4LHDTeHW5rNY97L0cnSBhgz3aVn3xN452kOUJ8aDfEDVdYxzrEL43ifkPFG8IYXvrJS93z9VlQ==}
     engines: {node: '>=14.21.3'}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@biomejs/cli-linux-x64-musl@2.6.8':
-    resolution: {integrity: sha512-64Yzo+J4fEk7Kf9SMnVdVxC+Y2A2e/L86QTP9JjGQ57lsddyELLpbBcNMxSJggre2T1AvISwwSrOApkBAHDqNA==}
+  '@biomejs/cli-linux-x64-musl@2.6.10':
+    resolution: {integrity: sha512-stw0eamOkE2DJc3WwuC1KEBo9PGPmE6TJf/1ZHNXfR7JWYgspfRA9WimmFG1Nua2QWQP9+t2znkJfRFKamDLGw==}
     engines: {node: '>=14.21.3'}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@biomejs/cli-linux-x64@2.6.8':
-    resolution: {integrity: sha512-XIk3pLQT56I6Tti+u0DF8FtSNXjCMTPbxVTzfJ9cS2t1ImVKvrqV5b52GuEaJg6/wuiXvz0sjfb5saB4TPRjzA==}
+  '@biomejs/cli-linux-x64@2.6.10':
+    resolution: {integrity: sha512-GcVJ9SJjWBMQUgwn+VQwEzN5mlKk/XQRlK+Bunu25FohZOtr9wtygIKQSS+9ChWoauUbN/4Y/nFTltng5XghRA==}
     engines: {node: '>=14.21.3'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@biomejs/cli-win32-arm64@2.6.8':
-    resolution: {integrity: sha512-ezjCEZzHIWE2pdh83a7zLVcAAcDaERcTcvfA7uWlxqz/1CuDxgtfO19pDg9B6YY4wKYIDvYBw2QCMnqIshSwmw==}
+  '@biomejs/cli-win32-arm64@2.6.10':
+    resolution: {integrity: sha512-Fmv2JxQbQRmx7qSMFZslzzcQVbQq4wo6wfXmql0w8AP6oa5EFPDDuh131kiGMjdmeXyxpc5l1JGhWT+tEOqgsQ==}
     engines: {node: '>=14.21.3'}
     cpu: [arm64]
     os: [win32]
 
-  '@biomejs/cli-win32-x64@2.6.8':
-    resolution: {integrity: sha512-cD6HvGczZUiAYsY8s2TxxXj2AHFzEdMomvVJfEjzOjBM45nGqIDfBpbtvwGQzDCN8X2yKKk9u1jnDZisT2nxIg==}
+  '@biomejs/cli-win32-x64@2.6.10':
+    resolution: {integrity: sha512-JxmB7xWbMJxYhuEh/3E3GuVyp0aU1Yzw2RZDF6IstobKAlpXvh3FjBx1F6g66sETvqPuBzE6l2CNGWdptIILPA==}
     engines: {node: '>=14.21.3'}
     cpu: [x64]
     os: [win32]
@@ -1229,8 +1232,8 @@ packages:
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
 
-  '@lucide/icons@1.73.0':
-    resolution: {integrity: sha512-FszAvHN51GhvWaEsJtvdBN20chCgozsD692lODJKgKNTtiYlBA3vqpE6FJsn6gPo5NxUfQE2brSQxRHsiEmvyQ==}
+  '@lucide/icons@1.90.0':
+    resolution: {integrity: sha512-MsLj/uB/icRNbdbKsBGAa4DmQrWZPPBQo1bREi8i58JFJLAPR0oJPtv/cCNBGhksE16efNaRdfpunsjAj3rz/Q==}
 
   '@manypkg/find-root@3.1.0':
     resolution: {integrity: sha512-BcSqCyKhBVZ5YkSzOiheMCV41kqAFptW6xGqYSTjkVTl9XQpr+pqHhwgGCOHQtjDCv7Is6EFyA14Sm5GVbVABA==}
@@ -1582,14 +1585,14 @@ packages:
     engines: {node: '>=22.18.0'}
     hasBin: true
 
-  '@santi020k/lumen-astro@5.3.0':
-    resolution: {integrity: sha512-Fs2WEJR11DHEMYNZ1RZ9Q1Wu0W+fhvAhl0ft9aHOZJ/k6Yk1z0Z381cmDwqXtGyMlT+YY1j0184mNs3483pQAw==}
+  '@santi020k/lumen-astro@6.1.0':
+    resolution: {integrity: sha512-S6TGEeAq5Wmo904b2b9yqt3VLdo70Uk7Q6qmNm2+wF7IyZihNjEx8rE33yQUmBXRhPBdjLP6anaAa+ApDiNtdQ==}
     engines: {node: '>=22.12.0'}
     peerDependencies:
       astro: '>=5'
 
-  '@santi020k/lumen-core@5.3.0':
-    resolution: {integrity: sha512-nuVT1NWLtdbaPnbqdDFTwiuzBEiIjUEAFg47rrryzTfmIN4tHIvZEgtRCUjT2b89Om3oa4b4NpmhFzaaeQoDdA==}
+  '@santi020k/lumen-core@6.1.0':
+    resolution: {integrity: sha512-63t2jahGSF9m6np7P4o7MJwUCM2Lx9uyKbvYuBFtxwegV1kSwvyJVnFieoRvnInhvZI9RQMSchjaZHI7Ub3r6g==}
     engines: {node: '>=22.12.0'}
     peerDependencies:
       '@rive-app/canvas': ^2.44.0
@@ -1602,44 +1605,45 @@ packages:
     engines: {node: '>=22.18.0'}
     hasBin: true
 
-  '@santi020k/pawl-policy@0.4.0':
-    resolution: {integrity: sha512-JgAbApxEMzUpNX8R8RwLlGdEo/yKMSGKmwko7wUiWvP/6ICgvX0y+emXZttZw0X7X+CVtXbkTQpUuX9XwHEJug==}
+  '@santi020k/pawl-policy@1.0.0':
+    resolution: {integrity: sha512-hL/mheGSbkritnUajt/oxeD62lOea93e5I11YHYAgTG9a90jG30doBTKqPHi02uIIiIFsmzktEbFjYtW7DHbag==}
     engines: {node: '>=22.18.0'}
 
-  '@santi020k/pawl@0.4.0':
-    resolution: {integrity: sha512-6mPBUM2aOOCGfk2vUnx8Lpp/Xb8EOEYHV2Yq/Q5pU9CBksG0gt78/K64pL0DcwfzqIWe0DeJlF+FKLzaGAtTiQ==}
+  '@santi020k/pawl@1.0.0':
+    resolution: {integrity: sha512-veBg+TyyqSJMk+4wWca0oMjXkFClvnAlY/1J9wLLSl2+bU1QWE+3dN+80LApPXEmkKYVEiLnvXsYSrw5VfqDnw==}
     engines: {node: '>=22.18.0'}
     hasBin: true
     peerDependencies:
       '@angular-eslint/eslint-plugin': '>=22.0.0'
-      '@biomejs/biome': 2.6.8
+      '@biomejs/biome': 2.6.10
       '@cspell/eslint-plugin': '>=10.0.0'
-      '@darraghor/eslint-plugin-nestjs-typed': '>=6.0.0'
-      '@eslint-react/eslint-plugin': '>=2.0.0'
+      '@darraghor/eslint-plugin-nestjs-typed': '>=6.18.0'
+      '@eslint-react/eslint-plugin': '>=4.2.1'
       '@eslint/js': '>=9.0.0'
       '@eslint/markdown': '>=8.0.0'
       '@graphql-eslint/eslint-plugin': '>=4.0.0'
-      '@html-eslint/eslint-plugin': '*'
+      '@html-eslint/eslint-plugin': '>=0.41.0'
       '@next/eslint-plugin-next': '>=16.0.0'
       '@santi020k/eslint-plugin-astro-doctor': '>=1.0.0'
       '@stencil/eslint-plugin': '>=1.2.0'
-      '@tanstack/eslint-plugin-query': '*'
-      '@tanstack/eslint-plugin-router': '*'
+      '@tanstack/eslint-plugin-query': '>=5.43.1'
+      '@tanstack/eslint-plugin-router': '>=1.58.0'
       '@vitest/eslint-plugin': '>=1.0.0'
-      eslint: '>=9.22.0'
-      eslint-plugin-astro: '>=1.0.0'
+      eslint: '>=9.35.0'
+      eslint-plugin-astro: '>=1.0.3'
       eslint-plugin-better-tailwindcss: '>=4.0.0'
-      eslint-plugin-compat: '*'
+      eslint-plugin-compat: '>=6.0.0'
       eslint-plugin-cypress: '>=7.0.0'
-      eslint-plugin-depend: '*'
-      eslint-plugin-hono: '*'
-      eslint-plugin-i18next: '>=6.0.0'
+      eslint-plugin-depend: '>=1.0.0'
+      eslint-plugin-hono: '>=1.0.0'
+      eslint-plugin-i18next: '>=6.1.0'
       eslint-plugin-jest: '>=29.0.0'
       eslint-plugin-jest-dom: '>=5.0.0'
       eslint-plugin-jsdoc: '>=63.0.0'
       eslint-plugin-jsonc: '>=3.0.0'
       eslint-plugin-jsx-a11y: '>=6.0.0'
-      eslint-plugin-lit: '*'
+      eslint-plugin-lit: '>=1.12.0'
+      eslint-plugin-mdx: '>=3.9.1'
       eslint-plugin-n: '>=18.0.0'
       eslint-plugin-package-json: '>=1.0.0'
       eslint-plugin-perfectionist: '>=5.0.0'
@@ -1649,12 +1653,12 @@ packages:
       eslint-plugin-react-hooks: '>=7.0.0'
       eslint-plugin-regexp: '>=3.0.0'
       eslint-plugin-security: '>=4.0.0'
-      eslint-plugin-solid: '*'
+      eslint-plugin-solid: '>=0.14.1'
       eslint-plugin-sonarjs: '>=4.0.0'
       eslint-plugin-storybook: '>=10.0.0'
       eslint-plugin-svelte: '>=3.0.0'
       eslint-plugin-testing-library: '>=7.0.0'
-      eslint-plugin-toml: '*'
+      eslint-plugin-toml: '>=0.10.0'
       eslint-plugin-unicorn: '>=77.0.0'
       eslint-plugin-vercel-ai-security: '>=3.0.0'
       eslint-plugin-vue: '>=10.0.0'
@@ -1663,7 +1667,7 @@ packages:
       oxlint: '>=1.94.0'
       oxlint-tsgolint: '>=7.0.2007'
       prettier: '>=3.0.0'
-      typescript-eslint: '>=8.0.0'
+      typescript-eslint: '>=8.15.0'
     peerDependenciesMeta:
       '@angular-eslint/eslint-plugin':
         optional: true
@@ -1722,6 +1726,8 @@ packages:
       eslint-plugin-jsx-a11y:
         optional: true
       eslint-plugin-lit:
+        optional: true
+      eslint-plugin-mdx:
         optional: true
       eslint-plugin-n:
         optional: true
@@ -2345,9 +2351,9 @@ packages:
     resolution: {integrity: sha512-X7sjQzceUhu1u7Y/ylrRZFU2FS6LRiFVp6rKLPg23y3x3c3DOKAwuXGDp+PAGjh6CSnCjYeAul8pcT8bAl+lSA==}
     engines: {node: ^10 || ^12.20.0 || ^14.13.0 || >=15.0.0}
 
-  css-what@7.0.0:
-    resolution: {integrity: sha512-wD5oz5xibMOPHzy13CyGmogB3phdvcDaB5t0W/Nr5Z2O/agcB8YwOz6e2Lsp10pNDzBoDO9nVa3RGs/2BttpHQ==}
-    engines: {node: '>= 6'}
+  css-what@8.1.0:
+    resolution: {integrity: sha512-P7VMq265N8+Qgb8o6dPpyGgq4oPa8kLaLKOadQva5Tk+JwPALXRh9TIqN3U4moxXJIUFrMFbgqg9D54FuWpGgQ==}
+    engines: {node: '>=20.19.0'}
 
   csso@5.0.5:
     resolution: {integrity: sha512-0LrrStPOdJj+SPCCrGhzryycLjwcgUSHBtxNA8aIDxf0GLsRh1cKYhB00Gd1lDOS4yGH69+SNn13+TWbVHETFQ==}
@@ -2634,8 +2640,8 @@ packages:
   launch-editor@2.14.2:
     resolution: {integrity: sha512-NHJEb30MGBCkmZXLZwz25t37QR4aY03ZzPYUJXOJaOa92uWwExI9SBQUuIznBYc1xkD7cJNGX7oc3Nl3sq2kQQ==}
 
-  libphonenumber-js@1.13.16:
-    resolution: {integrity: sha512-tIOCM9yx2Go6d5/ZANe0K+G4AZek1Ymx81HxQpf19Sri4zMP95eQbKdnUGHAvFQ4nx0PeLhFqvAfisTADXj3tQ==}
+  libphonenumber-js@1.13.18:
+    resolution: {integrity: sha512-2Llz3WJHYERXg0S23G9oSK2FX2eVDwjJlNiCaujI7CPedP44tFfChBv6f63hzuHQJnkIXoMOxQZ0M+XmEKjc3Q==}
 
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
@@ -3446,8 +3452,8 @@ packages:
     resolution: {integrity: sha512-42AtmgqjV+X1VpdOfyTGOYRi0/zsoLqtXQckTmqTeybT+BDIbM/Guxo7x3pE2vtpr1ok6xRqM9OpBe+Jyoqyww==}
     engines: {node: '>=18'}
 
-  ws@8.21.0:
-    resolution: {integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==}
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -3759,47 +3765,47 @@ snapshots:
       '@babel/helper-string-parser': 7.29.11
       '@babel/helper-validator-identifier': 7.29.7
 
-  '@biomejs/biome@2.6.8':
+  '@biomejs/biome@2.6.10':
     optionalDependencies:
-      '@biomejs/cli-android-arm64': 2.6.8
-      '@biomejs/cli-android-x64': 2.6.8
-      '@biomejs/cli-darwin-arm64': 2.6.8
-      '@biomejs/cli-darwin-x64': 2.6.8
-      '@biomejs/cli-linux-arm64': 2.6.8
-      '@biomejs/cli-linux-arm64-musl': 2.6.8
-      '@biomejs/cli-linux-x64': 2.6.8
-      '@biomejs/cli-linux-x64-musl': 2.6.8
-      '@biomejs/cli-win32-arm64': 2.6.8
-      '@biomejs/cli-win32-x64': 2.6.8
+      '@biomejs/cli-android-arm64': 2.6.10
+      '@biomejs/cli-android-x64': 2.6.10
+      '@biomejs/cli-darwin-arm64': 2.6.10
+      '@biomejs/cli-darwin-x64': 2.6.10
+      '@biomejs/cli-linux-arm64': 2.6.10
+      '@biomejs/cli-linux-arm64-musl': 2.6.10
+      '@biomejs/cli-linux-x64': 2.6.10
+      '@biomejs/cli-linux-x64-musl': 2.6.10
+      '@biomejs/cli-win32-arm64': 2.6.10
+      '@biomejs/cli-win32-x64': 2.6.10
 
-  '@biomejs/cli-android-arm64@2.6.8':
+  '@biomejs/cli-android-arm64@2.6.10':
     optional: true
 
-  '@biomejs/cli-android-x64@2.6.8':
+  '@biomejs/cli-android-x64@2.6.10':
     optional: true
 
-  '@biomejs/cli-darwin-arm64@2.6.8':
+  '@biomejs/cli-darwin-arm64@2.6.10':
     optional: true
 
-  '@biomejs/cli-darwin-x64@2.6.8':
+  '@biomejs/cli-darwin-x64@2.6.10':
     optional: true
 
-  '@biomejs/cli-linux-arm64-musl@2.6.8':
+  '@biomejs/cli-linux-arm64-musl@2.6.10':
     optional: true
 
-  '@biomejs/cli-linux-arm64@2.6.8':
+  '@biomejs/cli-linux-arm64@2.6.10':
     optional: true
 
-  '@biomejs/cli-linux-x64-musl@2.6.8':
+  '@biomejs/cli-linux-x64-musl@2.6.10':
     optional: true
 
-  '@biomejs/cli-linux-x64@2.6.8':
+  '@biomejs/cli-linux-x64@2.6.10':
     optional: true
 
-  '@biomejs/cli-win32-arm64@2.6.8':
+  '@biomejs/cli-win32-arm64@2.6.10':
     optional: true
 
-  '@biomejs/cli-win32-x64@2.6.8':
+  '@biomejs/cli-win32-x64@2.6.10':
     optional: true
 
   '@bruits/satteri-android-arm64@0.11.7':
@@ -4508,7 +4514,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@lucide/icons@1.73.0': {}
+  '@lucide/icons@1.90.0': {}
 
   '@manypkg/find-root@3.1.0':
     dependencies:
@@ -4744,18 +4750,18 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@santi020k/lumen-astro@5.3.0(astro@7.4.13(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.6.1)(yaml@2.9.1))':
+  '@santi020k/lumen-astro@6.1.0(astro@7.4.13(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.6.1)(yaml@2.9.1))':
     dependencies:
-      '@santi020k/lumen-core': 5.3.0
+      '@santi020k/lumen-core': 6.1.0
       astro: 7.4.13(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.6.1)(yaml@2.9.1)
       uqr: 0.1.3
     transitivePeerDependencies:
       - '@rive-app/canvas'
 
-  '@santi020k/lumen-core@5.3.0':
+  '@santi020k/lumen-core@6.1.0':
     dependencies:
-      '@lucide/icons': 1.73.0
-      libphonenumber-js: 1.13.16
+      '@lucide/icons': 1.90.0
+      libphonenumber-js: 1.13.18
 
   '@santi020k/og@1.2.2(@types/node@26.6.6)':
     dependencies:
@@ -4769,11 +4775,11 @@ snapshots:
     transitivePeerDependencies:
       - '@types/node'
 
-  '@santi020k/pawl-policy@0.4.0': {}
+  '@santi020k/pawl-policy@1.0.0': {}
 
-  '@santi020k/pawl@0.4.0(@biomejs/biome@2.6.8)(prettier@3.9.10)':
+  '@santi020k/pawl@1.0.0(@biomejs/biome@2.6.10)(prettier@3.9.10)':
     optionalDependencies:
-      '@biomejs/biome': 2.6.8
+      '@biomejs/biome': 2.6.10
       prettier: 3.9.10
 
   '@shikijs/core@4.6.0':
@@ -5354,7 +5360,7 @@ snapshots:
   css-select@6.0.0:
     dependencies:
       boolbase: 1.0.0
-      css-what: 7.0.0
+      css-what: 8.1.0
       domhandler: 5.0.3
       domutils: 3.2.2
       nth-check: 2.1.1
@@ -5375,7 +5381,7 @@ snapshots:
       mdn-data: 2.27.1
       source-map-js: 1.2.2
 
-  css-what@7.0.0: {}
+  css-what@8.1.0: {}
 
   csso@5.0.5:
     dependencies:
@@ -5645,7 +5651,7 @@ snapshots:
       picocolors: 1.1.1
       shell-quote: 1.12.0
 
-  libphonenumber-js@1.13.16: {}
+  libphonenumber-js@1.13.18: {}
 
   lightningcss-android-arm64@1.33.0:
     optional: true
@@ -5754,7 +5760,7 @@ snapshots:
       sharp: 0.35.5(@types/node@26.6.6)
       undici: 7.30.2
       workerd: 1.20261116.1
-      ws: 8.21.0
+      ws: 8.23.2
       youch: 4.1.0-beta.10
     transitivePeerDependencies:
       - '@types/node'
@@ -6075,7 +6081,7 @@ snapshots:
       commander: 11.1.0
       css-select: 6.0.0
       css-tree: 3.2.1
-      css-what: 7.0.0
+      css-what: 8.1.0
       csso: 5.0.5
       picocolors: 1.1.1
       sax: 1.6.1
@@ -6436,7 +6442,7 @@ snapshots:
       string-width: 7.2.0
       strip-ansi: 7.2.0
 
-  ws@8.21.0: {}
+  ws@8.23.2: {}
 
   xdg-basedir@5.1.0: {}
 

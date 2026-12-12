@@ -63,6 +63,7 @@ pub fn create(report: &RunReport, path: &Path, force: bool) -> Result<BaselineSu
     for diagnostic in report
         .results
         .iter()
+        .filter(|result| !result.owns_baseline)
         .flat_map(|result| &result.diagnostics)
         .filter(|diagnostic| eligible(diagnostic))
     {
@@ -117,7 +118,9 @@ pub fn apply(report: &mut RunReport, path: &Path) -> Result<()> {
         .collect();
 
     for result in &mut report.results {
-        if matches!(result.status, Status::Failed) && !result.baseline_safe {
+        if result.owns_baseline
+            || (matches!(result.status, Status::Failed) && !result.baseline_safe)
+        {
             continue;
         }
         let before = result.diagnostics.len();
@@ -292,6 +295,7 @@ mod tests {
             output_truncated: false,
             guidance: None,
             cached: false,
+            owns_baseline: false,
             baseline_safe: true,
             executed: true,
         }

@@ -2002,6 +2002,7 @@ mod tests {
                 output_truncated: false,
                 guidance: None,
                 cached: false,
+                owns_baseline: false,
                 baseline_safe: true,
             }],
             None,
@@ -2032,6 +2033,7 @@ mod tests {
             output_truncated: false,
             guidance: (!executed).then(|| "install example".to_owned()),
             cached: false,
+            owns_baseline: false,
             baseline_safe: executed,
         }
     }

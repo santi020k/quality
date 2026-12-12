@@ -1,32 +1,8 @@
 ---
-import { ButtonLink, Code, CodeTabs, Icon, RevealGroup, ScrollReveal } from "@santi020k/lumen-astro";
+import { CodeTabs, CopyButton, Icon } from "@santi020k/lumen-astro";
 import CompanionWorkflow from "../components/CompanionWorkflow.astro";
 import RunReplay from "../components/RunReplay.astro";
 import SiteLayout from "../layouts/SiteLayout.astro";
-
-const features = [
-  {
-    icon: "git-branch",
-    title: "A shorter feedback loop.",
-    body: "Check the files that changed. Run independent tools together. Keep project-wide analyzers at the scope they need.",
-    href: "/changed-files-and-baselines/",
-    label: "Changed files and baselines",
-  },
-  {
-    icon: "shield-check",
-    title: "Adopt at your own pace.",
-    body: "Start with your existing checks, generate an explicit policy, and baseline old findings while new regressions still fail.",
-    href: "/presets/",
-    label: "Language-aware presets",
-  },
-  {
-    icon: "message-square-code",
-    title: "A result you can use.",
-    body: "Take the same run from your terminal to a pull request, a SARIF report, or a coding agent. The underlying checks stay deterministic.",
-    href: "/github-actions/",
-    label: "GitHub Actions integration",
-  },
-];
 
 const commands = [
   { value: "first-run", label: "First run", language: "bash", code: "quality init\nquality doctor\nquality check" },
@@ -44,242 +20,123 @@ const commands = [
   },
 ];
 
-const steps = [
-  ["Detect", "Read repository intent and the ecosystems already in use."],
-  ["Resolve", "Prefer the repository’s own tools and configuration."],
-  ["Run", "Run independent checks together and respect task dependencies."],
-  ["Report", "Bring findings and failures into one predictable result."],
-];
-
 const guides = [
   {
-    label: "Make it yours",
     title: "Configuration",
-    body: "Tools, tasks, overrides, and one explicit policy.",
+    body: "Choose which tools run and set rules for each part of your repository.",
     href: "/configuration/",
     icon: "sliders-horizontal",
   },
   {
-    label: "Before you push",
     title: "Local CI",
-    body: "Run the local gate. Understand what stays in GitHub.",
+    body: "Run checks before you push and see which jobs still need GitHub.",
     href: "/local-ci/",
     icon: "git-pull-request",
   },
   {
-    label: "Beyond the built-ins",
     title: "Adapters",
-    body: "Keep native analyzers and connect your own tools.",
+    body: "Connect a custom analyzer and bring its findings into the same report.",
     href: "/adapters/",
     icon: "blocks",
   },
 ];
 
-const exampleOutput =
-  "$ quality check\n\n  ✓ Linting      0.42s\n  ✓ Type checks  1.28s\n  ✓ Tests        2.16s\n  ✓ Build        3.40s\n\nQuality checks passed (4 tools).";
+const exampleCommand = "quality check --changed origin/main";
+const checks = ["SwiftLint", "SwiftFormat", "Android Lint", "detekt", "ESLint"];
 ---
-
 <SiteLayout>
-	<section class="home-hero" data-theme="dark" aria-labelledby="home-title">
-		<div class="hero-copy">
-			<p class="hero-kicker"><Icon name="terminal" decorative /> One workflow. Every ecosystem.</p>
-			<h1 class="hero-title" id="home-title">Every check.<br /><span>One workflow.</span></h1>
-			<p class="hero-lede">Lint, type-check, test, and build.<br class="hero-linebreak" /> Keep the tools you trust.</p>
-			<p class="hero-description">Bring native analyzers and your repository’s own scripts into one explicit validation gate, locally and in CI.</p>
-			<div class="hero-actions">
-				<ButtonLink class="home-primary" href="/getting-started/" variant="unstyled">Get started</ButtonLink>
-				<ButtonLink class="home-secondary" href="https://github.com/santi020k/quality" newTab variant="unstyled">View source</ButtonLink>
+	<div class="home">
+		<section class="cover" aria-labelledby="home-title">
+			<div class="cover-copy">
+				<img class="masthead brand-lettering" src="/logo.svg" alt="Quality by santi020k" width="1253" height="370" />
+				<h1 class="hero-title" id="home-title">One command. <em>Every tool.</em></h1>
+				<p>Run your repository’s linters, formatters, and type checks together. Get the same findings locally and in CI.</p>
+				<div class="actions">
+					<a class="primary" href="/getting-started/">Get started <Icon name="arrow-right" decorative /></a>
+					<a href="/commands/">Command reference</a>
+				</div>
 			</div>
-			<p class="hero-note"><Icon name="terminal" decorative /> Deterministic. Local. Yours.</p>
-		</div>
-
-		<ScrollReveal class="hero-preview" animation="fade" duration="standard" threshold={0}>
-			<div class="preview-caption"><span>YOUR REPOSITORY</span><span>Local → CI → Agent</span></div><div class="tool-inputs"><span>Linting</span><span>Type checks</span><span>Tests & builds</span></div>
-			<Code class="hero-terminal" code={exampleOutput} language="console" label="Example · configured tasks" variant="block" wrap={false} />
-			<div class="preview-note"><Icon name="check-check" decorative /><p>Native tools.<br /><span>One clear answer.</span></p><a href="/overview/">How it works</a></div>
-		</ScrollReveal>
-
-		<div class="hero-footnote"><span>Built for the whole repository</span><span>Open source / MIT</span></div>
-	</section>
-
-	<div class="ecosystem-band" aria-label="Supported ecosystems">
-		<div class="ecosystem-inner"><span class="ecosystem-label">One workflow across</span><p>Rust<span>Swift</span><span>Android & Kotlin</span><span>Python</span><span>JavaScript & TypeScript</span><span>Astro</span></p></div>
+			<div class="demo-panel">
+				<figure class="hero-preview">
+					<figcaption>
+						<span class="terminal-caption"><Icon name="terminal" decorative /> Example run</span>
+						<div class="terminal-copy">
+							<CopyButton value={exampleCommand} size="sm" label="Copy check command" copiedLabel="Command copied" errorLabel="Copy failed" recoveryLabel="Copy command manually">
+								Copy<Fragment slot="copied">Copied</Fragment>
+							</CopyButton>
+						</div>
+					</figcaption>
+					<code>$ {exampleCommand}</code>
+					<ul>{checks.map((name) => <li><span aria-hidden="true">✓</span>{name}</li>)}</ul>
+					<p>Quality checks passed (5 tools).</p>
+				</figure>
+				<a class="demo-link" href="/changed-files-and-baselines/">How changed-file checks work <Icon name="arrow-right" decorative /></a>
+			</div>
+		</section>
+		<section class="spread" aria-labelledby="quickstart-title">
+			<div>
+				<h2 id="quickstart-title">Run it locally</h2>
+				<p>From your repository root, initialize a policy, verify the toolchain, then run your checks.</p>
+				<a class="text-link" href="/getting-started/">Installation guide <Icon name="arrow-right" decorative /></a>
+			</div>
+			<div class="examples"><CodeTabs items={commands} ariaLabel="Quality workflow examples" codeLabel="Quality command example" copyLabel="Copy commands" copiedLabel="Commands copied" recoveryLabel="Copy commands manually" scrollCue wrap={false} /></div>
+		</section>
+		<section class="guides" aria-labelledby="replay-title">
+			<div class="guide-heading"><h2 id="replay-title">See a coding agent run Quality</h2></div>
+			<RunReplay />
+		</section>
+		<CompanionWorkflow />
+		<section class="guides" aria-labelledby="guides-title">
+			<div class="guide-heading"><h2 id="guides-title">Field guides</h2><a class="text-link" href="/overview/">All documentation <Icon name="arrow-right" decorative /></a></div>
+			<div class="guide-grid">
+				{guides.map((guide) => <a class="guide" href={guide.href}><Icon name={guide.icon} decorative /><h3>{guide.title}</h3><p>{guide.body}</p><Icon class="arrow" name="arrow-up-right" decorative /></a>)}
+			</div>
+		</section>
 	</div>
-
-	<section class="section features-section" aria-labelledby="features-title">
-		<div class="section-head">
-			<p class="section-eyebrow">The everyday loop</p>
-			<h2 class="section-title" id="features-title">Less glue.<br /><span>Better signal.</span></h2>
-			<p class="section-lede">Keep the ecosystem tools you trust. Spend less time connecting them.</p>
-		</div>
-		<RevealGroup class="feature-list" animation="fade" stagger={35} duration="standard" threshold={0}>
-			{features.map((feature) => (
-				<a class="feature-row" href={feature.href} aria-label={`${feature.title} ${feature.label}`}>
-					<span class="feature-icon"><Icon name={feature.icon} decorative /></span>
-					<div><h3>{feature.title}</h3><p>{feature.body}</p></div>
-
-				</a>
-			))}
-		</RevealGroup>
-	</section>
-
-	<section class="quickstart-section" aria-labelledby="quickstart-title">
-		<div class="quickstart-inner">
-			<div class="quickstart-copy">
-				<p class="section-eyebrow">Start with your repository</p>
-				<h2 class="section-title" id="quickstart-title">Three commands.<br /><span>A clearer routine.</span></h2>
-				<p class="section-lede">Initialize a policy, check your toolchain, then run it. Existing repository gates stay part of the workflow.</p>
-				<ButtonLink class="home-secondary" href="/getting-started/" variant="unstyled">Install quality</ButtonLink>
-			</div>
-			<div class="quickstart-code">
-				<CodeTabs items={commands} ariaLabel="Quality workflow examples" codeLabel="Quality command example" wrap={false} />
-				<p>Run from the repository you want to check.<br /><a href="/commands/">Explore the command reference </a></p>
-			</div>
-		</div>
-	</section>
-
-	<section class="section replay-section" aria-labelledby="replay-title">
-		<div class="section-head">
-			<p class="section-eyebrow">With a coding agent</p>
-			<h2 class="section-title" id="replay-title">One run.<br /><span>Every finding in one place.</span></h2>
-			<p class="section-lede">An agent changes Rust and TypeScript, runs <code>quality check --changed</code>, and fixes what Clippy, CSpell, and Pawl report. The tools run together; the agent reads one report.</p>
-		</div>
-		<RunReplay />
-	</section>
-
-	<section class="section workflow-section" aria-labelledby="workflow-title">
-		<div class="section-head">
-			<p class="section-eyebrow">Under the hood</p>
-			<h2 class="section-title" id="workflow-title">Native tools in.<br /><span>One answer out.</span></h2>
-			<p class="section-lede">Your analyzers, test runners, and build tools keep their own behavior. Quality coordinates the configured checks and their results, without an AI service in the checking path.</p>
-		</div>
-		<ol class="workflow-steps">
-			{steps.map(([title, body], index) => (
-				<li class="workflow-step"><span class="row-number">0{index + 1}</span><div><h3>{title}</h3><p>{body}</p></div></li>
-			))}
-		</ol>
-	</section>
-
-	<CompanionWorkflow />
-
-	<section class="section guides-section" aria-labelledby="guides-title">
-		<div class="guides-heading"><div><p class="section-eyebrow">Keep going</p><h2 class="section-title" id="guides-title">Make it your workflow.</h2></div><ButtonLink class="home-secondary" href="/overview/" variant="unstyled">Read the docs</ButtonLink></div>
-		<div class="home-docs-links">
-			{guides.map((guide) => (
-				<a class="guide-link" href={guide.href}>
-					<div class="guide-top"><span>{guide.label}</span><Icon name={guide.icon} decorative /></div>
-					<h3>{guide.title}</h3><p>{guide.body}</p>
-				</a>
-			))}
-		</div>
-	</section>
 </SiteLayout>
-
 <style>
-  .home-hero {
-    display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: center;
-    gap: 4rem; padding: 5rem max(var(--site-gutter), calc((100% - var(--site-max)) / 2)) 1.5rem;
-    background-color: hsl(var(--canvas)); color: hsl(var(--ink));
-    background-image: linear-gradient(hsl(var(--line) / .16) 1px, transparent 1px), linear-gradient(90deg, hsl(var(--line) / .16) 1px, transparent 1px);
-    background-size: 3rem 3rem;
-  }
-  .hero-copy { min-width: 0; }
-  .hero-kicker { display: flex; align-items: center; gap: .65rem; margin: 0 0 1.8rem; color: hsl(var(--brand)); font: 500 .875rem/1.6 var(--ui-font-mono); }
-  .hero-kicker :global(svg) { width: 1rem; height: 1rem; flex-shrink: 0; }
-  .hero-title { margin: 0; overflow-wrap: anywhere; font-size: clamp(2.75rem, 4.8vw, 4.5rem); font-weight: 700; letter-spacing: -.055em; line-height: 1.08; }
-  .hero-title > span { color: hsl(var(--brand)); }
-  .hero-lede { margin: 1.75rem 0 0; font-size: 1.25rem; line-height: 1.6; }
-  .hero-description { max-width: 32rem; margin: .85rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
-  .hero-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 2rem; }
-  :global(.home-primary), :global(.home-secondary) { display: inline-flex; align-items: center; justify-content: center; min-height: 3rem; padding: .65rem 1.15rem; border: 1px solid hsl(var(--line)); border-radius: .4rem; font-size: .9375rem; font-weight: 600; text-decoration: none; }
-  :global(.home-primary) { background: hsl(var(--brand)); border-color: hsl(var(--brand)); color: hsl(var(--canvas)); }
-  :global(.home-primary:hover) { background: hsl(var(--ink)); border-color: hsl(var(--ink)); }
-  :global(.home-secondary) { color: hsl(var(--ink)); background: hsl(var(--surface)); }
-  :global(.home-secondary:hover) { border-color: hsl(var(--brand)); color: hsl(var(--brand)); }
-  .hero-note { display: flex; align-items: center; gap: .5rem; margin: 1.25rem 0 0; color: hsl(var(--ink-soft)); font-size: .8125rem; }
-  .hero-note :global(svg) { width: 1rem; height: 1rem; }
-  :global(.hero-preview) { min-width: 0; }
-  .preview-caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; margin-bottom: 1rem; color: hsl(var(--ink-soft)); font: .75rem/1.6 var(--ui-font-mono); }
-  .tool-inputs { display: flex; flex-wrap: wrap; gap: .5rem; padding-bottom: 1.4rem; }
-  .tool-inputs span { padding: .5rem .7rem; border: 1px solid hsl(var(--line)); border-radius: .35rem; background: hsl(var(--surface)); color: hsl(var(--ink-soft)); font: .8125rem/1.5 var(--ui-font-mono); }
-  :global(.hero-terminal[data-slot='code']) { margin: 0; border: 1px solid hsl(var(--line)); border-top: 2px solid hsl(var(--brand)); border-radius: .5rem; box-shadow: 0 1.5rem 4rem hsl(var(--canvas) / .5); }
-  :global(.hero-terminal pre) { min-height: 17rem; padding: 1.5rem; font-size: .875rem; line-height: 1.9; }
-  .preview-note { display: flex; align-items: center; gap: .75rem; padding-top: 1.25rem; }
-  .preview-note > :global(svg) { width: 1.5rem; height: 1.5rem; flex-shrink: 0; color: hsl(var(--success)); }
-  .preview-note p { margin: 0; font-size: .875rem; line-height: 1.5; }
-  .preview-note p > span { color: hsl(var(--ink-soft)); }
-  .preview-note a { margin-left: auto; padding-block: .75rem; color: hsl(var(--brand)); font-size: .875rem; text-underline-offset: .3em; }
-  .hero-footnote { display: flex; grid-column: 1 / -1; justify-content: space-between; flex-wrap: wrap; gap: .5rem; border-top: 1px solid hsl(var(--line)); padding-top: 1.25rem; color: hsl(var(--ink-soft)); font: .8125rem/1.6 var(--ui-font-mono); }
-  .ecosystem-band { border-bottom: 1px solid hsl(var(--line)); background: hsl(var(--surface-muted)); }
-  .ecosystem-inner { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1rem 2rem; width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 1.5rem; }
-  .ecosystem-label { color: hsl(var(--ink-muted)); font-size: .875rem; }
-  .ecosystem-inner p { display: flex; flex-wrap: wrap; gap: .75rem 1.4rem; margin: 0; font: 500 .875rem/1.7 var(--ui-font-mono); }
-  .section { width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 5rem; }
-  .section-head { min-width: 0; }
-  .section-eyebrow { margin: 0 0 1rem; color: hsl(var(--brand)); font: 600 .8125rem/1.6 var(--ui-font-mono); letter-spacing: .06em; text-transform: uppercase; }
-  .section-title { margin: 0; font-size: clamp(2rem, 3.2vw, 3rem); font-weight: 650; letter-spacing: -.045em; line-height: 1.15; }
-  .section-title > span { color: hsl(var(--ink-soft)); }
-  .section-lede { max-width: 34rem; margin: 1.2rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
-  .features-section > .section-head { display: grid; grid-template-columns: 1fr 1fr; gap: 0 3rem; align-items: end; margin-bottom: 2.5rem; }
-  .features-section .section-eyebrow { grid-column: 1 / -1; }
-  .features-section .section-lede { margin: 0; }
-  :global(.feature-list) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; }
-  .feature-row { display: block; padding: 1.5rem; border: 1px solid hsl(var(--line)); border-radius: .5rem; text-decoration: none; background: hsl(var(--surface)); }
-  .feature-icon { display: inline-flex; padding: .6rem; margin-bottom: 1.5rem; background: hsl(var(--brand-soft)); border-radius: .4rem; color: hsl(var(--brand)); }
-  .feature-icon :global(svg) { width: 1.35rem; height: 1.35rem; }
-  .feature-row h3 { margin: 0; font-size: 1.125rem; font-weight: 650; }
-  .feature-row p { margin: .75rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
-  .feature-row:hover { border-color: hsl(var(--brand)); }
-  .quickstart-section { background: hsl(var(--surface-muted)); border-block: 1px solid hsl(var(--line)); }
-  .quickstart-inner { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 4rem; width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 4rem; }
-  .quickstart-copy :global(.home-secondary) { margin-top: 1.5rem; }
-  .quickstart-code { min-width: 0; }
-  .quickstart-code :global([data-slot='code-tabs']) { overflow: hidden; border-radius: .5rem; background: hsl(var(--surface)); }
-  .quickstart-code :global([role='tablist']) { overflow-x: auto; }
-  .quickstart-code :global([role='tab']) { min-height: 3rem; font-size: .875rem; }
-  .quickstart-code :global([data-slot='code']) { margin: 0; border: 0; border-radius: 0; }
-  .quickstart-code :global([data-ui-code-copy]) { min-width: 2.75rem; min-height: 2.75rem; }
-  .quickstart-code :global(pre) { min-height: 9rem; font-size: .875rem; line-height: 2; }
-  .quickstart-code > p { margin: 1rem 0 0; color: hsl(var(--ink-soft)); font-size: .875rem; line-height: 1.8; }
-  .quickstart-code > p a { display: inline-flex; align-items: center; min-height: 2.75rem; color: hsl(var(--brand)); text-underline-offset: .25em; }
-  .replay-section .section-head { margin-bottom: 2.5rem; }
-  .replay-section .section-lede { max-width: 45rem; }
-  .section-lede code { color: hsl(var(--ink)); font: .875rem var(--ui-font-mono); }
-  .workflow-section { display: grid; grid-template-columns: 1fr 1fr; gap: 4rem; border-top: 1px solid hsl(var(--line)); }
-  .workflow-steps { margin: 0; padding: 0; list-style: none; }
-  .workflow-step { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); gap: 1rem; border-bottom: 1px solid hsl(var(--line)); padding-block: 1.25rem; }
-  .row-number { color: hsl(var(--brand)); font: 500 .875rem/1.8 var(--ui-font-mono); }
-  .workflow-step h3 { margin: 0; font-size: 1rem; font-weight: 650; }
-  .workflow-step p { margin: .4rem 0 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.7; }
-  .guides-section { border-top: 1px solid hsl(var(--line)); }
-  .guides-heading { display: flex; align-items: end; justify-content: space-between; gap: 2rem; margin-bottom: 2rem; }
-  .home-docs-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; }
-  .guide-link { display: block; border-top: 2px solid hsl(var(--line)); padding-block: 1.5rem; text-decoration: none; }
-  .guide-top { display: flex; justify-content: space-between; gap: 1rem; color: hsl(var(--ink-muted)); font-size: .875rem; }
-  .guide-top :global(svg) { width: 1.25rem; height: 1.25rem; color: hsl(var(--brand)); }
-  .guide-link h3 { margin: 1.5rem 0 .65rem; font-size: 1.5rem; font-weight: 600; letter-spacing: -.035em; }
-  .guide-link p { max-width: 30ch; margin: 0; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.75; }
-  .guide-link:hover { border-color: hsl(var(--brand)); }
-  @media (max-width: 62rem) {
-    .home-hero { grid-template-columns: 1fr; gap: 2.5rem; padding-top: 3rem; }
-    :global(.hero-preview) { width: 100%; max-width: 40rem; }
-    .quickstart-inner, .workflow-section { grid-template-columns: 1fr; gap: 2.5rem; }
-    :global(.feature-list) { grid-template-columns: 1fr; }
-    .feature-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.25rem; }
-    .feature-icon { align-self: start; margin: 0; }
-  }
-  @media (max-width: 40rem) {
-    .home-hero { padding-top: 2.5rem; }
-    .hero-title { font-size: clamp(2.25rem, 10vw, 3.75rem); }
-    .hero-lede { font-size: 1.125rem; }
-    .hero-kicker { font-size: .8125rem; }
-    .preview-caption > span:last-child { display: none; }
-    :global(.hero-terminal pre) { padding: 1rem; min-height: auto; }
-    .section, .quickstart-inner { padding-block: 3rem; }
-    .features-section > .section-head { grid-template-columns: 1fr; gap: 1rem; }
-    .features-section .section-eyebrow { margin: 0; }
-    .feature-row { padding: 1.25rem; }
-    .guides-heading { align-items: start; flex-direction: column; gap: 1rem; }
-    .home-docs-links { grid-template-columns: 1fr; gap: .5rem; }
-  }
+	.home { width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin: auto; }
+	.cover, .spread { display: grid; grid-template-columns: minmax(0, 1.24fr) minmax(0, .85fr); gap: clamp(2rem, 7vw, 7rem); align-items: center; }
+	.cover { padding-block: clamp(3rem, 6vw, 6.5rem); }
+	.masthead { width: min(100%, 37rem); }
+	.hero-title, h2, h3 { font-family: var(--display); font-weight: 500; letter-spacing: -.045em; }
+	.hero-title { margin: 1.7rem 0 .75rem; font-size: clamp(1.9rem, 3.2vw, 3.2rem); line-height: 1.12; }
+	.hero-title em { color: hsl(var(--brand)); }
+	.cover-copy p, .spread p, .guide p { color: hsl(var(--ink-soft)); line-height: 1.65; max-width: 45ch; margin: 0; }
+	.actions, .text-link, .primary { display: flex; align-items: center; }
+	.actions { flex-wrap: wrap; gap: .5rem 1.4rem; margin-top: 1.5rem; }
+	.actions a, .text-link { font-size: .875rem; font-weight: 600; min-height: 44px; align-content: center; text-underline-offset: .27em; }
+	.primary { gap: 1rem; background: hsl(var(--brand-solid)); color: white; padding: .75rem 1.2rem; border-radius: .6rem; text-decoration: none; }
+	.primary:hover { background: hsl(var(--ink)); color: hsl(var(--canvas)); }
+	.home :global(svg) { width: 1.1rem; height: 1.1rem; }
+	.demo-panel { min-width: 0; padding: clamp(1.1rem, 3.2vw, 2.8rem) clamp(1rem, 2.4vw, 2.2rem) .6rem; background-color: hsl(var(--brand-soft)); background-image: radial-gradient(hsl(var(--brand) / .22) .8px, transparent .9px); background-size: 12px 12px; border: 1px solid hsl(var(--line)); border-radius: 1.35rem; }
+	.demo-link { display: flex; gap: .7rem; align-items: center; justify-content: space-between; margin-top: .55rem; padding: .5rem .1rem; min-height: 44px; color: hsl(var(--ink)); font-size: .84rem; font-weight: 600; text-decoration: none; }
+	.demo-link:hover { text-decoration: underline; text-underline-offset: .25em; }
+	.hero-preview { margin: 0; min-width: 0; background: #291027; color: #faf3eb; padding: clamp(1rem, 2vw, 1.8rem); border-radius: .85rem; box-shadow: 0 .5rem 1.5rem #2910271c; font: .85rem/1.65 var(--ui-font-mono); }
+	.hero-preview figcaption { display: flex; align-items: center; gap: .7rem; color: #e0baf7; border-bottom: 1px solid #75516c; padding-bottom: 1rem; margin-bottom: 1.5rem; }
+	.terminal-caption { display: inline-flex; align-items: center; gap: .7rem; }
+	.terminal-copy { display: grid; justify-items: end; gap: .4rem; margin-left: auto; }
+	.hero-preview figcaption { flex-wrap: wrap; }
+	.hero-preview code { font: inherit; overflow-wrap: anywhere; }
+	.hero-preview ul { margin: 1rem 0; padding: 0; list-style: none; }
+	.hero-preview li span { color: #e0baf7; padding-right: .8rem; }
+	.hero-preview p { border-top: 1px solid #75516c; margin: 0; padding-top: 1rem; }
+	.spread, .guides { border-top: 1px solid hsl(var(--line)); padding-block: clamp(2.5rem, 5vw, 4.7rem); }
+	.spread { grid-template-columns: minmax(0, .85fr) minmax(0, 1.24fr); }
+	h2 { font-size: clamp(2.6rem, 5vw, 4.8rem); line-height: 1.05; margin: 0 0 1rem; }
+	.text-link { display: inline-flex; gap: .75rem; margin-top: 1rem; }
+	.examples { min-width: 0; }
+	.examples :global(.ui-code-tabs), .examples :global(.ui-code) { overflow: visible; }
+	.guide-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+	.guide-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+	.guide { position: relative; padding: 1.75rem; text-decoration: none; background: hsl(var(--surface)); border: 1px solid hsl(var(--line)); border-radius: 1rem; }
+	.guide h3 { font-size: 2rem; margin: 1.5rem 0 .5rem; }
+	.guide p { max-width: 30ch; font-size: .9rem; }
+	.guide:hover, .guide:focus-visible { border-color: hsl(var(--brand)); background: hsl(var(--brand-soft)); }
+	.guide :global(.arrow) { position: absolute; right: 1.75rem; top: 1.75rem; }
+	@media (max-width: 52rem) {
+		.cover, .spread, .guide-grid { grid-template-columns: minmax(0, 1fr); }
+		.masthead { max-width: 31rem; }
+		.guide h3 { margin-top: .75rem; }
+	}
 </style>

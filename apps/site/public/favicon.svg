@@ -1,12 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-	<title>Quality</title>
-	<defs>
-		<linearGradient id="quality-gradient" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
-			<stop stop-color="#2563eb" />
-			<stop offset="1" stop-color="#0ea5e9" />
-		</linearGradient>
-	</defs>
-	<rect x="2" y="2" width="60" height="60" rx="17" fill="url(#quality-gradient)" />
-	<circle cx="29" cy="29" r="14" fill="none" stroke="#fff" stroke-width="6" />
-	<path d="m38.5 38.5 9 9" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="6" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" role="img" aria-label="Quality by santi020k">
+  <rect width="320" height="320" rx="64" fill="#e0baf7" />
+  <g transform="translate(-115 -194)" fill="#291027">
+    <path fill-rule="evenodd" d="M214 222H339C372 222 394 244 394 280V352C394 377 385 398 370 412L351 380Q347 373 341 373H315Q307 373 304 381L291 411Q289 417 283 417H216C178 417 156 394 156 357V284C156 246 179 222 214 222ZM244 275Q227 275 226 293L225 334Q225 354 243 354H305Q323 354 323 336V294Q323 275 305 275Z"/>
+  <path d="M307 417 365 413Q371 412 371 420V473Q371 487 358 487H307Q284 487 288 465L298 425Q300 417 307 417Z"/>
+  </g>
 </svg>

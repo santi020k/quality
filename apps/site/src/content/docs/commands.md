@@ -140,9 +140,7 @@ format when completeness or a versioned machine contract is required.
 `path:line:column: severity: message [rule]`, which editor problem matchers,
 Vim's quickfix list, and Emacs's compilation mode read. A required tool that is
 missing, or a failure without a file, prints as `quality: error: ...` so it
-stays visible. For Pawl 0.4, configure `pawl check --format json` with the
-`pawl-json` task parser. Quality can then render those diagnostics in editor
-format; Pawl 0.4 itself does not support editor output.
+stays visible. For Pawl 1 findings, configure the [Pawl task](/adapters/#pawl-integration) with the `pawl-json` parser.
 
 ### Output for people and coding agents
 
@@ -380,7 +378,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v2.2.0 --locked'
+  'cargo install --git https://github.com/your-org/quality --tag v3.0.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

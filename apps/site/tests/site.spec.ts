@@ -69,12 +69,7 @@ test("mobile menu accepts pointer and keyboard input before the dialog controlle
   test.skip(testInfo.project.name !== "mobile", "Mobile navigation contract");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  let releaseController: () => void = () => {
-    throw new Error("Controller gate has not initialized");
-  };
-  const controllerGate = new Promise<void>((resolve) => {
-    releaseController = resolve;
-  });
+  const { promise: controllerGate, resolve: releaseController } = Promise.withResolvers<void>();
   await page.route("**/_astro/dialogs.*.js", async (route) => {
     await controllerGate;
     await route.continue();
@@ -182,6 +177,20 @@ test("docs anchors, source links and protected external links retain their targe
   }
 });
 
+test("the last sidebar link is reachable by scrolling a short desktop page", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Desktop sidebar");
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.goto("/getting-started/");
+  const sidebar = page.locator(".docs-sidebar");
+  const lastLink = sidebar.getByRole("link").last();
+  expect(await sidebar.evaluate((element) => element.scrollHeight)).toBeLessThanOrEqual(
+    await sidebar.evaluate((element) => element.clientHeight),
+  );
+  await lastLink.scrollIntoViewIfNeeded();
+  await expect(lastLink).toBeInViewport({ ratio: 1 });
+  expect(await sidebar.evaluate((element) => element.scrollTop)).toBe(0);
+});
+
 test("320px and enlarged text keep the entire page within the viewport", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   for (const route of ["/", "/adapters/", "/commands/"]) {
@@ -216,15 +225,20 @@ test("320px and enlarged text keep the entire page within the viewport", async (
 test("Lumen command tabs support keyboard selection and copying after navigation", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");
+  const copy = page.getByRole("button", { name: "Copy check command", exact: true });
+  await copy.click();
+  await expect(page.getByRole("button", { name: "Command copied", exact: true })).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("quality check --changed origin/main");
   const first = page.getByRole("tab", { name: "First run", exact: true });
   await first.focus();
   await page.keyboard.press("ArrowRight");
   const changes = page.getByRole("tab", { name: "Your changes", exact: true });
   await expect(changes).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(".quickstart-code").getByRole("tabpanel").filter({ visible: true })).toContainText(
-    "quality format --changed",
-  );
-  await page.locator(".quickstart-code").getByRole("tabpanel").filter({ visible: true }).getByRole("button").click();
+  const quickstartPanel = page.locator(".examples").getByRole("tabpanel").filter({ visible: true });
+  await expect(quickstartPanel).toContainText("quality format --changed");
+  await quickstartPanel.getByRole("button").click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("quality format --changed");
   await page.getByRole("link", { name: "Get started", exact: true }).click();
   await expect(page).toHaveURL(/\/getting-started\//);
@@ -232,9 +246,7 @@ test("Lumen command tabs support keyboard selection and copying after navigation
   await page.goBack();
   await expect(page).toHaveURL("/");
   await page.getByRole("tab", { name: "A useful report", exact: true }).click();
-  await expect(page.locator(".quickstart-code").getByRole("tabpanel").filter({ visible: true })).toContainText(
-    "quality check --format agent",
-  );
+  await expect(quickstartPanel).toContainText("quality check --format agent");
 });
 
 test("companion workflow examples switch and copy independently of quickstart", async ({ page, context }) => {
@@ -245,10 +257,12 @@ test("companion workflow examples switch and copy independently of quickstart", 
   await page.keyboard.press("ArrowRight");
   await expect(companion.getByRole("tab", { name: "With Pawl", exact: true })).toHaveAttribute("aria-selected", "true");
   const panel = companion.getByRole("tabpanel").filter({ visible: true });
-  await expect(panel).toContainText("args: [exec, pawl, check]");
+  await expect(panel).toContainText("args: [exec, pawl, check, --ci, --format, json]");
   await expect(panel).toContainText("args: [run, verify]");
   await panel.getByRole("button").click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("args: [exec, pawl, check]");
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toContain("args: [exec, pawl, check, --ci, --format, json]");
   await expect(page.getByRole("tab", { name: "First run", exact: true })).toHaveAttribute("aria-selected", "true");
   await companion.getByRole("tab", { name: "Run it", exact: true }).click();
   await expect(panel).toContainText("quality doctor");

@@ -26,7 +26,8 @@ ${verificationTask}`,
 tasks:
   pawl:
     command: pnpm
-    args: [exec, pawl, check]
+    args: [exec, pawl, check, --ci, --format, json]
+    parser: pawl-json
     required: true
 ${verificationTask}`,
   },
@@ -56,15 +57,15 @@ ${verificationTask}`,
     </div>
     <div class="companion-actions">
       <ButtonLink href="https://pawl.santi020k.com" newTab variant="secondary">Explore Pawl</ButtonLink>
-      <a href="/adapters/#pawl-integration-beta">Integration guide</a>
+      <a href="/adapters/#pawl-integration">Integration guide</a>
     </div>
   </div>
   <div class="usage-example">
     <div class="example-heading"><Icon name="file-code" decorative /><span>Try it in your repository</span><span class="example-file">pnpm project</span></div>
-    <CodeTabs items={examples} ariaLabel="Repository workflow setup" codeLabel="Repository workflow example" wrap={false} />
+    <CodeTabs items={examples} ariaLabel="Repository workflow setup" codeLabel="Repository workflow example" scrollCue wrap={false} />
     <p class="example-note">Save a configuration as <code>quality.yml</code> with Quality installed. Your tools uses an existing <code>lint</code> script; With Pawl needs Pawl and its chosen tools. Both use a <code>verify</code> script for type checks, tests, and builds in the required order, without repeating linting or calling Quality itself.</p>
   </div>
-  <div class="companion-footnote"><Icon name="check-check" decorative /><p>Independent tools. One owner per check. <a href="/adapters/#pawl-integration-beta">Disable duplicate adapters</a> when a task already runs them.</p></div>
+  <div class="companion-footnote"><Icon name="check-check" decorative /><p>Independent tools. One owner per check. <a href="/adapters/#pawl-integration">Disable duplicate adapters</a> when a task already runs them.</p></div>
 </section>
 
 <style>

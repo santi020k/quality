@@ -1,4 +1,4 @@
-import { type CollectionEntry } from "astro:content";
+import type { CollectionEntry } from "astro:content";
 import { docsItems } from "./docs-navigation";
 
 type DocEntry = CollectionEntry<"docs">;
@@ -18,7 +18,7 @@ export const renderLlmsIndex = (site: URL, entries: DocEntry[]) => {
     .map((entry) => `- [${entry.data.title}](${new URL(`/${entry.id}.md`, site)}): ${entry.data.description}`)
     .join("\n");
 
-  return `# quality
+  return `# Quality by santi020k
 
 > One fast, predictable code-quality workflow for Rust, Swift, Android/Kotlin, JavaScript, TypeScript, Astro, content, and GitHub Actions repositories.
 
@@ -44,7 +44,7 @@ export const renderLlmsFull = (entries: DocEntry[]) => {
     .map((entry) => `# ${entry.data.title}\n\n> ${entry.data.description}\n\n${entry.body?.trim() ?? ""}`)
     .join("\n\n---\n\n");
 
-  return `# quality documentation
+  return `# Quality by santi020k documentation
 
 > Complete documentation for the quality CLI, optimized for coding agents and other language-model tools.
 

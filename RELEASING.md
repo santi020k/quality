@@ -22,10 +22,10 @@ without exposing their values:
    branches for equivalent changes before retiring them.
 2. Add a Changeset for user-visible changes. The CLI and Action are a fixed
    version group and must remain on the same version. For this candidate, the
-   target is `2.2.0`; the documentation package has its own version.
+   target is `3.0.0`. The documentation package has its own version.
 3. Run `pnpm changeset status` and review the proposed versions. Run the documented
    `pnpm version-packages` generator on the release branch to update Cargo,
-   installation examples, compatibility references, and changelogs together.
+   the bundled Action, installation examples, compatibility references, and changelogs together.
    Inspect every generated change; do not hand-edit generated version references.
 4. Run `pnpm validate`, then `pnpm test:site` against the production build.
    Install the test browser with `pnpm --filter @quality/site exec playwright
@@ -41,6 +41,33 @@ without exposing their values:
 The Release PR workflow can still generate version proposals from pending
 Changesets on `main`. For a planned release, keep version preparation in the
 selected release branch rather than creating a competing version proposal.
+
+## Qualify the Pawl 1 integration for 3.0.0
+
+Install the published Pawl 1 package and its selected engines in a consumer
+fixture. Run the required, unfiltered [Pawl task](apps/site/src/content/docs/adapters.md#pawl-integration)
+with the candidate Quality binary. Verify a clean pass, a lint finding in a
+sibling workspace, a native-only change, and a setup failure. On a branch that
+increases the Pawl baseline, pass the same base to Pawl with `--since` and
+verify that Quality reports the baseline-growth finding. Record both CLI
+versions and the outcomes in the release PR.
+
+Publish and verify Quality 3.0.0 before updating consumers' `.quality-version`
+files and Action pins. Pawl's existing repository task works with Quality 2.1.0
+throughout the rollout.
+
+## Migrate to Quality 3
+
+Update the CLI, Action, and repository version pin together before introducing
+`depends_on`, `inputs`, or `cache` into `quality.yml`. Review the
+[migration guide](apps/site/src/content/docs/migrating-to-faster-gates.md) for
+task ordering, cache inputs, and changed-file validation.
+
+The documentation build pins the SVG optimizer's `css-what` dependencies to
+`8.1.0` for [GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4),
+[GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942), and
+[GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff). Remove
+the overrides once SVGO and its selector engine resolve a patched version.
 
 ## Publish through GitHub
 

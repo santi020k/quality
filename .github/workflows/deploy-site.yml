@@ -108,7 +108,7 @@ jobs:
       - name: Verify prepared deploy toolchain
         run: |
           test -s .deploy/wrangler-toolchain.tgz
-          tar -tzf .deploy/wrangler-toolchain.tgz | grep -Fqx node_modules/.bin/wrangler
+          tar -tzf .deploy/wrangler-toolchain.tgz | grep -Fx node_modules/.bin/wrangler >/dev/null
 
   deploy:
     name: Deploy site

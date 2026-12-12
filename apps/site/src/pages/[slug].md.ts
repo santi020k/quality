@@ -1,5 +1,5 @@
 import { getCollection, getEntry } from "astro:content";
-import { type APIRoute } from "astro";
+import type { APIRoute } from "astro";
 
 export const prerender = true;
 

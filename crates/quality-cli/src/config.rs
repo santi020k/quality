@@ -103,10 +103,10 @@ pub enum DiagnosticParser {
     Generic,
     Codespell,
     EslintJson,
-    PawlJson,
     SwiftlintJson,
     KtlintJson,
     SantiOgJson,
+    PawlJson,
     TyposJson,
     GithubAnnotations,
 }

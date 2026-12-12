@@ -1,24 +1,22 @@
 # Quality documentation design
 
-Quality shares the sculpted composition of the santi020k website and theme:
-clear typography, a compact floating navigation dock, one aligned grid, open numbered rows,
-quiet reading surfaces, and short purposeful motion. It retains its own blue
-identity and the deterministic developer-tool character of the product.
+The site pairs a custom lowercase wordmark and serif headings with Lumen’s
+self-hosted Inter for interface text. The two-piece Q anchors the wordmark and square icon. Warm ivory (`#faf3eb`),
+plum (`#291027`), and lilac (`#e0baf7`) carry through the homepage, guides, and social artwork.
 
 ## Shared contracts
 
 - `src/styles/global.css` owns Quality's public Lumen semantic token overrides,
-  shared gutters, reading styles, header, and footer. The existing blue palette is
-  explicit so future Lumen defaults cannot silently rebrand the site.
+  shared gutters, reading styles, header, and footer. It imports the Lumen foundation. Each Astro component brings its own styles.
 - `src/components/SiteHeader.astro` uses Lumen navigation, theme, button, and
-  dialog primitives. Its solid dock keeps the identity, centered desktop links, and
+  dialog primitives. Its sticky header keeps the identity, centered desktop links, and
   grouped utilities together while scrolling. The mobile dialog owns focus and
   dismissal through Lumen.
 - `src/lib/docs-navigation.ts` is the source of guide order for the sidebar,
   mobile menus, previous/next links, and language-model documentation endpoints.
 - `src/pages/index.astro` owns homepage composition and its scoped styles.
-  The terminal is explicitly labeled as an example. Lumen Code and CodeTabs
-  supply copy controls and keyboard interaction.
+  The example terminal uses Lumen CopyButton. CodeTabs provides keyboard navigation,
+  clipboard recovery, and a scroll cue when commands overflow.
 - `src/pages/[slug].astro` applies one reading template to all eleven guides.
   Tables of contents come from rendered headings; every guide exposes its
   Markdown source and neighboring pages. Article content is never hidden behind

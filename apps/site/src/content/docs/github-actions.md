@@ -30,10 +30,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v2.2.0
+      - uses: santi020k/quality@v3.0.0
         id: quality
         with:
-          version: v2.2.0
+          version: v3.0.0
           changed-only: true
           report-level: warning
           fail-level: warning
@@ -50,7 +50,7 @@ jobs:
 
 With Quality 2, omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v2.2.0`);
+(for example `v3.0.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
 to follow the latest release. Downloaded and cached exact-version binaries are
 checked with `quality --version` before checks run.
@@ -102,7 +102,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v2.2.0 --locked'
+  'cargo install --git https://github.com/your-org/quality --tag v3.0.0 --locked'
 ```
 
 The generated workflow:

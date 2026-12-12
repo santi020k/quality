@@ -984,27 +984,32 @@ fn execute_step(
             let (output, output_truncated) =
                 combine_limited_output(&stdout, &stderr, max_output_bytes);
             match status {
-                Ok(status) if status.success() => LocalCiStepResult {
-                    number,
-                    name: step_name(step),
-                    status: LocalCiStatus::Passed,
-                    duration_ms: started.elapsed().as_millis(),
-                    command: display,
-                    working_directory: relative_working_directory(step),
-                    exit_code: status.code(),
-                    output,
-                    output_truncated,
-                    diagnostics: Vec::new(),
-                    failure: None,
-                    rerun: None,
-                },
+                Ok(status)
+                    if status.success()
+                        && step.parser != crate::config::DiagnosticParser::PawlJson =>
+                {
+                    LocalCiStepResult {
+                        number,
+                        name: step_name(step),
+                        status: LocalCiStatus::Passed,
+                        duration_ms: started.elapsed().as_millis(),
+                        command: display,
+                        working_directory: relative_working_directory(step),
+                        exit_code: status.code(),
+                        output,
+                        output_truncated,
+                        diagnostics: Vec::new(),
+                        failure: None,
+                        rerun: None,
+                    }
+                }
                 Ok(status) => {
                     let name = step_name(step);
                     let stdout_text =
                         String::from_utf8_lossy(retained_tail(&stdout, stdout.bytes.len()));
                     let stderr_text =
                         String::from_utf8_lossy(retained_tail(&stderr, stderr.bytes.len()));
-                    let diagnostics = runner::parse_output(
+                    let parsed = runner::parse_output(
                         step.parser,
                         &name,
                         root,
@@ -1015,25 +1020,31 @@ fn execute_step(
                             stderr: &stderr_text,
                             combined: &output,
                         },
-                        true,
-                    )
-                    .diagnostics;
+                        status.code(),
+                    );
+                    let passed = status.success() && !parsed.unreadable;
                     LocalCiStepResult {
                         number,
                         name,
-                        status: LocalCiStatus::Failed,
+                        status: if passed {
+                            LocalCiStatus::Passed
+                        } else {
+                            LocalCiStatus::Failed
+                        },
                         duration_ms: started.elapsed().as_millis(),
                         command: display,
                         working_directory: relative_working_directory(step),
                         exit_code: status.code(),
                         output,
                         output_truncated,
-                        diagnostics,
-                        failure: Some(match status.code() {
+                        diagnostics: parsed.diagnostics,
+                        failure: (!passed).then(|| match status.code() {
+                            Some(0) => "could not read the check report".to_owned(),
                             Some(code) => format!("command exited with code {code}"),
                             None => "command terminated by a signal".to_owned(),
                         }),
-                        rerun: Some(rerun_command(hook_name, number, requires_hook_args)),
+                        rerun: (!passed)
+                            .then(|| rerun_command(hook_name, number, requires_hook_args)),
                     }
                 }
                 Err(error) => failed_step(
@@ -1634,7 +1645,7 @@ fn runner_operating_system(label: &str) -> Option<&'static str> {
     let label = label.to_ascii_lowercase();
     if label == "linux" || label == "ubuntu" || label.starts_with("ubuntu-") {
         Some("linux")
-    } else if label == "macos" || label.starts_with("macos-") {
+    } else if label == "macos" || label.starts_with("macos-") || label.starts_with("xcode-") {
         Some("macos")
     } else if label == "windows" || label.starts_with("windows-") {
         Some("windows")
@@ -2320,6 +2331,7 @@ jobs:
     fn runner_labels_map_to_their_operating_system() {
         assert_eq!(runner_operating_system("ubuntu-22.04"), Some("linux"));
         assert_eq!(runner_operating_system("macos-latest"), Some("macos"));
+        assert_eq!(runner_operating_system("xcode-27"), Some("macos"));
         assert_eq!(runner_operating_system("windows-2022"), Some("windows"));
         assert_eq!(runner_operating_system("self-hosted"), None);
         let labels =

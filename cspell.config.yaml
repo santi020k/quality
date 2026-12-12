@@ -71,6 +71,7 @@ words:
   - domcontentloaded
   - esac
   - esbuild
+  - evenodd
   - fflate
   - fsmonitor
   - gradlew

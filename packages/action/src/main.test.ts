@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { type getExecOutput } from "@actions/exec";
+import type { getExecOutput } from "@actions/exec";
 import { afterEach, beforeEach, expect, it as test, vi } from "vitest";
 import actionPackage from "../package.json" with { type: "json" };
 import { cacheToolName, releaseBaseUrl, releaseTarget } from "./lib.js";

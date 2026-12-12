@@ -1,6 +1,6 @@
 ---
 import { ClientRouter, fade } from "astro:transitions";
-import { SkipLink } from "@santi020k/lumen-astro";
+import { Icon, SkipLink } from "@santi020k/lumen-astro";
 import UIPrimitives from "@santi020k/lumen-astro/runtime";
 import MetadataHead from "@santi020k/og/astro/head";
 import {
@@ -27,11 +27,11 @@ interface Props {
 }
 
 const {
-  title = "quality — One workflow for every repository check",
-  description = "Coordinate linting, type checks, tests, and builds through one deterministic repository workflow. Keep your native analyzers and existing scripts.",
+  title = "Quality by santi020k — One command. Every tool.",
+  description = "Run trusted code-quality tools for Rust, Swift, Android, Kotlin, JavaScript, TypeScript, Astro, and more through one deterministic workflow.",
   pageType = "website",
   sectionName,
-  socialImageAlt = `${sectionName ?? title} — quality code-quality CLI`,
+  socialImageAlt = sectionName ? `${sectionName} — Quality by santi020k` : title,
 } = Astro.props;
 const publicSiteUrl = Astro.site ?? new URL("https://quality.santi020k.com");
 const canonical = new URL(Astro.url.pathname, publicSiteUrl);
@@ -47,7 +47,7 @@ const website = webSiteSchema({
   description: "A deterministic, multi-ecosystem code-quality CLI.",
   id: websiteId,
   inLanguage: "en",
-  name: "quality",
+  name: "Quality by santi020k",
   publisher,
   url: new URL("/", publicSiteUrl),
 });
@@ -59,7 +59,7 @@ const software = softwareApplicationSchema(
     downloadUrl: "https://github.com/santi020k/quality/releases",
     id: softwareId,
     isAccessibleForFree: true,
-    name: "quality",
+    name: "Quality by santi020k",
     offers: offerSchema({ currency: "USD", price: 0 }),
     operatingSystem: ["Linux", "macOS", "Windows"],
     url: new URL("/", publicSiteUrl),
@@ -93,7 +93,7 @@ const article =
 const breadcrumbs =
   pageType === "article"
     ? breadcrumbSchema([
-        { name: "quality", url: new URL("/", publicSiteUrl) },
+        { name: "Quality by santi020k", url: new URL("/", publicSiteUrl) },
         { name: sectionName ?? title, url: canonical },
       ])
     : undefined;
@@ -101,7 +101,7 @@ const structuredData = serializeJsonLd(composeJsonLd(publisher, website, softwar
 const site = defineSite({
   locale: "en_US",
   publicImagePath: "/og/pages",
-  siteName: "quality",
+  siteName: "Quality by santi020k",
   siteUrl: publicSiteUrl,
   twitter: { creator: "@santi020k", site: "@santi020k" },
 });
@@ -130,7 +130,7 @@ const page = site.page({
 		<link rel="sitemap" href="/sitemap.xml" />
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-		<meta name="theme-color" content="#2563eb" />
+		<meta name="theme-color" content="#faf3eb" />
 		<meta property="og:image:secure_url" content={socialImage} />
 		<script is:inline type="application/ld+json" set:html={structuredData} />
 		<ClientRouter />
@@ -153,14 +153,14 @@ const page = site.page({
 			<main class="site-main" id="main-content" tabindex="-1" transition:name="quality-content" transition:animate={fade({ duration: '180ms' })}><slot /></main>
 			<footer class="site-footer">
 				<div class="footer-inner">
-					<div class="footer-signature"><a href="/" class="footer-wordmark">quality<span aria-hidden="true">.</span></a><p>Keep your tools.<br />Find your rhythm.</p></div>
+					<div class="footer-signature"><a href="/" class="footer-wordmark"><img class="brand-lettering" src="/logo.svg" width="180" height="53" alt="Quality by santi020k home" /></a></div>
 					<nav class="footer-links" aria-label="Footer navigation">
-						<a href="/getting-started/">Read the docs</a>
-						<a href="https://github.com/santi020k/quality" target="_blank" rel="noopener noreferrer">View source</a>
-						<a href="/compatibility/">Compatibility</a>
+						<a href="/getting-started/">Read the docs <Icon name="arrow-up-right" decorative /></a>
+						<a href="https://github.com/santi020k/quality" target="_blank" rel="noopener noreferrer">View source <Icon name="arrow-up-right" decorative /></a>
+						<a href="/compatibility/">Compatibility <Icon name="arrow-up-right" decorative /></a>
 					</nav>
 				</div>
-				<div class="footer-colophon"><span>Deterministic by design. Open source by choice.</span><span>Made by <a href="https://santi020k.com" target="_blank" rel="noopener noreferrer">santi020k</a> · Built with <a href="https://lumen.santi020k.com" target="_blank" rel="noopener noreferrer">Lumen</a></span></div>
+				<div class="footer-colophon"><span>Open source · MIT license</span><span>Made by <a href="https://santi020k.com" target="_blank" rel="noopener noreferrer">santi020k</a> · Built with <a href="https://lumen.santi020k.com" target="_blank" rel="noopener noreferrer">Lumen</a></span></div>
 			</footer>
 		</div>
 		<script>
