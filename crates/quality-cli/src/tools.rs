@@ -632,6 +632,7 @@ pub fn task_invocation(
         {
             // Declared inputs select the task the same way they key its cache:
             // by their own paths, and by the pins that join every key.
+            let prefixes = crate::cache::input_prefixes(&config.inputs);
             let input_changed = !config.inputs.is_empty()
                 && changes.files.iter().any(|path| {
                     crate::cache::is_pinned_file(path, workspace)
@@ -639,6 +640,11 @@ pub fn task_invocation(
                             .inputs
                             .iter()
                             .any(|input| crate::cache::input_matches(input, path))
+                        || crate::cache::input_overlaps_unlisted_directory(
+                            &project.root,
+                            path,
+                            &prefixes,
+                        )
                 });
             let relevant = input_changed
                 || changes.files.iter().any(|path| {

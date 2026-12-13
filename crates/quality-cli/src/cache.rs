@@ -128,31 +128,18 @@ impl TaskCache {
             .strip_prefix(&self.root)
             .unwrap_or(Path::new(""));
         let mut files = self.listed_inputs(&spec.inputs)?;
-        // Git never enumerates descendants of linked directories. A glob can
-        // therefore select nothing even though the analyzer reads external files.
-        // Conservatively inspect candidates beneath each pattern's literal prefix.
+        // Git does not enumerate descendants of symlinks or submodules. Inspect
+        // directories that overlap each pattern's literal prefix to avoid missing inputs.
+        let prefixes = input_prefixes(&spec.inputs);
         for path in self.listed_inputs(&["**".to_owned()])? {
             let candidate = Path::new(&path);
             if crate::tools::configured_path(candidate, &spec.config_files) {
                 files.insert(path.clone());
             }
-            let overlaps = spec.inputs.iter().any(|input| {
-                let prefix: PathBuf = Path::new(input.trim_start_matches("./"))
-                    .components()
-                    .take_while(|part| {
-                        !part.as_os_str().to_string_lossy().contains(['*', '?', '['])
-                    })
-                    .collect();
-                candidate.starts_with(&prefix) || prefix.starts_with(candidate)
-            });
-            if overlaps {
-                let absolute = self.root.join(candidate);
-                if fs::symlink_metadata(&absolute)
-                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
-                    && !absolute.is_file()
-                {
-                    bail!("input scope overlaps symlink {path}; run without caching linked inputs");
-                }
+            if input_overlaps_unlisted_directory(&self.root, candidate, &prefixes) {
+                bail!(
+                    "input scope overlaps directory {path} whose contents Git did not list; run without caching linked inputs"
+                );
             }
         }
         for directory in [Path::new(""), workspace] {
@@ -536,6 +523,38 @@ pub fn is_pinned_file(path: &Path, workspace: &Path) -> bool {
     })
 }
 
+/// Path components before the first wildcard or escape give a conservative scope.
+pub(crate) fn input_prefixes(inputs: &[String]) -> Vec<PathBuf> {
+    inputs
+        .iter()
+        .map(|input| {
+            input
+                .split('/')
+                .filter(|segment| !matches!(*segment, "" | "."))
+                .take_while(|segment| !segment.contains(['*', '?', '[', '\\']))
+                .collect()
+        })
+        .collect()
+}
+
+/// A directory Git lists as one entry can stand for any of its descendants.
+pub(crate) fn input_overlaps_unlisted_directory(
+    root: &Path,
+    candidate: &Path,
+    prefixes: &[PathBuf],
+) -> bool {
+    if !prefixes
+        .iter()
+        .any(|prefix| candidate.starts_with(prefix) || prefix.starts_with(candidate))
+    {
+        return false;
+    }
+    let absolute = root.join(candidate);
+    fs::symlink_metadata(&absolute).is_ok_and(|metadata| {
+        metadata.is_dir() || (metadata.file_type().is_symlink() && !absolute.is_file())
+    })
+}
+
 /// Whether a repository-relative path is selected by a declared input, using
 /// the rules Git applies to the same `:(glob)` pathspec: `*` and `?` stay
 /// within one path segment, `**` spans directories, and a pattern without
@@ -688,6 +707,29 @@ mod tests {
         fs::write(path, contents).unwrap();
     }
 
+    fn commit_fixture(root: &Path) {
+        let commit = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "Fixture",
+            ])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            commit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&commit.stderr)
+        );
+    }
+
     fn invocation(root: &Path, inputs: &[&str]) -> Invocation {
         Invocation {
             id: "lint".to_owned(),
@@ -812,6 +854,97 @@ mod tests {
         assert_ne!(
             typescript,
             cache.key(&invocation(root, &["src/**/*.ts"]), &[]).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn escaped_input_prefixes_cannot_hide_directory_symlinks() {
+        let directory = repository();
+        let external = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        write(external.path(), "example.ts", "content");
+        std::os::unix::fs::symlink(external.path(), root.join("src")).unwrap();
+        let error = cache(root)
+            .key(&invocation(root, &[r"src\/**/*.ts"]), &[])
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("input scope overlaps directory src")
+        );
+    }
+
+    #[test]
+    fn input_prefixes_normalize_segments_without_consuming_escapes() {
+        assert_eq!(
+            input_prefixes(&[
+                "./src//./deep/**/*.ts".to_owned(),
+                r"src\/**/*.ts".to_owned()
+            ]),
+            [PathBuf::from("src/deep"), PathBuf::new()]
+        );
+    }
+
+    #[test]
+    fn nested_input_globs_select_dirty_submodules_without_caching() {
+        let directory = repository();
+        let submodule = repository();
+        let root = directory.path();
+        write(submodule.path(), "src/example.ts", "content");
+        assert!(
+            Command::new("git")
+                .args(["add", "src/example.ts"])
+                .current_dir(submodule.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        commit_fixture(submodule.path());
+        let added = Command::new("git")
+            .args([
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "--quiet",
+            ])
+            .arg(submodule.path())
+            .arg("vendor")
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            added.status.success(),
+            "{}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        commit_fixture(root);
+        write(root, "vendor/src/example.ts", "changed contents");
+        let changes = crate::changes::discover(root, "HEAD").unwrap();
+        assert_eq!(changes.files, [PathBuf::from("vendor")]);
+        let cache = cache(root);
+        let error = cache
+            .key(&invocation(root, &["vendor/src/**/*.ts"]), &[])
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("input scope overlaps directory vendor")
+        );
+        assert!(cache.key(&invocation(root, &["src/**/*.ts"]), &[]).is_ok());
+
+        let task = yaml_serde::from_str("command: pnpm\ninputs: [vendor/src/**/*.ts]\n").unwrap();
+        let project = crate::project::Project::discover(root).unwrap();
+        assert!(
+            crate::tools::task_invocation(
+                "lint",
+                &task,
+                &project,
+                crate::runner::Operation::Check,
+                Some(&changes),
+            )
+            .is_some()
         );
     }
 

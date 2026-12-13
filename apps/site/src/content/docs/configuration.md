@@ -150,10 +150,11 @@ distinct combination of inputs adds one entry, so a long-lived directory grows:
 `quality cache prune` removes results unused for 30 days and keeps at most the
 5000 most recently used. `quality cache clear` removes recognized task records and
 owned ESLint cache files; legacy or unknown files remain untouched. The cache
-requires a Git work tree; elsewhere tasks simply run. Linked inputs, including
-directory links underneath input globs, run without result caching because Git
-does not prove the contents of their targets. An input edited while its task is running can be recorded against
-the earlier contents, so avoid editing inputs mid-run.
+requires a Git work tree; elsewhere tasks simply run. Tasks run without result
+caching when their inputs are symlinks or fall under linked directories or
+submodules. Git does not list the contents of those paths from the parent work
+tree. An input edited while its task is running can be recorded against the
+earlier contents, so avoid editing inputs mid-run.
 
 ### ESLint's file cache is opt-in
 
