@@ -273,6 +273,16 @@ for (const prerelease of ["false", "true"]) {
   });
 }
 
+test("direct prepublish invocation supplies every boolean Action input", () => {
+  const source = readFileSync("packages/action/src/main.ts", "utf8");
+  const inputs = [...source.matchAll(/core\.getBooleanInput\("([a-z-]+)"\)/gu)];
+  assert.ok(inputs.length > 0);
+  const step = job("prepublish-smoke").split("Run bundled Action against staged binary")[1].split("        run: |")[0];
+  for (const [, name] of inputs) {
+    assert.match(step, new RegExp(`^ +INPUT_${name.toUpperCase()}: "(true|false)"$`, "m"));
+  }
+});
+
 test("published smoke verifies both the remote tag and the Action checkout", (t) => {
   const f = fixture(t);
   assertSuccess(f.run("action-smoke", "Verify published release commit"));

@@ -48,7 +48,7 @@ jobs:
           sarif_file: ${{ steps.quality.outputs.sarif }}
 ```
 
-With Quality 2, omitting `version` installs the same CLI version as the pinned
+Omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
 (for example `v3.0.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
@@ -76,7 +76,7 @@ and let it prune what is saved. Requires a CLI release with the result cache:
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-
 
-- uses: santi020k/quality@v<release>
+- uses: santi020k/quality@v3.0.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -241,7 +241,7 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v<release>
+      quality-version: v3.0.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       quality-cache: true

@@ -201,8 +201,8 @@ Quality 2 and newer enforce `.quality-version` in the selected project root
 (the directory passed to `--root`, or the current directory). Write a released
 version without a leading `v`:
 
-```text
-2.0.0
+```bash
+installed=$(quality --version) && printf '%s\n' "${installed#quality }" > .quality-version
 ```
 
 Every project command checks this optional file before loading configuration.

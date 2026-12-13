@@ -43,6 +43,7 @@ const releaseReferenceFiles = [
   "apps/site/src/content/docs/commands.md",
   "apps/site/src/content/docs/getting-started.md",
   "apps/site/src/content/docs/github-actions.md",
+  "apps/site/src/content/docs/migrating-to-faster-gates.md",
 ];
 
 for (const path of releaseReferenceFiles) {

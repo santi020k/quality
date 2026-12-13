@@ -798,10 +798,11 @@ fn external_configuration_path(path: &Path, config: &ExternalToolConfig) -> bool
         || path.file_name().and_then(|value| value.to_str()) == Some("quality.yml")
 }
 
-fn configured_path(path: &Path, config_files: &[String]) -> bool {
+pub(crate) fn configured_path(path: &Path, config_files: &[String]) -> bool {
     let rendered = path.to_string_lossy();
     let name = path.file_name().and_then(|value| value.to_str());
     config_files.iter().any(|configured| {
+        let configured = configured.strip_prefix("./").unwrap_or(configured);
         configured == rendered.as_ref() || name.is_some_and(|name| name == configured)
     })
 }

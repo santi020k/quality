@@ -23,11 +23,11 @@ you commit a configuration that uses them**, in one change:
 
   ```bash
   curl --proto '=https' --tlsv1.2 -fsSL \
-    https://raw.githubusercontent.com/santi020k/quality/v<release>/install.sh \
-    | sh -s -- santi020k/quality v<release>
+    https://raw.githubusercontent.com/santi020k/quality/v3.0.0/install.sh \
+    | sh -s -- santi020k/quality v3.0.0
   ```
 
-- The Action reference and its `version` input (`santi020k/quality@v<release>`).
+- The Action reference and its `version` input (`santi020k/quality@v3.0.0`).
 - The reusable workflow or `setup-pnpm` commit SHA, and `quality-version`.
 - Any install command in CI, container images, or onboarding scripts.
 
@@ -50,11 +50,13 @@ gate as one task.
 
 ```bash
 quality tasks import
+git diff -- quality.yml
 quality check --dry-run --explain
 quality check
 ```
 
-Only the `tasks` block of `quality.yml` is edited. The run should execute the
+Review the diff before committing. For layouts such as inline YAML, the importer
+may rewrite the file and preserve only leading comments. The run should execute the
 same commands in the same order as before, now with a time per step. Commit
 this on its own so the behavior-neutral change is easy to review.
 
@@ -67,8 +69,14 @@ quality tasks import --dry-run --independent-known --force
 This frees only read-only lint, type, format, spell, and unused-code checks.
 Read the plan: a type check that needs declaration files from an earlier build
 must keep its `depends_on`. Use `--independent ID` for steps you know are
-independent, or edit `depends_on` by hand. Run `quality check` again and
-compare the wall time in the last line of the output.
+independent, or edit `depends_on` by hand. If the preview has the right order,
+apply it and compare the wall time in the last line of the output.
+
+```bash
+quality tasks import --independent-known --force
+git diff -- quality.yml
+quality check
+```
 
 ## 5. Declare inputs
 
@@ -102,7 +110,7 @@ jobs:
     uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@<reviewed-release-commit-sha>
     with:
       fetch-depth: 0
-      quality-version: v<release>
+      quality-version: v3.0.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       quality-cache: true
@@ -120,6 +128,7 @@ recommended keys.
 
 ## Roll back
 
-Restore the previous `quality.yml` and pins from Git. The cache directory is
-ignored by Git; `quality cache clear` removes recognized Quality cache entries.
+Restore the previous `quality.yml` and pins from Git. Quality adds a `.gitignore` when it
+creates the cache directory. For an existing directory, check its ignore rules.
+Run `quality cache clear` to remove recognized Quality cache entries.
 It preserves unknown files and legacy unmarked adapter caches.

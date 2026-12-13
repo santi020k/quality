@@ -88,13 +88,17 @@ pub fn resolve_directory(root: &Path, config: &CacheConfig) -> PathBuf {
     }
 }
 
-/// Creates the directory with a `.gitignore` that keeps its contents untracked.
+/// Only ignore a directory we create. An existing path can contain source files.
 pub fn prepare_directory(directory: &Path) -> Result<()> {
-    fs::create_dir_all(directory)
-        .with_context(|| format!("could not create {}", directory.display()))?;
-    let ignore = directory.join(".gitignore");
-    if !ignore.exists() {
-        crate::atomic::write(&ignore, b"*\n")?;
+    if let Some(parent) = directory.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::create_dir(directory) {
+        Ok(()) => crate::atomic::write(&directory.join(".gitignore"), b"*\n")?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && directory.is_dir() => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not create {}", directory.display()));
+        }
     }
     let eslint = directory.join("eslint");
     match fs::create_dir(&eslint) {
@@ -129,6 +133,9 @@ impl TaskCache {
         // Conservatively inspect candidates beneath each pattern's literal prefix.
         for path in self.listed_inputs(&["**".to_owned()])? {
             let candidate = Path::new(&path);
+            if crate::tools::configured_path(candidate, &spec.config_files) {
+                files.insert(path.clone());
+            }
             let overlaps = spec.inputs.iter().any(|input| {
                 let prefix: PathBuf = Path::new(input.trim_start_matches("./"))
                     .components()
@@ -154,7 +161,7 @@ impl TaskCache {
                 .copied()
                 .chain(spec.config_files.iter().map(String::as_str))
             {
-                let candidate = directory.join(name);
+                let candidate = directory.join(name.strip_prefix("./").unwrap_or(name));
                 if candidate
                     .components()
                     .all(|component| matches!(component, std::path::Component::Normal(_)))
@@ -204,7 +211,14 @@ impl TaskCache {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
                     bail!("input {path} is a symlink; run without caching linked inputs");
                 }
-                Ok(metadata) if metadata.is_file() => regular.push(path.as_str()),
+                Ok(metadata) if metadata.is_file() => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        field("mode", &(metadata.permissions().mode() & 0o777).to_string());
+                    }
+                    regular.push(path.as_str());
+                }
                 Ok(_) => bail!("input {path} is not a regular file (for example, a submodule)"),
             }
         }
@@ -660,6 +674,44 @@ mod tests {
 
     fn cache(root: &Path) -> TaskCache {
         TaskCache::new(root, root.join(DEFAULT_DIRECTORY))
+    }
+
+    #[test]
+    fn existing_cache_directory_keeps_untracked_sources_visible() {
+        let directory = repository();
+        let root = directory.path();
+        write(root, "src/example.js", "one");
+        prepare_directory(root).unwrap();
+        prepare_directory(&root.join("src")).unwrap();
+        let inputs = cache(root).listed_inputs(&["src/".to_owned()]).unwrap();
+        assert!(inputs.contains("src/example.js"));
+    }
+
+    #[test]
+    fn keys_follow_nested_configuration_changes() {
+        let directory = repository();
+        let root = directory.path();
+        let mut task = invocation(root, &["src/"]);
+        task.cache.as_mut().unwrap().config_files = vec!["tsconfig.json".to_owned()];
+        write(root, "packages/app/tsconfig.json", "{}");
+        let key = cache(root).key(&task, &[]).unwrap();
+        write(root, "packages/app/tsconfig.json", r#"{"strict":true}"#);
+        assert_ne!(key, cache(root).key(&task, &[]).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keys_follow_executable_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = repository();
+        let root = directory.path();
+        write(root, "verify.sh", "#!/bin/sh\n");
+        let script = root.join("verify.sh");
+        let task = invocation(root, &["verify.sh"]);
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let key = cache(root).key(&task, &[]).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_ne!(key, cache(root).key(&task, &[]).unwrap());
     }
 
     #[test]

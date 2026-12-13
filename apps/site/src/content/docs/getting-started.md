@@ -26,8 +26,8 @@ Apple Silicon and Intel macOS, and x86-64 Windows.
 Quality 2 and newer support an optional `.quality-version` in the project root.
 Install the required release, then write its version without a leading `v`:
 
-```text
-2.0.0
+```bash
+installed=$(quality --version) && printf '%s\n' "${installed#quality }" > .quality-version
 ```
 
 When the active CLI differs, Quality stops before executing project commands.
