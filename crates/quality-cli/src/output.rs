@@ -1813,6 +1813,14 @@ fn render_editor_run(report: &RunReport, report_level: Severity) -> String {
             }
             continue;
         }
+        if matches!(result.status, Status::Failed) && result.diagnostics.is_empty() {
+            let _ = writeln!(
+                text,
+                "quality: error: {} failed without a diagnostic [{}]",
+                one_line(&result.name),
+                result.tool
+            );
+        }
         for diagnostic in result
             .diagnostics
             .iter()
@@ -2082,6 +2090,22 @@ mod tests {
                 .count(),
             3,
             "the report level leaves the info out"
+        );
+    }
+
+    #[test]
+    fn editor_output_reports_silent_task_failures() {
+        let mut failed = tool_result(true);
+        failed.status = Status::Failed;
+        failed.diagnostics.clear();
+        let report = RunReport::new(
+            vec![failed],
+            None,
+            crate::runner::ExecutionSettings::default(),
+        );
+        assert_eq!(
+            render_editor_run(&report, Severity::Error),
+            "quality: error: Example failed without a diagnostic [example]\n"
         );
     }
 
