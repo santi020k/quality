@@ -988,10 +988,11 @@ mod tests {
 
     #[test]
     fn scripts_with_lifecycle_hooks_keep_their_dependencies() {
-        for (manager, lint, hook) in [
-            ("npm", "npm run lint", "prelint"),
-            ("pnpm", "pnpm lint", "postlint"),
+        for (manager, lint, phase) in [
+            ("npm", "npm run lint", "pre"),
+            ("pnpm", "pnpm lint", "post"),
         ] {
+            let hook = format!("{phase}lint");
             let plan = planned(
                 serde_json::json!({
                     "packageManager": format!("{manager}@11.0.0"),
