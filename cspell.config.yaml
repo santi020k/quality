@@ -112,6 +112,7 @@ words:
   - swiftlints
   - temurin
   - tlsv
+  - unalias
   - unconfigured
   - Undici
   - unrs

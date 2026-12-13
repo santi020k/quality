@@ -598,9 +598,11 @@ fn split_chain(command: &str) -> Result<Vec<Step>> {
                 }
                 bail!("it uses an unquoted line break, which a task cannot reproduce");
             }
-            character if character.is_whitespace() => finish_token(&mut token, &mut tokens),
-            '|' | ';' | '&' | '(' | ')' | '<' | '>' | '`' | '$' | '*' | '?' | '{' | '}' | '\\'
-            | '!' => bail!("it uses shell syntax `{character}`, which a task cannot reproduce"),
+            ' ' | '\t' => finish_token(&mut token, &mut tokens),
+            '|' | ';' | '&' | '(' | ')' | '<' | '>' | '`' | '$' | '*' | '?' | '[' | '{' | '}'
+            | '\\' | '!' => {
+                bail!("it uses shell syntax `{character}`, which a task cannot reproduce")
+            }
             '~' | '#' if token.is_none() => {
                 bail!("it uses shell syntax `{character}`, which a task cannot reproduce")
             }
@@ -619,7 +621,22 @@ fn split_chain(command: &str) -> Result<Vec<Step>> {
         }
         if matches!(
             first,
-            "cd" | "export" | "set" | "unset" | "source" | "." | "exit" | "exec"
+            "." | "alias"
+                | "cd"
+                | "eval"
+                | "exec"
+                | "exit"
+                | "export"
+                | "read"
+                | "readonly"
+                | "set"
+                | "shift"
+                | "source"
+                | "trap"
+                | "ulimit"
+                | "umask"
+                | "unalias"
+                | "unset"
         ) {
             bail!("it uses the shell builtin `{first}`, which changes later steps");
         }
@@ -967,8 +984,14 @@ mod tests {
             ("pnpm lint \\\n&& pnpm test", "shell syntax `\\`"),
             ("pnpm lint & pnpm test", "shell syntax `&`"),
             ("cd app && pnpm test", "shell builtin `cd`"),
+            ("ulimit -n 1024 && pnpm test", "shell builtin `ulimit`"),
+            ("umask 077 && pnpm build", "shell builtin `umask`"),
             ("CI=1 pnpm test && pnpm lint", "environment variable"),
             ("eslint src/*.ts && pnpm test", "shell syntax `*`"),
+            (
+                "node lint.mjs && node check.mjs src/[ab].ts",
+                "shell syntax `[`",
+            ),
             ("echo \"$HOME\" && pnpm test", "inside double quotes"),
             ("pnpm lint && pnpm test > out.txt", "shell syntax `>`"),
             ("pnpm lint && 'unterminated", "unterminated quote"),
@@ -1014,6 +1037,18 @@ mod tests {
         let steps = split_chain("\nnode 'one\ntwo' &&\n\n node \"three\nfour\"\n \t").unwrap();
         assert_eq!(steps[0].tokens, ["node", "one\ntwo"]);
         assert_eq!(steps[1].tokens, ["node", "three\nfour"]);
+    }
+
+    #[test]
+    fn quoted_brackets_and_non_shell_whitespace_remain_literal() {
+        let steps =
+            split_chain("node\t'src/[ab].ts' name\u{a0}with\u{2003}spaces && node \"src/[cd].ts\"")
+                .unwrap();
+        assert_eq!(
+            steps[0].tokens,
+            ["node", "src/[ab].ts", "name\u{a0}with\u{2003}spaces"]
+        );
+        assert_eq!(steps[1].tokens, ["node", "src/[cd].ts"]);
     }
 
     #[test]
