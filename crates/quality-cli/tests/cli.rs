@@ -4233,7 +4233,11 @@ fn pawl_findings_from_a_task_reach_the_report_with_their_files_and_rules() {
     assert_eq!(diagnostic["column"], 7);
     assert_eq!(diagnostic["rule"], "biome:suspicious/noDebugger");
 
-    let editor = quality(temp.path(), &["check", "--format", "editor"]);
+    let editor = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(temp.path())
+        .args(["check", "--format", "editor"])
+        .output()
+        .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&editor.stdout),
         "web/a.ts:3:7: error: Unexpected debugger. [biome:suspicious/noDebugger]\n"
