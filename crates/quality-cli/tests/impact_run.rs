@@ -8,8 +8,25 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
+fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    // A parent Git hook's repository selectors must not escape this fixture.
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(variable);
+    }
+    command
+}
+
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = isolated_command("git")
         .arg("-C")
         .arg(root)
         .args(args)
@@ -24,7 +41,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 fn quality(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_quality"))
+    isolated_command(env!("CARGO_BIN_EXE_quality"))
         .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
@@ -222,6 +239,31 @@ fn full_runs_select_every_node_and_a_base_is_otherwise_required() {
     }
     assert_eq!(runs(root, "docs.log"), 1);
     assert_eq!(runs(root, "audit.log"), 2, "always nodes are never cached");
+}
+
+#[test]
+fn impact_cache_rechecks_inputs_generated_by_prerequisites() {
+    let (temporary, _) = repository(json!({
+        "build": node(shell("printf ready > generated.txt"), json!({"inputs": ["app/"]})),
+        "test": node(shell("test -f generated.txt"), json!({
+            "inputs": ["generated.txt"], "depends_on": ["build"]
+        }))
+    }));
+    let root = temporary.path();
+    let generated = root.join("generated.txt");
+    let arguments = ["impact", "run", "--full", "--cache"];
+    let first = quality(root, &arguments);
+    assert!(first.status.success(), "{first:?}");
+    fs::remove_file(&generated).unwrap();
+
+    let rebuilt = quality(root, &arguments);
+    assert!(rebuilt.status.success(), "{rebuilt:?}");
+    assert!(generated.is_file(), "the missing input must be regenerated");
+
+    let cached = quality(root, &arguments);
+    assert!(cached.status.success(), "{cached:?}");
+    let text = String::from_utf8_lossy(&cached.stdout);
+    assert!(text.contains("(2 cached)"), "{text}");
 }
 
 fn attested_run(root: &Path) -> Output {

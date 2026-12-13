@@ -26,6 +26,7 @@ pub const SALT_VARIABLE: &str = "QUALITY_CACHE_SALT";
 pub const DEFAULT_DIRECTORY: &str = ".quality/cache";
 
 const ENTRY_SCHEMA_VERSION: u8 = 1;
+const KEY_VERSION: u8 = 2;
 const ESLINT_OWNER: &str = ".quality-eslint-owner";
 const ESLINT_OWNER_CONTENT: &str = "quality-eslint-cache-v1\n";
 /// Files that pin dependency resolution or the toolchain. Each one that
@@ -166,7 +167,7 @@ impl TaskCache {
             manifest.push_str(value);
             manifest.push('\n');
         };
-        field("schema", &ENTRY_SCHEMA_VERSION.to_string());
+        field("schema", &KEY_VERSION.to_string());
         field("quality", env!("CARGO_PKG_VERSION"));
         field("platform", std::env::consts::OS);
         field("architecture", std::env::consts::ARCH);
@@ -557,8 +558,8 @@ pub(crate) fn input_overlaps_unlisted_directory(
 
 /// Whether a repository-relative path is selected by a declared input, using
 /// the rules Git applies to the same `:(glob)` pathspec: `*` and `?` stay
-/// within one path segment, `**` spans directories, and a pattern without
-/// wildcards that names a directory selects everything below it.
+/// within one path segment and `**` spans directories. An exact path also
+/// matches literally, including a directory's descendants.
 pub fn input_matches(input: &str, path: &Path) -> bool {
     let Some(path) = path.to_str() else {
         // An unrepresentable path cannot be ruled out, so it counts as a match.
@@ -570,7 +571,11 @@ pub fn input_matches(input: &str, path: &Path) -> bool {
         .filter(|segment| !matches!(*segment, "" | "."))
         .collect::<Vec<_>>()
         .join("/");
-    if pattern.is_empty() {
+    if pattern.is_empty()
+        || path
+            .strip_prefix(&pattern)
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+    {
         return true;
     }
     let mut expression = String::from("^(?:");
@@ -615,12 +620,7 @@ pub fn input_matches(input: &str, path: &Path) -> bool {
         }
         segment_start = character == '/';
     }
-    // Git descends into a matched directory only for a pattern without wildcards.
-    if pattern.contains(['*', '?', '[', '\\']) {
-        expression.push_str(")$");
-    } else {
-        expression.push_str(")(?:/.*)?$");
-    }
+    expression.push_str(")$");
     // A pattern this translation cannot express must not hide a change.
     regex::bytes::RegexBuilder::new(&expression)
         .unicode(false)
@@ -1002,6 +1002,9 @@ mod tests {
             "a.ts",
             "packages/app/src/x.ts",
             "weird[1].ts",
+            "weird1.ts",
+            "literal[1]/entry.ts",
+            "literal1/entry.ts",
             "x1.ts",
             "xa.ts",
             "src/\u{e9}.ts",
@@ -1036,7 +1039,9 @@ mod tests {
             "x[[:digit:]].ts",
             "x[[:alpha:]_].ts",
             "x[![:digit:]].ts",
+            "weird[1].ts",
             r"weird\[1\].ts",
+            "literal[1]",
             "src/??.ts",
             "src/\u{e9}.ts",
             "s?c",
@@ -1054,6 +1059,7 @@ mod tests {
         }
         // Deleted paths are matched the same way, without Git listing them.
         assert!(input_matches("src/", Path::new("src/removed.ts")));
+        assert!(input_matches("removed[1].ts", Path::new("removed[1].ts")));
         assert!(!input_matches("src/", Path::new("source/removed.ts")));
     }
 

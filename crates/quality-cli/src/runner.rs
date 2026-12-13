@@ -31,6 +31,8 @@ struct OutputReader {
     completed: mpsc::Receiver<()>,
 }
 
+type OutputReaders = (Option<OutputReader>, Option<OutputReader>);
+
 pub const REPORT_SCHEMA_VERSION: u8 = 1;
 
 #[derive(Clone, Copy, Debug)]
@@ -570,7 +572,7 @@ pub(crate) fn run_invocations(
     cache: Option<TaskCache>,
 ) -> Execution {
     let present: BTreeSet<String> = invocations.iter().map(|item| item.id.clone()).collect();
-    let mut plan = cache
+    let mut hits = cache
         .as_ref()
         .map(|cache| plan_cache(cache, &invocations, &present))
         .unwrap_or_default();
@@ -582,35 +584,47 @@ pub(crate) fn run_invocations(
     );
     let mut waiting = invocations;
     let mut passed = BTreeSet::new();
+    let mut passed_keys = BTreeMap::new();
     let mut blocked = BTreeSet::new();
     let mut results = Vec::new();
     let mut skipped = Vec::new();
 
-    let workers = waiting.len().min(settings.jobs.max(1));
-    let (job_sender, job_receiver) = mpsc::channel::<(Invocation, Option<String>)>();
+    let worker_limit = waiting.len().min(settings.jobs.max(1));
+    let mut workers = 0;
+    let (job_sender, job_receiver) = mpsc::channel::<(Invocation, Option<Vec<String>>)>();
     let job_receiver = Arc::new(Mutex::new(job_receiver));
     let (result_sender, result_receiver) = mpsc::channel();
-    for _ in 0..workers {
+    for _ in 0..worker_limit {
         let job_receiver = Arc::clone(&job_receiver);
         let result_sender = result_sender.clone();
         let root = root.to_path_buf();
         let cache = cache.clone();
-        thread::spawn(move || {
+        let worker = thread::Builder::new().spawn(move || {
             loop {
                 let job = job_receiver.lock().ok().and_then(|jobs| jobs.recv().ok());
-                let Some((invocation, key)) = job else {
+                let Some((invocation, dependency_keys)) = job else {
                     break;
                 };
-                let result = run_one(&root, invocation, settings);
-                if let (Some(cache), Some(key)) = (&cache, key) {
-                    record_success(cache, &key, &result);
-                }
+                let result = match (cache.as_deref(), dependency_keys) {
+                    (Some(cache), Some(keys)) => {
+                        run_for_cache(&root, invocation, settings, cache, &keys)
+                    }
+                    _ => (run_one(&root, invocation, settings), None),
+                };
                 if result_sender.send(result).is_err() {
                     break;
                 }
             }
         });
+        match worker {
+            Ok(_) => workers += 1,
+            Err(error) => {
+                eprintln!("Warning: could not start an analyzer worker: {error}");
+                break;
+            }
+        }
     }
+    drop(job_receiver);
     drop(result_sender);
 
     let mut running = 0_usize;
@@ -643,9 +657,10 @@ pub(crate) fn run_invocations(
                     progressed = true;
                 } else if !dependencies.iter().all(|id| passed.contains(*id)) {
                     index += 1;
-                } else if let Some(entry) = plan.hits.remove(&waiting[index].id) {
+                } else if let Some((key, entry)) = hits.remove(&waiting[index].id) {
                     let invocation = waiting.remove(index);
                     passed.insert(invocation.id.clone());
+                    passed_keys.insert(invocation.id.clone(), key);
                     crate::progress::finished(&invocation.id, true, 0, true);
                     results.push(cached_result(invocation, &entry));
                     progressed = true;
@@ -653,11 +668,26 @@ pub(crate) fn run_invocations(
                     index += 1;
                 } else {
                     let invocation = waiting.remove(index);
-                    let key = plan.keys.remove(&invocation.id);
+                    let dependency_keys = invocation.cache.as_ref().and_then(|_| {
+                        invocation
+                            .depends_on
+                            .iter()
+                            .map(|id| passed_keys.get(id).cloned())
+                            .collect()
+                    });
                     crate::progress::started(&invocation.id);
-                    running += 1;
-                    if job_sender.send((invocation, key)).is_err() {
-                        running -= 1;
+                    match job_sender.send((invocation, dependency_keys)) {
+                        Ok(()) => running += 1,
+                        Err(error) => {
+                            let (invocation, _) = error.0;
+                            crate::progress::skipped(&invocation.id);
+                            blocked.insert(invocation.id.clone());
+                            skipped.push(SkippedTask {
+                                tool: invocation.id,
+                                name: invocation.name,
+                                reason: "no analyzer worker available".to_owned(),
+                            });
+                        }
                     }
                     progressed = true;
                 }
@@ -666,7 +696,7 @@ pub(crate) fn run_invocations(
         if running == 0 {
             break;
         }
-        let Ok(result) = result_receiver.recv() else {
+        let Ok((result, key)) = result_receiver.recv() else {
             break;
         };
         running -= 1;
@@ -682,6 +712,9 @@ pub(crate) fn run_invocations(
         }
         if matches!(result.status, Status::Passed) {
             passed.insert(result.tool.clone());
+            if let Some(key) = key {
+                passed_keys.insert(result.tool.clone(), key);
+            }
         } else {
             blocked.insert(result.tool.clone());
         }
@@ -694,6 +727,8 @@ pub(crate) fn run_invocations(
     drop(job_sender);
     let reason = if stopped {
         "fail-fast stopped scheduling after a failure"
+    } else if workers == 0 {
+        "no analyzer worker available"
     } else {
         "its dependencies never completed"
     };
@@ -707,24 +742,16 @@ pub(crate) fn run_invocations(
     Execution { results, skipped }
 }
 
-#[derive(Default)]
-struct CachePlan {
-    /// Keys of cacheable invocations that must run and may be recorded.
-    keys: BTreeMap<String, String>,
-    /// Invocations whose pass is reused.
-    hits: BTreeMap<String, CacheEntry>,
-}
-
 /// Decides, before anything runs, which invocations are served from cache.
 /// A key includes the keys of the invocation's dependencies, so a task is
-/// cacheable only when everything it depends on is. A task with dependents is
-/// reused only when all of them are too: a dependent that runs may need the
-/// files its dependency produces.
+/// cacheable only when everything it depends on is. Reuse requires a hit for
+/// every linked task: a dependent can need freshly generated artifacts, and a
+/// prerequisite that runs can change the inputs a dependent will actually see.
 fn plan_cache(
     cache: &TaskCache,
     invocations: &[Invocation],
     present: &BTreeSet<String>,
-) -> CachePlan {
+) -> BTreeMap<String, (String, CacheEntry)> {
     let mut keys: BTreeMap<String, String> = BTreeMap::new();
     let mut settled: BTreeSet<&str> = BTreeSet::new();
     while settled.len() < invocations.len() {
@@ -761,17 +788,31 @@ fn plan_cache(
             break;
         }
     }
-    let mut hits: BTreeMap<String, CacheEntry> = keys
-        .iter()
-        .filter_map(|(id, key)| Some((id.clone(), cache.lookup(key, id)?)))
+    let mut hits: BTreeMap<String, (String, CacheEntry)> = keys
+        .into_iter()
+        .filter_map(|(id, key)| {
+            let entry = cache.lookup(&key, &id)?;
+            Some((id, (key, entry)))
+        })
         .collect();
     loop {
-        let demoted: Vec<&String> = invocations
-            .iter()
-            .filter(|invocation| !hits.contains_key(&invocation.id))
-            .flat_map(|invocation| &invocation.depends_on)
-            .filter(|dependency| hits.contains_key(*dependency))
-            .collect();
+        let mut demoted = BTreeSet::new();
+        for invocation in invocations {
+            for dependency in &invocation.depends_on {
+                match (
+                    hits.contains_key(&invocation.id),
+                    hits.contains_key(dependency),
+                ) {
+                    (true, false) => {
+                        demoted.insert(&invocation.id);
+                    }
+                    (false, true) => {
+                        demoted.insert(dependency);
+                    }
+                    _ => {}
+                }
+            }
+        }
         if demoted.is_empty() {
             break;
         }
@@ -779,23 +820,39 @@ fn plan_cache(
             hits.remove(id);
         }
     }
-    CachePlan { keys, hits }
+    hits
 }
 
-/// Records only clean passes: nothing to replay, nothing a later run could miss.
-fn record_success(cache: &TaskCache, key: &str, result: &ToolResult) {
+/// Records only clean passes whose declared inputs stayed stable during execution.
+fn run_for_cache(
+    root: &std::path::Path,
+    invocation: Invocation,
+    settings: ExecutionSettings,
+    cache: &TaskCache,
+    dependency_keys: &[String],
+) -> (ToolResult, Option<String>) {
+    let key = cache.key(&invocation, dependency_keys).ok();
+    let result = run_one(root, invocation.clone(), settings);
     if !matches!(result.status, Status::Passed)
         || !result.diagnostics.is_empty()
         || result.output_truncated
     {
-        return;
+        return (result, None);
     }
-    if let Err(error) = cache.store(key, &result.tool, &result.command, result.duration_ms) {
+    let Some(key) = key.filter(|before| {
+        cache
+            .key(&invocation, dependency_keys)
+            .is_ok_and(|after| after == *before)
+    }) else {
+        return (result, None);
+    };
+    if let Err(error) = cache.store(&key, &result.tool, &result.command, result.duration_ms) {
         eprintln!(
             "Warning: could not record the cached result for `{}`: {error:#}",
             result.tool
         );
     }
+    (result, Some(key))
 }
 
 fn cached_result(invocation: Invocation, entry: &CacheEntry) -> ToolResult {
@@ -1013,6 +1070,15 @@ fn run_one(
     invocation: Invocation,
     settings: ExecutionSettings,
 ) -> ToolResult {
+    run_one_with_readers(root, invocation, settings, start_output_readers)
+}
+
+fn run_one_with_readers(
+    root: &std::path::Path,
+    invocation: Invocation,
+    settings: ExecutionSettings,
+    start_readers: impl FnOnce(&mut AnalyzerProcess, usize) -> io::Result<OutputReaders>,
+) -> ToolResult {
     let started = Instant::now();
     let command_display = format_command(&invocation);
     let timeout = settings.timeout_seconds.or(invocation.timeout_seconds);
@@ -1034,33 +1100,30 @@ fn run_one(
 
     match child {
         Ok(mut child) => {
-            let stdout = child
-                .take_stdout()
-                .map(|stdout| spawn_output_reader(stdout, settings.max_output_bytes));
-            let stderr = child
-                .take_stderr()
-                .map(|stderr| spawn_output_reader(stderr, settings.max_output_bytes));
+            let (stdout, stderr) = match start_readers(&mut child, settings.max_output_bytes) {
+                Ok(readers) => readers,
+                Err(error) => {
+                    // An unread pipe can block the child. Stop it before waiting.
+                    let (_, cleanup_error) = terminate_analyzer(&mut child);
+                    let mut result = execution_error(
+                        invocation,
+                        command_display,
+                        started,
+                        io::Error::other(format!(
+                            "could not start an analyzer output reader: {error}"
+                        )),
+                    );
+                    result.guidance = cleanup_error.map(analyzer_cleanup_guidance);
+                    return result;
+                }
+            };
             let mut cleanup_error = None;
             let (status, timed_out) = match timeout {
                 Some(seconds) => match child.wait_timeout(Duration::from_secs(seconds)) {
                     Ok(Some(status)) => (Ok(status), false),
                     Ok(None) => {
-                        cleanup_error = child.terminate().err();
-                        let status =
-                            child
-                                .wait_timeout(Duration::from_secs(1))
-                                .and_then(|status| {
-                                    status.ok_or_else(|| {
-                                        io::Error::new(
-                                            io::ErrorKind::TimedOut,
-                                            "analyzer did not exit after termination",
-                                        )
-                                    })
-                                });
-                        if let Err(error) = &status {
-                            cleanup_error
-                                .get_or_insert_with(|| io::Error::other(error.to_string()));
-                        }
+                        let (status, error) = terminate_analyzer(&mut child);
+                        cleanup_error = error;
                         (status, true)
                     }
                     Err(error) => (Err(error), false),
@@ -1091,8 +1154,7 @@ fn run_one(
                     }],
                     output: display_output(combined, output_truncated, limit),
                     output_truncated,
-                    guidance: cleanup_error
-                        .map(|error| format!("could not terminate analyzer processes: {error}")),
+                    guidance: cleanup_error.map(analyzer_cleanup_guidance),
                     cached: false,
                     owns_baseline: invocation.parser == DiagnosticParser::PawlJson,
                     baseline_safe: false,
@@ -1248,15 +1310,54 @@ fn execution_error(
     }
 }
 
-fn spawn_output_reader(mut reader: impl Read + Send + 'static, limit: usize) -> OutputReader {
+fn terminate_analyzer(
+    child: &mut AnalyzerProcess,
+) -> (io::Result<std::process::ExitStatus>, Option<io::Error>) {
+    let mut cleanup_error = child.terminate().err();
+    let status = child
+        .wait_timeout(Duration::from_secs(1))
+        .and_then(|status| {
+            status.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "analyzer did not exit after termination",
+                )
+            })
+        });
+    if let Err(error) = &status {
+        cleanup_error.get_or_insert_with(|| io::Error::other(error.to_string()));
+    }
+    (status, cleanup_error)
+}
+
+fn analyzer_cleanup_guidance(error: io::Error) -> String {
+    format!("could not terminate analyzer processes: {error}")
+}
+
+fn start_output_readers(child: &mut AnalyzerProcess, limit: usize) -> io::Result<OutputReaders> {
+    let stdout = child
+        .take_stdout()
+        .map(|stdout| spawn_output_reader(stdout, limit))
+        .transpose()?;
+    let stderr = child
+        .take_stderr()
+        .map(|stderr| spawn_output_reader(stderr, limit))
+        .transpose()?;
+    Ok((stdout, stderr))
+}
+
+fn spawn_output_reader(
+    mut reader: impl Read + Send + 'static,
+    limit: usize,
+) -> io::Result<OutputReader> {
     let state = Arc::new(Mutex::new((Vec::new(), false)));
     let thread_state = Arc::clone(&state);
     let (completed_tx, completed) = mpsc::channel();
-    thread::spawn(move || {
+    thread::Builder::new().spawn(move || {
         read_limited(&mut reader, limit, &thread_state);
         let _ = completed_tx.send(());
-    });
-    OutputReader { state, completed }
+    })?;
+    Ok(OutputReader { state, completed })
 }
 
 fn read_limited(reader: &mut impl Read, limit: usize, state: &Mutex<CapturedOutput>) {
@@ -1411,6 +1512,51 @@ fn is_executable(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn reader_start_failure_is_reported_and_terminates_the_analyzer() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let invocation = Invocation {
+            id: "reader-fixture".to_owned(),
+            name: "Reader fixture".to_owned(),
+            command: "sh".into(),
+            args: ["-c", "sleep 1; touch leftover.txt"]
+                .map(str::to_owned)
+                .into(),
+            working_directory: root.to_path_buf(),
+            env: BTreeMap::new(),
+            parser: DiagnosticParser::Generic,
+            required: true,
+            install_hint: String::new(),
+            timeout_seconds: Some(5),
+            depends_on: Vec::new(),
+            cache: None,
+        };
+        let result = run_one_with_readers(
+            root,
+            invocation,
+            ExecutionSettings::default(),
+            |child, limit| {
+                let _stdout = spawn_output_reader(child.take_stdout().unwrap(), limit).unwrap();
+                Err(io::Error::other("fixture could not start stderr reader"))
+            },
+        );
+        assert!(matches!(result.status, Status::Failed));
+        assert!(matches!(
+            result.failure_kind,
+            Some(FailureKind::Environment)
+        ));
+        assert!(
+            result.diagnostics[0]
+                .message
+                .contains("fixture could not start stderr reader")
+        );
+        assert!(result.guidance.is_none(), "{:?}", result.guidance);
+        thread::sleep(Duration::from_millis(1100));
+        assert!(!root.join("leftover.txt").exists());
+    }
 
     #[test]
     fn stream_separator_does_not_count_toward_capture_limit() {

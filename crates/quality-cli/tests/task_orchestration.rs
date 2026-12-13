@@ -410,6 +410,53 @@ fn a_cached_dependency_runs_again_when_a_dependent_must_run() {
 }
 
 #[test]
+fn cache_records_the_inputs_observed_after_prerequisites_run() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "build": {"command": "sh", "args": ["-c", "printf ready > generated.txt"],
+                "inputs": ["src/"]},
+            "check-generated": {"command": "sh", "args": ["-c", "test -f generated.txt"],
+                "inputs": ["generated.txt"], "depends_on": ["build"]}
+        }
+    }));
+    let root = directory.path();
+    let generated = root.join("generated.txt");
+    assert_eq!(report(root, &[]).0, Some(0));
+    fs::remove_file(&generated).unwrap();
+
+    let (code, rebuilt) = report(root, &[]);
+    assert_eq!(code, Some(0), "{rebuilt}");
+    assert!(generated.is_file(), "the missing input must be regenerated");
+    assert!(result(&rebuilt, "check-generated").get("cached").is_none());
+
+    let (_, repeated) = report(root, &[]);
+    assert_eq!(result(&repeated, "build")["cached"], true);
+    assert_eq!(result(&repeated, "check-generated")["cached"], true);
+}
+
+#[test]
+fn cache_does_not_record_a_task_that_changes_its_own_input() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "rewrite": {"command": "sh", "args": ["-c", "printf ready > state.txt"],
+                "inputs": ["state.txt"]}
+        }
+    }));
+    let root = directory.path();
+    let input = root.join("state.txt");
+    fs::write(&input, "original").unwrap();
+    assert_eq!(report(root, &[]).0, Some(0));
+    fs::write(&input, "original").unwrap();
+
+    let (code, repeated) = report(root, &[]);
+    assert_eq!(code, Some(0), "{repeated}");
+    assert_eq!(fs::read_to_string(input).unwrap(), "ready");
+    assert!(result(&repeated, "rewrite").get("cached").is_none());
+}
+
+#[test]
 fn changed_runs_keep_the_prerequisites_of_selected_tasks() {
     let directory = repository(json!({
         "version": 1,
