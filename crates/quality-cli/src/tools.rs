@@ -640,6 +640,8 @@ pub fn task_invocation(
                             .inputs
                             .iter()
                             .any(|input| crate::cache::input_matches(input, path))
+                        || (changes.gitlinks.contains(path)
+                            && crate::cache::input_prefix_overlaps(path, &prefixes))
                         || crate::cache::input_overlaps_unlisted_directory(
                             &project.root,
                             path,
@@ -1532,6 +1534,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from(".swiftlint.yml")],
             deleted: Default::default(),
+            gitlinks: Default::default(),
         };
 
         let invocation = tool
@@ -1671,6 +1674,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from("article.md")],
             deleted: Default::default(),
+            gitlinks: Default::default(),
         };
         let tool = catalog()
             .into_iter()
@@ -1700,6 +1704,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from("README.md")],
             deleted: Default::default(),
+            gitlinks: Default::default(),
         };
         let tool = catalog()
             .into_iter()
@@ -1730,6 +1735,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from("README.md")],
             deleted: Default::default(),
+            gitlinks: Default::default(),
         };
 
         let tools = catalog();
@@ -1791,6 +1797,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: files.iter().map(PathBuf::from).collect(),
             deleted: Default::default(),
+            gitlinks: Default::default(),
         }
     }
 
@@ -2244,6 +2251,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from("MainActivity.kt")],
             deleted: Default::default(),
+            gitlinks: Default::default(),
         };
 
         let invocation = tool

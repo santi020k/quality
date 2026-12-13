@@ -9,12 +9,15 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, ChildStdin, Stdio};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use wait_timeout::ChildExt;
 
 use crate::config::CacheConfig;
 use crate::tools::Invocation;
@@ -159,6 +162,7 @@ impl TaskCache {
                 }
             }
         }
+        self.reject_unlisted_symlinks(&spec.inputs, &prefixes, &files)?;
 
         let mut manifest = String::new();
         let mut field = |name: &str, value: &str| {
@@ -247,6 +251,64 @@ impl TaskCache {
         self.directory.join("tasks").join(format!("{key}.json"))
     }
 
+    fn reject_unlisted_symlinks(
+        &self,
+        inputs: &[String],
+        prefixes: &[PathBuf],
+        files: &BTreeSet<String>,
+    ) -> Result<()> {
+        // Inspect declared paths and parents of Git-selected paths. Looking at
+        // immediate entries catches ignored links without walking ignored trees.
+        let paths: BTreeSet<_> = prefixes
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(files.iter().filter_map(|path| Path::new(path).parent()))
+            .flat_map(Path::ancestors)
+            .collect();
+        for path in paths {
+            let absolute = self.root.join(path);
+            let metadata = match fs::symlink_metadata(&absolute) {
+                Ok(metadata) => metadata,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("could not inspect {}", path.display()));
+                }
+            };
+            if metadata.file_type().is_symlink() {
+                bail!(
+                    "input path {} is a symlink; run without caching linked inputs",
+                    path.display()
+                );
+            }
+            if metadata.is_dir() {
+                for entry in fs::read_dir(&absolute)? {
+                    let entry = entry?;
+                    if !entry.file_type()?.is_symlink() {
+                        continue;
+                    }
+                    let linked = path.join(entry.file_name());
+                    if inputs.iter().any(|input| input_matches(input, &linked))
+                        || input_overlaps_unlisted_directory(&self.root, &linked, prefixes)
+                    {
+                        bail!(
+                            "input scope overlaps symlink {}; run without caching linked inputs",
+                            linked.display()
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Tracked and untracked-but-not-ignored files selected by the pathspecs.
     fn listed_inputs(&self, inputs: &[String]) -> Result<BTreeSet<String>> {
         let mut command = crate::impact::git_command(&self.root);
@@ -315,13 +377,11 @@ impl TaskCache {
             .stderr(Stdio::piped())
             .spawn()
             .context("Git is required to compute cache keys")?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .context("could not open Git hash input")?;
         // Git answers while it reads, so writing on this thread could block on
         // a full pipe in both directions.
-        let writer = std::thread::spawn(move || stdin.write_all(&input));
+        let writer = start_hash_writer(&mut child, move |mut stdin| {
+            thread::Builder::new().spawn(move || stdin.write_all(&input))
+        })?;
         let output = child.wait_with_output()?;
         let written = writer.join();
         ensure!(
@@ -330,6 +390,23 @@ impl TaskCache {
         );
         String::from_utf8(output.stdout).context("Git returned non-UTF-8 digests")
     }
+}
+
+fn start_hash_writer(
+    child: &mut Child,
+    start: impl FnOnce(ChildStdin) -> io::Result<JoinHandle<io::Result<()>>>,
+) -> Result<JoinHandle<io::Result<()>>> {
+    let writer = child
+        .stdin
+        .take()
+        .context("could not open Git hash input")
+        .and_then(|stdin| start(stdin).context("could not start Git hash input writer"));
+    if writer.is_err() {
+        // A failed start drops the writer closure and its stdin pipe.
+        let _ = child.kill();
+        let _ = child.wait_timeout(Duration::from_secs(1));
+    }
+    writer
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -544,16 +621,19 @@ pub(crate) fn input_overlaps_unlisted_directory(
     candidate: &Path,
     prefixes: &[PathBuf],
 ) -> bool {
-    if !prefixes
-        .iter()
-        .any(|prefix| candidate.starts_with(prefix) || prefix.starts_with(candidate))
-    {
+    if !input_prefix_overlaps(candidate, prefixes) {
         return false;
     }
     let absolute = root.join(candidate);
     fs::symlink_metadata(&absolute).is_ok_and(|metadata| {
         metadata.is_dir() || (metadata.file_type().is_symlink() && !absolute.is_file())
     })
+}
+
+pub(crate) fn input_prefix_overlaps(candidate: &Path, prefixes: &[PathBuf]) -> bool {
+    prefixes
+        .iter()
+        .any(|prefix| candidate.starts_with(prefix) || prefix.starts_with(candidate))
 }
 
 /// Whether a repository-relative path is selected by a declared input, using
@@ -714,6 +794,8 @@ mod tests {
                 "user.name=Fixture",
                 "-c",
                 "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
                 "commit",
                 "--quiet",
                 "--allow-empty",
@@ -752,6 +834,29 @@ mod tests {
 
     fn cache(root: &Path) -> TaskCache {
         TaskCache::new(root, root.join(DEFAULT_DIRECTORY))
+    }
+
+    #[test]
+    fn failed_hash_writer_start_reaps_git_and_returns_a_key_error() {
+        let directory = repository();
+        let mut child = crate::impact::git_command(directory.path())
+            .args(["hash-object", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let error = start_hash_writer(&mut child, |_| {
+            Err(io::Error::from(io::ErrorKind::WouldBlock))
+        })
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), "could not start Git hash input writer");
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(child.stdin.is_none());
+        assert!(child.try_wait().unwrap().is_some());
     }
 
     #[test]
@@ -875,6 +980,57 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn ignored_symlinks_in_declared_inputs_disable_caching_without_walking_ignored_trees() {
+        let directory = repository();
+        let external = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        write(external.path(), "example.ts", "content");
+        write(root, ".gitignore", "node_modules/\nsrc/*.link\nsrc/build\n");
+        write(root, "src/main.ts", "content");
+        let cache = cache(root);
+        let all_inputs = invocation(root, &["."]);
+        let baseline = cache.key(&all_inputs, &[]).unwrap();
+        fs::create_dir_all(root.join("node_modules/vendor")).unwrap();
+        std::os::unix::fs::symlink(
+            external.path().join("example.ts"),
+            root.join("node_modules/vendor/check.link"),
+        )
+        .unwrap();
+        assert_eq!(baseline, cache.key(&all_inputs, &[]).unwrap());
+        assert!(
+            cache
+                .key(&invocation(root, &["node_modules/vendor/check.link"]), &[])
+                .is_err()
+        );
+
+        std::os::unix::fs::symlink(
+            external.path().join("example.ts"),
+            root.join("src/check.link"),
+        )
+        .unwrap();
+        assert!(
+            cache
+                .key(&invocation(root, &["src/check.link"]), &[])
+                .is_err()
+        );
+        assert!(
+            cache
+                .key(&invocation(root, &["src/**/*.link"]), &[])
+                .is_err()
+        );
+        assert!(cache.key(&invocation(root, &["src/**/*.ts"]), &[]).is_ok());
+
+        std::os::unix::fs::symlink(external.path(), root.join("src/build")).unwrap();
+        assert!(
+            cache
+                .key(&invocation(root, &["src/build/**/*.ts"]), &[])
+                .is_err()
+        );
+        assert!(cache.key(&invocation(root, &["src/**/*.ts"]), &[]).is_err());
+    }
+
     #[test]
     fn input_prefixes_normalize_segments_without_consuming_escapes() {
         assert_eq!(
@@ -946,6 +1102,58 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn nested_input_globs_select_removed_or_replaced_gitlinks() {
+        let directory = repository();
+        let root = directory.path();
+        write(root, "project/README.md", "fixture");
+        let run_git = |args: &[&str]| {
+            let output = crate::changes::git(root, args).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        run_git(&["add", "project/README.md"]);
+        commit_fixture(root);
+        let revision = run_git(&["rev-parse", "HEAD"]);
+        let gitlink = format!("160000,{},project/vendor", revision.trim());
+        run_git(&["update-index", "--add", "--cacheinfo", &gitlink]);
+        commit_fixture(root);
+        let base = run_git(&["rev-parse", "HEAD"]);
+        let project = crate::project::Project::discover(&root.join("project")).unwrap();
+        let task = yaml_serde::from_str("command: pnpm\ninputs: [vendor/src/**/*.ts]\n").unwrap();
+        let check_changes = |base, deleted| {
+            let changes = crate::changes::discover(&project.root, base).unwrap();
+            assert_eq!(changes.files, [PathBuf::from("vendor")]);
+            assert!(changes.gitlinks.contains(Path::new("vendor")));
+            assert_eq!(changes.is_deleted(Path::new("vendor")), deleted);
+            assert!(
+                crate::tools::task_invocation(
+                    "lint",
+                    &task,
+                    &project,
+                    crate::runner::Operation::Check,
+                    Some(&changes),
+                )
+                .is_some()
+            );
+        };
+
+        run_git(&["update-index", "--force-remove", "project/vendor"]);
+        check_changes("HEAD", true);
+        commit_fixture(root);
+        check_changes(base.trim(), true);
+
+        write(root, "project/vendor", "replacement");
+        run_git(&["add", "project/vendor"]);
+        check_changes(base.trim(), false);
+        commit_fixture(root);
+        check_changes(base.trim(), false);
     }
 
     #[test]

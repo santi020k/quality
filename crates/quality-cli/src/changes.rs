@@ -14,6 +14,8 @@ pub struct ChangeSet {
     pub resolved_base: String,
     pub files: Vec<PathBuf>,
     pub deleted: BTreeSet<PathBuf>,
+    #[serde(skip)]
+    pub(crate) gitlinks: BTreeSet<PathBuf>,
 }
 
 pub fn discover(root: &Path, base: &str) -> Result<ChangeSet> {
@@ -25,103 +27,37 @@ pub fn discover(root: &Path, base: &str) -> Result<ChangeSet> {
         format!("Git base `{base}` does not resolve to a commit; {GIT_HISTORY_GUIDANCE}")
     })?;
 
-    // Treat renames as a deletion and an addition so removing a configuration
-    // path still triggers its analyzer, even when Git recognizes the new path.
-    // Include type changes: replacing a source file with a symlink (or the
-    // reverse) changes the analyzer's input just as a content edit does.
-    let mut files = BTreeSet::new();
+    let mut changes = DiffPaths::default();
     let comparison = if base == "HEAD" {
         "HEAD".to_owned()
     } else {
         format!("{base}...HEAD")
     };
-    collect_paths(
-        root,
-        &[
-            "diff",
-            "--no-renames",
-            "--relative",
-            "--name-only",
-            "-z",
-            "--diff-filter=ACMRT",
-            &comparison,
-            "--",
-            ".",
-        ],
-        &mut files,
-    )
-    .with_context(|| {
+    collect_diff(root, &comparison, &mut changes).with_context(|| {
         format!("could not compare the project with `{base}`; {GIT_HISTORY_GUIDANCE}")
-    })?;
-    let mut deleted = BTreeSet::new();
-    collect_paths(
-        root,
-        &[
-            "diff",
-            "--no-renames",
-            "--relative",
-            "--name-only",
-            "-z",
-            "--diff-filter=D",
-            &comparison,
-            "--",
-            ".",
-        ],
-        &mut deleted,
-    )
-    .with_context(|| {
-        format!("could not inspect deletions since `{base}`; {GIT_HISTORY_GUIDANCE}")
     })?;
 
     if base != "HEAD" {
-        collect_paths(
-            root,
-            &[
-                "diff",
-                "--no-renames",
-                "--relative",
-                "--name-only",
-                "-z",
-                "--diff-filter=ACMRT",
-                "HEAD",
-                "--",
-                ".",
-            ],
-            &mut files,
-        )
-        .context("could not inspect uncommitted changes")?;
-        collect_paths(
-            root,
-            &[
-                "diff",
-                "--no-renames",
-                "--relative",
-                "--name-only",
-                "-z",
-                "--diff-filter=D",
-                "HEAD",
-                "--",
-                ".",
-            ],
-            &mut deleted,
-        )
-        .context("could not inspect uncommitted deletions")?;
+        collect_diff(root, "HEAD", &mut changes)
+            .context("could not inspect uncommitted changes")?;
     }
     collect_paths(
         root,
         &["ls-files", "--others", "--exclude-standard", "-z"],
-        &mut files,
+        &mut changes.files,
     )
     .context("could not inspect untracked files")?;
 
-    deleted.retain(|path| !root.join(path).exists());
-    files.extend(deleted.iter().cloned());
+    changes.deleted.retain(|path| !root.join(path).exists());
+    changes.files.extend(changes.deleted.iter().cloned());
+    changes.files.extend(changes.gitlinks.iter().cloned());
 
     Ok(ChangeSet {
         base: base.to_owned(),
         resolved_base,
-        files: files.into_iter().collect(),
-        deleted,
+        files: changes.files.into_iter().collect(),
+        deleted: changes.deleted,
+        gitlinks: changes.gitlinks,
     })
 }
 
@@ -129,6 +65,61 @@ impl ChangeSet {
     pub fn is_deleted(&self, path: &Path) -> bool {
         self.deleted.contains(path)
     }
+}
+
+#[derive(Default)]
+struct DiffPaths {
+    files: BTreeSet<PathBuf>,
+    deleted: BTreeSet<PathBuf>,
+    gitlinks: BTreeSet<PathBuf>,
+}
+
+fn collect_diff(root: &Path, comparison: &str, changes: &mut DiffPaths) -> Result<()> {
+    // Keep rename reporting as a deletion and an addition. Raw mode identifies
+    // gitlinks even when a checkout no longer contains a submodule directory.
+    let args = [
+        "diff",
+        "--no-renames",
+        "--relative",
+        "--raw",
+        "-z",
+        "--diff-filter=ACDMRT",
+        comparison,
+        "--",
+        ".",
+    ];
+    let output = git(root, &args)?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("git {} failed: {}", args.join(" "), message.trim());
+    }
+    let mut records = output.stdout.split(|byte| *byte == 0);
+    while let Some(header) = records.next().filter(|header| !header.is_empty()) {
+        let header = std::str::from_utf8(header)
+            .ok()
+            .and_then(|header| header.strip_prefix(':'))
+            .context("Git returned an invalid raw diff header")?;
+        let mut fields = header.split_ascii_whitespace();
+        let before = fields
+            .next()
+            .context("Git diff omitted the previous mode")?;
+        let after = fields.next().context("Git diff omitted the new mode")?;
+        let status = fields.nth(2).context("Git diff omitted the path status")?;
+        let path = records.next().context("Git diff omitted a changed path")?;
+        let path =
+            PathBuf::from(std::str::from_utf8(path).context("Git returned a non-UTF-8 path")?);
+        if path.is_relative() {
+            if before == "160000" || after == "160000" {
+                changes.gitlinks.insert(path.clone());
+            }
+            if status == "D" {
+                changes.deleted.insert(path);
+            } else {
+                changes.files.insert(path);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_repository(root: &Path) -> Result<()> {

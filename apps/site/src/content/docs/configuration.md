@@ -153,8 +153,10 @@ owned ESLint cache files; legacy or unknown files remain untouched. The cache
 requires a Git work tree; elsewhere tasks simply run. Tasks run without result
 caching when their inputs are symlinks or fall under linked directories or
 submodules. Git does not list the contents of those paths from the parent work
-tree. Quality hashes inputs before and after each executing task and saves a
-pass only when both hashes match.
+tree. Quality checks declared paths and directories around Git-listed inputs
+for links. Leave caching off for tasks that depend on ignored files or links
+inside ignored directories. Quality hashes inputs before and after each executing
+task and saves a pass only when both hashes match.
 
 ### ESLint's file cache is opt-in
 
