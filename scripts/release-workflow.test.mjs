@@ -256,18 +256,32 @@ test("an existing release at the intended commit remains eligible for smoke on p
   assert.match(smoke, /needs\.prepare\.result == 'success'/);
 });
 
-for (const prerelease of ["false", "true"]) {
-  test(`publication keeps latest unchanged and carries notes with prerelease=${prerelease}`, (t) => {
+for (const [version, title, prerelease, notesHeading] of [
+  ["2.0.0", "v2.0.0", "false", ""],
+  ["3.0.0", "Quality 3.0.0 Bracho", "false", "## Quality 3.0.0 Bracho\n\n"],
+  ["3.0.0-rc.1", "v3.0.0-rc.1", "true", ""],
+  ["3.0.0+build.1", "v3.0.0+build.1", "false", ""],
+]) {
+  test(`publication carries the title and notes for ${version} without changing latest`, (t) => {
     const f = fixture(t);
     mkdirSync(join(f.directory, "release-notes"));
     mkdirSync(join(f.directory, "release"));
-    writeFileSync(join(f.directory, "release-notes/release-notes.md"), "Migration guidance.\n");
+    const output = join(f.directory, "release-notes/release-notes.md");
+    writeFileSync(join(f.directory, "CHANGELOG.md"), `## ${version}\n\nMigration guidance.\n`);
     writeFileSync(join(f.directory, "release/archive.tar.gz"), "fixture");
-    assertSuccess(f.run("publish", "Create release", { PRERELEASE: prerelease }));
+    const notes = spawnSync(process.execPath, [notesScript, version, output], { cwd: f.directory, encoding: "utf8" });
+    assertSuccess(notes);
+    assert.equal(notes.stdout.trim(), title);
+    assert.equal(readFileSync(output, "utf8"), `${notesHeading}Migration guidance.\n`);
+
+    const tag = `v${version}`;
+    assertSuccess(f.run("publish", "Create release", { TAG: tag, TITLE: notes.stdout.trim(), PRERELEASE: prerelease }));
     const [args] = f.calls();
+    assert.deepEqual(args.slice(0, 3), ["release", "create", tag]);
     assert.ok(args.includes("--latest=false"));
     assert.ok(args.includes(`--prerelease=${prerelease}`));
     assert.ok(args.includes("--verify-tag"));
+    assert.equal(args[args.indexOf("--title") + 1], title);
     assert.equal(args[args.indexOf("--notes-file") + 1], "release-notes/release-notes.md");
     assert.ok(!args.includes("--generate-notes"));
   });
