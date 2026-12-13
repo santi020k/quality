@@ -1,4 +1,4 @@
-//! Timed analyzer ownership and Unix terminal-signal forwarding.
+//! Analyzer process ownership and Unix terminal-signal forwarding.
 
 use std::io;
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
@@ -105,15 +105,15 @@ pub struct AnalyzerProcess {
 }
 
 impl AnalyzerProcess {
-    pub fn spawn(mut command: Command, timed: bool) -> io::Result<Self> {
+    pub fn spawn(mut command: Command) -> io::Result<Self> {
         #[cfg(unix)]
-        if timed && !io::stdin().is_terminal() {
+        if !io::stdin().is_terminal() {
             use std::os::unix::process::CommandExt;
 
             // A separate process group would be a background group relative
             // to inherited terminal input, causing reads to stop with SIGTTIN.
-            // Interactive analyzers retain the caller's group and the previous
-            // direct-child timeout behavior.
+            // Interactive analyzers retain the caller's group and direct-child
+            // cleanup. Noninteractive analyzers own a group even without a timeout.
             let mut groups = ACTIVE_GROUPS
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -124,8 +124,6 @@ impl AnalyzerProcess {
                 child,
             });
         }
-        #[cfg(not(unix))]
-        let _ = timed;
         Ok(Self {
             child: command.spawn()?,
             #[cfg(unix)]
@@ -143,7 +141,14 @@ impl AnalyzerProcess {
 
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
         #[cfg(unix)]
-        debug_assert!(self.group.is_none());
+        if let Some(pid) = self.group {
+            loop {
+                if let Some(status) = self.try_wait_group(pid)? {
+                    return Ok(status);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
         self.child.wait()
     }
 
@@ -152,15 +157,8 @@ impl AnalyzerProcess {
         if let Some(pid) = self.group {
             let started = Instant::now();
             loop {
-                {
-                    let mut groups = ACTIVE_GROUPS
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(status) = self.child.try_wait()? {
-                        groups.remove(&pid);
-                        self.group = None;
-                        return Ok(Some(status));
-                    }
+                if let Some(status) = self.try_wait_group(pid)? {
+                    return Ok(Some(status));
                 }
                 let remaining = timeout.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
@@ -170,6 +168,20 @@ impl AnalyzerProcess {
             }
         }
         self.child.wait_timeout(timeout)
+    }
+
+    #[cfg(unix)]
+    fn try_wait_group(&mut self, pid: u32) -> io::Result<Option<ExitStatus>> {
+        // Reap and unregister together so signal forwarding cannot use a reused PID.
+        let mut groups = ACTIVE_GROUPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let status = self.child.try_wait()?;
+        if status.is_some() {
+            groups.remove(&pid);
+            self.group = None;
+        }
+        Ok(status)
     }
 
     /// Kill a managed process group/tree before reaping its parent. Unix tasks

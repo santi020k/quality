@@ -1096,7 +1096,7 @@ fn run_one_with_readers(
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = AnalyzerProcess::spawn(command, timeout.is_some());
+    let child = AnalyzerProcess::spawn(command);
 
     match child {
         Ok(mut child) => {
@@ -1515,22 +1515,30 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn reader_start_failure_is_reported_and_terminates_the_analyzer() {
+    fn reader_start_failure_terminates_an_untimed_analyzer_and_its_descendant() {
+        use std::io::IsTerminal;
+
+        if io::stdin().is_terminal() {
+            return;
+        }
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let invocation = Invocation {
             id: "reader-fixture".to_owned(),
             name: "Reader fixture".to_owned(),
             command: "sh".into(),
-            args: ["-c", "sleep 1; touch leftover.txt"]
-                .map(str::to_owned)
-                .into(),
+            args: [
+                "-c",
+                "(sleep 1; touch leftover.txt) & touch started.txt; wait",
+            ]
+            .map(str::to_owned)
+            .into(),
             working_directory: root.to_path_buf(),
             env: BTreeMap::new(),
             parser: DiagnosticParser::Generic,
             required: true,
             install_hint: String::new(),
-            timeout_seconds: Some(5),
+            timeout_seconds: None,
             depends_on: Vec::new(),
             cache: None,
         };
@@ -1540,6 +1548,11 @@ mod tests {
             ExecutionSettings::default(),
             |child, limit| {
                 let _stdout = spawn_output_reader(child.take_stdout().unwrap(), limit).unwrap();
+                let start = Instant::now();
+                while !root.join("started.txt").exists() {
+                    assert!(start.elapsed() < Duration::from_secs(3));
+                    thread::sleep(Duration::from_millis(10));
+                }
                 Err(io::Error::other("fixture could not start stderr reader"))
             },
         );

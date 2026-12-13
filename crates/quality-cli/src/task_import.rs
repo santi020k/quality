@@ -169,6 +169,17 @@ fn plan_tasks(
                 && task.cache.is_none()
         })
         .map(|(id, _)| id.clone());
+    if let Some(replaced) = &replaces {
+        if let Some((consumer, _)) = config
+            .tasks
+            .iter()
+            .find(|(_, task)| task.depends_on.contains(replaced))
+        {
+            bail!(
+                "`{consumer}` depends on `{replaced}`; importing would replace that prerequisite. Update the dependency before importing `{script}`."
+            );
+        }
+    }
     let mut reserved: BTreeSet<String> = crate::tools::catalog()
         .into_iter()
         .map(|tool| tool.id.to_owned())
@@ -1322,6 +1333,21 @@ mod tests {
         let conflict = apply(root, written.clone(), &again, false).unwrap_err();
         assert!(format!("{conflict:#}").contains("pass --force"));
         assert!(apply(root, written, &again, true).unwrap().preserved);
+    }
+
+    #[test]
+    fn import_refuses_to_replace_a_gate_used_as_a_prerequisite() {
+        let (directory, project) = project(serde_json::json!({
+            "scripts": {"verify": "npm run lint && npm run test", "lint": "eslint .", "test": "vitest run"}
+        }));
+        let root = directory.path();
+        let path = root.join("quality.yml");
+        let original = "version: 1\ntasks:\n  lint:\n    command: npm\n    args: [run, verify]\n  publish:\n    command: npm\n    args: [run, publish]\n    depends_on: [lint]\n";
+        fs::write(&path, original).unwrap();
+        let config = Config::load_or_default(root).unwrap();
+        let error = plan(&project, &config, &ImportOptions::default()).unwrap_err();
+        assert!(format!("{error:#}").contains("`publish` depends on `lint`"));
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
     }
 
     #[test]
