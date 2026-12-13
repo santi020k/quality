@@ -1,8 +1,13 @@
 # Quality documentation design
 
 The site pairs a custom lowercase wordmark and serif headings with Lumen’s
-self-hosted Inter for interface text. The two-piece Q anchors the wordmark and square icon. Warm ivory (`#faf3eb`),
-plum (`#291027`), and lilac (`#e0baf7`) carry through the homepage, guides, and social artwork.
+self-hosted Inter for interface text. The checkmark forms the tail of the Q in
+both the wordmark and the square icon. Warm ivory (`#faf3eb`), plum (`#291027`),
+and lilac (`#e0baf7`) carry through the homepage, guides, and social artwork.
+
+The wordmark hides its byline at widths of 260px and below. Keep the light and
+dark SVGs in `docs/assets/readme/` in sync with `public/logo.svg`. The Apple
+touch icon uses the favicon artwork on a square, opaque lilac background.
 
 ## Shared contracts
 
