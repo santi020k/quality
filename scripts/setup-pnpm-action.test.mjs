@@ -159,7 +159,15 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   );
   assert.ok(reusableWorkflow.includes('export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"'));
   assert.match(reusableWorkflow, /\[\[ ! "\$QUALITY_VERSION" =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
-  assert.match(reusableWorkflow, /if: inputs\.quality-version != ''/);
+  assert.match(reusableWorkflow, /if: inputs\.quality-version != '' && runner\.os != 'Windows'/);
+  const windowsInstall = reusableWorkflow.split("- name: Install quality on Windows\n")[1]?.split("- name:")[0];
+  assert.ok(windowsInstall);
+  assert.match(windowsInstall, /if: inputs\.quality-version != '' && runner\.os == 'Windows'/);
+  assert.match(windowsInstall, /shell: pwsh/);
+  assert.match(windowsInstall, /quality-x86_64-pc-windows-msvc\.zip/);
+  const checksum = windowsInstall.indexOf("Get-FileHash -LiteralPath $archive -Algorithm SHA256");
+  assert.ok(checksum > 0 && windowsInstall.indexOf("Expand-Archive") > checksum);
+  assert.match(windowsInstall, /Add-Content -LiteralPath \$env:GITHUB_PATH -Value \$install/);
 
   assert.match(documentation, /### Recommended consumer workflow/);
   assert.match(documentation, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);

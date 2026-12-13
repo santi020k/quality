@@ -278,8 +278,9 @@ jobs:
 - **Changed-file checks**: `pull-request-command` replaces `command` on
   `pull_request` events. `QUALITY_BASE_REF` is `origin/<base branch>`;
   `fetch-depth: 0` makes that history available.
-- **`quality-version`** installs that exact release with the checksum-verifying
-  installer. Leave it empty when the repository installs Quality itself.
+- **`quality-version`** installs that exact release on Linux, macOS, or Windows
+  after verifying the archive checksum. Leave it empty when the repository
+  installs Quality itself.
 
 Jobs that keep their own steps get the same caches from the composite action:
 

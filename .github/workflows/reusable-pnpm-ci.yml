@@ -256,7 +256,7 @@ jobs:
           pnpm exec playwright install-deps "${browsers[@]}"
 
       - name: Install quality
-        if: inputs.quality-version != ''
+        if: inputs.quality-version != '' && runner.os != 'Windows'
         env:
           QUALITY_VERSION: ${{ inputs.quality-version }}
         shell: bash
@@ -269,6 +269,38 @@ jobs:
             "https://raw.githubusercontent.com/santi020k/quality/${QUALITY_VERSION}/install.sh" \
             | sh -s -- santi020k/quality "$QUALITY_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install quality on Windows
+        if: inputs.quality-version != '' && runner.os == 'Windows'
+        env:
+          QUALITY_VERSION: ${{ inputs.quality-version }}
+        shell: pwsh
+        run: |
+          if (-not [Regex]::IsMatch($env:QUALITY_VERSION, '^v[0-9]+\.[0-9]+\.[0-9]+$')) {
+            throw 'quality-version must be an exact release tag such as v2.1.0.'
+          }
+          $asset = 'quality-x86_64-pc-windows-msvc.zip'
+          $base = "https://github.com/santi020k/quality/releases/download/$env:QUALITY_VERSION"
+          $temp = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $temp | Out-Null
+          $archive = Join-Path $temp $asset
+          $checksums = "$archive.sha256"
+          Invoke-WebRequest -Uri "$base/$asset" -OutFile $archive
+          Invoke-WebRequest -Uri "$base/$asset.sha256" -OutFile $checksums
+          $pattern = '^([0-9A-Fa-f]{64}) (?: |\*)?' + [Regex]::Escape($asset) + '$'
+          $digests = @(Get-Content -LiteralPath $checksums | ForEach-Object {
+            $entry = [Regex]::Match($_, $pattern)
+            if ($entry.Success) { $entry.Groups[1].Value }
+          })
+          if ($digests.Count -ne 1 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $digests[0]) {
+            throw "Could not verify the SHA-256 checksum of $asset."
+          }
+          $install = Join-Path $temp 'bin'
+          Expand-Archive -LiteralPath $archive -DestinationPath $install
+          if (-not (Test-Path -LiteralPath (Join-Path $install 'quality.exe') -PathType Leaf)) {
+            throw 'The release archive does not contain quality.exe.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $install -Encoding utf8
 
       - name: Run repository command
         working-directory: ${{ inputs.working-directory }}
