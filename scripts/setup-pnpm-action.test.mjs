@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 const actionPath = "actions/setup-pnpm/action.yml";
@@ -171,6 +174,85 @@ test("the reusable workflow bounds the Quality cache before it is saved", async 
   const command = reusableWorkflow.indexOf("- name: Run repository command");
 
   assert.ok(command > 0 && prune > command, "pruning must follow the repository command");
-  assert.match(reusableWorkflow, /if: always\(\) && inputs\.quality-cache\n/);
+  assert.match(
+    reusableWorkflow,
+    /if: always\(\) && inputs\.quality-cache && steps\.quality-cache-path\.outputs\.path != ''\n/,
+  );
   assert.match(reusableWorkflow, /quality cache prune \|\| true/);
+});
+
+test("the reusable workflow shares one Quality cache path with nested commands and pruning", async (t) => {
+  const workflow = await readFile(reusableWorkflowPath, "utf8");
+  const steps = workflow.split(/(?=^ {6}- name: )/m);
+  const step = (name) => {
+    const contents = steps.find((part) => part.startsWith(`      - name: ${name}\n`));
+    assert.ok(contents, `Missing ${name} step`);
+    return contents;
+  };
+  const cachePath = step("Resolve Quality result cache path");
+  const directoryOutput = `\${{ steps.quality-cache-path.outputs.path }}`;
+  const command = step("Run repository command");
+  assert.match(workflow, /^ {6}quality-cache-path:\n {8}description: .+\n {8}default: ""$/m);
+  assert.match(cachePath, /if: inputs\.quality-cache\n/);
+  for (const name of ["Restore and save Quality result cache", "Restore Quality result cache"]) {
+    assert.ok(step(name).includes(`path: ${directoryOutput}`));
+  }
+  assert.ok(command.includes(`RESOLVED_QUALITY_CACHE_DIR: ${directoryOutput}`));
+  assert.ok(step("Prune Quality result cache").includes(`QUALITY_CACHE_DIR: ${directoryOutput}`));
+
+  const directory = await mkdtemp(join(tmpdir(), "quality-cache-path-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workspace = join(directory, "checkout");
+  const output = join(directory, "output");
+  const run = (contents, env) => {
+    const script = contents.split("        run: |\n")[1];
+    assert.ok(script, "Missing shell script");
+    return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], {
+      env: { ...process.env, ...env },
+      encoding: "utf8",
+    });
+  };
+  for (const [workingDirectory, override, expected] of [
+    [".", "", join(workspace, ".quality", "cache")],
+    ["apps/site", "", join(workspace, "apps", "site", ".quality", "cache")],
+    ["apps/site", "shared/cache", join(workspace, "shared", "cache")],
+    ["apps/site", join(directory, "external cache"), join(directory, "external cache")],
+  ]) {
+    await writeFile(output, "");
+    const result = run(cachePath, {
+      GITHUB_WORKSPACE: workspace,
+      GITHUB_OUTPUT: output,
+      QUALITY_WORKING_DIRECTORY: workingDirectory,
+      QUALITY_CACHE_PATH: override,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await readFile(output, "utf8"), `path=${expected}\n`);
+  }
+
+  await writeFile(output, "");
+  const failure = run(cachePath, {
+    GITHUB_WORKSPACE: workspace,
+    GITHUB_OUTPUT: output,
+    QUALITY_WORKING_DIRECTORY: "apps/site",
+    QUALITY_CACHE_PATH: "cache\r\nforged=output",
+  });
+  assert.equal(failure.status, 1);
+  assert.match(failure.stderr, /Quality cache path must be a single line/);
+  assert.equal(await readFile(output, "utf8"), "");
+
+  const originalCache = join(directory, "existing-cache");
+  const nestedCache = join(workspace, "apps", "site", ".quality", "cache");
+  for (const [resolved, expected] of [
+    ["", originalCache],
+    [nestedCache, nestedCache],
+  ]) {
+    const result = run(command, {
+      QUALITY_CI_COMMAND: 'printf "%s\\n" "$QUALITY_CACHE_DIR"',
+      QUALITY_PR_BASE_SHA: "",
+      QUALITY_CACHE_DIR: originalCache,
+      RESOLVED_QUALITY_CACHE_DIR: resolved,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `${expected}\n`);
+  }
 });

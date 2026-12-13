@@ -60,8 +60,8 @@ on:
         default: false
         type: boolean
       quality-cache-path:
-        description: Quality cache directory. Match cache.directory or QUALITY_CACHE_DIR when the repository moves it.
-        default: .quality/cache
+        description: Absolute or checkout-relative Quality cache directory. Leave empty to use .quality/cache under working-directory.
+        default: ""
         type: string
       quality-cache-key:
         description: Namespace used to isolate this job's Quality result cache.
@@ -163,12 +163,31 @@ jobs:
             task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-
             task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-
 
+      - name: Resolve Quality result cache path
+        id: quality-cache-path
+        if: inputs.quality-cache
+        shell: bash
+        env:
+          QUALITY_CACHE_PATH: ${{ inputs.quality-cache-path }}
+          QUALITY_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        run: |
+          node --input-type=commonjs -e '
+            const { appendFileSync } = require("node:fs");
+            const { resolve } = require("node:path");
+            const { GITHUB_WORKSPACE, GITHUB_OUTPUT, QUALITY_CACHE_PATH, QUALITY_WORKING_DIRECTORY } = process.env;
+            const directory = QUALITY_CACHE_PATH
+              ? resolve(GITHUB_WORKSPACE, QUALITY_CACHE_PATH)
+              : resolve(GITHUB_WORKSPACE, QUALITY_WORKING_DIRECTORY, ".quality/cache");
+            if (/[\r\n]/.test(directory)) throw new Error("Quality cache path must be a single line.");
+            appendFileSync(GITHUB_OUTPUT, "path=" + directory + "\n");
+          '
+
       - name: Restore and save Quality result cache
         id: quality-cache
         if: inputs.quality-cache && (inputs.quality-cache-save == 'always' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ inputs.quality-cache-path }}
+          path: ${{ steps.quality-cache-path.outputs.path }}
           key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
           restore-keys: |
             quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-
@@ -178,7 +197,7 @@ jobs:
         if: inputs.quality-cache && inputs.quality-cache-save != 'always' && !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ inputs.quality-cache-path }}
+          path: ${{ steps.quality-cache-path.outputs.path }}
           key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
           restore-keys: |
             quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-
@@ -257,16 +276,22 @@ jobs:
           QUALITY_CI_COMMAND: ${{ github.event_name == 'pull_request' && inputs.pull-request-command != '' && inputs.pull-request-command || inputs.command }}
           QUALITY_BASE_REF: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
           QUALITY_PR_BASE_SHA: ${{ github.event_name == 'pull_request' && inputs.pull-request-command != '' && github.event.pull_request.base.sha || '' }}
+          RESOLVED_QUALITY_CACHE_DIR: ${{ steps.quality-cache-path.outputs.path }}
         shell: bash
         run: |
           if [[ -n "$QUALITY_PR_BASE_SHA" ]]; then
             export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"
           fi
+          if [[ -n "$RESOLVED_QUALITY_CACHE_DIR" ]]; then
+            export QUALITY_CACHE_DIR="$RESOLVED_QUALITY_CACHE_DIR"
+          fi
           bash -euo pipefail -c "$QUALITY_CI_COMMAND"
 
       - name: Prune Quality result cache
-        if: always() && inputs.quality-cache
+        if: always() && inputs.quality-cache && steps.quality-cache-path.outputs.path != ''
         working-directory: ${{ inputs.working-directory }}
+        env:
+          QUALITY_CACHE_DIR: ${{ steps.quality-cache-path.outputs.path }}
         shell: bash
         run: |
           # Bound what the post-job cache save persists. Releases without the

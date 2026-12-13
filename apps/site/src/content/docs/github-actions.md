@@ -258,12 +258,13 @@ jobs:
   `task-cache-save: default-branch` saves only on the default branch and makes
   every other ref restore-only, so pull requests cannot grow or poison the
   cache. The default, `always`, keeps the previous behavior.
-- **Quality result cache** (`quality-cache: true`): restores `.quality/cache`
-  so tasks with declared `inputs` whose contents are unchanged are reported as
-  cached. It is saved on the default branch only unless
-  `quality-cache-save: always`. Entries are content-addressed, so a restored
-  cache is only ever reused for identical inputs. Set `quality-cache-path` when
-  the repository moves the directory.
+- **Quality result cache** (`quality-cache: true`) restores `.quality/cache`
+  under `working-directory` so tasks with unchanged declared `inputs` are
+  reported as cached. It is saved on the default branch unless
+  `quality-cache-save: always` is set. Entries are content-addressed and reused
+  for identical inputs. To change the directory, set `quality-cache-path` to
+  an absolute path or a path relative to the checkout. The repository command
+  and pruning step receive the resolved path as `QUALITY_CACHE_DIR`.
 - **Pruning**: the workflow runs `quality cache prune` after the command, so
   the saved cache keeps only results written or reused in the last 30 days, at
   most 5000 of them. The key ends in the commit SHA with an
