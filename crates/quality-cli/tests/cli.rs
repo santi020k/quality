@@ -4240,6 +4240,57 @@ fn pawl_findings_from_a_task_reach_the_report_with_their_files_and_rules() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn editor_output_rebases_nested_roots_to_the_invocation_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().canonicalize().unwrap();
+    let app = checkout.join("packages/app");
+    let sibling = checkout.join("packages/other");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    let outside = checkout.join("shared.ts");
+    fs::write(
+        app.join("quality.yml"),
+        serde_json::json!({
+            "version": 1,
+            "tasks": {"lint": {
+                "command": "sh",
+                "args": ["-c", "printf '%s\\n' \"$1\" \"$2\"; exit 1", "lint",
+                    "src/a.ts:3:7: error: Nested finding [lint]",
+                    format!("{}:2:4: error: Outside finding [lint]", outside.display())],
+            }},
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    for (directory, root, expected) in [
+        (
+            checkout.as_path(),
+            "packages/app",
+            "packages/app/src/a.ts".into(),
+        ),
+        (app.as_path(), ".", "src/a.ts".into()),
+        (sibling.as_path(), "../app", app.join("src/a.ts")),
+    ] {
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .current_dir(directory)
+            .args(["--root", root, "check", "--format", "editor"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "{}:3:7: error: Nested finding [lint]\n{}:2:4: error: Outside finding [lint]\n",
+                expected.display(),
+                outside.display(),
+            ),
+        );
+    }
+}
+
 #[test]
 fn a_coding_agent_gets_the_agent_report_unless_a_format_is_given() {
     let temp = tempfile::tempdir().unwrap();
