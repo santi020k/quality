@@ -88,12 +88,10 @@ pub fn plan(project: &Project, config: &Config, options: &ImportOptions) -> Resu
         .get(&script)
         .and_then(serde_json::Value::as_str)
         .with_context(|| format!("package.json has no `{script}` script"))?;
-    for hook in [format!("pre{script}"), format!("post{script}")] {
-        if scripts.contains_key(&hook) {
-            bail!(
-                "`{script}` has a `{hook}` lifecycle script; importing its steps would drop that script, so it is left unchanged"
-            );
-        }
+    if let Some(hook) = lifecycle_hook(scripts, &script) {
+        bail!(
+            "`{script}` has a `{hook}` lifecycle script; importing its steps would drop that script, so it is left unchanged"
+        );
     }
 
     let stages = expand(
@@ -485,10 +483,10 @@ fn expand_step(
         task_command(project, manager, &step.tokens)?;
         return Ok(vec![vec![step]]);
     };
-    let lifecycle = [format!("pre{name}"), format!("post{name}")]
-        .iter()
-        .any(|hook| scripts.contains_key(hook));
-    if lifecycle || visiting.len() >= MAX_DEPTH || visiting.iter().any(|seen| seen == name) {
+    if lifecycle_hook(scripts, name).is_some()
+        || visiting.len() >= MAX_DEPTH
+        || visiting.iter().any(|seen| seen == name)
+    {
         return Ok(vec![vec![step]]);
     }
     let Some(command) = scripts.get(name).and_then(serde_json::Value::as_str) else {
@@ -502,6 +500,13 @@ fn expand_step(
         // A script that cannot be split safely keeps running as written.
         _ => Ok(vec![vec![step]]),
     }
+}
+
+fn lifecycle_hook(scripts: &Scripts, name: &str) -> Option<String> {
+    ["pre", "post"]
+        .into_iter()
+        .map(|prefix| format!("{prefix}{name}"))
+        .find(|hook| scripts.contains_key(hook))
 }
 
 /// The script a step runs when it is exactly `<manager> run <name>` or the
@@ -752,7 +757,7 @@ fn unique_id(base: &str, reserved: &mut BTreeSet<String>) -> String {
 /// checks, and unused-code checks. Anything that can write is excluded.
 fn known_independent(scripts: &Scripts, tokens: &[String], depth: usize) -> Option<&'static str> {
     if let Some(name) = invoked_script(scripts, tokens) {
-        if depth >= MAX_DEPTH {
+        if depth >= MAX_DEPTH || lifecycle_hook(scripts, name).is_some() {
             return None;
         }
         let command = scripts.get(name)?.as_str()?;
@@ -979,6 +984,46 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{unknown:#}").contains("does not name a step"));
+    }
+
+    #[test]
+    fn scripts_with_lifecycle_hooks_keep_their_dependencies() {
+        for (manager, lint, hook) in [
+            ("npm", "npm run lint", "prelint"),
+            ("pnpm", "pnpm lint", "postlint"),
+        ] {
+            let plan = planned(
+                serde_json::json!({
+                    "packageManager": format!("{manager}@11.0.0"),
+                    "scripts": {
+                        "verify": format!("{manager} run generate && {lint} && {manager} run wrapped && {manager} run plain"),
+                        "generate": "node build.mjs",
+                        "lint": "eslint .",
+                        hook: "node setup.mjs",
+                        "wrapped": lint,
+                        "plain": "eslint src"
+                    }
+                }),
+                ImportOptions {
+                    independent_known: true,
+                    ..ImportOptions::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                order(&plan),
+                [
+                    pair("generate", &[]),
+                    pair("lint", &["generate"]),
+                    pair("wrapped", &["lint"]),
+                    pair("plain", &[]),
+                ]
+            );
+            assert_eq!(
+                plan.tasks[3].independent.as_deref(),
+                Some("known read-only lint")
+            );
+        }
     }
 
     #[test]
