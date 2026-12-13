@@ -17,13 +17,13 @@
   },
   "dependencies": {
     "@santi020k/lumen-astro": "6.1.0",
-    "astro": "^7.4.13"
+    "astro": "^7.5.0"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
-    "@astrojs/markdown-satteri": "0.4.10",
-    "@axe-core/playwright": "4.14.0",
-    "@playwright/test": "1.65.1",
+    "@astrojs/markdown-satteri": "0.5.0",
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.0",
     "@santi020k/og": "1.2.2",
     "typescript": "^6.0.3"
   }

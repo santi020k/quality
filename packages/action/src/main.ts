@@ -110,6 +110,7 @@ async function run(): Promise<void> {
       reportLevel: core.getInput("report-level", { required: true }),
       failLevel: core.getInput("fail-level", { required: true }),
       sarif,
+      failFast: core.getBooleanInput("fail-fast"),
       requireChecks: core.getBooleanInput("require-checks"),
       jobs: core.getInput("jobs"),
       timeoutSeconds: core.getInput("timeout-seconds"),

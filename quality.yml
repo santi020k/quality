@@ -33,7 +33,7 @@ tasks:
   pawl:
     name: Shared JavaScript and documentation policy
     command: pnpm
-    args: [exec, pawl, check, --ci, --format, json]
+    args: [--silent, exec, pawl, check, --ci, --format, json]
     required: true
     parser: pawl-json
   action-typecheck:
@@ -52,6 +52,12 @@ tasks:
       - pnpm-lock.yaml
     parser: generic
 hooks:
+  pre-commit:
+    steps:
+      - name: Check changed files with Pawl
+        command: pnpm
+        args: [--silent, exec, pawl, check, --changed, --ci, --format, json]
+        parser: pawl-json
   commit-msg:
     steps:
       - name: Validate commit message
@@ -62,6 +68,11 @@ hooks:
           - validate
           - --input
         pass_hook_args: true
+  pre-pull:
+    steps:
+      - name: Check local edits for whitespace errors
+        command: git
+        args: [diff, --check, HEAD, --]
   pre-push:
     steps:
       - name: Run release validation

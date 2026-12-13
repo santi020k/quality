@@ -174,7 +174,7 @@ fn collect_paths(root: &Path, args: &[&str], paths: &mut BTreeSet<PathBuf>) -> R
     Ok(())
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
     let mut command = Command::new("git");
     command.arg("-C").arg(root).args(args);
     // Hook-exported repository paths must not override an explicit project root.

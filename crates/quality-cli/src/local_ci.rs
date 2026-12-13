@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::CiOutputFormat;
 use crate::config::{Config, HookStepConfig};
-use crate::runner::{self, Diagnostic};
+use crate::diagnostics::{self, Diagnostic, StreamCapture, ToolOutput};
+
+mod pre_push;
 
 const REPORT_SCHEMA_VERSION: u8 = 1;
 const PLAN_SCHEMA_VERSION: u8 = 1;
@@ -238,11 +240,16 @@ pub fn print_plan(plan: &LocalCiPlan, format: CiOutputFormat) -> Result<()> {
     Ok(())
 }
 
+pub enum RunMode {
+    Hook,
+    Local { step: Option<usize> },
+}
+
 pub fn execute(
     root: &Path,
     config: &Config,
     hook_name: &str,
-    selected_step: Option<usize>,
+    mode: RunMode,
     hook_args: &[OsString],
     max_output_bytes: usize,
     show_progress: bool,
@@ -256,6 +263,10 @@ pub fn execute(
         .hooks
         .get(hook_name)
         .with_context(|| format!("hook `{hook_name}` is not configured in quality.yml"))?;
+    let selected_step = match mode {
+        RunMode::Hook => None,
+        RunMode::Local { step } => step,
+    };
     if let Some(number) = selected_step {
         if number == 0 || number > hook.steps.len() {
             anyhow::bail!(
@@ -272,6 +283,7 @@ pub fn execute(
     let started = Instant::now();
     let mut failed = false;
     let mut results = Vec::with_capacity(hook.steps.len());
+    let input = pre_push::HookInput::prepare(root, hook_name, hook, &mode)?;
 
     for (index, step) in hook.steps.iter().enumerate() {
         let number = index + 1;
@@ -291,7 +303,15 @@ pub fn execute(
                 step_name(step)
             );
         }
-        let result = execute_step(root, hook_name, number, step, hook_args, max_output_bytes);
+        let result = execute_step(
+            root,
+            hook_name,
+            number,
+            step,
+            hook_args,
+            max_output_bytes,
+            &input,
+        );
         failed = result.status == LocalCiStatus::Failed;
         results.push(result);
     }
@@ -948,6 +968,7 @@ fn execute_step(
     step: &HookStepConfig,
     hook_args: &[OsString],
     max_output_bytes: usize,
+    input: &pre_push::HookInput,
 ) -> LocalCiStepResult {
     let started = Instant::now();
     let directory = step
@@ -964,11 +985,10 @@ fn execute_step(
         .current_dir(&directory)
         .env("NO_COLOR", "1")
         .env("QUALITY_LOCAL_CI", "1")
-        .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    match command.spawn() {
+    match input.configure(&mut command).and_then(|()| command.spawn()) {
         Ok(mut child) => {
             let stdout = child
                 .stdout
@@ -1009,12 +1029,12 @@ fn execute_step(
                         String::from_utf8_lossy(retained_tail(&stdout, stdout.bytes.len()));
                     let stderr_text =
                         String::from_utf8_lossy(retained_tail(&stderr, stderr.bytes.len()));
-                    let parsed = runner::parse_output(
+                    let parsed = diagnostics::parse_output(
                         step.parser,
                         &name,
                         root,
                         &directory,
-                        &runner::ToolOutput {
+                        &ToolOutput {
                             stdout: &stdout_text,
                             stdout_capture: stdout.completeness(max_output_bytes),
                             stderr: &stderr_text,
@@ -1215,13 +1235,13 @@ impl CapturedOutput {
         self.dropped || self.unfinished
     }
 
-    fn completeness(&self, limit: usize) -> runner::StreamCapture {
+    fn completeness(&self, limit: usize) -> StreamCapture {
         if self.dropped {
-            runner::StreamCapture::Truncated(limit)
+            StreamCapture::Truncated(limit)
         } else if self.unfinished {
-            runner::StreamCapture::Unfinished
+            StreamCapture::Unfinished
         } else {
-            runner::StreamCapture::Complete
+            StreamCapture::Complete
         }
     }
 }
@@ -1310,7 +1330,7 @@ fn combine_limited_output(
         .saturating_sub(stderr_keep)
         .min(limit.saturating_sub(stdout_keep + stderr_keep));
     (
-        runner::join_streams(
+        diagnostics::join_streams(
             retained_tail(stdout, stdout_keep),
             retained_tail(stderr, stderr_keep),
         ),

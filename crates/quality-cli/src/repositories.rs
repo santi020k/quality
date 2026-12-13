@@ -1,3 +1,6 @@
+mod action_pins;
+
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +16,8 @@ use crate::{runner, tools};
 struct AdoptionReport {
     schema_version: u8,
     parent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action_target: Option<String>,
     repositories: Vec<RepositoryEntry>,
     summary: AdoptionSummary,
 }
@@ -20,6 +25,8 @@ struct AdoptionReport {
 #[derive(Debug, Serialize)]
 struct RepositoryEntry {
     path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action_pins: Option<BTreeSet<action_pins::ActionPin>>,
     configured: bool,
     created: bool,
     status: &'static str,
@@ -42,11 +49,15 @@ struct AdoptionSummary {
 }
 
 pub fn run(parent: &Path, command: RepositoriesCommand) -> Result<()> {
-    let (apply, dry_run, format, fail_on) = match command {
-        RepositoriesCommand::Audit { format, fail_on } => (false, true, format, fail_on),
-        RepositoriesCommand::Apply { dry_run, format } => (true, dry_run, format, Vec::new()),
+    let (apply, dry_run, format, fail_on, action_target) = match command {
+        RepositoriesCommand::Audit {
+            format,
+            fail_on,
+            action_target,
+        } => (false, true, format, fail_on, action_target),
+        RepositoriesCommand::Apply { dry_run, format } => (true, dry_run, format, Vec::new(), None),
     };
-    let report = inspect(parent, apply, dry_run)?;
+    let report = inspect(parent, apply, dry_run, action_target)?;
     print_report(&report, format)?;
     if audit_failed(&report, &fail_on) {
         std::process::exit(1);
@@ -62,11 +73,20 @@ fn audit_failed(report: &AdoptionReport, fail_on: &[AuditFailureCondition]) -> b
     })
 }
 
-fn inspect(parent: &Path, apply: bool, dry_run: bool) -> Result<AdoptionReport> {
+fn inspect(
+    parent: &Path,
+    apply: bool,
+    dry_run: bool,
+    action_target: Option<String>,
+) -> Result<AdoptionReport> {
     let repositories = repository_roots(parent)?;
     let mut entries = Vec::with_capacity(repositories.len());
     for root in repositories {
-        entries.push(inspect_one(parent, &root, apply, dry_run));
+        let mut entry = inspect_one(parent, &root, apply, dry_run);
+        if let Some(target) = &action_target {
+            entry.action_pins = Some(action_pins::inspect(&root, target)?);
+        }
+        entries.push(entry);
     }
     let summary = AdoptionSummary {
         total: entries.len(),
@@ -88,6 +108,7 @@ fn inspect(parent: &Path, apply: bool, dry_run: bool) -> Result<AdoptionReport> 
     Ok(AdoptionReport {
         schema_version: runner::REPORT_SCHEMA_VERSION,
         parent: parent.display().to_string(),
+        action_target,
         repositories: entries,
         summary,
     })
@@ -128,6 +149,7 @@ fn inspect_one(parent: &Path, root: &Path, apply: bool, dry_run: bool) -> Reposi
     let configured = initially_configured || created;
     if !configured {
         return RepositoryEntry {
+            action_pins: None,
             path,
             configured: false,
             created: false,
@@ -160,6 +182,7 @@ fn inspect_one(parent: &Path, root: &Path, apply: bool, dry_run: bool) -> Reposi
         .collect::<Vec<_>>();
     let doctor_errors = missing_toolchains.len();
     RepositoryEntry {
+        action_pins: None,
         path,
         configured: true,
         created,
@@ -188,6 +211,7 @@ fn invalid_entry_with_detection(
     error: String,
 ) -> RepositoryEntry {
     RepositoryEntry {
+        action_pins: None,
         path,
         configured: true,
         created,
@@ -220,6 +244,9 @@ fn print_report(report: &AdoptionReport, format: AdoptionFormat) -> Result<()> {
         AdoptionFormat::Pretty => {
             println!("Repositories: {}", report.parent);
             println!();
+            if let Some(target) = &report.action_target {
+                println!("Quality Action target: {target}");
+            }
             for entry in &report.repositories {
                 let marker = match entry.status {
                     "ready" => "✓",
@@ -232,6 +259,19 @@ fn print_report(report: &AdoptionReport, format: AdoptionFormat) -> Result<()> {
                     ""
                 };
                 println!("  {marker} {:<24} {}{created}", entry.path, entry.status);
+                if let Some(pins) = &entry.action_pins {
+                    for pin in pins {
+                        let status = if pin.needs_update {
+                            "update"
+                        } else {
+                            "current"
+                        };
+                        println!(
+                            "    {status}: {}@{} in {}",
+                            pin.action, pin.current_ref, pin.workflow
+                        );
+                    }
+                }
                 if let Some(error) = &entry.error {
                     println!("    {error}");
                 }

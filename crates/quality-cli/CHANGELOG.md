@@ -4,11 +4,23 @@
 
 ### Major Changes
 
+- Workflow generation now requires `quality ci github`. Move `--install`, `--shared-ref`, `--command`, and `--force` after `github` in existing scripts.
+
 - Run Pawl 1 as an explicit repository task with the `pawl-json` parser. Quality reports file findings and setup failures, respects Pawl's warning budget, and leaves baseline management to Pawl.
 
   Quality 3 also introduces new branding across the documentation and GitHub Action. The documentation uses Lumen 6.1 with self-hosted Inter, copy feedback for example commands, and horizontal scroll cues for long commands.
 
 ### Minor Changes
+
+- Add `repositories audit --action-target <SHA>` to list the workflow files and shared Quality references that need updating for a rollout.
+
+- Run independent checks concurrently with `--fail-fast`. The GitHub Action accepts `fail-fast: true`, and generated standalone workflows cancel superseded PR runs.
+
+- Give every pre-push step the complete Git ref update stream. Enable `expose_push_range` to pass the verified commit range to affected-workspace checks on a clean fast-forward push.
+
+- Run configured checks before pulling with `quality pull`. Git hooks and local CI start without scanning the source tree. Starter policies detect pre-pull scripts and use the locally declared Pawl for pre-commit checks when there is no repository pre-commit script.
+
+- Report when Pawl exceeds its configured warning limit, including the warning count and the limit.
 
 - Output made for whoever runs Quality, and Pawl's findings in its report.
 

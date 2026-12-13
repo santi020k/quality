@@ -102,12 +102,12 @@ tasks:
   pawl:
     name: Pawl
     command: pnpm
-    args: [exec, pawl, check, --ci, --format, json]
+    args: [--silent, exec, pawl, check, --ci, --format, json]
     parser: pawl-json
     required: true
 ```
 
-Use the repository root as the working directory. Leave the task unfiltered so changes to workspaces, native code, Markdown, Docker files and policy files all run the gate. If a configured task already runs Pawl as part of a larger command, keep that task or split the commands before using the JSON parser. The parser expects one report on stdout.
+Use the repository root as the working directory. Leave the task unfiltered so changes to workspaces, native code, Markdown, Docker files and policy files all run the gate. If a configured task already runs Pawl as part of a larger command, keep that task or split the commands before using the JSON parser. The parser expects one report on stdout. The pnpm flag `--silent` keeps installation progress out of that report.
 
 Quality detects a Pawl dependency, package script, workspace package named `@santi020k/pawl`, or a `pawl.config.{ts,mts,js,mjs,json}`. Detection disables automatic Biome, Oxlint, ESLint and Prettier checks across the repository. **Add the task explicitly** and check that its policy covers each workspace. Enable any Quality adapters that should still run. When Pawl owns a native tool such as Clippy or ktlint, disable that Quality adapter's check explicitly.
 

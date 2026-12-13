@@ -95,3 +95,86 @@ An MCP wrapper would duplicate that interface without changing the checking
 path. MCP becomes useful only if `quality` later needs to expose remote data or
 operations, such as organization policies, historical reports, or
 cross-repository queries.
+
+## Review pull requests
+
+Add this job to a workflow triggered by `pull_request`. Store your provider API
+key as the repository secret `QUALITY_REVIEW_API_KEY`. Replace the SHA placeholder
+with a reviewed Quality commit that contains `actions/review`. The job reads the
+diff between the event's base and head commits directly from GitHub.
+
+```yaml
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: santi020k/quality/actions/review@<reviewed-release-commit-sha>
+        with:
+          provider: openai
+          model: gpt-6.2-sol
+          api-key: ${{ secrets.QUALITY_REVIEW_API_KEY }}
+          max-input-tokens: 12000
+          max-output-tokens: 2048
+```
+
+Choose a text model available to your provider account. The Action passes the
+model ID to the provider on each request.
+
+| Provider input | Example model IDs                      | Model catalog                                                        |
+| -------------- | -------------------------------------- | -------------------------------------------------------------------- |
+| `openai`       | `gpt-6.2-sol`, `gpt-6.3-astra`         | [OpenAI models](https://developers.openai.com/api/docs/models)       |
+| `anthropic`    | `claude-sonnet-5-5`, `claude-opus-5-5` | [Claude models](https://platform.claude.com/docs/en/models/overview) |
+| `gemini`       | `gemini-3.8-flash`, `gemini-4-carbon`  | [Gemini models](https://ai.google.dev/gemini-api/docs/models)        |
+
+The selected provider receives the review instructions, PR diff, and any
+supplied Quality findings for token counting. Generation runs once if the
+count fits `max-input-tokens`, with `max-output-tokens` passed to the model.
+The defaults are 12,000 and 2,048 respectively. The summary and the
+`input-tokens` and `output-tokens` outputs show the provider's actual
+generation usage, which can differ from its preflight count. Each workflow
+rerun has its own limits. [OpenAI token counting](https://developers.openai.com/api/reference/resources/responses/subresources/input_tokens/methods/count) · [Claude token counting](https://platform.claude.com/docs/en/build-with-claude/token-counting) · [Gemini token counting](https://ai.google.dev/api/tokens)
+
+By default the review appears in the workflow job summary. To also post a PR
+review, set `publish-review: true` and grant the review job
+`pull-requests: write`. Each completed invocation posts one comment tied to the
+reviewed head commit.
+
+### Include findings from the quality job
+
+Upload the report after the Quality step (here its step ID is `quality`). This
+condition includes runs where the analyzers found problems.
+
+```yaml
+- name: Save review findings
+  if: ${{ !cancelled() && steps.quality.outputs.sarif != '' }}
+  uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  with:
+    name: quality-findings
+    path: ${{ steps.quality.outputs.sarif }}
+    retention-days: 1
+```
+
+In the review job, add `needs: quality` (the quality job ID) and
+`if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}`.
+Download the report before the reviewer step, then add
+`sarif: findings/quality.sarif` to the reviewer's inputs. This path assumes the
+Quality Action's default SARIF filename.
+
+```yaml
+- uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+  with:
+    name: quality-findings
+    path: findings
+```
+
+Keep the provider key scoped to the reviewer step and run that job on a fresh
+runner. It needs neither a checkout nor an install. The provider receives the
+tool names, completion flags and reported diagnostics alongside the diff.
+
+The `status` output is `reviewed`, `skipped`, or `error`. The summary explains
+skips such as fork PRs, a missing key, an empty diff, an exceeded input budget,
+or an incomplete answer. Diffs over 256 KiB and reports over 4 MiB are skipped.
+Provider and publishing errors are advisory. Continue to require the
+deterministic Quality job for merge decisions.

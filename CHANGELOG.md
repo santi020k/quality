@@ -16,7 +16,17 @@ release notes are generated from the same versioned changes.
 
   Quality 3 also introduces new branding across the documentation and GitHub Action. The documentation uses Lumen 6.1 with self-hosted Inter, copy feedback for example commands, and horizontal scroll cues for long commands.
 
+- Workflow generation now requires `quality ci github`. Move `--install`, `--shared-ref`, `--command`, and `--force` after `github` in existing scripts.
+
 ### Minor Changes
+
+- Limit frozen pnpm installs to a workspace and its dependencies with the optional `install-filter` input on the shared setup Action or reusable CI workflow.
+
+- Run independent checks concurrently with `--fail-fast`. The GitHub Action accepts `fail-fast: true`, and generated standalone workflows cancel superseded PR runs.
+
+- Add an optional PR review Action for OpenAI, Anthropic, and Gemini. It reviews the diff and Quality SARIF findings with configurable token limits, reports usage, and can post a comment on the reviewed commit.
+
+- Generate pnpm workflows with an explicit PR command, a default-branch Turbo cache, and full merge-queue checks. The shared workflow supplies the PR base and tested merge commit to Turbo. Site deployments install only the documentation workspace and its dependencies.
 
 - Output made for whoever runs Quality, and Pawl's findings in its report.
 
@@ -97,6 +107,14 @@ release notes are generated from the same versioned changes.
   before committing a configuration that uses `depends_on`, `inputs`, or `cache`.
   Contributors' managed Git hooks fail with install instructions until they
   install the pinned version. See the "Migrate to parallel, cached gates" guide.
+
+- Add `repositories audit --action-target <SHA>` to list the workflow files and shared Quality references that need updating for a rollout.
+
+- Give every pre-push step the complete Git ref update stream. Enable `expose_push_range` to pass the verified commit range to affected-workspace checks on a clean fast-forward push.
+
+- Run configured checks before pulling with `quality pull`. Git hooks and local CI start without scanning the source tree. Starter policies detect pre-pull scripts and use the locally declared Pawl for pre-commit checks when there is no repository pre-commit script.
+
+- Report when Pawl exceeds its configured warning limit, including the warning count and the limit.
 
 - Disable task-cache reuse for linked inputs and preserve unrelated files during cache cleanup. Importing a root package gate now retains workspace gates and customized execution semantics.
 

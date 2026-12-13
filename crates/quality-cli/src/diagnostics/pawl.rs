@@ -107,20 +107,13 @@ impl Report {
             })
     }
 
-    fn ci_exit_code(&self) -> i32 {
+    fn ci_exit_code(&self, warning_count: u64) -> i32 {
         if !self.setup.is_empty() {
             return 2;
         }
-        let warnings = self
-            .findings
-            .iter()
-            .filter(|finding| finding.severity == Severity::Warn)
-            .count();
         i32::from(
-            warnings < self.findings.len()
-                || self
-                    .max_warnings
-                    .is_some_and(|limit| warnings as u64 > limit),
+            warning_count < self.findings.len() as u64
+                || self.max_warnings.is_some_and(|limit| warning_count > limit),
         )
     }
 }
@@ -132,14 +125,23 @@ pub(super) fn parse(
     output: &ToolOutput<'_>,
     exit_code: Option<i32>,
 ) -> ParsedOutput {
-    let report = serde_json::from_str::<Report>(output.stdout)
-        .ok()
-        .filter(|report| {
-            output.stdout_capture == StreamCapture::Complete
-                && report.valid()
-                && Some(report.ci_exit_code()) == exit_code
-        });
-    let Some(report) = report else {
+    let report = if output.stdout_capture == StreamCapture::Complete {
+        serde_json::from_str::<Report>(output.stdout)
+            .ok()
+            .filter(Report::valid)
+            .and_then(|report| {
+                let warning_count = report
+                    .findings
+                    .iter()
+                    .filter(|finding| finding.severity == Severity::Warn)
+                    .count() as u64;
+                (Some(report.ci_exit_code(warning_count)) == exit_code)
+                    .then_some((report, warning_count))
+            })
+    } else {
+        None
+    };
+    let Some((report, warning_count)) = report else {
         let mut diagnostic =
             unreadable_output_diagnostic(tool, DiagnosticParser::PawlJson, output.stdout_capture);
         if output.stdout_capture == StreamCapture::Complete {
@@ -178,6 +180,17 @@ pub(super) fn parse(
         })
         .collect();
     let fully_parsed = report.setup.is_empty();
+    if let Some(limit) = report.max_warnings.filter(|limit| warning_count > *limit) {
+        diagnostics.push(Diagnostic {
+            tool: tool.into(),
+            path: None,
+            line: None,
+            column: None,
+            severity: "error".into(),
+            rule: Some("pawl/max-warnings".into()),
+            message: format!("Pawl exceeded its warning limit of {limit} (found {warning_count})."),
+        });
+    }
     diagnostics.extend(report.setup.into_iter().map(|issue| Diagnostic {
         tool: tool.into(),
         path: None,

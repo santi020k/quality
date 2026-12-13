@@ -354,7 +354,7 @@ fn render_agent_run(
             if let Some(diagnostic) = result.diagnostics.first() {
                 let first_line = result.output.lines().find(|line| !line.trim().is_empty());
                 if first_line
-                    .map(crate::runner::unparsed_failure_message)
+                    .map(crate::diagnostics::unparsed_failure_message)
                     .as_deref()
                     != Some(diagnostic.message.as_str())
                 {
@@ -706,7 +706,7 @@ fn encode_agent_path_characters(
 
 fn agent_finding_includes(
     result: &crate::runner::ToolResult,
-    diagnostic: &crate::runner::Diagnostic,
+    diagnostic: &crate::diagnostics::Diagnostic,
 ) -> bool {
     !agent_has_synthesized_failure(result)
         && (diagnostic.path.is_some()
@@ -736,8 +736,9 @@ fn agent_has_synthesized_failure(result: &crate::runner::ToolResult) -> bool {
             if lines.peek().is_none() {
                 diagnostic.message == "tool exited unsuccessfully"
             } else {
-                lines
-                    .any(|line| crate::runner::unparsed_failure_message(line) == diagnostic.message)
+                lines.any(|line| {
+                    crate::diagnostics::unparsed_failure_message(line) == diagnostic.message
+                })
             }
         }
 }
@@ -1860,7 +1861,8 @@ fn render_editor_run(report: &RunReport, report_level: Severity) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::{Diagnostic, ToolResult};
+    use crate::diagnostics::Diagnostic;
+    use crate::runner::ToolResult;
 
     #[test]
     fn agent_output_keeps_bounded_and_stderr_fallback_messages_visible() {

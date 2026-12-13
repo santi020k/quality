@@ -5,7 +5,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::runner::{Diagnostic, RunReport, Status};
+use crate::diagnostics::Diagnostic;
+use crate::runner::{RunReport, Status};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

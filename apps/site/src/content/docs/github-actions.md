@@ -96,6 +96,9 @@ the CLI cannot complete, the Action retains its exit code and error context. `re
 defaults to true; `jobs`, `timeout-seconds`, and `max-output-bytes` expose the
 CLI's execution limits.
 
+To review the diff alongside these findings, pass the SARIF report to the
+optional AI review job. [Review pull requests](/ai-agents/#review-pull-requests)
+
 ## Generate a standalone workflow
 
 Generate a workflow with an explicit installation command:
@@ -126,6 +129,18 @@ quality ci github \
   --shared-ref '<reviewed-release-commit-sha>' \
   --command 'pnpm run verify'
 ```
+
+For a Turborepo workspace, keep root checks in the PR command and let Turbo select the affected packages. Substitute the scripts and task names your repository actually defines.
+
+```bash
+quality ci github \
+  --shared-ref '<reviewed-release-commit-sha>' \
+  --command 'pnpm run verify' \
+  --pull-request-command 'pnpm run check:root && pnpm exec turbo run check test build --affected' \
+  --turbo-cache
+```
+
+The generated caller fetches full Git history. For the PR command the shared workflow sets `TURBO_SCM_BASE` to the event's base commit and `TURBO_SCM_HEAD` to the checked-out merge commit. Pushes to main and merge-queue checks run the full command. The cache option restores `.turbo/cache`, keys it on the root `turbo.json` or `turbo.jsonc`, and saves it on the default branch. Adjust the generated path if your workspace sets a custom Turbo cache directory. [Turborepo affected runs](https://turborepo.dev/docs/reference/run#--affected)
 
 Or call `.github/workflows/reusable-pnpm-ci.yml` directly from a job. The workflow
 reads the pnpm version from `packageManager`, installs frozen dependencies, runs a

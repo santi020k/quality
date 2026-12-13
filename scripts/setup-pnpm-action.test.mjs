@@ -150,6 +150,11 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
     reusableWorkflow,
     /QUALITY_BASE_REF: \$\{\{ github\.base_ref && format\('origin\/\{0\}', github\.base_ref\) \|\| '' \}\}/,
   );
+  assert.match(
+    reusableWorkflow,
+    /QUALITY_PR_BASE_SHA: \$\{\{ github\.event_name == 'pull_request' && inputs\.pull-request-command != '' && github\.event\.pull_request\.base\.sha \|\| '' \}\}/,
+  );
+  assert.ok(reusableWorkflow.includes('export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"'));
   assert.match(reusableWorkflow, /\[\[ ! "\$QUALITY_VERSION" =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
   assert.match(reusableWorkflow, /if: inputs\.quality-version != ''/);
 

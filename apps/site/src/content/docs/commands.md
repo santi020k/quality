@@ -285,6 +285,16 @@ run in order, stop at the first failure, report per-step and total wall time,
 and can receive Git's hook arguments with `pass_hook_args: true`. The timed
 report includes a focused rerun command when a step fails.
 
+## `quality pull`
+
+Run the configured `pre-pull` checks and then pull from Git. Pass Git options and a remote after `--`.
+
+```bash
+quality pull -- --ff-only origin main
+```
+
+Configure the gate under `hooks.pre-pull`. To run just its checks, use `quality ci local --hook pre-pull`. [Pre-pull configuration](/local-ci/#check-before-pulling)
+
 ## `quality ci plan` and `quality ci local`
 
 Inspect pull-request workflow coverage, then run the configured `pre-push`
@@ -374,6 +384,9 @@ for the configuration and result contracts, cache boundaries, and migration.
 
 ## `quality ci github`
 
+Quality 3 requires the `github` subcommand. If a script uses `quality ci --install`
+or `quality ci --shared-ref`, insert `github` before the first option.
+
 Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
@@ -414,6 +427,19 @@ problem. Use the repeatable, comma-separated `--fail-on` option to make an audit
 exit unsuccessfully when it finds `invalid`, `missing-configuration`, or
 `missing-toolchain`. The selected exit policy does not change pretty or JSON
 report contents.
+
+To plan a rollout of shared Quality Actions and reusable workflows, supply a reviewed
+40-character commit SHA. For example, from a local checkout of Quality:
+
+```bash
+quality --root ~/Projects repositories audit --action-target "$(git rev-parse HEAD)"
+```
+
+For each repository, the audit lists direct `uses` references to `santi020k/quality`,
+their workflow paths, and whether each reference needs updating. Tags and branches
+always need updating to adopt an exact SHA. JSON output includes `action_target`
+and each repository’s `action_pins`. The comparison uses local workflow files and
+has no effect on the adoption exit policy.
 
 Create `quality.yml` only in repositories that do not already have one. Existing
 configuration is never replaced:

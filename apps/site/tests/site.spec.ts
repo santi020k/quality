@@ -257,12 +257,12 @@ test("companion workflow examples switch and copy independently of quickstart", 
   await page.keyboard.press("ArrowRight");
   await expect(companion.getByRole("tab", { name: "With Pawl", exact: true })).toHaveAttribute("aria-selected", "true");
   const panel = companion.getByRole("tabpanel").filter({ visible: true });
-  await expect(panel).toContainText("args: [exec, pawl, check, --ci, --format, json]");
+  await expect(panel).toContainText("args: [--silent, exec, pawl, check, --ci, --format, json]");
   await expect(panel).toContainText("args: [run, verify]");
   await panel.getByRole("button").click();
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toContain("args: [exec, pawl, check, --ci, --format, json]");
+    .toContain("args: [--silent, exec, pawl, check, --ci, --format, json]");
   await expect(page.getByRole("tab", { name: "First run", exact: true })).toHaveAttribute("aria-selected", "true");
   await companion.getByRole("tab", { name: "Run it", exact: true }).click();
   await expect(panel).toContainText("quality doctor");

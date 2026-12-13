@@ -207,6 +207,15 @@ test("untracked workspace files participate even with an inherited Turbo head", 
   }
 });
 
+test("browser planning before installation skips root docs and keeps full validation eligible", (t) => {
+  const f = fixture(t);
+  rmSync(join(f.cwd, "node_modules"));
+  f.write("README.md", "# Updated fixture\n");
+  assert.equal(createPlan({ cwd: f.cwd, base: f.base }).docsBrowser, false);
+  assert.equal(createPlan({ cwd: f.cwd, base: "missing" }).docsBrowser, true);
+  assert.equal(createPlan({ cwd: f.cwd, full: true }).docsBrowser, true);
+});
+
 test("an unavailable Turbo installation broadens validation", (t) => {
   const f = fixture(t);
   f.write("apps/site/src/source.ts", "export const changed = true;\n");
@@ -245,6 +254,11 @@ test("release and pre-push gates stay full; browser job keeps a stable required 
   const ci = readFileSync(join(repository, ".github/workflows/ci.yml"), "utf8");
   assert.match(ci, /startsWith\(github.head_ref, 'release\/'\)/);
   assert.match(ci, /github.event_name == 'workflow_dispatch'/);
-  assert.match(ci, /run: pnpm run ci:plan --github-output/);
+  const browser = ci.slice(ci.indexOf("\n  docs-browser:"));
+  assert.match(
+    browser,
+    /run: node scripts\/affected-ci\.mjs --plan --github-output\n +- uses: \.\/actions\/setup-pnpm\n +if: steps\.scope\.outputs\.docs-browser == 'true'/,
+  );
+  assert.match(browser, /run: pnpm run ci:plan --github-output/);
   assert.equal(ci.match(/if: steps.plan.outputs.docs-browser == 'true'/g)?.length, 3);
 });

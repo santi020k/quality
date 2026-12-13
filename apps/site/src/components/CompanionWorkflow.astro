@@ -26,7 +26,7 @@ ${verificationTask}`,
 tasks:
   pawl:
     command: pnpm
-    args: [exec, pawl, check, --ci, --format, json]
+    args: [--silent, exec, pawl, check, --ci, --format, json]
     parser: pawl-json
     required: true
 ${verificationTask}`,

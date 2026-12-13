@@ -25,7 +25,7 @@ without exposing their values:
    target is `3.0.0`. The documentation package has its own version.
 3. Run `pnpm changeset status` and review the proposed versions. Run the documented
    `pnpm version-packages` generator on the release branch to update Cargo,
-   the bundled Action, installation examples, compatibility references, and changelogs together.
+   the bundled Action, installation examples, and changelogs together.
    Inspect every generated change; do not hand-edit generated version references.
 4. Run `pnpm validate`, then `pnpm test:site` against the production build.
    Install the test browser with `pnpm --filter @quality/site exec playwright
@@ -52,11 +52,24 @@ increases the Pawl baseline, pass the same base to Pawl with `--since` and
 verify that Quality reports the baseline-growth finding. Record both CLI
 versions and the outcomes in the release PR.
 
+The local 3.0.0 candidate was exercised with Pawl 1.0.0, Biome 2.6.10 and
+pnpm 11.22.0 in a two-workspace consumer. The clean run exited 0. With only a
+C file changed, `quality check --changed main` ran Pawl and exited 0. Adding
+`debugger` in the sibling workspace produced `no-debugger` at the JS file and
+exit 1. Recording those findings in the branch baseline produced
+`pawl/no-baseline-growth` with `--since main` and exit 1. Removing
+`biome.json` produced `biome-config-missing` with failure kind `toolchain`
+and exit 1.
+
 Publish and verify Quality 3.0.0 before updating consumers' `.quality-version`
 files and Action pins. Pawl's existing repository task works with Quality 2.1.0
 throughout the rollout.
 
 ## Migrate to Quality 3
+
+Use `quality ci github` in scripts that generate workflows. Move `--install`,
+`--shared-ref`, `--command`, and `--force` after `github`. Existing workflow
+files need no changes for this migration.
 
 Update the CLI, Action, and repository version pin together before introducing
 `depends_on`, `inputs`, or `cache` into `quality.yml`. Review the
@@ -106,62 +119,22 @@ versions with different commits or build identities fail rather than choosing
 between them. Missing metadata or API failures block promotion. A code fix
 requires a new version; do not move the existing version tag.
 
-## Migration and recovery for 2.0.0
+## Recovery
 
-The CLI and Action move together to major version 2. The impact graph is an
-explicit separate `quality-impact.json` contract; existing analyzer configuration
-and `quality ci plan` retain their meanings. See [Impact pipelines](docs/impact-pipelines.md).
-Existing consumers should review these v2 changes before updating:
+If [impact planning or verification](docs/impact-pipelines.md) fails, run the
+full canonical gate and fix the configuration. Reject incomplete results.
+Consumers can pin the preceding exact release while a patch is prepared.
+For site recovery, revert the affected change in a reviewed follow-up commit
+and use the normal deployment workflow from `main`.
 
-- Install Quality 2 before relying on `.quality-version`. Pins apply to the
-  selected project root; older binaries ignore them.
-- Unparsed analyzer failures and incomplete structured output remain failures
-  even with a baseline or a higher severity threshold. Fix the tool or raise the
-  capture limit. Baseline creation accepts the same execution limits as checks.
-- Structured parsers read standard output independently of standard error.
-  Unreadable structured reports fail with `tool-output-unreadable`, including
-  after a successful process exit. Complete alternate-format overrides remain
-  supported. Generic `style` findings now use the published `info` severity;
-  review and recreate baselines containing those findings because their
-  fingerprints change.
-- Local CI retains 20 metadata-only runs per hook. Default comparisons require
-  matching executed commands and working directories; pass an explicit base
-  to compare different workloads. Skipped steps have no duration delta.
-- The Action defaults to its own packaged CLI version. `version: latest` is an
-  explicit opt-in, exact versions are verified, and `tools` counts only executed
-  adapters. Counts remain accurate with public SARIF output disabled.
-- The installer requires exactly one SHA-256 entry naming the requested archive.
-  Invalid, duplicate, wrong-algorithm, and unrelated entries are rejected.
+Keep local validation, GitHub workflow results, published assets, the promoted
+major tag, and deployed documentation as separate evidence when reporting status.
 
-No application-data migration is required. Keep full release validation while
-qualifying impact selection, and retain the existing pre-push and release gates.
+## Dependency maintenance
 
-The development workspace now requires Node `>=22.23.4` for the documentation
-site's patched Astro 7.4.12 dependency and matching Markdown processor 0.4.10.
-This is a development and site-build
-requirement; the native CLI and the Action's Node 24 runtime are unchanged.
-Astro 7.4.12 includes the fixes for
-[the image endpoint path check](https://github.com/withastro/astro/security/advisories/GHSA-r3h5-4585-7x3w)
-and [dynamic tag attribute injection](https://github.com/withastro/astro/security/advisories/GHSA-mh32-jxcr-mh9f).
-Its [release notes](https://github.com/withastro/astro/releases/tag/astro%407.4.12)
-also document reduced content-collection memory use during builds. Keep the site
-manifest and lockfile together, and verify diagnostics, the production build,
-browser behavior, and the dependency audit after updates.
-
-Release notes now use the local deterministic Changesets renderer. Changesets
-still owns version propagation; the renderer never queries GitHub during version
-preparation. After publication, consumers must update reviewed exact-version or
-commit pins deliberately. Do not point workflows at an unpublished v2 binary.
-
-If planning or verification fails, run the full canonical gate and fix the
-configuration; do not accept missing results. Recovery after publication follows
-a new patch release through GitHub Actions. Never replace the v2.0.0 tag.
-
-## Migration and recovery for 1.4.0
-
-CLI flags, configuration, reports, exit codes, and Action inputs remain compatible
-with 1.x. Documentation URLs and machine-readable Markdown endpoints are retained.
-The site consumes published Lumen 4 packages; no local package links are required.
+Use the Node version required by the root `package.json` for development and
+site builds. Keep the site manifest and lockfile together. Rebuild the bundled
+Action after dependency changes and run the full validation and browser suites.
 
 ### Dependency security follow-up — 2026-10-25
 
@@ -210,20 +183,3 @@ security policy, fuzzing, and static analysis practices. Quality cannot change
 those upstream controls. No exclusion or lower threshold is added. Track this
 warning in PR #56 and reassess upstream releases and the score before rollout;
 removing Astro's caching dependency would require a separate compatibility review.
-
-### Runtime and recovery
-
-The private development workspace now declares Node `>=22.19.0`, matching
-Astro's existing Undici 8 requirement. Contributors on Node 22.18 must update
-their development runtime. Native CLI compatibility and the Action's Node 24
-runtime are unchanged. Local validation uses Node 22.23.1; CI uses Node 24.
-
-There is no persisted-data migration. If validation or publication fails, fix the
-candidate and rerun GitHub Actions. If an issue is discovered after publication,
-prepare a new patch release through the same workflow; never move or replace a
-published version tag. Consumers can pin the preceding exact release while the
-patch is prepared. A site recovery should revert the affected site change in a
-reviewed follow-up commit and use the normal deployment workflow from `main`.
-
-Keep local validation, GitHub workflow results, published assets, the promoted
-major tag, and deployed documentation as separate evidence when reporting status.

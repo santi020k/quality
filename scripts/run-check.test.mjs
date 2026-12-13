@@ -20,33 +20,34 @@ process.exitCode = 7;
 `,
     { mode: 0o755 },
   );
-  const result = spawnSync(process.execPath, [script, "--only", "pawl", "--format", "json"], {
-    cwd: root,
-    env: {
-      ...process.env,
-      PATH: `${root}${delimiter}${process.env.PATH ?? ""}`,
-      CHECK_TEST_OUTPUT: output,
-      QUALITY_CACHE_SALT: "upstream-runtime",
-    },
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 7, result.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), {
-    args: [
-      "run",
-      "--locked",
-      "--quiet",
-      "--package",
-      "quality-cli",
-      "--",
-      "check",
-      "--only",
-      "pawl",
-      "--format",
-      "json",
-    ],
-    salt: { inherited: "upstream-runtime", node: process.version },
-  });
+  const destination = join(root, "review findings.sarif");
+  for (const { report, extra, expected, failFast = "false" } of [
+    { report: "", extra: [], expected: [] },
+    { report: "", extra: [], expected: ["--fail-fast"], failFast: "true" },
+    { report: "", extra: ["--fail-fast"], expected: ["--fail-fast"], failFast: "true" },
+    { report: destination, extra: [], expected: ["--report", destination] },
+    { report: destination, extra: ["--report", "explicit.sarif"], expected: ["--report", "explicit.sarif"] },
+    { report: destination, extra: ["--report=explicit.sarif"], expected: ["--report=explicit.sarif"] },
+  ]) {
+    const args = ["--only", "pawl", "--format", "json"];
+    const result = spawnSync(process.execPath, [script, ...args, ...extra], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: `${root}${delimiter}${process.env.PATH ?? ""}`,
+        CHECK_TEST_OUTPUT: output,
+        QUALITY_CACHE_SALT: "upstream-runtime",
+        QUALITY_CHECK_REPORT: report,
+        QUALITY_CHECK_FAIL_FAST: failFast,
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 7, result.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), {
+      args: ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "check", ...args, ...expected],
+      salt: { inherited: "upstream-runtime", node: process.version },
+    });
+  }
 });
 
 test("the canonical check fails clearly when Cargo cannot start", () => {

@@ -58,7 +58,12 @@
       "description": "Version-controlled steps for package-manager-independent Git hooks.",
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/hookEvent" },
-      "additionalProperties": { "$ref": "#/$defs/hook" },
+      "properties": { "pre-push": { "$ref": "#/$defs/hook" } },
+      "additionalProperties": {
+        "$ref": "#/$defs/hook",
+        "type": "object",
+        "properties": { "expose_push_range": { "const": false } }
+      },
       "default": {}
     },
     "cache": {
@@ -115,6 +120,7 @@
         "pre-auto-gc",
         "pre-commit",
         "pre-merge-commit",
+        "pre-pull",
         "pre-push",
         "pre-rebase",
         "pre-receive",
@@ -131,6 +137,11 @@
       "additionalProperties": false,
       "required": ["steps"],
       "properties": {
+        "expose_push_range": {
+          "description": "For pre-push, export QUALITY_PUSH_BASE and QUALITY_PUSH_HEAD for one fast-forward branch update from a clean checkout.",
+          "type": "boolean",
+          "default": false
+        },
         "steps": {
           "type": "array",
           "minItems": 1,

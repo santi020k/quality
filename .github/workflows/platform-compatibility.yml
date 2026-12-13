@@ -6,6 +6,7 @@ on:
     paths:
       - "crates/quality-cli/**"
       - "packages/action/**"
+      - "actions/review/**"
       - action.yml
       - Cargo.lock
       - Cargo.toml
@@ -54,3 +55,14 @@ jobs:
         run: pnpm --filter @quality/action test
       - name: Type-check GitHub Action
         run: pnpm --filter @quality/action check
+      - name: Smoke-test bundled review Action without credentials
+        id: review
+        uses: ./actions/review
+        with:
+          provider: openai
+          model: smoke-test
+          api-key: ""
+      - name: Verify review was skipped
+        if: steps.review.outputs.status != 'skipped'
+        shell: bash
+        run: exit 1

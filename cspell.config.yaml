@@ -94,6 +94,7 @@ words:
   - noreferrer
   - NOSYSTEM
   - pbxproj
+  - prepull
   - prepush
   - pyproject
   - rhysd

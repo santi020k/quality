@@ -27,6 +27,10 @@ on:
         description: Repository-relative Node.js version file. Leave empty to use node-version.
         default: ""
         type: string
+      install-filter:
+        description: Optional pnpm workspace selector for the frozen install, such as @scope/site... to include its dependencies.
+        default: ""
+        type: string
       working-directory:
         description: Directory used for dependency installation and the command.
         default: .
@@ -181,7 +185,15 @@ jobs:
 
       - name: Install frozen workspace dependencies
         working-directory: ${{ inputs.working-directory }}
-        run: pnpm install --frozen-lockfile
+        shell: bash
+        env:
+          INSTALL_FILTER: ${{ inputs.install-filter }}
+        run: |
+          if [[ -n "$INSTALL_FILTER" ]]; then
+            pnpm --filter="$INSTALL_FILTER" --fail-if-no-match install --frozen-lockfile
+          else
+            pnpm install --frozen-lockfile
+          fi
 
       - name: Resolve Playwright version
         if: inputs.playwright-browsers != ''
@@ -244,8 +256,13 @@ jobs:
         env:
           QUALITY_CI_COMMAND: ${{ github.event_name == 'pull_request' && inputs.pull-request-command != '' && inputs.pull-request-command || inputs.command }}
           QUALITY_BASE_REF: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
+          QUALITY_PR_BASE_SHA: ${{ github.event_name == 'pull_request' && inputs.pull-request-command != '' && github.event.pull_request.base.sha || '' }}
         shell: bash
-        run: bash -euo pipefail -c "$QUALITY_CI_COMMAND"
+        run: |
+          if [[ -n "$QUALITY_PR_BASE_SHA" ]]; then
+            export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"
+          fi
+          bash -euo pipefail -c "$QUALITY_CI_COMMAND"
 
       - name: Prune Quality result cache
         if: always() && inputs.quality-cache

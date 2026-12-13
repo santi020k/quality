@@ -1338,28 +1338,17 @@ fn package_json_uses(path: &Path, tool: &str) -> bool {
     let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
         return false;
     };
-    [
-        "dependencies",
-        "devDependencies",
-        "peerDependencies",
-        "optionalDependencies",
-    ]
-    .into_iter()
-    .any(|section| {
-        manifest
-            .get(section)
+    crate::config::declares_dependency(&manifest, tool)
+        || manifest
+            .get("scripts")
             .and_then(|value| value.as_object())
-            .is_some_and(|dependencies| dependencies.contains_key(tool))
-    }) || manifest
-        .get("scripts")
-        .and_then(|value| value.as_object())
-        .is_some_and(|scripts| {
-            scripts.values().any(|value| {
-                value
-                    .as_str()
-                    .is_some_and(|script| command_mentions(script, tool))
+            .is_some_and(|scripts| {
+                scripts.values().any(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|script| command_mentions(script, tool))
+                })
             })
-        })
 }
 
 fn package_json_has_prettier_key(path: &Path) -> bool {

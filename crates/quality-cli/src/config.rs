@@ -199,6 +199,9 @@ impl TaskConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookConfig {
+    /// Publish the verified Git commit range to pre-push steps that can use affected checks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expose_push_range: bool,
     pub steps: Vec<HookStepConfig>,
 }
 
@@ -370,6 +373,9 @@ impl Config {
         }
         for (event, hook) in &self.hooks {
             validate_hook_event(event)?;
+            if hook.expose_push_range && event != "pre-push" {
+                anyhow::bail!("expose_push_range can only be enabled for the pre-push hook");
+            }
             if hook.steps.is_empty() {
                 anyhow::bail!("hook `{event}` must define at least one step");
             }
@@ -472,6 +478,7 @@ fn validate_hook_event(event: &str) -> Result<()> {
         "pre-auto-gc",
         "pre-commit",
         "pre-merge-commit",
+        "pre-pull",
         "pre-push",
         "pre-rebase",
         "pre-receive",
@@ -625,11 +632,6 @@ pub fn merge_preset_text_with_gate(
             config.tasks.insert("typecheck".to_owned(), task);
         }
     }
-    if !config.hooks.contains_key("commit-msg") {
-        if let Some(hook) = detect_commitprompt_hook(project) {
-            config.hooks.insert("commit-msg".to_owned(), hook);
-        }
-    }
     for (event, hook) in detect_repository_hooks(project) {
         config.hooks.entry(event).or_insert(hook);
     }
@@ -680,11 +682,7 @@ fn policy_text_with_tools(
     } else if let Some(task) = detect_typecheck(project) {
         tasks.insert("typecheck".to_owned(), task);
     }
-    let mut hooks = BTreeMap::new();
-    if let Some(hook) = detect_commitprompt_hook(project) {
-        hooks.insert("commit-msg".to_owned(), hook);
-    }
-    hooks.extend(detect_repository_hooks(project));
+    let hooks = detect_repository_hooks(project);
     let config = Config {
         tools,
         tasks,
@@ -849,45 +847,33 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
     })
 }
 
-fn detect_commitprompt_hook(project: &Project) -> Option<HookConfig> {
-    let path = project.root.join("package.json");
-    let text = fs::read_to_string(path).ok()?;
-    let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    let installed = [
-        "dependencies",
-        "devDependencies",
-        "optionalDependencies",
-        "peerDependencies",
-    ]
-    .into_iter()
-    .filter_map(|field| manifest.get(field).and_then(serde_json::Value::as_object))
-    .any(|dependencies| dependencies.contains_key("@santi020k/commitprompt"));
-    if !installed {
-        return None;
-    }
-
-    let manager = package_manager(project, &manifest);
-    let mut args = match manager {
-        "npm" => vec!["exec", "--", "commitprompt"],
-        "bun" => vec!["x", "commitprompt"],
-        _ => vec!["exec", "commitprompt"],
-    }
-    .into_iter()
-    .map(str::to_owned)
-    .collect::<Vec<_>>();
-    args.extend(["validate", "--input"].map(str::to_owned));
-
-    Some(HookConfig {
+fn local_binary_hook(
+    manager: &str,
+    name: &str,
+    arguments: &[&str],
+    pass_hook_args: bool,
+) -> HookConfig {
+    let prefix: &[&str] = match manager {
+        "npm" => &["exec", "--no", "--"],
+        "bun" => &["x", "--no-install"],
+        _ => &["exec"],
+    };
+    HookConfig {
+        expose_push_range: false,
         steps: vec![HookStepConfig {
-            name: Some("Validate commit message".to_owned()),
+            name: Some(name.to_owned()),
             command: PathBuf::from(manager),
-            args,
+            args: prefix
+                .iter()
+                .chain(arguments)
+                .map(|arg| (*arg).to_owned())
+                .collect(),
             working_directory: None,
-            pass_hook_args: true,
+            pass_hook_args,
             covers: Vec::new(),
             parser: DiagnosticParser::Generic,
         }],
-    })
+    }
 }
 
 fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
@@ -898,42 +884,85 @@ fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
     else {
         return BTreeMap::new();
     };
+    let manager = package_manager(project, &manifest);
+    let mut hooks = BTreeMap::new();
+    if declares_dependency(&manifest, "@santi020k/commitprompt") {
+        hooks.insert(
+            "commit-msg".to_owned(),
+            local_binary_hook(
+                manager,
+                "Validate commit message",
+                &["commitprompt", "validate", "--input"],
+                true,
+            ),
+        );
+    }
+    if declares_dependency(&manifest, "@santi020k/pawl") {
+        hooks.insert(
+            "pre-commit".to_owned(),
+            local_binary_hook(
+                manager,
+                "Check changed files with Pawl",
+                &["pawl", "check", "--changed"],
+                false,
+            ),
+        );
+    }
     let Some(scripts) = manifest
         .get("scripts")
         .and_then(serde_json::Value::as_object)
     else {
-        return BTreeMap::new();
+        return hooks;
     };
-    let manager = package_manager(project, &manifest);
+    hooks.extend(
+        [
+            ("pre-commit", ["pre-commit", "precommit"]),
+            ("pre-pull", ["pre-pull", "prepull"]),
+            ("pre-push", ["pre-push", "prepush"]),
+        ]
+        .into_iter()
+        .filter_map(|(event, candidates)| {
+            let script = candidates.into_iter().find(|candidate| {
+                scripts
+                    .get(*candidate)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some()
+                    && !script_invokes_local_ci(scripts, candidate, &mut BTreeSet::new())
+            })?;
+            Some((
+                event.to_owned(),
+                HookConfig {
+                    expose_push_range: false,
+                    steps: vec![HookStepConfig {
+                        name: Some(format!("Run {event} checks")),
+                        command: PathBuf::from(manager),
+                        args: vec!["run".to_owned(), script.to_owned()],
+                        working_directory: None,
+                        pass_hook_args: false,
+                        covers: Vec::new(),
+                        parser: DiagnosticParser::Generic,
+                    }],
+                },
+            ))
+        }),
+    );
+    hooks
+}
+
+pub(crate) fn declares_dependency(manifest: &serde_json::Value, name: &str) -> bool {
     [
-        ("pre-commit", ["pre-commit", "precommit"]),
-        ("pre-push", ["pre-push", "prepush"]),
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
     ]
     .into_iter()
-    .filter_map(|(event, candidates)| {
-        let script = candidates.into_iter().find(|candidate| {
-            scripts
-                .get(*candidate)
-                .and_then(serde_json::Value::as_str)
-                .is_some()
-                && !script_invokes_local_ci(scripts, candidate, &mut BTreeSet::new())
-        })?;
-        Some((
-            event.to_owned(),
-            HookConfig {
-                steps: vec![HookStepConfig {
-                    name: Some(format!("Run {event} checks")),
-                    command: PathBuf::from(manager),
-                    args: vec!["run".to_owned(), script.to_owned()],
-                    working_directory: None,
-                    pass_hook_args: false,
-                    covers: Vec::new(),
-                    parser: DiagnosticParser::Generic,
-                }],
-            },
-        ))
+    .any(|field| {
+        manifest
+            .get(field)
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|deps| deps.contains_key(name))
     })
-    .collect()
 }
 
 pub(crate) fn package_manager<'a>(project: &Project, manifest: &'a serde_json::Value) -> &'a str {
@@ -1022,9 +1051,17 @@ fn invokes_local_ci_command(command: &str) -> bool {
             || *token == "quality-cli"
     });
     quality.is_some_and(|index| {
-        tokens[index + 1..]
-            .windows(2)
+        let args = &tokens[index + 1..];
+        // A cargo launcher may separate its options with `--`.
+        let command = args.strip_prefix(&["--"]).unwrap_or(args);
+        let command = match command {
+            ["--root", _, rest @ ..] => rest,
+            [option, rest @ ..] if option.starts_with("--root=") => rest,
+            rest => rest,
+        };
+        args.windows(2)
             .any(|pair| matches!(pair, ["ci", "local"] | ["hooks", "run"]))
+            || command.first() == Some(&"pull")
     })
 }
 

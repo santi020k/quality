@@ -740,13 +740,23 @@ fn pawl_owns_its_warning_budget_and_baseline() {
         &["check", "--format", "json", "--fail-level", "error"],
     );
     assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
-    assert_eq!(json(&output)["results"][0]["failure_kind"], "code");
+    let result = &json(&output)["results"][0];
+    assert_eq!(result["failure_kind"], "code");
+    let diagnostic = &result["diagnostics"][1];
+    assert_eq!(diagnostic["rule"], "pawl/max-warnings");
+    assert_eq!(diagnostic["severity"], "error");
+    assert_eq!(diagnostic["path"], serde_json::Value::Null);
+    assert_eq!(
+        diagnostic["message"],
+        "Pawl exceeded its warning limit of 0 (found 1)."
+    );
 
     let refreshed = quality(temp.path(), &["baseline", "create", "--force"]);
     assert!(refreshed.status.success(), "{}", describe(&refreshed));
     assert!(!quality(temp.path(), &["check"]).status.success());
 
     report["setup"] = serde_json::json!([{"code":"engine-failed","message":"Biome failed.","fix":"Install Biome."}]);
+    report.as_object_mut().unwrap().remove("maxWarnings");
     write_task(
         temp.path(),
         &format!("{}; exit 2", print_line(&report.to_string())),

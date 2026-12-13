@@ -27,6 +27,9 @@ inputs:
   require-checks:
     description: Fail when the project has no configured check adapters.
     default: "true"
+  fail-fast:
+    description: Stop starting checks after a failure and let active checks finish.
+    default: "false"
   jobs:
     description: Maximum analyzer processes to run concurrently; empty uses available parallelism.
     required: false

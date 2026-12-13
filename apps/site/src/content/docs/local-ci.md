@@ -104,9 +104,53 @@ hooks:
         args: [run, pre-push]
 ```
 
-When a root package already declares `pre-commit`, `precommit`, `pre-push`, or
-`prepush`, `quality init` and language-aware presets import that script as the
-corresponding hook. Existing hook configuration is preserved.
+`quality init` and presets import root package scripts named `pre-commit`, `pre-pull`, or `pre-push`, including the spellings without hyphens. A declared Commitprompt dependency supplies the commit-message validator. A declared Pawl dependency supplies `pawl check --changed` when the repository has no pre-commit script. In a Git commit hook, Pawl selects the staged paths and reads their working-tree contents. Keep an existing staged-snapshot workflow such as lint-staged when partial staging matters. Presets keep explicitly configured hooks.
+
+## Use the actual push range with Turbo
+
+Git sends the proposed ref updates to the pre-push hook on standard input. Each step in a managed pre-push hook receives the complete stream, even when an earlier step reads it to the end. This also works with another hook manager that calls `quality hooks run pre-push "$@"`. [Git pre-push protocol](https://git-scm.com/docs/githooks#pre-push)
+
+Set `expose_push_range: true` to let a repository script select affected packages. Quality exports `QUALITY_PUSH_BASE` and `QUALITY_PUSH_HEAD` when Git proposes one fast-forward update to an existing branch, the local tip matches the checked-out commit, and Git reports a clean working tree. The base comes from the destination Git reports, including when the local and remote branch names differ.
+
+```yaml
+hooks:
+  pre-push:
+    expose_push_range: true
+    steps:
+      - command: pnpm
+        args: [run, check:root]
+      - command: sh
+        args:
+          - -c
+          - |
+            if [ -n "${QUALITY_PUSH_BASE:-}" ] && [ -n "${QUALITY_PUSH_HEAD:-}" ]; then
+              export TURBO_SCM_BASE="$QUALITY_PUSH_BASE" TURBO_SCM_HEAD="$QUALITY_PUSH_HEAD"
+              exec pnpm exec turbo run check test --affected
+            fi
+            exec pnpm exec turbo run check test
+```
+
+Replace `check:root`, `check`, and `test` with your repository's tasks. The example runs the full workspace checks on new branches, tags, deletions, divergent histories, multi-ref pushes, dirty worktrees, and manual `quality ci local` runs. Keep hosted checks on the pushed commit for developers who push a different revision from their checkout.
+
+## Check before pulling
+
+Git provides native commit and push hooks. The `pre-pull` gate runs when you invoke `quality pull`. Configure the steps that must pass before Git fetches or integrates changes. [Git hook reference](https://git-scm.com/docs/githooks)
+
+```yaml
+hooks:
+  pre-pull:
+    steps:
+      - name: Check local edits for whitespace errors
+        command: git
+        args: [diff, --check, HEAD, --]
+```
+
+```bash
+quality ci local --hook pre-pull       # Run only the checks
+quality pull -- --ff-only origin main  # Check, then pull
+```
+
+The wrapper requires a configured gate, passes arguments after `--` directly to Git, and stops on a failed check. Use `pass_hook_args: true` on a step that needs the same pull arguments. This gate works alongside other Git hook managers. Plain `git pull` keeps Git's usual behavior.
 
 ## Reports and privacy
 

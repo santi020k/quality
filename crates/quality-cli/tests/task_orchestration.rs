@@ -174,8 +174,25 @@ fn fail_fast_follows_dependency_order() {
     }));
     let (code, report) = report(directory.path(), &["--fail-fast"]);
     assert_eq!(code, Some(0), "{report}");
-    assert_eq!(report["results"][0]["tool"], "z-build");
-    assert_eq!(report["results"][1]["tool"], "a-test");
+    assert_eq!(runs(directory.path(), "order.log"), 1);
+}
+
+#[test]
+fn fail_fast_overlaps_ready_checks_and_skips_pending_work() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "a": {"command": "sh", "args": ["-c", "while test ! -f started; do sleep 0.02; done; exit 1"], "timeout_seconds": 5},
+            "b": {"command": "sh", "args": ["-c", "touch started; sleep 0.5; echo done > finished"]},
+            "c": counting("pending", json!({}))
+        }
+    }));
+    let root = directory.path();
+    let (code, report) = report(root, &["--fail-fast", "--jobs", "2"]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(runs(root, "finished"), 1);
+    assert_eq!(runs(root, "pending"), 0);
+    assert_eq!(report["skipped"][0]["tool"], "c");
 }
 
 #[test]

@@ -76,7 +76,7 @@ pub enum Command {
         /// Also write a SARIF report without changing console output.
         #[arg(long, value_name = "PATH")]
         report: Option<PathBuf>,
-        /// Stop after the first failure instead of running tools concurrently.
+        /// Stop scheduling on failure and finish active checks. With a baseline, evaluate the complete run.
         #[arg(long)]
         fail_fast: bool,
         /// Check files changed since BASE. With no BASE, include local changes since HEAD.
@@ -146,29 +146,7 @@ pub enum Command {
     /// Generate continuous-integration configuration.
     Ci {
         #[command(subcommand)]
-        command: Option<CiCommand>,
-        /// Replace an existing workflow. Deprecated shorthand for `ci github --force`.
-        #[arg(long, hide = true)]
-        force: bool,
-        /// Install command. Deprecated shorthand for `ci github --install COMMAND`.
-        #[arg(
-            long,
-            value_name = "COMMAND",
-            conflicts_with = "shared_ref",
-            hide = true
-        )]
-        install: Option<String>,
-        /// Shared workflow reference. Deprecated shorthand for `ci github --shared-ref REF`.
-        #[arg(long, value_name = "REF", conflicts_with = "install", hide = true)]
-        shared_ref: Option<String>,
-        /// Shared workflow command. Deprecated shorthand for `ci github --command COMMAND`.
-        #[arg(
-            long = "command",
-            value_name = "COMMAND",
-            requires = "shared_ref",
-            hide = true
-        )]
-        shared_command: Option<String>,
+        command: CiCommand,
     },
     /// Audit or configure a folder containing multiple Git repositories.
     Repositories {
@@ -194,6 +172,12 @@ pub enum Command {
     Hooks {
         #[command(subcommand)]
         command: HooksCommand,
+    },
+    /// Run the configured pre-pull gate, then git pull with the supplied arguments.
+    Pull {
+        /// Arguments for git pull, for example: -- --ff-only origin main.
+        #[arg(last = true, value_name = "GIT_ARGS")]
+        args: Vec<OsString>,
     },
 }
 
@@ -305,23 +289,32 @@ pub enum ImpactComparison {
     Direct,
 }
 
+#[derive(Debug, Args)]
+pub struct GithubWorkflowOptions {
+    /// Replace an existing workflow.
+    #[arg(long)]
+    pub force: bool,
+    /// Command CI should run to install quality (for example, a pinned Cargo --git command).
+    #[arg(long, value_name = "COMMAND", conflicts_with = "shared_ref")]
+    pub install: Option<String>,
+    /// Version tag or immutable commit for the shared santi020k/quality pnpm workflow.
+    #[arg(long, value_name = "REF", conflicts_with = "install")]
+    pub shared_ref: Option<String>,
+    /// Trusted repository command executed by the shared pnpm workflow.
+    #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
+    pub command: Option<String>,
+    /// Trusted command for pull requests. Other events use --command.
+    #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
+    pub pull_request_command: Option<String>,
+    /// Restore .turbo/cache and save task outputs on the default branch.
+    #[arg(long, requires = "shared_ref")]
+    pub turbo_cache: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum CiCommand {
     /// Generate a GitHub Actions workflow.
-    Github {
-        /// Replace an existing workflow.
-        #[arg(long)]
-        force: bool,
-        /// Command CI should run to install quality (for example, a pinned Cargo --git command).
-        #[arg(long, value_name = "COMMAND", conflicts_with = "shared_ref")]
-        install: Option<String>,
-        /// Version tag or immutable commit for the shared santi020k/quality pnpm workflow.
-        #[arg(long, value_name = "REF", conflicts_with = "install")]
-        shared_ref: Option<String>,
-        /// Trusted repository command executed by the shared pnpm workflow.
-        #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
-        command: Option<String>,
-    },
+    Github(GithubWorkflowOptions),
     /// Inspect pull-request workflow coverage before running a local gate.
     Plan {
         /// Configured Git hook whose steps define the local gate.
@@ -534,6 +527,9 @@ pub enum RepositoriesCommand {
         /// Exit unsuccessfully when a selected condition is found. Repeat or comma-separate values.
         #[arg(long, value_enum, value_name = "CONDITION", value_delimiter = ',')]
         fail_on: Vec<AuditFailureCondition>,
+        /// Compare shared Quality Action and reusable workflow references with a full commit SHA.
+        #[arg(long, value_name = "SHA", value_parser = parse_action_target)]
+        action_target: Option<String>,
     },
     /// Create quality.yml in repositories that do not have one.
     Apply {
@@ -543,6 +539,14 @@ pub enum RepositoriesCommand {
         #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
         format: AdoptionFormat,
     },
+}
+
+fn parse_action_target(value: &str) -> Result<String, String> {
+    if value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        Err("expected a full 40-character hexadecimal commit SHA".to_owned())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]

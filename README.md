@@ -45,6 +45,7 @@ Website and documentation: <https://quality.santi020k.com>
   with:
     version: v3.0.0
     changed-only: true
+    fail-fast: true
     report-level: warning
     fail-level: warning
 ```
@@ -56,7 +57,10 @@ Reusable pnpm projects can also call
 optional task-output and Playwright browser caching, and failure artifacts. Individual jobs can use
 `santi020k/quality/actions/setup-pnpm@<full-commit-sha>` to share setup while keeping deployment
 credentials, migrations and smoke checks project-owned. Pin shared automation to a
-reviewed full commit SHA.
+reviewed full commit SHA. For a monorepo job that only builds one package, set
+`install-filter: "@scope/site..."` on the reusable workflow or setup action.
+The frozen install includes the selected package and its workspace dependencies.
+Use the full install for jobs that also need tools from the workspace root.
 
 ## The developer experience
 
@@ -85,8 +89,11 @@ $ quality check
 Quality checks passed (5 tools).
 ```
 
-Checks run concurrently by default. Use `--fail-fast` when a quick first
-failure is more useful than the complete report.
+Checks run concurrently by default. Use `quality check --fail-fast --jobs 4`
+to run up to four checks at once. After a failure reaches `--fail-level`,
+active checks finish and queued checks are reported as skipped. Projects with
+a baseline run all selected checks so suppressed findings cannot stop the gate.
+Set `fail-fast: true` under the GitHub Action’s `with` inputs to opt in.
 
 Bound resource use with `--jobs`, configure per-adapter `timeout_seconds`, or
 override all timeouts with `--timeout-seconds`. Each analyzer retains at most
@@ -141,6 +148,7 @@ quality ci history     # Inspect retained metadata-only runs
 quality ci compare     # Compare recent runs with matching executed steps
 quality hooks install   # Install the Git hooks declared in quality.yml
 quality hooks status    # Verify that every configured hook is installed
+quality pull -- --ff-only # Run the configured pre-pull gate, then pull
 ```
 
 For quick local feedback, scope checks, formatting, or fixes to Git changes:
@@ -551,6 +559,11 @@ The stable core is deliberately small:
 Future adapters can implement a documented plugin protocol. AI integrations
 can consume the same normalized diagnostics through `--format agent` to explain
 or propose fixes, without putting AI inside the deterministic checking path.
+
+For pull requests, the opt-in `actions/review` Action sends the diff and optional
+Quality SARIF findings to OpenAI, Anthropic, or Gemini. Select a model, set token
+limits, and read its suggestions and usage in the job summary or on the PR.
+[Set up PR reviews](apps/site/src/content/docs/ai-agents.md#review-pull-requests)
 
 ## Develop the monorepo
 

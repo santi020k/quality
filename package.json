@@ -43,14 +43,14 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "@changesets/cli": "3.0.3",
+    "@changesets/cli": "3.1.0",
     "@santi020k/commitprompt": "1.1.0",
     "@santi020k/pawl": "1.0.0",
     "@santi020k/pawl-policy": "1.0.0",
     "ajv": "8.20.0",
-    "cspell": "10.5.1",
-    "turbo": "2.11.11",
-    "wrangler": "4.163.0"
+    "cspell": "10.7.0",
+    "turbo": "2.11.14",
+    "wrangler": "4.173.1"
   },
   "packageManager": "pnpm@11.22.0",
   "engines": {

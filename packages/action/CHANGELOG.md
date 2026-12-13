@@ -10,6 +10,14 @@
 
 ### Minor Changes
 
+- Limit frozen pnpm installs to a workspace and its dependencies with the optional `install-filter` input on the shared setup Action or reusable CI workflow.
+
+- Run independent checks concurrently with `--fail-fast`. The GitHub Action accepts `fail-fast: true`, and generated standalone workflows cancel superseded PR runs.
+
+- Add an optional PR review Action for OpenAI, Anthropic, and Gemini. It reviews the diff and Quality SARIF findings with configurable token limits, reports usage, and can post a comment on the reviewed commit.
+
+- Generate pnpm workflows with an explicit PR command, a default-branch Turbo cache, and full merge-queue checks. The shared workflow supplies the PR base and tested merge commit to Turbo. Site deployments install only the documentation workspace and its dependencies.
+
 - Output made for whoever runs Quality, and Pawl's findings in its report.
 
   - **People.** In a terminal, `quality check`, `format`, and `fix` show a live list of the tools while they run, then each tool with a mark and its time, each diagnostic with the line of code it points at, and a pass or fail badge with the counts and the time. `quality doctor` marks each tool, puts the tools a repository does not use on one line, and says when Pawl runs the JavaScript engines. `--help` and errors have colors. Pipes and logs keep the plain report.

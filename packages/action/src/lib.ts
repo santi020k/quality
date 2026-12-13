@@ -92,6 +92,7 @@ export function checkArguments(inputs: {
   reportLevel: string;
   failLevel: string;
   sarif: string;
+  failFast?: boolean;
   requireChecks: boolean;
   jobs: string;
   timeoutSeconds: string;
@@ -100,6 +101,7 @@ export function checkArguments(inputs: {
 }): string[] {
   const args = ["check", "--format", "github", "--report-level", inputs.reportLevel, "--fail-level", inputs.failLevel];
   if (inputs.requireChecks) args.push("--require-checks");
+  if (inputs.failFast) args.push("--fail-fast");
   if (inputs.jobs) args.push("--jobs", inputs.jobs);
   if (inputs.timeoutSeconds) args.push("--timeout-seconds", inputs.timeoutSeconds);
   if (inputs.maxOutputBytes) args.push("--max-output-bytes", inputs.maxOutputBytes);
@@ -141,7 +143,7 @@ export interface SarifReportSummary {
   findings: number;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

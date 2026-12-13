@@ -8,9 +8,20 @@ use crate::config::Config;
 
 const MARKER: &str = "# Managed by quality. Do not edit.";
 
+// Git only invokes its native events. Quality dispatches pre-pull itself.
+fn native_events(config: &Config) -> impl Iterator<Item = &String> {
+    config.hooks.keys().filter(|event| *event != "pre-pull")
+}
+
 pub fn install(root: &Path, config: &Config) -> Result<()> {
     if config.hooks.is_empty() {
         anyhow::bail!("quality.yml does not configure any hooks");
+    }
+    if config.hooks.contains_key("pre-pull") {
+        println!("Run the pre-pull gate with `quality pull`.");
+    }
+    if native_events(config).next().is_none() {
+        return Ok(());
     }
     if let Some(path) = configured_hooks_path(root)? {
         anyhow::bail!(
@@ -20,7 +31,7 @@ pub fn install(root: &Path, config: &Config) -> Result<()> {
     let directory = hooks_directory(root)?;
     fs::create_dir_all(&directory)
         .with_context(|| format!("could not create {}", directory.display()))?;
-    for event in config.hooks.keys() {
+    for event in native_events(config) {
         let path = directory.join(event);
         if path.exists() && !is_managed(&path)? {
             anyhow::bail!(
@@ -30,7 +41,7 @@ pub fn install(root: &Path, config: &Config) -> Result<()> {
         }
     }
     let mut installed: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
-    for event in config.hooks.keys() {
+    for event in native_events(config) {
         let path = directory.join(event);
         let previous = path.exists().then(|| fs::read(&path)).transpose()?;
         if let Err(error) = write_launcher(&path, event) {
@@ -62,6 +73,12 @@ pub fn status(root: &Path, config: &Config) -> Result<()> {
         println!("No hooks are configured in quality.yml.");
         return Ok(());
     }
+    if config.hooks.contains_key("pre-pull") {
+        println!("  pre-pull (run with `quality pull`)");
+    }
+    if native_events(config).next().is_none() {
+        return Ok(());
+    }
     if let Some(path) = configured_hooks_path(root)? {
         anyhow::bail!(
             "Git core.hooksPath is set to `{path}`; quality's managed launchers are not active"
@@ -69,24 +86,30 @@ pub fn status(root: &Path, config: &Config) -> Result<()> {
     }
     let directory = hooks_directory(root)?;
     let mut missing = Vec::new();
-    for event in config.hooks.keys() {
+    for event in native_events(config) {
         let path = directory.join(event);
-        if path.exists() && is_managed(&path)? {
-            println!("  ✓ {event}");
-        } else {
+        if !path.exists() || !is_managed(&path)? {
             println!("  ✗ {event} (not installed)");
             missing.push(event);
+        } else if !is_executable(&path) {
+            println!("  ✗ {event} (not executable; run `quality hooks install`)");
+            missing.push(event);
+        } else {
+            println!("  ✓ {event}");
         }
     }
     if !missing.is_empty() {
-        anyhow::bail!("{} configured hook(s) are not installed", missing.len());
+        anyhow::bail!("{} configured hook(s) are inactive", missing.len());
     }
     Ok(())
 }
 
 pub fn uninstall(root: &Path, config: &Config) -> Result<()> {
+    if native_events(config).next().is_none() {
+        return Ok(());
+    }
     let directory = hooks_directory(root)?;
-    for event in config.hooks.keys() {
+    for event in native_events(config) {
         let path = directory.join(event);
         if path.exists() && is_managed(&path)? {
             fs::remove_file(&path)
@@ -132,6 +155,15 @@ fn is_managed(path: &Path) -> Result<bool> {
     let text =
         fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
     Ok(text.lines().any(|line| line == MARKER))
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        which::which(path).is_ok()
+    }
+    #[cfg(not(unix))]
+    path.is_file()
 }
 
 fn write_launcher(path: &Path, event: &str) -> Result<()> {

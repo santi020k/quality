@@ -383,7 +383,7 @@ fn execute_plan(root: &Path, plan: &ImpactPlan, settings: ExecutionSettings) -> 
             crate::cache::resolve_directory(root, &quality_config.cache),
         )
     });
-    let execution = crate::runner::run_invocations(root, invocations, false, settings, cache);
+    let execution = crate::runner::run_invocations(root, invocations, None, settings, cache);
     let mut report = RunReport::new(execution.results, None, settings);
     report.skipped = execution.skipped;
     report.duration_ms = started.elapsed().as_millis();

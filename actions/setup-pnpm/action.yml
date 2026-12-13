@@ -51,6 +51,9 @@ inputs:
   install:
     description: Install dependencies with the frozen lockfile after setting up Node.js.
     default: "true"
+  install-filter:
+    description: Optional pnpm workspace selector for the frozen install, such as @scope/site... to include its dependencies.
+    default: ""
   working-directory:
     description: Directory in which pnpm install runs.
     default: .
@@ -162,7 +165,14 @@ runs:
       if: inputs.install == 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: pnpm install --frozen-lockfile
+      env:
+        INSTALL_FILTER: ${{ inputs.install-filter }}
+      run: |
+        if [[ -n "$INSTALL_FILTER" ]]; then
+          pnpm --filter="$INSTALL_FILTER" --fail-if-no-match install --frozen-lockfile
+        else
+          pnpm install --frozen-lockfile
+        fi
 
     - name: Resolve Playwright version
       id: playwright
