@@ -48,7 +48,7 @@ pub fn print_run(
             serde_json::to_string_pretty(&to_sarif(report, report_level, root))?
         ),
         OutputFormat::Github => print_github_run(report, report_level, fail_level, root)?,
-        OutputFormat::Editor => print!("{}", render_editor_run(report, report_level)),
+        OutputFormat::Editor => print!("{}", render_editor_run(report, report_level, fail_level)),
     }
     Ok(())
 }
@@ -1797,7 +1797,7 @@ fn print_rich_doctor(report: &DoctorReport, term: &crate::term::Terminal) {
 ///
 /// What has no file starts with `quality:`, so a tool that failed without a finding,
 /// or a required tool that is missing, still shows in the output.
-fn render_editor_run(report: &RunReport, report_level: Severity) -> String {
+fn render_editor_run(report: &RunReport, report_level: Severity, fail_level: Severity) -> String {
     let mut text = String::new();
     let one_line = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
     for result in &report.results {
@@ -1813,19 +1813,20 @@ fn render_editor_run(report: &RunReport, report_level: Severity) -> String {
             }
             continue;
         }
-        if matches!(result.status, Status::Failed) && result.diagnostics.is_empty() {
+        let mut diagnostics = result
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| report_level.includes(&diagnostic.severity))
+            .peekable();
+        if diagnostics.peek().is_none() && RunReport::result_failed_at(result, fail_level) {
             let _ = writeln!(
                 text,
-                "quality: error: {} failed without a diagnostic [{}]",
+                "quality: error: {} failed without a visible diagnostic [{}]",
                 one_line(&result.name),
                 result.tool
             );
         }
-        for diagnostic in result
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| report_level.includes(&diagnostic.severity))
-        {
+        for diagnostic in diagnostics {
             let severity = match diagnostic.severity.to_ascii_lowercase().as_str() {
                 "error" => "error",
                 "warning" => "warning",
@@ -2078,14 +2079,14 @@ mod tests {
             crate::runner::ExecutionSettings::default(),
         );
         assert_eq!(
-            render_editor_run(&report, Severity::Info),
+            render_editor_run(&report, Severity::Info, Severity::Warning),
             "src/a.rs:3:7: warning: unused variable [clippy::unused]\n\
              src/b.rs:3:7: info: a note [example]\n\
              quality: error: Example: crashed [example]\n\
              quality: error: Example is not installed. install example [example]\n"
         );
         assert_eq!(
-            render_editor_run(&report, Severity::Warning)
+            render_editor_run(&report, Severity::Warning, Severity::Warning)
                 .lines()
                 .count(),
             3,
@@ -2104,9 +2105,34 @@ mod tests {
             crate::runner::ExecutionSettings::default(),
         );
         assert_eq!(
-            render_editor_run(&report, Severity::Error),
-            "quality: error: Example failed without a diagnostic [example]\n"
+            render_editor_run(&report, Severity::Error, Severity::Error),
+            "quality: error: Example failed without a visible diagnostic [example]\n"
         );
+    }
+
+    #[test]
+    fn editor_output_reports_failures_hidden_by_the_report_level() {
+        let mut failed = tool_result(true);
+        failed.status = Status::Failed;
+        failed.diagnostics.push(Diagnostic {
+            tool: "example".to_owned(),
+            path: Some("src/example.ts".to_owned()),
+            line: Some(1),
+            column: Some(1),
+            severity: "warning".to_owned(),
+            message: "hidden warning".to_owned(),
+            rule: None,
+        });
+        let report = RunReport::new(
+            vec![failed],
+            None,
+            crate::runner::ExecutionSettings::default(),
+        );
+        assert_eq!(
+            render_editor_run(&report, Severity::Error, Severity::Warning),
+            "quality: error: Example failed without a visible diagnostic [example]\n"
+        );
+        assert!(render_editor_run(&report, Severity::Error, Severity::Error).is_empty());
     }
 
     #[test]
