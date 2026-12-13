@@ -1,6 +1,6 @@
 # Impact pipelines
 
-Quality 2 separates validation planning from execution and delivery. Turborepo
+Quality separates validation planning from execution and delivery. Turborepo
 continues to schedule and cache workspace tasks; native tools keep their own
 build caches. Quality does not publish packages or deploy applications.
 
@@ -129,8 +129,8 @@ An always-running final gate must verify every selected result. A periodic full
 run supplements, but does not replace, affected release qualification.
 
 Start with the existing repository-local affected pilot and this committed
-plan. Use the pinned published Quality 2 binary only after its normal release
-workflow succeeds; do not update consumers to an unpublished version.
+plan. Pin the published Quality 3 binary after its release workflow succeeds
+before adopting `quality impact run` in consumers.
 Restore full selection with `quality impact plan --full`. The canonical
 `pnpm validate` and production browser gate remain the recovery path. There is
 no persisted application-data migration.

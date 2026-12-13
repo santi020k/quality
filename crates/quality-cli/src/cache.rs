@@ -546,8 +546,12 @@ pub fn input_matches(input: &str, path: &Path) -> bool {
         return true;
     };
     let path = path.replace(std::path::MAIN_SEPARATOR, "/");
-    let pattern = input.trim_start_matches("./").trim_end_matches('/');
-    if pattern.is_empty() || pattern == "." {
+    let pattern = input
+        .split('/')
+        .filter(|segment| !matches!(*segment, "" | "."))
+        .collect::<Vec<_>>()
+        .join("/");
+    if pattern.is_empty() {
         return true;
     }
     let mut expression = String::from("^(?:");
@@ -571,48 +575,71 @@ pub fn input_matches(input: &str, path: &Path) -> bool {
             '*' => expression.push_str("[^/]*"),
             '?' => expression.push_str("[^/]"),
             '[' => {
-                let mut class = String::new();
-                let mut closed = false;
-                for inner in characters.by_ref() {
-                    if inner == ']' && !class.is_empty() {
-                        closed = true;
-                        break;
-                    }
-                    class.push(inner);
-                }
-                if !closed {
-                    // Git treats an unterminated class as a literal bracket.
-                    expression.push_str(&regex::escape(&format!("[{class}")));
-                } else {
-                    let (negated, members) = match class.strip_prefix(['!', '^']) {
-                        Some(rest) => (true, rest),
-                        None => (false, class.as_str()),
-                    };
-                    expression.push('[');
-                    if negated {
-                        expression.push('^');
-                    }
-                    for member in members.chars() {
-                        if matches!(member, '\\' | '[' | ']' | '^' | '&' | '~') {
-                            expression.push('\\');
-                        }
-                        expression.push(member);
-                    }
-                    expression.push(']');
+                if !append_glob_class(&mut expression, &mut characters) {
+                    return true;
                 }
             }
+            '\\' => match characters.next() {
+                Some(literal) => expression.push_str(&regex::escape(&literal.to_string())),
+                None => return true,
+            },
             other => expression.push_str(&regex::escape(&other.to_string())),
         }
         segment_start = character == '/';
     }
     // Git descends into a matched directory only for a pattern without wildcards.
-    if pattern.contains(['*', '?', '[']) {
+    if pattern.contains(['*', '?', '[', '\\']) {
         expression.push_str(")$");
     } else {
         expression.push_str(")(?:/.*)?$");
     }
     // A pattern this translation cannot express must not hide a change.
-    regex::Regex::new(&expression).map_or(true, |matcher| matcher.is_match(&path))
+    regex::bytes::RegexBuilder::new(&expression)
+        .unicode(false)
+        .dot_matches_new_line(true)
+        .build()
+        .map_or(true, |matcher| matcher.is_match(path.as_bytes()))
+}
+
+fn append_glob_class(
+    expression: &mut String,
+    characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> bool {
+    expression.push_str("[[");
+    if matches!(characters.peek(), Some('!' | '^')) {
+        characters.next();
+        expression.push('^');
+    }
+    let mut has_member = false;
+    while let Some(member) = characters.next() {
+        match member {
+            ']' if has_member => {
+                expression.push_str("]&&[^/]]");
+                return true;
+            }
+            '[' if characters.peek() == Some(&':') => {
+                expression.push('[');
+                for part in characters.by_ref() {
+                    expression.push(part);
+                    if part == ']' {
+                        break;
+                    }
+                }
+            }
+            '\\' => match characters.next() {
+                Some(literal) => expression.push_str(&regex::escape(&literal.to_string())),
+                None => return false,
+            },
+            other => {
+                if matches!(other, '[' | ']' | '^' | '&' | '~') {
+                    expression.push('\\');
+                }
+                expression.push(other);
+            }
+        }
+        has_member = true;
+    }
+    false
 }
 
 fn valid_digest(digest: &str) -> bool {
@@ -834,6 +861,8 @@ mod tests {
             "packages/app/src/x.ts",
             "weird[1].ts",
             "x1.ts",
+            "xa.ts",
+            "src/\u{e9}.ts",
         ];
         for path in paths {
             write(root, path, "content");
@@ -843,6 +872,7 @@ mod tests {
             "src",
             "src/",
             "./src",
+            "./src//./deep",
             ".",
             "src/**/*.ts",
             "**/*.ts",
@@ -854,6 +884,12 @@ mod tests {
             "docs/guide",
             "x[0-9].ts",
             "x[!0-9].ts",
+            "x[[:digit:]].ts",
+            "x[[:alpha:]_].ts",
+            "x[![:digit:]].ts",
+            r"weird\[1\].ts",
+            "src/??.ts",
+            "src/\u{e9}.ts",
             "s?c",
             "**/deep",
             "src/**/deep/*.css",
