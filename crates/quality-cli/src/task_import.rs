@@ -590,6 +590,14 @@ fn split_chain(command: &str) -> Result<Vec<Step>> {
                     tokens: std::mem::take(&mut tokens),
                 });
             }
+            // A newline before the first token, including after `&&`, is safe.
+            '\n' if token.is_none() && tokens.is_empty() => {}
+            '\n' | '\r' => {
+                if character == '\n' && characters.all(|rest| matches!(rest, ' ' | '\t' | '\n')) {
+                    break;
+                }
+                bail!("it uses an unquoted line break, which a task cannot reproduce");
+            }
             character if character.is_whitespace() => finish_token(&mut token, &mut tokens),
             '|' | ';' | '&' | '(' | ')' | '<' | '>' | '`' | '$' | '*' | '?' | '{' | '}' | '\\'
             | '!' => bail!("it uses shell syntax `{character}`, which a task cannot reproduce"),
@@ -948,6 +956,15 @@ mod tests {
         for (script, reason) in [
             ("pnpm lint || true", "shell syntax `|`"),
             ("pnpm lint; pnpm test", "shell syntax `;`"),
+            (
+                "node lint.mjs && node build.mjs\nnode test.mjs",
+                "unquoted line break",
+            ),
+            (
+                "pnpm lint\r\npnpm test && pnpm build",
+                "unquoted line break",
+            ),
+            ("pnpm lint \\\n&& pnpm test", "shell syntax `\\`"),
             ("pnpm lint & pnpm test", "shell syntax `&`"),
             ("cd app && pnpm test", "shell builtin `cd`"),
             ("CI=1 pnpm test && pnpm lint", "environment variable"),
@@ -970,11 +987,12 @@ mod tests {
             serde_json::json!({
                 "packageManager": "pnpm@11.22.0",
                 "scripts": {
-                    "verify": "pnpm run shelly && pnpm run hooked && pnpm --filter app run test && pnpm run loop",
+                    "verify": "pnpm run shelly && pnpm run hooked && pnpm --filter app run test && pnpm run loop && pnpm run multiline",
                     "shelly": "eslint . | tee lint.log && echo done",
                     "prehooked": "echo before",
                     "hooked": "pnpm run a && pnpm run b",
                     "loop": "pnpm run verify && pnpm run a",
+                    "multiline": "pnpm run a && pnpm run b\npnpm run a",
                     "a": "true",
                     "b": "true"
                 }
@@ -983,8 +1001,19 @@ mod tests {
         )
         .unwrap();
         let ids: Vec<_> = plan.tasks.iter().map(|task| task.id.as_str()).collect();
-        assert_eq!(ids, ["shelly", "hooked", "pnpm-app", "verify", "a"]);
+        assert_eq!(
+            ids,
+            ["shelly", "hooked", "pnpm-app", "verify", "a", "multiline"]
+        );
         assert_eq!(plan.tasks[2].task.args, ["--filter", "app", "run", "test"]);
+        assert_eq!(plan.tasks[5].task.args, ["run", "multiline"]);
+    }
+
+    #[test]
+    fn quoted_newlines_and_line_breaks_after_and_are_preserved() {
+        let steps = split_chain("\nnode 'one\ntwo' &&\n\n node \"three\nfour\"\n \t").unwrap();
+        assert_eq!(steps[0].tokens, ["node", "one\ntwo"]);
+        assert_eq!(steps[1].tokens, ["node", "three\nfour"]);
     }
 
     #[test]

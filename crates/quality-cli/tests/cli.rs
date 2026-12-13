@@ -277,6 +277,7 @@ fn init_keeps_a_gate_that_needs_a_shell_as_one_task() {
     for script in [
         "pnpm run lint | tee lint.log",
         "pnpm run lint || true",
+        "node lint.mjs && node build.mjs\nnode test.mjs",
         "CI=1 pnpm run lint && pnpm run typecheck",
         "eslint .",
     ] {
