@@ -96,6 +96,8 @@ words:
   - msvc
   - Miniflare
   - networkidle
+  - NOCTTY
+  - NONBLOCK
   - noopener
   - NOGLOB
   - noreferrer
