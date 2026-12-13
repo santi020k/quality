@@ -850,6 +850,11 @@ pub(crate) fn git_command(root: &Path) -> Command {
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_PARAMETERS",
+        // Quality supplies pathspecs explicitly, including glob magic for cache inputs.
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
     ] {
         command.env_remove(key);
     }
@@ -1679,7 +1684,7 @@ mod tests {
     }
 
     #[test]
-    fn git_command_clears_repository_and_config_overrides() {
+    fn git_command_clears_repository_config_and_pathspec_overrides() {
         let command = git_command(Path::new("."));
         let removed: BTreeSet<_> = command
             .get_envs()
@@ -1690,6 +1695,10 @@ mod tests {
         assert!(removed.contains("GIT_WORK_TREE"));
         assert!(removed.contains("GIT_INDEX_FILE"));
         assert!(removed.contains("GIT_CONFIG_COUNT"));
+        assert!(removed.contains("GIT_LITERAL_PATHSPECS"));
+        assert!(removed.contains("GIT_GLOB_PATHSPECS"));
+        assert!(removed.contains("GIT_NOGLOB_PATHSPECS"));
+        assert!(removed.contains("GIT_ICASE_PATHSPECS"));
     }
 
     #[test]

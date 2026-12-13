@@ -78,6 +78,7 @@ words:
   - gradlew
   - GHSA
   - hexdigit
+  - ICASE
   - jxcr
   - textconv
   - labelledby
@@ -92,6 +93,7 @@ words:
   - Miniflare
   - networkidle
   - noopener
+  - NOGLOB
   - noreferrer
   - NOSYSTEM
   - pbxproj

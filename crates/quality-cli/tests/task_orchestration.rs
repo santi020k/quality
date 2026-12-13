@@ -27,18 +27,21 @@ fn git(root: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-fn quality(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_quality"))
+fn quality_command(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_quality"));
+    command
         .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
-        .args(args)
         .env_remove("GITHUB_ACTIONS")
         .env_remove("GITHUB_STEP_SUMMARY")
         .env_remove("QUALITY_CACHE_DIR")
-        .env_remove("QUALITY_CACHE_SALT")
-        .output()
-        .unwrap()
+        .env_remove("QUALITY_CACHE_SALT");
+    command
+}
+
+fn quality(root: &Path, args: &[&str]) -> Output {
+    quality_command(root).args(args).output().unwrap()
 }
 
 fn report(root: &Path, args: &[&str]) -> (Option<i32>, Value) {
@@ -283,6 +286,45 @@ fn tasks_with_inputs_reuse_a_pass_until_an_input_changes() {
     let (_, edited) = report(root, &[]);
     assert!(result(&edited, "lint").get("cached").is_none());
     assert_eq!(runs(root, "lint.log"), 3);
+}
+
+#[test]
+fn inherited_git_literal_pathspecs_do_not_hide_edited_cache_inputs() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "lint": {
+                "command": "grep",
+                "args": ["-Fxq", "valid", "src/a.ts"],
+                "inputs": ["src/**"]
+            }
+        }
+    }));
+    let root = directory.path();
+    let check = || {
+        let output = quality_command(root)
+            .args(["check", "--format", "json"])
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+        (output.status.code(), report)
+    };
+
+    fs::write(root.join("src/a.ts"), "valid\n").unwrap();
+    let (code, first) = check();
+    assert_eq!(code, Some(0), "{first}");
+    assert!(result(&first, "lint").get("cached").is_none());
+    let (code, repeated) = check();
+    assert_eq!(code, Some(0), "{repeated}");
+    assert_eq!(result(&repeated, "lint")["cached"], true);
+
+    fs::write(root.join("src/a.ts"), "invalid\n").unwrap();
+    let (code, edited) = check();
+    assert_eq!(code, Some(1), "{edited}");
+    assert!(result(&edited, "lint").get("cached").is_none());
+    assert_eq!(result(&edited, "lint")["status"], "failed");
 }
 
 #[test]
