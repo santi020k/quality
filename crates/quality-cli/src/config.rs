@@ -715,16 +715,12 @@ struct GateTasks {
     split: Option<String>,
 }
 
-/// The repository gate as tasks. A script that is a pure serial chain becomes
-/// one task per step in its original order; anything that needs a shell stays
-/// one `repository-check` task that runs the script as written.
+/// Split a chain of named package scripts. Keep other gates in one
+/// `repository-check` task so they retain the package manager's environment.
 fn detect_gate_tasks(project: &Project, gate: GateProfile, config: &Config) -> Option<GateTasks> {
     let whole = detect_repository_check(project, gate)?;
-    let options = crate::task_import::ImportOptions {
-        gate,
-        ..Default::default()
-    };
-    Some(match crate::task_import::plan(project, config, &options) {
+    let plan = crate::task_import::plan_repository_gate(project, config, gate);
+    Some(match plan {
         Ok(plan) => GateTasks {
             tasks: plan
                 .tasks

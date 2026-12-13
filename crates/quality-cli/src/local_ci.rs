@@ -283,7 +283,7 @@ pub fn execute(
     let started = Instant::now();
     let mut failed = false;
     let mut results = Vec::with_capacity(hook.steps.len());
-    let input = pre_push::HookInput::prepare(root, hook_name, hook, &mode)?;
+    let input = pre_push::HookInput::prepare(hook_name, hook, &mode)?;
 
     for (index, step) in hook.steps.iter().enumerate() {
         let number = index + 1;
@@ -988,7 +988,10 @@ fn execute_step(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    match input.configure(&mut command).and_then(|()| command.spawn()) {
+    match input
+        .configure(root, &mut command)
+        .and_then(|()| command.spawn())
+    {
         Ok(mut child) => {
             let stdout = child
                 .stdout

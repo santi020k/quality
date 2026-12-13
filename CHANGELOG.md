@@ -81,11 +81,10 @@ release notes are generated from the same versioned changes.
   too). The workflow also accepts `pull-request-command` with `QUALITY_BASE_REF`
   for changed-file checks and `quality-version` to install an exact release.
 
-  `quality init` (and a preset applied to a repository without tasks) now imports
-  a gate script that is a pure serial chain as one task per step, in its original
-  order, instead of one opaque `repository-check` task. Scripts that need a shell
-  are still imported whole, and an existing `quality.yml` is never rewritten
-  unless `--force` is passed.
+  `quality init` and presets for repositories without tasks split serial chains
+  of calls to named package scripts in their original order. Other gates run in
+  one `repository-check` task with the package manager's script environment.
+  Explicit imports flag direct commands that leave that environment.
 
   Declared `inputs` now also select tasks in `quality check --changed`: a task
   none of whose inputs changed is reported under `unchanged` (pretty, agent, JSON,

@@ -3,9 +3,9 @@
 //! A gate imported as one `pnpm run verify` task is a single opaque process, so
 //! nothing in it runs in parallel or is cached. This module reads a script that
 //! is a pure `&&` chain (or an `npm-run-all` list) and proposes one task per
-//! step. Semantics are never changed silently: steps keep their original order
-//! through `depends_on` unless the caller marks them independent, and anything
-//! that needs a shell to mean the same thing is refused or kept whole.
+//! step. Steps keep their original order through `depends_on` unless the caller
+//! marks them independent. Automatic imports split calls to named scripts and
+//! keep each script's command and package-manager environment intact.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -55,6 +55,7 @@ pub struct ImportPlan {
     pub tasks: Vec<PlannedTask>,
     /// The single-process task this import supersedes, when one exists.
     pub replaces: Option<String>,
+    runs_outside_scripts: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -66,6 +67,27 @@ pub struct ImportOptions {
 }
 
 pub fn plan(project: &Project, config: &Config, options: &ImportOptions) -> Result<ImportPlan> {
+    plan_tasks(project, config, options, false)
+}
+
+pub(crate) fn plan_repository_gate(
+    project: &Project,
+    config: &Config,
+    gate: GateProfile,
+) -> Result<ImportPlan> {
+    let options = ImportOptions {
+        gate,
+        ..ImportOptions::default()
+    };
+    plan_tasks(project, config, &options, true)
+}
+
+fn plan_tasks(
+    project: &Project,
+    config: &Config,
+    options: &ImportOptions,
+    package_scripts_only: bool,
+) -> Result<ImportPlan> {
     let path = project.root.join("package.json");
     let text =
         fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
@@ -94,18 +116,33 @@ pub fn plan(project: &Project, config: &Config, options: &ImportOptions) -> Resu
         );
     }
 
-    let stages = expand(
-        project,
-        scripts,
-        &manager,
-        command,
-        &mut vec![script.clone()],
-    )
-    .with_context(|| format!("`{script}` cannot be split safely"))?;
+    let stages = if package_scripts_only {
+        let steps = split_chain(command)?;
+        if steps
+            .iter()
+            .any(|step| invoked_script(scripts, &step.tokens).is_none())
+        {
+            bail!("`{script}` contains commands outside named package scripts");
+        }
+        steps.into_iter().map(|step| vec![step]).collect()
+    } else {
+        expand(
+            project,
+            scripts,
+            &manager,
+            command,
+            &mut vec![script.clone()],
+        )
+        .with_context(|| format!("`{script}` cannot be split safely"))?
+    };
     let total: usize = stages.iter().map(Vec::len).sum();
     if total < 2 {
         bail!("`{script}` runs a single command; there is nothing to split");
     }
+    let runs_outside_scripts = stages
+        .iter()
+        .flatten()
+        .any(|step| invoked_script(scripts, &step.tokens).is_none());
 
     let replaces = config
         .tasks
@@ -203,6 +240,7 @@ pub fn plan(project: &Project, config: &Config, options: &ImportOptions) -> Resu
         manager,
         tasks,
         replaces,
+        runs_outside_scripts,
     })
 }
 
@@ -236,6 +274,11 @@ pub fn render(plan: &ImportPlan) -> String {
     }
     if let Some(replaced) = &plan.replaces {
         let _ = writeln!(output, "\nReplaces the single-process task `{replaced}`.");
+    }
+    if plan.runs_outside_scripts {
+        output.push_str(
+            "\nSome tasks run outside the original package script. Keep the gate whole if those tasks depend on variables such as `npm_lifecycle_event`.\n",
+        );
     }
     let ordered = plan
         .tasks
@@ -885,6 +928,8 @@ mod tests {
         let text = render(&plan);
         assert!(text.contains("Order: after lint"), "{text}");
         assert!(text.contains("4 tasks keep the script's order"), "{text}");
+        assert!(text.contains("Some tasks run outside the original package script"));
+        assert!(text.contains("npm_lifecycle_event"));
     }
 
     #[test]

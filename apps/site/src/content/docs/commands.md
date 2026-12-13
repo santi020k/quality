@@ -10,12 +10,12 @@ Detect intentionally configured analyzers and write a starter `quality.yml`.
 Existing configuration is not overwritten implicitly. A root
 `verify:quality`, `verify`, `validate`, `check`, `pre-push`, or `prepush`
 package script becomes the repository gate without duplicating analyzer
-checks. When that script is a pure serial chain (`a && b`, `run-s a b`), it is
-imported as one task per step with `depends_on` keeping the original order, so
-nothing changes meaning. A script that needs a shell stays one
-`repository-check` task that runs it as written. The generated file and the
-command output point to `quality tasks import --independent-known --force` and
-to declaring `inputs` as the next steps toward parallel, cached runs.
+checks. A serial chain such as `pnpm run lint && pnpm run test` becomes one
+task per named script, with `depends_on` keeping the original order. Other
+gates run as one `repository-check` task in the package manager's script
+environment. For split gates, the generated file and command output point to
+`quality tasks import --independent-known --force` and declaring `inputs` as
+the next steps toward parallel, cached runs.
 Otherwise, a root `typecheck` or `type-check` script becomes a change-aware
 task.
 
@@ -210,6 +210,8 @@ Splits a serial package script into one task per step, preserving its order with
 `depends_on`. Without `SCRIPT`, the script `quality init` would import is used.
 `--dry-run` prints the plan without writing; `--force` replaces tasks that
 already use the same IDs. See [configuration](/configuration) for the rules.
+When the plan contains direct commands, keep the original gate if they rely on
+its package-script environment, such as `npm_lifecycle_event`.
 
 ## `quality format`
 

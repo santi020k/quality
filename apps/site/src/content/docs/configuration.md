@@ -136,10 +136,10 @@ the Quality version, the operating system and architecture, and every
 `package.json`, lockfile, and runtime pin (`.node-version`, `.nvmrc`,
 `.tool-versions`, `rust-toolchain*`, `turbo.json`) at the repository root or in
 the task's directory. Set `QUALITY_CACHE_SALT` for anything else that changes
-results, such as a runtime version chosen by CI. Only clean passes are stored:
-no failures, no diagnostics, no truncated output. A task that depends on an
-uncached task is not cached either, and a cached task runs again whenever a task
-that depends on it must run, because that task may need the files it produces.
+results, such as a runtime version chosen by CI. Quality stores clean passes
+with zero diagnostics and complete output. It reuses cached passes for tasks
+linked by dependencies only when every task in the group has a hit. If one task
+must run, the group runs so each check sees the files its dependencies produce.
 
 Results are small JSON files under `.quality/cache`; `cache.directory` or the
 `QUALITY_CACHE_DIR` environment variable moves it, and `cache.enabled: false`
@@ -153,8 +153,8 @@ owned ESLint cache files; legacy or unknown files remain untouched. The cache
 requires a Git work tree; elsewhere tasks simply run. Tasks run without result
 caching when their inputs are symlinks or fall under linked directories or
 submodules. Git does not list the contents of those paths from the parent work
-tree. An input edited while its task is running can be recorded against the
-earlier contents, so avoid editing inputs mid-run.
+tree. Quality hashes inputs before and after each executing task and saves a
+pass only when both hashes match.
 
 ### ESLint's file cache is opt-in
 
@@ -187,12 +187,11 @@ stale one.
 
 ### Split an imported gate
 
-`quality init` now imports a serial `verify`, `validate`, or `check` script as
-one task per step, in its original order. Configurations written by earlier
-releases, and scripts imported whole, have a single `repository-check` task
-instead: Quality can only start one process for it, so nothing in it runs in
-parallel or is cached. `quality tasks import` rewrites it as one task per step,
-and is also how you relax the order of a gate `init` already split:
+`quality init` and presets split a serial gate when each step calls an existing
+package script. Each task runs that script intact in its original order. Gates
+with direct commands keep their package-script environment in one
+`repository-check` task. Use `quality tasks import` to preview an explicit
+split or relax the order of a gate that `init` already split:
 
 ```sh
 quality tasks import --dry-run          # print the plan and the resulting tasks
@@ -220,9 +219,10 @@ Scripts that need a shell to mean the same thing (pipes, `||`, `;`, redirects,
 globs, variables, `cd`, inline environment variables) are refused at the top
 level and kept as one task when nested. A script with `pre`/`post` lifecycle
 scripts is never inlined. Bare commands run through `pnpm exec` or `yarn exec`
-so `node_modules/.bin` still resolves. The import replaces the matching
-`repository-check` task, never adds `inputs` (add them yourself to enable
-caching), and edits only the `tasks` block of `quality.yml`: replaced entries
+so `node_modules/.bin` still resolves. Keep the gate whole if direct commands
+rely on variables supplied by the package script, such as `npm_lifecycle_event`.
+The import replaces the matching `repository-check` task, leaves `inputs` for
+you to declare, and edits only the `tasks` block of `quality.yml`: replaced entries
 are removed and the new tasks appended, so comments, key order, and formatting
 everywhere else are kept. The edit is applied only when the result parses to
 exactly the intended configuration. Layouts it cannot edit as text (a

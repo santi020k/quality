@@ -232,7 +232,11 @@ fn init_preserves_the_canonical_repository_check() {
         temp.path().join("package.json"),
         r#"{
             "packageManager":"pnpm@11.0.0",
-            "scripts":{"verify":"pnpm run lint && pnpm run typecheck"},
+            "scripts":{
+                "verify":"pnpm run lint && pnpm run typecheck",
+                "lint":"eslint . && node check.cjs",
+                "typecheck":"tsc --noEmit"
+            },
             "devDependencies":{"eslint":"9.0.0"}
         }"#,
     )
@@ -244,7 +248,7 @@ fn init_preserves_the_canonical_repository_check() {
     let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
     assert!(config.contains("eslint:"));
     assert!(config.contains("check: false"));
-    // A pure serial chain becomes one task per step, in its original order.
+    // Each task keeps its own package script and their order is preserved.
     assert!(!config.contains("repository-check:"), "{config}");
     assert!(config.contains("The `verify` script was split"), "{config}");
     assert!(config.contains("--independent-known"), "{config}");
@@ -311,42 +315,38 @@ fn init_keeps_a_gate_that_needs_a_shell_as_one_task() {
 }
 
 #[test]
-fn init_preserves_package_local_lookup_before_dependency_installation() {
-    for manager in ["npm", "bun", "pnpm"] {
+fn generated_gates_keep_direct_commands_in_the_package_script_environment() {
+    for (manager, command) in [
+        ("npm", &["init"][..]),
+        ("bun", &["init"][..]),
+        ("pnpm", &["init"][..]),
+        (
+            "pnpm",
+            &["preset", "apply", "minimal", "--only", "javascript"][..],
+        ),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         fs::write(
             temp.path().join("package.json"),
             serde_json::json!({
                 "packageManager": format!("{manager}@1.0.0"),
-                "scripts": {"verify": "eslint . && tsc --noEmit"},
+                "scripts": {"verify": "printf x && node check.cjs"},
                 "devDependencies": {"eslint": "9.0.0", "typescript": "6.0.0"},
             })
             .to_string(),
         )
         .unwrap();
-        let output = quality(temp.path(), &["init"]);
-        assert!(output.status.success(), "{manager}: {output:?}");
+        let output = quality(temp.path(), command);
+        assert!(output.status.success(), "{manager} {command:?}: {output:?}");
         let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
         let parsed: serde_json::Value = yaml_serde::from_str(&config).unwrap();
         let tasks = parsed["tasks"].as_object().unwrap();
-        if manager == "pnpm" {
-            assert_eq!(tasks.len(), 2, "{config}");
-            assert_eq!(
-                tasks["eslint-2"]["args"],
-                serde_json::json!(["exec", "eslint", "."])
-            );
-            assert_eq!(
-                tasks["tsc"]["args"],
-                serde_json::json!(["exec", "tsc", "--noEmit"])
-            );
-        } else {
-            assert_eq!(tasks.len(), 1, "{config}");
-            assert_eq!(tasks["repository-check"]["command"], manager);
-            assert_eq!(
-                tasks["repository-check"]["args"],
-                serde_json::json!(["run", "verify"])
-            );
-        }
+        assert_eq!(tasks.len(), 1, "{config}");
+        assert_eq!(tasks["repository-check"]["command"], manager);
+        assert_eq!(
+            tasks["repository-check"]["args"],
+            serde_json::json!(["run", "verify"])
+        );
     }
 }
 
@@ -355,7 +355,14 @@ fn init_selects_fast_and_full_repository_gates_explicitly() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(
         temp.path().join("package.json"),
-        r#"{"scripts":{"verify:fast":"eslint .","verify:full":"pnpm test && pnpm build"}}"#,
+        r#"{
+            "scripts":{
+                "verify:fast":"eslint .",
+                "verify:full":"pnpm test && pnpm build",
+                "test":"node test.mjs",
+                "build":"node build.mjs"
+            }
+        }"#,
     )
     .unwrap();
 
@@ -2948,9 +2955,13 @@ hooks:
         r#"set -eu
 cat > ".git/$1.refs"
 printf '%s/%s' "${QUALITY_PUSH_BASE-}" "${QUALITY_PUSH_HEAD-}" > ".git/$1.range"
+if test "$1" = first && test -f .git/dirty-after-first; then
+    printf 'changed by the first step\n' > tracked.txt
+fi
 "#,
     )
     .unwrap();
+    fs::write(root.join("tracked.txt"), "original\n").unwrap();
     git(&root, &["add", "."]);
     git(&root, &["commit", "-qm", "fixture"]);
     assert!(quality(&root, &["hooks", "install"]).status.success());
@@ -2982,12 +2993,9 @@ printf '%s/%s' "${QUALITY_PUSH_BASE-}" "${QUALITY_PUSH_HEAD-}" > ".git/$1.range"
             refs,
             fs::read_to_string(root.join(".git/second.refs")).unwrap()
         );
-        let range = fs::read_to_string(root.join(".git/first.range")).unwrap();
-        assert_eq!(
-            range,
-            fs::read_to_string(root.join(".git/second.range")).unwrap()
-        );
-        (refs, range)
+        let ranges = ["first", "second"]
+            .map(|step| fs::read_to_string(root.join(format!(".git/{step}.range"))).unwrap());
+        (refs, ranges)
     };
     let head = || {
         let result = isolated_command("git")
@@ -3002,40 +3010,56 @@ printf '%s/%s' "${QUALITY_PUSH_BASE-}" "${QUALITY_PUSH_HEAD-}" > ".git/$1.range"
             .to_owned()
     };
     let target = "refs/heads/topic:refs/heads/release-test";
+    let no_range = ["/", "/"];
     let base = head();
-    assert_eq!(push(&[target]).1, "/"); // New remote branch.
+    assert_eq!(push(&[target]).1, no_range); // New remote branch.
     git(&root, &["commit", "--allow-empty", "-qm", "fast forward"]);
     let new_head = head();
-    let (refs, range) = push(&[target]);
+    let (refs, ranges) = push(&[target]);
     assert_eq!(
         refs.trim_end(),
         format!("refs/heads/topic {new_head} refs/heads/release-test {base}")
     );
-    assert_eq!(range, format!("{base}/{new_head}"));
+    let verified = format!("{base}/{new_head}");
+    assert_eq!(ranges, [verified.as_str(); 2]);
+    // A step may change inputs before the next check runs.
+    git(&root, &["commit", "--allow-empty", "-qm", "step mutation"]);
+    let next_head = head();
+    let dirty_marker = root.join(".git/dirty-after-first");
+    fs::write(&dirty_marker, "").unwrap();
+    assert_eq!(
+        push(&[target]).1,
+        [format!("{new_head}/{next_head}").as_str(), "/"]
+    );
+    fs::remove_file(dirty_marker).unwrap();
+    git(&root, &["restore", "--", "tracked.txt"]);
     // A clean commit range cannot describe unstaged or untracked inputs.
     git(&root, &["commit", "--allow-empty", "-qm", "more work"]);
     fs::write(root.join("untracked"), "").unwrap();
-    assert_eq!(push(&[target]).1, "/");
+    assert_eq!(push(&[target]).1, no_range);
     fs::remove_file(root.join("untracked")).unwrap();
     git(
         &root,
         &["commit", "--allow-empty", "-qm", "multiple updates"],
     );
-    let (refs, range) = push(&[target, "HEAD:refs/heads/other"]);
+    let (refs, ranges) = push(&[target, "HEAD:refs/heads/other"]);
     assert_eq!(refs.lines().count(), 2);
-    assert_eq!(range, "/");
-    assert_eq!(push(&[":refs/heads/other"]).1, "/");
+    assert_eq!(ranges, no_range);
+    assert_eq!(push(&[":refs/heads/other"]).1, no_range);
     git(&root, &["checkout", "-qb", "diverged", &base]);
     git(
         &root,
         &["commit", "--allow-empty", "-qm", "divergent history"],
     );
-    assert_eq!(push(&["+HEAD:refs/heads/release-test"]).1, "/");
+    assert_eq!(push(&["+HEAD:refs/heads/release-test"]).1, no_range);
     git(&root, &["checkout", "-q", "topic"]);
     git(&root, &["branch", "unpublished", "HEAD~1"]);
     // A valid fast-forward to a different local commit cannot narrow checks on this checkout.
-    assert_eq!(push(&[&format!("{base}:refs/heads/side")]).1, "/");
-    assert_eq!(push(&["refs/heads/unpublished:refs/heads/side"]).1, "/");
+    assert_eq!(push(&[&format!("{base}:refs/heads/side")]).1, no_range);
+    assert_eq!(
+        push(&["refs/heads/unpublished:refs/heads/side"]).1,
+        no_range
+    );
 
     // A local replay has no Git push context, even with stale values in the shell.
     let local = isolated_command(env!("CARGO_BIN_EXE_quality"))

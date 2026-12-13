@@ -14,16 +14,11 @@ use crate::config::HookConfig;
 pub(super) struct HookInput {
     updates: Option<NamedTempFile>,
     expose_range: bool,
-    range: Option<(String, String)>,
+    range_record: Option<Vec<u8>>,
 }
 
 impl HookInput {
-    pub(super) fn prepare(
-        root: &Path,
-        event: &str,
-        hook: &HookConfig,
-        mode: &RunMode,
-    ) -> Result<Self> {
+    pub(super) fn prepare(event: &str, hook: &HookConfig, mode: &RunMode) -> Result<Self> {
         let mut input = Self {
             expose_range: hook.expose_push_range,
             ..Self::default()
@@ -47,18 +42,23 @@ impl HookInput {
         if input.expose_range && bytes <= 64 * 1024 {
             let mut record = Vec::new();
             updates.reopen()?.read_to_end(&mut record)?;
-            input.range = verified_range(root, &record);
+            input.range_record = Some(record);
         }
         input.updates = Some(updates);
         Ok(input)
     }
 
-    pub(super) fn configure(&self, command: &mut Command) -> io::Result<()> {
+    pub(super) fn configure(&self, root: &Path, command: &mut Command) -> io::Result<()> {
         if self.expose_range {
             command
                 .env_remove("QUALITY_PUSH_BASE")
                 .env_remove("QUALITY_PUSH_HEAD");
-            if let Some((base, head)) = &self.range {
+            // A previous step can change the checkout even when it succeeds.
+            if let Some((base, head)) = self
+                .range_record
+                .as_deref()
+                .and_then(|record| verified_range(root, record))
+            {
                 command
                     .env("QUALITY_PUSH_BASE", base)
                     .env("QUALITY_PUSH_HEAD", head);

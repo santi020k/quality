@@ -42,9 +42,9 @@ quality tasks import --dry-run
 
 The plan lists one task per step of the gate script and the task each one
 waits for. By default every step depends on the previous one, which is exactly
-what `a && b` does. If the command refuses the script, it names the shell
-syntax that blocks it; move that part into its own package script or keep the
-gate as one task.
+what `a && b` does. If the command refuses the script, its error explains what
+blocks the split. Keep the gate as one task if direct commands depend on its
+package-script environment, such as `npm_lifecycle_event`.
 
 ## 3. Write it and confirm nothing changed
 
