@@ -96,8 +96,14 @@ pub fn plan(project: &Project, config: &Config, options: &ImportOptions) -> Resu
         }
     }
 
-    let stages = expand(scripts, &manager, command, &mut vec![script.clone()])
-        .with_context(|| format!("`{script}` cannot be split safely"))?;
+    let stages = expand(
+        project,
+        scripts,
+        &manager,
+        command,
+        &mut vec![script.clone()],
+    )
+    .with_context(|| format!("`{script}` cannot be split safely"))?;
     let total: usize = stages.iter().map(Vec::len).sum();
     if total < 2 {
         bail!("`{script}` runs a single command; there is nothing to split");
@@ -148,7 +154,7 @@ pub fn plan(project: &Project, config: &Config, options: &ImportOptions) -> Resu
             } else {
                 None
             };
-            let (command, args) = task_command(project, &manager, &step.tokens);
+            let (command, args) = task_command(project, &manager, &step.tokens)?;
             let depends_on = if independent.is_some() {
                 Vec::new()
             } else {
@@ -435,6 +441,7 @@ fn edit_tasks_block(
 
 /// Expands a script into ordered stages, inlining nested serial scripts.
 fn expand(
+    project: &Project,
     scripts: &Scripts,
     manager: &str,
     command: &str,
@@ -454,13 +461,13 @@ fn expand(
                     stages.push(steps);
                 } else {
                     for step in steps {
-                        stages.extend(expand_step(scripts, manager, step, visiting)?);
+                        stages.extend(expand_step(project, scripts, manager, step, visiting)?);
                     }
                 }
                 continue;
             }
         }
-        stages.extend(expand_step(scripts, manager, step, visiting)?);
+        stages.extend(expand_step(project, scripts, manager, step, visiting)?);
     }
     Ok(stages)
 }
@@ -468,12 +475,14 @@ fn expand(
 /// Expands `<manager> run <script>` in place when that script is itself a safe chain
 /// without lifecycle scripts; otherwise the step stays one task.
 fn expand_step(
+    project: &Project,
     scripts: &Scripts,
     manager: &str,
     step: Step,
     visiting: &mut Vec<String>,
 ) -> Result<Vec<Stage>> {
     let Some(name) = invoked_script(scripts, &step.tokens) else {
+        task_command(project, manager, &step.tokens)?;
         return Ok(vec![vec![step]]);
     };
     let lifecycle = [format!("pre{name}"), format!("post{name}")]
@@ -486,11 +495,11 @@ fn expand_step(
         return Ok(vec![vec![step]]);
     };
     visiting.push(name.to_owned());
-    let nested = expand(scripts, manager, command, visiting);
+    let nested = expand(project, scripts, manager, command, visiting);
     visiting.pop();
     match nested {
         Ok(stages) if stages.iter().map(Vec::len).sum::<usize>() > 1 => Ok(stages),
-        // A single command or a script that needs a shell keeps running as written.
+        // A script that cannot be split safely keeps running as written.
         _ => Ok(vec![vec![step]]),
     }
 }
@@ -621,7 +630,8 @@ fn split_chain(command: &str) -> Result<Vec<Step>> {
         }
         if matches!(
             first,
-            "." | "alias"
+            "." | ":"
+                | "alias"
                 | "cd"
                 | "eval"
                 | "exec"
@@ -638,35 +648,38 @@ fn split_chain(command: &str) -> Result<Vec<Step>> {
                 | "unalias"
                 | "unset"
         ) {
-            bail!("it uses the shell builtin `{first}`, which changes later steps");
+            bail!("it uses the shell builtin `{first}`, which a task cannot reproduce");
         }
     }
     Ok(steps)
 }
 
-/// Package scripts resolve commands from `node_modules/.bin`; tasks do not, so
-/// a bare command is run through the package manager to keep that lookup.
-fn task_command(project: &Project, manager: &str, tokens: &[String]) -> (PathBuf, Vec<String>) {
+/// Preserve the package script's local binary lookup without introducing downloads.
+fn task_command(
+    project: &Project,
+    manager: &str,
+    tokens: &[String],
+) -> Result<(PathBuf, Vec<String>)> {
     let first = tokens[0].as_str();
     if PACKAGE_MANAGERS.contains(&first) {
-        return (PathBuf::from(first), tokens[1..].to_vec());
+        return Ok((PathBuf::from(first), tokens[1..].to_vec()));
     }
     match manager {
         "pnpm" | "yarn" => {
             let mut args = vec!["exec".to_owned()];
             args.extend(tokens.iter().cloned());
-            (PathBuf::from(manager), args)
+            Ok((PathBuf::from(manager), args))
         }
-        // `npm exec` and `bun x` may download a missing package; use the
-        // installed binary directly instead.
+        _ if first.contains('/') => Ok((PathBuf::from(first), tokens[1..].to_vec())),
+        // Keep the package script when an install could change which command
+        // it resolves. Never substitute an executable from the ambient PATH.
         _ => {
             let local = Path::new("node_modules/.bin").join(first);
-            let command = if !first.contains('/') && project.root.join(&local).exists() {
-                local
-            } else {
-                PathBuf::from(first)
-            };
-            (command, tokens[1..].to_vec())
+            let executable = which::which_in(local, None::<&str>, &project.root).with_context(|| {
+                format!("`{first}` has no executable in node_modules/.bin; keep the package script or use an explicit command path")
+            })?;
+            let command = executable.strip_prefix(&project.root)?.to_path_buf();
+            Ok((command, tokens[1..].to_vec()))
         }
     }
 }
@@ -983,6 +996,7 @@ mod tests {
             ),
             ("pnpm lint \\\n&& pnpm test", "shell syntax `\\`"),
             ("pnpm lint & pnpm test", "shell syntax `&`"),
+            (": && node --version", "shell builtin `:`"),
             ("cd app && pnpm test", "shell builtin `cd`"),
             ("ulimit -n 1024 && pnpm test", "shell builtin `ulimit`"),
             ("umask 077 && pnpm build", "shell builtin `umask`"),
@@ -1077,18 +1091,73 @@ mod tests {
         .unwrap_err();
         assert!(format!("{undetected:#}").contains("name the script to import"));
 
-        let plan = planned(
-            serde_json::json!({
-                "packageManager": "npm@11.0.0",
-                "scripts": {"verify": "eslint . && eslint tests && npm run eslint", "eslint": "eslint ."}
-            }),
-            ImportOptions::default(),
-        )
-        .unwrap();
+        let (directory, project) = project(serde_json::json!({
+            "packageManager": "npm@11.0.0",
+            "scripts": {"verify": "eslint . && eslint tests && npm run eslint", "eslint": "eslint ."}
+        }));
+        let local = write_local_binary(directory.path(), "eslint");
+        let plan = plan(&project, &Config::default(), &ImportOptions::default()).unwrap();
         let ids: Vec<_> = plan.tasks.iter().map(|task| task.id.as_str()).collect();
         assert_eq!(ids, ["eslint-2", "eslint-3", "eslint-4"]);
-        assert_eq!(plan.tasks[0].task.command, PathBuf::from("eslint"));
+        assert_eq!(plan.tasks[0].task.command, local);
         assert_eq!(plan.tasks[0].task.args, ["."]);
+    }
+
+    fn write_local_binary(root: &Path, name: &str) -> PathBuf {
+        let bin = Path::new("node_modules/.bin");
+        fs::create_dir_all(root.join(bin)).unwrap();
+        let local = if cfg!(windows) {
+            bin.join(format!("{name}.cmd"))
+        } else {
+            bin.join(name)
+        };
+        let file = root.join(&local);
+        fs::write(&file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        local
+    }
+
+    #[test]
+    fn npm_and_bun_keep_unresolved_binaries_in_the_package_script() {
+        for manager in ["npm", "bun"] {
+            let (directory, project) = project(serde_json::json!({
+                "packageManager": format!("{manager}@1.0.0"),
+                "scripts": {
+                    "verify": format!("{manager} run checks && ./native-check"),
+                    "checks": "eslint . && tsc --noEmit"
+                }
+            }));
+            let plan_steps = |script: &str| {
+                plan(
+                    &project,
+                    &Config::default(),
+                    &ImportOptions {
+                        script: Some(script.to_owned()),
+                        ..ImportOptions::default()
+                    },
+                )
+            };
+            let error = plan_steps("checks").unwrap_err();
+            assert!(format!("{error:#}").contains("node_modules/.bin"));
+
+            let wrapped = plan_steps("verify").unwrap();
+            assert_eq!(wrapped.tasks.len(), 2);
+            assert_eq!(wrapped.tasks[0].task.command, Path::new(manager));
+            assert_eq!(wrapped.tasks[0].task.args, ["run", "checks"]);
+            assert_eq!(wrapped.tasks[1].task.command, Path::new("./native-check"));
+
+            let eslint = write_local_binary(directory.path(), "eslint");
+            let tsc = write_local_binary(directory.path(), "tsc");
+            let installed = plan_steps("verify").unwrap();
+            assert_eq!(installed.tasks.len(), 3);
+            assert_eq!(installed.tasks[0].task.command, eslint);
+            assert_eq!(installed.tasks[1].task.command, tsc);
+            assert_eq!(installed.tasks[1].task.args, ["--noEmit"]);
+        }
     }
 
     #[test]

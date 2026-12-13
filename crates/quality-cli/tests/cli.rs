@@ -277,6 +277,7 @@ fn init_keeps_a_gate_that_needs_a_shell_as_one_task() {
     for script in [
         "pnpm run lint | tee lint.log",
         "pnpm run lint || true",
+        ": && node --version",
         "node lint.mjs && node build.mjs\nnode test.mjs",
         "node lint.mjs && node check.mjs src/[ab].ts",
         "CI=1 pnpm run lint && pnpm run typecheck",
@@ -306,6 +307,46 @@ fn init_keeps_a_gate_that_needs_a_shell_as_one_task() {
         assert!(!config.contains("depends_on"), "{script}: {config}");
         assert!(!config.contains("was split"), "{script}: {config}");
         assert!(!String::from_utf8_lossy(&output.stdout).contains("ordered tasks"));
+    }
+}
+
+#[test]
+fn init_preserves_package_local_lookup_before_dependency_installation() {
+    for manager in ["npm", "bun", "pnpm"] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("package.json"),
+            serde_json::json!({
+                "packageManager": format!("{manager}@1.0.0"),
+                "scripts": {"verify": "eslint . && tsc --noEmit"},
+                "devDependencies": {"eslint": "9.0.0", "typescript": "6.0.0"},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let output = quality(temp.path(), &["init"]);
+        assert!(output.status.success(), "{manager}: {output:?}");
+        let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
+        let parsed: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+        let tasks = parsed["tasks"].as_object().unwrap();
+        if manager == "pnpm" {
+            assert_eq!(tasks.len(), 2, "{config}");
+            assert_eq!(
+                tasks["eslint-2"]["args"],
+                serde_json::json!(["exec", "eslint", "."])
+            );
+            assert_eq!(
+                tasks["tsc"]["args"],
+                serde_json::json!(["exec", "tsc", "--noEmit"])
+            );
+        } else {
+            assert_eq!(tasks.len(), 1, "{config}");
+            assert_eq!(tasks["repository-check"]["command"], manager);
+            assert_eq!(
+                tasks["repository-check"]["args"],
+                serde_json::json!(["run", "verify"])
+            );
+        }
     }
 }
 
