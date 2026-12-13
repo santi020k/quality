@@ -20,6 +20,20 @@ use std::time::Instant;
 #[cfg(unix)]
 static ACTIVE_GROUPS: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 
+#[cfg(unix)]
+pub(crate) fn inherits_terminal() -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Redirected stdin does not detach the controlling terminal. An analyzer
+    // can still open /dev/tty directly, so avoid putting it in a background group.
+    io::stdin().is_terminal()
+        || std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+            .open("/dev/tty")
+            .is_ok()
+}
+
 /// Owns the signal thread for the entire CLI invocation. It must be installed
 /// before worker threads start and dropped only as `main` returns: signal-hook
 /// unregisters callbacks, but cannot restore prior handlers without races.
@@ -107,7 +121,7 @@ pub struct AnalyzerProcess {
 impl AnalyzerProcess {
     pub fn spawn(mut command: Command) -> io::Result<Self> {
         #[cfg(unix)]
-        if !io::stdin().is_terminal() {
+        if !inherits_terminal() {
             use std::os::unix::process::CommandExt;
 
             // A separate process group would be a background group relative

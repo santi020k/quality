@@ -91,29 +91,28 @@ fn write_config(root: &std::path::Path, config: &str) {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn run_in_terminal(root: &std::path::Path, input: Option<&[u8]>) -> serde_json::Value {
+fn run_in_terminal(
+    root: &std::path::Path,
+    input: Option<&[u8]>,
+    redirect_stdin: bool,
+) -> serde_json::Value {
     use std::io::Write;
 
     // Both supported Unix CI images provide script; its child has a real
     // controlling terminal, unlike simply inheriting a PTY file descriptor.
     let mut command = Command::new("/usr/bin/script");
+    let run_quality = if redirect_stdin {
+        "exec \"$QUALITY_TEST_BINARY\" --root \"$QUALITY_TEST_ROOT\" check --format json < /dev/null"
+    } else {
+        "exec \"$QUALITY_TEST_BINARY\" --root \"$QUALITY_TEST_ROOT\" check --format json"
+    };
     #[cfg(target_os = "macos")]
-    command
-        .args(["-q", "/dev/null", env!("CARGO_BIN_EXE_quality"), "--root"])
-        .arg(root)
-        .args(["check", "--format", "json"]);
+    command.args(["-q", "/dev/null", "/bin/sh", "-c", run_quality]);
     #[cfg(target_os = "linux")]
+    command.args(["--quiet", "--return", "--command", run_quality, "/dev/null"]);
     command
-        .args([
-            "--quiet",
-            "--return",
-            "--command",
-            "exec \"$QUALITY_TEST_BINARY\" --root \"$QUALITY_TEST_ROOT\" check --format json",
-            "/dev/null",
-        ])
         .env("QUALITY_TEST_BINARY", env!("CARGO_BIN_EXE_quality"))
-        .env("QUALITY_TEST_ROOT", root);
-    command
+        .env("QUALITY_TEST_ROOT", root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -169,7 +168,31 @@ fn timed_analyzers_can_read_inherited_terminal_input() {
             config["tasks"]["terminal-input"]["timeout_seconds"] = 2.into();
         }
         write_config(temp.path(), &config.to_string());
-        let report = run_in_terminal(temp.path(), Some(b"hello\n"));
+        let report = run_in_terminal(temp.path(), Some(b"hello\n"), false);
+        assert_eq!(report["results"][0]["status"], "passed", "{report}");
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn analyzers_can_read_the_controlling_terminal_when_stdin_is_redirected() {
+    let _serial = SERIAL.lock().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    for timed in [true, false] {
+        let mut config = serde_json::json!({
+            "version": 1,
+            "tasks": {
+                "terminal-input": {
+                    "command": "sh",
+                    "args": ["-c", "printf ready > terminal-ready; test ! -t 0 && read -r answer < /dev/tty && test \"$answer\" = hello"]
+                }
+            }
+        });
+        if timed {
+            config["tasks"]["terminal-input"]["timeout_seconds"] = 2.into();
+        }
+        write_config(temp.path(), &config.to_string());
+        let report = run_in_terminal(temp.path(), Some(b"hello\n"), true);
         assert_eq!(report["results"][0]["status"], "passed", "{report}");
     }
 }
@@ -183,7 +206,7 @@ fn terminal_timeout_terminates_only_the_owned_child_without_a_group_error() {
         temp.path(),
         "version: 1\ntasks:\n  slow:\n    command: sleep\n    args: [5]\n    timeout_seconds: 1\n",
     );
-    let report = run_in_terminal(temp.path(), None);
+    let report = run_in_terminal(temp.path(), None, false);
     let result = &report["results"][0];
     assert_eq!(result["status"], "failed", "{report}");
     assert_eq!(result["diagnostics"][0]["rule"], "tool-timeout");

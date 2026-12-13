@@ -1516,9 +1516,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reader_start_failure_terminates_an_untimed_analyzer_and_its_descendant() {
-        use std::io::IsTerminal;
-
-        if io::stdin().is_terminal() {
+        if crate::process::inherits_terminal() {
             return;
         }
         let directory = tempfile::tempdir().unwrap();
