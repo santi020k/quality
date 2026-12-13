@@ -560,13 +560,18 @@ pub fn input_matches(input: &str, path: &Path) -> bool {
     while let Some(character) = characters.next() {
         match character {
             '*' if characters.peek() == Some(&'*') => {
-                characters.next();
+                while characters.peek() == Some(&'*') {
+                    characters.next();
+                }
                 if segment_start && characters.peek() == Some(&'/') {
                     characters.next();
                     expression.push_str("(?:[^/]+/)*");
                     segment_start = true;
                     continue;
-                } else if segment_start && characters.peek().is_none() {
+                } else if segment_start
+                    && (characters.peek().is_none() || characters.clone().take(2).eq(['\\', '/']))
+                {
+                    // An escaped slash permits crossing directories but still must match.
                     expression.push_str(".*");
                 } else {
                     expression.push_str("[^/]*");
@@ -579,10 +584,14 @@ pub fn input_matches(input: &str, path: &Path) -> bool {
                     return true;
                 }
             }
-            '\\' => match characters.next() {
-                Some(literal) => expression.push_str(&regex::escape(&literal.to_string())),
-                None => return true,
-            },
+            '\\' => {
+                let Some(literal) = characters.next() else {
+                    return true;
+                };
+                expression.push_str(&regex::escape(&literal.to_string()));
+                segment_start = literal == '/';
+                continue;
+            }
             other => expression.push_str(&regex::escape(&other.to_string())),
         }
         segment_start = character == '/';
@@ -875,6 +884,13 @@ mod tests {
             "./src//./deep",
             ".",
             "src/**/*.ts",
+            "src/***/a.ts",
+            "src/***/b.ts",
+            r"src\/**/a.ts",
+            r"src\/**/b.ts",
+            r"src/**\/a.ts",
+            r"src/**\/b.ts",
+            r"src\/**\/b.ts",
             "**/*.ts",
             "*.ts",
             "src/*.ts",
