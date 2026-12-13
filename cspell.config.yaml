@@ -38,6 +38,7 @@ words:
   - noclobber
   - taskkill
   - aaronmgz
+  - ACDMRT
   - Cartera
   - coolstead
   - fenix
@@ -57,6 +58,7 @@ words:
   - Avenir
   - baselined
   - Bracho
+  - cacheinfo
   - clippy
   - cppcheck
   - peekable
@@ -77,6 +79,8 @@ words:
   - fsmonitor
   - gradlew
   - GHSA
+  - gitlink
+  - gitlinks
   - hexdigit
   - ICASE
   - jxcr
