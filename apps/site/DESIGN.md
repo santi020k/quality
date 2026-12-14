@@ -22,7 +22,7 @@ touch icon uses the favicon artwork on a square, opaque lilac background.
 - `src/pages/index.astro` owns homepage composition and its scoped styles.
   The example terminal uses Lumen CopyButton. CodeTabs provides keyboard navigation,
   clipboard recovery, and a scroll cue when commands overflow.
-- `src/pages/[slug].astro` applies one reading template to all eleven guides.
+- `src/pages/[slug].astro` applies one reading template to every guide.
   Tables of contents come from rendered headings; every guide exposes its
   Markdown source and neighboring pages. Article content is never hidden behind
   reveal animation.
@@ -32,6 +32,14 @@ touch icon uses the favicon artwork on a square, opaque lilac background.
 - `src/scripts/site.ts` owns only consumer lifecycle behavior: preserve theme
   during swaps, dismiss navigation before routing, and make overflowing reading
   examples keyboard reachable. Lumen owns primitive interaction behavior.
+- Header search uses Lumen SearchDialog. `src/pages/search-index.json.ts` builds
+  one record per guide and per `##`/`###` section at build time, and
+  `src/scripts/search.ts` loads it on the first query and ranks matches in the
+  browser. Without script, the trigger opens the documentation overview.
+- `scripts/heading-anchors.mjs` renders Lumen HeadingAnchor markup around guide
+  `##` and `###` headings. Satteri runs it before Astro assigns heading ids, so
+  it assigns them with Astro's slugger; the ids, the page outline, and search
+  links stay identical.
 - The existing Satteri Markdown processor applies protected external links at
   build time. Internal routes, fragments, and downloads keep native navigation.
 

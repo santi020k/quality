@@ -1,5 +1,15 @@
 ---
-import { Button, ButtonLink, Dialog, DialogClose, Icon, NavigationMenu, ThemeToggle } from "@santi020k/lumen-astro";
+import {
+  Button,
+  ButtonLink,
+  Dialog,
+  DialogClose,
+  Icon,
+  NavigationMenu,
+  SearchDialog,
+  SearchDialogTrigger,
+  ThemeToggle,
+} from "@santi020k/lumen-astro";
 import { docsGroups } from "../lib/docs-navigation";
 
 const path = Astro.url.pathname;
@@ -21,6 +31,8 @@ const isCurrent = (href: string) =>
 			{links.map((link) => <a class="nav-link" href={link.href} aria-current={isCurrent(link.href) ? 'page' : undefined}>{link.label}</a>)}
 		</NavigationMenu>
 		<div class="nav-actions">
+			{/* Without script, the trigger opens the documentation overview and its full guide list. */}
+			<SearchDialogTrigger class="site-search-trigger" fallbackHref="/overview/" target="site-search"><Icon name="search" decorative /><span class="site-search-label">Search</span></SearchDialogTrigger>
 			<ThemeToggle aria-label="Toggle color theme" storageKey="quality-theme" />
 			<ButtonLink class="github-link" href="https://github.com/santi020k/quality" newTab variant="unstyled"><span>Source</span><span class="github-link-arrow"><Icon name="arrow-up-right" decorative /></span></ButtonLink>
 			{/* Keep both menu commands native while the dialog controller loads. */}
@@ -28,6 +40,7 @@ const isCurrent = (href: string) =>
 		</div>
 	</div>
 </header>
+<SearchDialog id="site-search" class="site-search" labels={{ title: "Search the documentation", field: "Search guides" }} />
 <Dialog id="site-menu" class="site-menu" aria-labelledby="site-menu-title">
 	<div class="site-menu-heading">
 		<h2 id="site-menu-title">Find your next step.</h2>
@@ -42,3 +55,6 @@ const isCurrent = (href: string) =>
 	</nav>
 	<a class="site-menu-source" href="https://github.com/santi020k/quality" target="_blank" rel="noopener noreferrer">View source on GitHub<Icon name="arrow-up-right" decorative /></a>
 </Dialog>
+<script>
+	import "../scripts/search";
+</script>

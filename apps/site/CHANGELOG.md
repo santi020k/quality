@@ -6,7 +6,11 @@
 
 - Document the Pawl 1 integration and show how to run Pawl as an explicit repository task with the `pawl-json` parser.
 
-- Introduce the Quality 3 branding and upgrade to Lumen 6.1 with self-hosted Inter, copy feedback for example commands, and horizontal scroll cues for long commands. Update Astro to 7.4.13 and OG to 1.2.2.
+- Introduce the Quality 3 branding and upgrade to Lumen 6.1 with self-hosted Inter, copy feedback for example commands, and horizontal scroll cues for long commands. Update Astro to 7.5.1 and OG to 1.2.2.
+
+- Search the guides from the header with Lumen SearchDialog (Ctrl K or Command K), using an index built from the guides at build time. Section headings get Lumen HeadingAnchor permalinks, and long guides get a back-to-top control.
+
+- Add the "Upgrade to Quality 3" guide: version pins, `quality ci github`, the `pawl-json` task, output in agent sessions, new commands, and rollback.
 
 - Add an interactive companion section with setup examples for existing linting tools,
   Pawl, and running the complete repository gate.

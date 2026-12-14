@@ -1,4 +1,6 @@
 @import "@santi020k/lumen-astro/styles/foundation.css";
+/* Markdown renders HeadingAnchor markup without the Astro component that would import this. */
+@import "@santi020k/lumen-astro/styles/components/heading-anchor.css";
 
 /* Ivory, lilac and plum, shared by the site and Lumen primitives. */
 :root,
@@ -209,6 +211,14 @@ input {
   width: 1rem;
   height: 1rem;
 }
+.site-search-trigger {
+  min-height: 44px;
+  font-size: 0.8rem;
+}
+.site-search-trigger svg {
+  width: 1rem;
+  height: 1rem;
+}
 .mobile-menu-trigger {
   display: none;
 }
@@ -379,6 +389,27 @@ input {
   letter-spacing: -0.025em;
   line-height: 1.35;
 }
+.docs-prose .ui-heading-anchor {
+  margin: 3.5rem 0 1.15rem;
+}
+.docs-prose .ui-heading-anchor[data-level="3"] {
+  margin: 2.5rem 0 1rem;
+}
+.docs-prose > .ui-heading-anchor:first-child {
+  margin-top: 0;
+}
+.docs-prose .ui-heading-anchor > :is(h2, h3) {
+  margin: 0;
+}
+.docs-prose .ui-heading-anchor__link {
+  color: hsl(var(--ink-muted));
+  font-family: var(--ui-font);
+  font-weight: 600;
+  text-decoration: none;
+}
+.docs-prose .ui-heading-anchor__link:hover {
+  color: hsl(var(--brand));
+}
 .docs-prose p,
 .docs-prose li {
   color: hsl(var(--ink-soft));
@@ -493,6 +524,23 @@ input {
   }
   .github-link {
     display: none;
+  }
+  /* Phones have no Ctrl K: keep an icon-sized trigger with the label for assistive technology. */
+  .site-search-trigger {
+    width: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+  .site-search-trigger .ui-search-dialog-trigger__shortcut {
+    display: none;
+  }
+  .site-search-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .footer-inner {
     flex-direction: column;

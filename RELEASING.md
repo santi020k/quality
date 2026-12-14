@@ -67,6 +67,9 @@ throughout the rollout.
 
 ## Migrate to Quality 3
 
+The public [upgrade guide](apps/site/src/content/docs/upgrading-to-quality-3.md)
+covers pins, workflow generation, the Pawl task, agent output, and rollback.
+
 Use `quality ci github` in scripts that generate workflows. Move `--install`,
 `--shared-ref`, `--command`, and `--force` after `github`. Existing workflow
 files need no changes for this migration.

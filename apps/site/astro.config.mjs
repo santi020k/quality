@@ -3,6 +3,7 @@
 import { satteri } from "@astrojs/markdown-satteri";
 import { defineConfig } from "astro/config";
 import externalLinks from "./scripts/external-links.mjs";
+import headingAnchors from "./scripts/heading-anchors.mjs";
 
 export default defineConfig({
   site: "https://quality.santi020k.com",
@@ -16,7 +17,7 @@ export default defineConfig({
     },
   },
   markdown: {
-    processor: satteri({ hastPlugins: [externalLinks()] }),
+    processor: satteri({ hastPlugins: [externalLinks(), headingAnchors()] }),
     shikiConfig: { themes: { light: "github-light", dark: "github-dark-default" } },
   },
 });

@@ -45,7 +45,7 @@ Quality's role is the broader repository gate.
 | Both                                                                 | Run Pawl as one Quality task alongside your other configured checks |
 
 Neither tool requires the other. If you combine them, give each check one owner
-so an analyzer does not run twice. See [Pawl integration](/adapters/#pawl-integration-beta)
+so an analyzer does not run twice. See [Pawl integration](/adapters/#pawl-integration)
 for the configuration and current integration limits.
 
 ## Deterministic by design

@@ -91,3 +91,5 @@ Changesets, update the pinned version, then run `quality doctor` and the full
 repository gate. Keep the previous binary or Action tag available so rollback
 only requires restoring that pin; configuration and baseline formats are
 rejected explicitly when unsupported rather than migrated destructively.
+
+To move from 2.x, follow [Upgrade to Quality 3](/upgrading-to-quality-3/).

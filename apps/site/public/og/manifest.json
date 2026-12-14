@@ -260,6 +260,26 @@
         "TechArticle"
       ],
       "title": "Language-aware presets"
+    },
+    "/upgrading-to-quality-3/": {
+      "alt": "Upgrade to Quality 3 — Quality by santi020k",
+      "description": "Move a repository from Quality 2.x to 3.0, with what changed, what to edit, and how to roll back.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "upgrading-to-quality-3.webp",
+          "primary": true,
+          "url": "/og/pages/upgrading-to-quality-3.webp?v=3a566cad6153",
+          "version": "3a566cad6153",
+          "width": 1200
+        }
+      ],
+      "pathname": "/upgrading-to-quality-3/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Upgrade to Quality 3"
     }
   },
   "version": 1

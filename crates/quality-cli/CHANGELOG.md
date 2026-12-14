@@ -8,7 +8,7 @@
 
 - Run Pawl 1 as an explicit repository task with the `pawl-json` parser. Quality reports file findings and setup failures, respects Pawl's warning budget, and leaves baseline management to Pawl.
 
-  Quality 3 also introduces new branding across the documentation and GitHub Action. The documentation uses Lumen 6.1 with self-hosted Inter, copy feedback for example commands, and horizontal scroll cues for long commands.
+  Quality 3 also introduces new branding across the documentation and GitHub Action. The documentation uses Lumen 6.1 with self-hosted Inter, site search (Ctrl K or Command K), section permalinks, copy feedback for example commands, and horizontal scroll cues for long commands. A new guide covers upgrading from Quality 2.x.
 
 ### Minor Changes
 

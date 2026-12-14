@@ -177,6 +177,44 @@ test("docs anchors, source links and protected external links retain their targe
   }
 });
 
+test("section permalinks point at the headings the outline and search use", async ({ page }) => {
+  await page.goto("/configuration/");
+  const permalink = page.getByRole("link", { name: "Link to section: Tool settings", exact: true });
+  await expect(permalink).toHaveAttribute("href", "#tool-settings");
+  await expect(page.locator("h2#tool-settings")).toHaveText("Tool settings");
+  await permalink.focus();
+  await expect(permalink).toBeVisible();
+  await permalink.press("Enter");
+  expect(new URL(page.url()).hash).toBe("#tool-settings");
+});
+
+test("site search opens from the keyboard and follows a section result", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/getting-started/");
+  await page.waitForLoadState("networkidle");
+  await page.locator("main h1").click();
+  await page.keyboard.press("ControlOrMeta+k");
+  const dialog = page.getByRole("dialog", { name: "Search the documentation" });
+  await expect(dialog).toBeVisible();
+  const field = dialog.getByRole("searchbox", { name: "Search guides" });
+  await expect(field).toBeFocused();
+  await field.fill("pawl integration");
+  const result = dialog.getByRole("link", { name: /^Pawl integration/ });
+  await expect(result).toBeVisible();
+  await expect(result).toHaveAttribute("href", /\/adapters\/#pawl-integration$/);
+  await field.press("ArrowDown");
+  await expect(dialog.getByRole("link").first()).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/adapters\/#pawl-integration$/);
+  await expect(dialog).not.toBeVisible();
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Search the documentation" })).toBeVisible();
+  const audit = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  expect(audit.violations).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("the last sidebar link is reachable by scrolling a short desktop page", async ({ page, isMobile }) => {
   test.skip(isMobile, "Desktop sidebar");
   await page.setViewportSize({ width: 1280, height: 600 });

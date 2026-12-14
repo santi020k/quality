@@ -387,7 +387,8 @@ for the configuration and result contracts, cache boundaries, and migration.
 ## `quality ci github`
 
 Quality 3 requires the `github` subcommand. If a script uses `quality ci --install`
-or `quality ci --shared-ref`, insert `github` before the first option.
+or `quality ci --shared-ref`, insert `github` before the first option. The
+[Quality 3 upgrade guide](/upgrading-to-quality-3/) lists the other changes.
 
 Generate a GitHub Actions workflow with an explicit installation command:
 

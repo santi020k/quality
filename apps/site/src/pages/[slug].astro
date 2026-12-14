@@ -1,7 +1,7 @@
 ---
 import type { CollectionEntry } from "astro:content";
 import { getCollection, render } from "astro:content";
-import { Anchor, Breadcrumb, Collapsible, Icon, Pagination, ScrollProgress } from "@santi020k/lumen-astro";
+import { Anchor, BackToTop, Breadcrumb, Collapsible, Icon, Pagination, ScrollProgress } from "@santi020k/lumen-astro";
 import SiteLayout from "../layouts/SiteLayout.astro";
 import { docsGroups, docsItems } from "../lib/docs-navigation";
 
@@ -98,6 +98,8 @@ const pageHeadings = headings
 			</Pagination>
 		</article>
 
+		<BackToTop class="docs-back-to-top" revealAfter={900} focusTarget="#docs-page-title"><Icon name="arrow-up" decorative /> Back to top</BackToTop>
+
 		{pageHeadings.length > 1 && (
 			<aside class="docs-toc" aria-label="Page contents">
 				<p class="docs-group-title">On this page</p>
@@ -147,6 +149,8 @@ const pageHeadings = headings
 	:global(.docs-pagination a:hover strong) { color: hsl(var(--brand)); }
 	:global(.docs-pagination .docs-next) { justify-content: end; justify-items: end; text-align: right; }
 	:global(.docs-mobile-nav), :global(.docs-mobile-toc) { display: none; overflow: visible; }
+	:global(.docs-back-to-top) { position: fixed; right: max(var(--site-gutter), env(safe-area-inset-right)); bottom: max(1.25rem, env(safe-area-inset-bottom)); z-index: 20; min-height: 44px; box-shadow: 0 .5rem 1.5rem hsl(var(--ink) / .12); }
+	:global(.docs-back-to-top svg) { width: 1rem; height: 1rem; }
 	@media (max-width: 72rem) {
 		.docs-layout { grid-template-columns: 12rem minmax(0, 1fr); max-width: 66rem; gap: 2.5rem; }
 		.docs-toc { display: none; }

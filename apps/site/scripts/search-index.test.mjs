@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { plainText, searchRecordsFor } from "../src/lib/search-index.ts";
+
+const guide = (body) => ({ id: "guide", body, data: { title: "Guide", description: "About the guide." } });
+
+test("sections link to the ids Astro rendered and ignore headings inside code", () => {
+  const body = [
+    "Intro with [a link](https://example.com) and `depends_on`.",
+    "",
+    "## Install it",
+    "Run the installer.",
+    "```bash",
+    "## not a heading",
+    "```",
+    "### Verify",
+    "Run `quality doctor`.",
+  ].join("\n");
+  const records = searchRecordsFor(guide(body), [
+    { depth: 2, slug: "install-it", text: "Install it" },
+    { depth: 3, slug: "verify", text: "Verify" },
+  ]);
+
+  assert.deepEqual(
+    records.map(({ href, section }) => [href, section]),
+    [
+      ["/guide/", undefined],
+      ["/guide/#install-it", "Install it"],
+      ["/guide/#verify", "Verify"],
+    ],
+  );
+  assert.equal(records[0].text, "Intro with a link and depends_on.");
+  assert.equal(records[1].text, "Run the installer. not a heading");
+});
+
+test("a heading Astro did not render fails the build instead of linking nowhere", () => {
+  assert.throws(() => searchRecordsFor(guide("## One\ntext\n## Two\ntext"), [{ depth: 2, slug: "one", text: "One" }]));
+});
+
+test("plain text keeps identifiers and drops Markdown syntax", () => {
+  assert.equal(plainText("**Use** [`quality.yml`](/configuration/) | `fail_level` |"), "Use quality.yml fail_level");
+});

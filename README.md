@@ -619,10 +619,11 @@ playground workflow automatically.
 
 ## Find your next step
 
-| Resource                        | Use it for                                              |
-| ------------------------------- | ------------------------------------------------------- |
-| [Contributing](CONTRIBUTING.md) | Contributor setup and validation workflow.              |
-| [Security policy](SECURITY.md)  | Private vulnerability reporting and support boundaries. |
+| Resource                                                                      | Use it for                                              |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------- |
+| [Upgrade to Quality 3](https://quality.santi020k.com/upgrading-to-quality-3/) | Moving a repository from Quality 2.x to 3.0.            |
+| [Contributing](CONTRIBUTING.md)                                               | Contributor setup and validation workflow.              |
+| [Security policy](SECURITY.md)                                                | Private vulnerability reporting and support boundaries. |
 
 ## Generated social images
 
