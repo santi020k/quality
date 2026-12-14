@@ -113,7 +113,8 @@ cache:
 
 - `depends_on` lists other tasks. A task starts only after each of them passed.
   When one fails, is missing, or was itself skipped, the dependent is reported as
-  skipped and the run fails: a gate that did not run cannot pass. Cycles, unknown
+  skipped and the run fails: a gate that did not run cannot pass. A failure whose
+  findings the baseline suppresses counts as passed. Cycles, unknown
   IDs, and self-references are rejected when the configuration loads. `--only`
   and `--exclude` order only the selected tasks; a `--changed` run keeps the
   prerequisites of every task it selects.

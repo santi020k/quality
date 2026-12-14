@@ -15,7 +15,7 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
 const failing = runReplay.tools.filter((tool) => tool.first.status === "failed").length;
 ---
 
-<figure class="replay" data-run-replay data-phase="done" aria-label="Example: a coding agent runs quality check, fixes three findings, and runs it again">
+<figure class="replay" data-run-replay data-phase="done" data-first-total-ms={runReplay.firstMs} data-second-total-ms={runReplay.secondMs} aria-label="Example: a coding agent runs quality check, fixes three findings, and runs it again">
 	<figcaption class="replay-bar">
 		<span class="replay-session">
 			<span class="replay-dot" aria-hidden="true"></span>
@@ -116,8 +116,12 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 		for (const step of steps) step.dataset.shown = 'false';
 		for (const tool of tools) tool.dataset.state = 'idle';
 
-		/** One run of the tools: all start together, each ends after its own time. */
+		/**
+		 * One run of the tools: all start together, each ends after its own time. `wall` is the
+		 * longest tool and scales the bars; the label shows the run's recorded total.
+		 */
 		const run = (start: number, key: 'first' | 'second', wall: number) => {
+			const total = Number(root.dataset[`${key}TotalMs`]);
 			at(start, () => {
 				root.dataset.run = key;
 				if (time) time.textContent = '…';
@@ -145,7 +149,7 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 				});
 			}
 			at(start + 60 + wall, () => {
-				if (time) time.textContent = seconds(wall);
+				if (time) time.textContent = seconds(total);
 			});
 		};
 

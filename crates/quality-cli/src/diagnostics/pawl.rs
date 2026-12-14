@@ -75,6 +75,12 @@ struct Setup {
     fix: Option<String>,
 }
 
+impl Finding {
+    fn is_baseline_growth(&self) -> bool {
+        self.engine == "pawl" && self.engine_rule == "no-baseline-growth"
+    }
+}
+
 /// Pawl names each engine with a short identifier. Any well-formed name is
 /// accepted, so a newer Pawl that adds an engine keeps its reports readable.
 fn engine_name(engine: &str) -> bool {
@@ -90,7 +96,11 @@ impl Report {
         self.report_version == 1
             && self.engines.iter().all(|engine| engine_name(engine))
             && (self.has_baseline || (self.baselined == 0 && !self.can_shrink_baseline))
-            && (!self.nothing_to_check || (self.findings.is_empty() && self.baselined == 0))
+            // `nothingToCheck` describes the file scope. Pawl 1 checks baseline
+            // growth apart from that scope, so a change to the baseline alone
+            // can report that finding with no files to check.
+            && (!self.nothing_to_check
+                || (self.baselined == 0 && self.findings.iter().all(Finding::is_baseline_growth)))
             && self.findings.iter().all(|finding| {
                 engine_name(&finding.engine)
                     && finding
@@ -251,5 +261,35 @@ mod tests {
                 "{malformed:?}"
             );
         }
+    }
+
+    #[test]
+    fn baseline_growth_stays_readable_when_no_files_are_in_scope() {
+        let growth = |engine: &str, engine_rule: &str| {
+            serde_json::json!({
+                "reportVersion": 1, "baselined": 0, "setup": [], "engines": ["pawl"],
+                "commands": [], "hasBaseline": true, "canShrinkBaseline": false,
+                "nothingToCheck": true, "findings": [{
+                    "file": ".pawl/baseline.json", "line": 1, "column": 1,
+                    "engine": engine, "engineRule": engine_rule,
+                    "rule": format!("{engine}/{engine_rule}"), "severity": "error",
+                    "fixable": false,
+                    "message": "The baseline allows more than it does on origin/main."
+                }]
+            })
+            .to_string()
+        };
+        let parsed = parse_report(&growth("pawl", "no-baseline-growth"), 1);
+        assert!(!parsed.unreadable);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert!(
+            parsed.diagnostics[0]
+                .message
+                .starts_with("The baseline allows more")
+        );
+        // Any other finding contradicts an empty file scope.
+        assert!(parse_report(&growth("eslint", "no-debugger"), 1).unreadable);
+        // The exit status must still agree with the report.
+        assert!(parse_report(&growth("pawl", "no-baseline-growth"), 0).unreadable);
     }
 }

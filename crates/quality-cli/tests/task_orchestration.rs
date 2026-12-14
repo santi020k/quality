@@ -18,8 +18,29 @@ fn repository(config: Value) -> tempfile::TempDir {
     directory
 }
 
+// Fixture processes must not inherit the repository of a parent Git hook:
+// an absolute GIT_DIR or GIT_INDEX_FILE would redirect them to that repository.
+fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for variable in [
+        "QUALITY_LOCAL_CI",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(variable);
+    }
+    // A person's run, whatever coding agent runs the tests.
+    command.env("QUALITY_AGENT", "0");
+    command
+}
+
 fn git(root: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = isolated_command("git")
         .args(args)
         .current_dir(root)
         .status()
@@ -28,9 +49,8 @@ fn git(root: &Path, args: &[&str]) {
 }
 
 fn quality_command(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_quality"));
+    let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
     command
-        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
         .env_remove("GITHUB_ACTIONS")
@@ -387,8 +407,7 @@ fn failures_are_never_cached_and_the_cache_can_be_disabled_or_moved() {
     assert!(!root.join(".quality").exists());
 
     let elsewhere = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_quality"))
-        .env("QUALITY_AGENT", "0")
+    let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
         .arg("--root")
         .arg(root)
         .args(["check", "--format", "json"])
@@ -539,8 +558,7 @@ fn github_actions_runs_get_a_timing_summary_in_readable_mode() {
     let root = directory.path();
     let summary = root.join("summary.md");
     let run = || {
-        Command::new(env!("CARGO_BIN_EXE_quality"))
-            .env("QUALITY_AGENT", "0")
+        isolated_command(env!("CARGO_BIN_EXE_quality"))
             .arg("--root")
             .arg(root)
             .arg("check")
@@ -573,9 +591,14 @@ fn github_actions_runs_get_a_timing_summary_in_readable_mode() {
     assert!(second.contains("| slow | ♻️ Cached |"), "{second}");
     assert!(second.contains("(1 cached)"), "{second}");
 
-    let local = quality(root, &["check"]);
-    assert_eq!(local.status.code(), Some(1));
+    // A summary path alone, outside Actions, does not make Quality write one.
     fs::remove_file(&summary).unwrap();
+    let local = quality_command(root)
+        .env("GITHUB_STEP_SUMMARY", &summary)
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(local.status.code(), Some(1));
     assert!(!summary.exists(), "no summary outside GitHub Actions");
 }
 
@@ -628,6 +651,25 @@ fn eslint_uses_a_content_cache_only_when_the_repository_opts_in() {
     let text = String::from_utf8_lossy(&disabled.stdout);
     assert!(!text.contains("--cache"), "{text}");
     assert!(text.contains("Cache: disabled for this run"), "{text}");
+
+    // An explicit opt-out is not mistaken for a task without inputs.
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "opted-out": counting("opted-out.log", json!({"inputs": ["src/"], "cache": false})),
+            "unlisted": counting("unlisted.log", json!({}))
+        }
+    }));
+    let explained = quality(directory.path(), &["check", "--dry-run", "--explain"]);
+    let text = String::from_utf8_lossy(&explained.stdout);
+    assert!(
+        text.contains("Cache: never cached (`cache: false`)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Cache: never cached (no declared inputs)"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -707,7 +749,7 @@ fn adapter_caches_written_by_fixes_stay_out_of_git_status() {
         fs::read_to_string(root.join(".quality/cache/.gitignore")).unwrap(),
         "*\n"
     );
-    let status = Command::new("git")
+    let status = isolated_command("git")
         .args(["status", "--porcelain", "--", ".quality"])
         .current_dir(root)
         .output()
@@ -825,6 +867,11 @@ fn changed_runs_select_tasks_by_their_declared_inputs() {
     let (_, upstream) = report(root, &["--changed", "--no-cache"]);
     assert_eq!(ran(&upstream), ["audit", "build", "e2e"]);
     assert_eq!(unchanged(&upstream), ["app", "docs"]);
+    // The preview selects the same tasks the run does.
+    let preview = quality(root, &["check", "--changed", "--dry-run"]);
+    let text = String::from_utf8_lossy(&preview.stdout);
+    assert!(text.contains("RUN e2e"), "{text}");
+    assert!(!text.contains("SKIP e2e"), "{text}");
     commit_all(root);
 
     // Globs follow Git: a deleted Markdown file selects `docs`, a text file does not.
@@ -990,4 +1037,70 @@ fn cache_cleanup_refuses_symlinked_task_directories() {
             "mine"
         );
     }
+}
+
+#[test]
+fn a_baseline_covers_ordered_tasks_whose_prerequisites_have_findings() {
+    let annotation = |title: &str, message: &str| {
+        json!({
+            "command": "sh",
+            "args": ["-c", format!(
+                "echo run >> {title}.log; echo '::error file=a.txt,line=1,title={title}::{message}'; exit 1"
+            )],
+            "parser": "github-annotations"
+        })
+    };
+    // `post` runs after `pre`; each reports one finding on a.txt.
+    let configure = |root: &Path, pre_message: &str| {
+        let mut post = annotation("post", "hidden finding");
+        post["depends_on"] = json!(["pre"]);
+        let config = json!({
+            "version": 1,
+            "tasks": {"pre": annotation("pre", pre_message), "post": post}
+        });
+        fs::write(root.join("quality.yml"), config.to_string()).unwrap();
+    };
+    let directory = repository(json!({"version": 1}));
+    let root = directory.path();
+    configure(root, "old finding");
+    fs::write(root.join("a.txt"), "a\n").unwrap();
+
+    // The prerequisite's findings are recordable, so its dependent still runs
+    // and the baseline holds both tasks' findings.
+    let created = quality(root, &["baseline", "create"]);
+    assert!(created.status.success(), "{created:?}");
+    assert!(
+        String::from_utf8_lossy(&created.stdout).contains("2 findings"),
+        "{created:?}"
+    );
+    assert_eq!(runs(root, "post.log"), 1);
+
+    let (code, checked) = report(root, &[]);
+    assert_eq!(code, Some(0), "{checked}");
+    assert_eq!(result(&checked, "pre")["status"], "passed");
+    assert_eq!(result(&checked, "post")["status"], "passed");
+    assert_eq!(checked["suppressed"], 2);
+    assert_eq!(runs(root, "post.log"), 2);
+
+    // A finding the baseline does not cover still blocks the dependent.
+    configure(root, "new finding");
+    let (code, blocked) = report(root, &[]);
+    assert_eq!(code, Some(1), "{blocked}");
+    assert_eq!(blocked["skipped"][0]["tool"], "post", "{blocked}");
+    assert_eq!(runs(root, "post.log"), 2);
+}
+
+#[test]
+fn baseline_creation_refuses_tasks_a_failure_kept_from_running() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "broken": {"command": "sh", "args": ["-c", "echo 'no findings here'; exit 1"]},
+            "after": {"command": "sh", "args": ["-c", "true"], "depends_on": ["broken"]}
+        }
+    }));
+    let root = directory.path();
+    let output = quality(root, &["baseline", "create"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!root.join(".quality-baseline.json").exists());
 }

@@ -166,6 +166,19 @@ fn draw(term: &Terminal) {
     if board.tools.is_empty() {
         return;
     }
+    let lines = render(board, term);
+    let mut stderr = std::io::stderr().lock();
+    if board.drawn > 0 {
+        let _ = write!(stderr, "\u{1b}[{}A\r\u{1b}[0J", board.drawn);
+    }
+    let _ = writeln!(stderr, "{}", lines.join("\n"));
+    let _ = stderr.flush();
+    board.drawn = lines.len();
+}
+
+/// The lines of the next frame, each short enough for the terminal not to wrap it:
+/// erasing counts lines, so a wrapped one would leave a row behind on every redraw.
+fn render(board: &mut Board, term: &Terminal) -> Vec<String> {
     let (style, symbols) = (term.style, term.symbols);
     let spin = symbols.spinner[board.frame % symbols.spinner.len()];
     board.frame += 1;
@@ -177,7 +190,7 @@ fn draw(term: &Terminal) {
     let width = board
         .tools
         .iter()
-        .map(|entry| entry.1.chars().count())
+        .map(|entry| crate::term::visible_width(&entry.1))
         .max()
         .unwrap_or(0)
         .min(28);
@@ -216,17 +229,10 @@ fn draw(term: &Terminal) {
     if board.tools.len() > SHOWN {
         lines.push(style.dim(&format!("  and {} more", board.tools.len() - SHOWN)));
     }
-    let lines: Vec<String> = lines
+    lines
         .into_iter()
-        .map(|line| fit(&line, term.width.saturating_sub(1)))
-        .collect();
-    let mut stderr = std::io::stderr().lock();
-    if board.drawn > 0 {
-        let _ = write!(stderr, "\u{1b}[{}A\r\u{1b}[0J", board.drawn);
-    }
-    let _ = writeln!(stderr, "{}", lines.join("\n"));
-    let _ = stderr.flush();
-    board.drawn = lines.len();
+        .map(|line| fit(&line, term.columns.saturating_sub(1)))
+        .collect()
 }
 
 /// Keep a painted line within the terminal, so the count of lines to redraw stays right.
@@ -261,5 +267,48 @@ mod tests {
             .take()
             .map(|board| board.drawn);
         assert_eq!(drawn, Some(0));
+    }
+
+    #[test]
+    fn rows_fit_a_terminal_narrower_than_the_report_layout() {
+        let term = Terminal {
+            agent: None,
+            rich: true,
+            animate: true,
+            style: crate::term::Style { level: 1 },
+            symbols: &crate::term::UNICODE,
+            width: 40,
+            columns: 30,
+        };
+        let mut board = Board {
+            verb: "Checking",
+            tools: [
+                (
+                    "lint",
+                    "A lint task with a rather long name",
+                    State::Waiting,
+                ),
+                (
+                    "format",
+                    "整形チェックと静的解析のタスク",
+                    State::Passed(1_250),
+                ),
+                ("types", "Types", State::Failed(310)),
+            ]
+            .into_iter()
+            .map(|(id, name, state)| (id.to_owned(), name.to_owned(), state))
+            .collect(),
+            frame: 0,
+            drawn: 0,
+        };
+        let lines = render(&mut board, &term);
+        assert_eq!(lines.len(), 4);
+        for line in &lines {
+            assert!(
+                crate::term::visible_width(line) < term.columns,
+                "{line:?} would wrap in {} columns",
+                term.columns
+            );
+        }
     }
 }

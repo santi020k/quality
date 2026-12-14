@@ -119,6 +119,9 @@ fn verified_range(root: &Path, record: &[u8]) -> Option<(String, String)> {
         ],
     )
     .ok()?;
-    (status.status.success() && status.stdout.is_empty())
-        .then(|| (base.to_owned(), head.to_owned()))
+    // Index flags can hide edits from `status`; such a checkout gets full checks.
+    (status.status.success()
+        && status.stdout.is_empty()
+        && crate::impact::hidden_index_entry(root).ok()?.is_none())
+    .then(|| (base.to_owned(), head.to_owned()))
 }

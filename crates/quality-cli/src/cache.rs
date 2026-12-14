@@ -12,6 +12,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -72,10 +73,16 @@ pub struct CacheEntry {
     pub quality_version: String,
 }
 
+/// Passes a commit-bound cache holds until it publishes them, keyed by cache key.
+type HeldPasses = Arc<Mutex<Vec<(String, CacheEntry)>>>;
+
 #[derive(Clone, Debug)]
 pub struct TaskCache {
     root: PathBuf,
     directory: PathBuf,
+    /// Passes a commit-bound cache holds until it publishes them; clones share
+    /// them. Its keys are its own too. See [`TaskCache::commit_bound`].
+    held: Option<HeldPasses>,
 }
 
 /// Resolves the cache directory: environment, then configuration, then default.
@@ -142,9 +149,25 @@ fn holds_only_cache_entries(directory: &Path) -> bool {
                     .into_iter()
                     .all(|record| record.is_ok_and(|record| recognized_task_entry(&record.path())))
             }),
-            Some("eslint") => owns_eslint_directory(&path),
+            Some("eslint") => owns_eslint_directory(&path) && holds_only_eslint_cache(&path),
             _ => false,
         }
+    })
+}
+
+/// ESLint writes only `.cache_*` files beside Quality's ownership marker; any
+/// other entry may be a source file that an ignore rule would hide.
+fn holds_only_eslint_cache(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|listing| {
+        listing.into_iter().all(|entry| {
+            entry.is_ok_and(|entry| {
+                entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name == ESLINT_OWNER || name.starts_with(".cache_"))
+            })
+        })
     })
 }
 
@@ -159,7 +182,35 @@ impl TaskCache {
         Self {
             root: root.to_path_buf(),
             directory,
+            held: None,
         }
+    }
+
+    /// A cache for a run that attests a commit. Its passes are keyed apart
+    /// from other runs', which may have read a checkout with unrelated edits,
+    /// and stay in memory until [`TaskCache::publish`], so a run whose source
+    /// is refused leaves none behind for a later run to reuse.
+    pub fn commit_bound(root: &Path, directory: PathBuf) -> Self {
+        Self {
+            held: Some(Arc::default()),
+            ..Self::new(root, directory)
+        }
+    }
+
+    /// Writes the passes a commit-bound cache has held so far.
+    pub fn publish(&self) -> Result<()> {
+        let Some(held) = &self.held else {
+            return Ok(());
+        };
+        let entries = std::mem::take(&mut *held.lock().unwrap_or_else(PoisonError::into_inner));
+        if entries.is_empty() {
+            return Ok(());
+        }
+        prepare_directory(&self.directory)?;
+        for (key, entry) in entries {
+            crate::atomic::write(&self.entry_path(&key), &serde_json::to_vec_pretty(&entry)?)?;
+        }
+        Ok(())
     }
 
     /// Computes the invocation's key, or explains why it cannot be cached.
@@ -230,6 +281,10 @@ impl TaskCache {
         field("parser", &serde_json::to_string(&invocation.parser)?);
         field("inputs", &serde_json::to_string(&spec.inputs)?);
         field("dependencies", &serde_json::to_string(dependency_keys)?);
+        if self.held.is_some() {
+            // Only a run whose source was verified may vouch for a commit.
+            field("evidence", "commit-bound");
+        }
 
         let mut regular = Vec::new();
         for path in &files {
@@ -277,7 +332,6 @@ impl TaskCache {
     }
 
     pub fn store(&self, key: &str, tool: &str, command: &str, duration_ms: u128) -> Result<()> {
-        prepare_directory(&self.directory)?;
         let entry = CacheEntry {
             schema_version: ENTRY_SCHEMA_VERSION,
             tool: tool.to_owned(),
@@ -285,6 +339,13 @@ impl TaskCache {
             duration_ms,
             quality_version: env!("CARGO_PKG_VERSION").to_owned(),
         };
+        if let Some(held) = &self.held {
+            held.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((key.to_owned(), entry));
+            return Ok(());
+        }
+        prepare_directory(&self.directory)?;
         crate::atomic::write(&self.entry_path(key), &serde_json::to_vec_pretty(&entry)?)
     }
 
@@ -935,6 +996,16 @@ mod tests {
         write(&cache_directory, "tasks/readme.json", "{}");
         prepare_directory(&cache_directory).unwrap();
         assert!(!ignore.exists());
+        fs::remove_file(cache_directory.join("tasks/readme.json")).unwrap();
+
+        // The marked ESLint directory counts only while it holds ESLint's cache.
+        write(&cache_directory, "eslint/.cache_1", "{}");
+        write(&cache_directory, "eslint/keep.txt", "mine");
+        prepare_directory(&cache_directory).unwrap();
+        assert!(!ignore.exists());
+        fs::remove_file(cache_directory.join("eslint/keep.txt")).unwrap();
+        prepare_directory(&cache_directory).unwrap();
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n");
     }
 
     #[test]

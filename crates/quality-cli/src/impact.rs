@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{CacheSpec, TaskCache};
@@ -261,14 +261,21 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 .flatten()
                 .map(|path| root.join(path))
                 .collect();
+            ensure_artifact_destinations(root, &artifacts)?;
             if results_path.is_some() {
                 ensure_execution_source(root, &plan, &artifacts)?;
             }
-            let report = execute_plan(root, &plan, settings)?;
+            let bound = results_path.is_some();
+            let (report, cache) = execute_plan(root, &plan, settings, bound)?;
             // Commands may edit source or switch HEAD. Never attach their
             // outcome to the planned commit unless that checkout still holds.
-            if results_path.is_some() {
+            // A refused run also keeps its passes out of the cache, so a later
+            // run cannot reuse what this one could not attest.
+            if bound {
                 ensure_execution_source(root, &plan, &artifacts)?;
+            }
+            if let Some(Err(error)) = cache.as_ref().map(TaskCache::publish) {
+                eprintln!("Warning: could not record cached results: {error:#}");
             }
             if let Some(path) = plan_path {
                 crate::atomic::write(&root.join(path), &serde_json::to_vec_pretty(&plan)?)?;
@@ -337,8 +344,14 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
 /// starts after its dependencies pass. With the cache enabled, a node that
 /// declares inputs reuses a clean pass while those inputs, every global input,
 /// and the impact configuration are unchanged; `always` nodes and nodes
-/// without inputs run every time.
-fn execute_plan(root: &Path, plan: &ImpactPlan, settings: ExecutionSettings) -> Result<RunReport> {
+/// without inputs run every time. With `defer_cache`, new passes wait in the
+/// returned cache until the caller publishes them.
+fn execute_plan(
+    root: &Path,
+    plan: &ImpactPlan,
+    settings: ExecutionSettings,
+    commit_bound: bool,
+) -> Result<(RunReport, Option<TaskCache>)> {
     let started = std::time::Instant::now();
     let quality_config = crate::config::Config::load_or_default(root)?;
     let invocations = plan
@@ -378,16 +391,24 @@ fn execute_plan(root: &Path, plan: &ImpactPlan, settings: ExecutionSettings) -> 
         })
         .collect();
     let cache = (settings.cache && quality_config.cache.enabled).then(|| {
-        TaskCache::new(
-            root,
-            crate::cache::resolve_directory(root, &quality_config.cache),
-        )
+        let directory = crate::cache::resolve_directory(root, &quality_config.cache);
+        if commit_bound {
+            TaskCache::commit_bound(root, directory)
+        } else {
+            TaskCache::new(root, directory)
+        }
     });
-    let execution = crate::runner::run_invocations(root, invocations, None, settings, cache);
+    let execution = crate::runner::run_invocations(
+        root,
+        invocations,
+        crate::runner::FailurePolicy::strict(None),
+        settings,
+        cache.clone(),
+    );
     let mut report = RunReport::new(execution.results, None, settings);
     report.skipped = execution.skipped;
     report.duration_ms = started.elapsed().as_millis();
-    Ok(report)
+    Ok((report, cache))
 }
 
 /// One record per selected node, in the shape `quality impact verify` reads.
@@ -1047,9 +1068,60 @@ fn ensure_execution_source(root: &Path, plan: &ImpactPlan, artifacts: &[PathBuf]
     ensure_clean_source(root, &existing)
 }
 
-fn ensure_clean_source(root: &Path, artifacts: &[&Path]) -> Result<()> {
-    // A normal diff trusts these index flags and can hide modified or missing
-    // tracked inputs. Reject them without changing the caller's index.
+/// Plan and results files are new or untracked artifacts. Writing one over a
+/// tracked file would change the checkout being attested, and writing both to
+/// one file would leave `impact verify` without the plan it reads.
+fn ensure_artifact_destinations(root: &Path, artifacts: &[PathBuf]) -> Result<()> {
+    let destinations: Vec<PathBuf> = artifacts
+        .iter()
+        .map(|path| resolved_destination(path))
+        .collect();
+    ensure!(
+        destinations.windows(2).all(|pair| pair[0] != pair[1]),
+        "--plan and --results name the same file; give each artifact its own path"
+    );
+    let canonical_root = root.canonicalize()?;
+    for (artifact, destination) in artifacts.iter().zip(&destinations) {
+        let Ok(relative) = destination.strip_prefix(&canonical_root) else {
+            continue;
+        };
+        let relative = relative
+            .to_str()
+            .context("impact artifact path must be UTF-8")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let tracked = git(
+            root,
+            &["ls-files", "-z", "--", &format!(":(literal){relative}")],
+        )?;
+        // Outside a repository nothing is tracked, so there is nothing to protect.
+        ensure!(
+            !tracked.status.success() || tracked.stdout.is_empty(),
+            "{} is tracked by Git; write impact artifacts to new or untracked paths",
+            artifact.display()
+        );
+    }
+    Ok(())
+}
+
+/// Where a destination resolves, even before it exists: links and `..` in its
+/// existing directories resolve, so two spellings of one file compare equal.
+fn resolved_destination(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
+    }
+    match (
+        path.parent().and_then(|parent| parent.canonicalize().ok()),
+        path.file_name(),
+    ) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// The first tracked path with an assume-unchanged or skip-worktree index flag.
+/// `git status` and `git diff` trust those flags, so they can hide modified or
+/// missing tracked files; an empty status is not proof of a clean checkout.
+pub(crate) fn hidden_index_entry(root: &Path) -> Result<Option<String>> {
     let tracked_paths = git(
         root,
         &["ls-files", "--recurse-submodules", "-v", "-z", "--", "."],
@@ -1058,13 +1130,21 @@ fn ensure_clean_source(root: &Path, artifacts: &[&Path]) -> Result<()> {
         tracked_paths.status.success(),
         "could not inspect tracked source index flags"
     );
-    for entry in tracked_paths.stdout.split(|byte| *byte == 0) {
-        let Some(tag) = entry.first() else {
-            continue;
-        };
-        let path = String::from_utf8_lossy(entry.get(2..).unwrap_or_default());
-        ensure!(
-            !tag.is_ascii_lowercase() && *tag != b'S',
+    Ok(tracked_paths
+        .stdout
+        .split(|byte| *byte == 0)
+        .find(|entry| {
+            entry
+                .first()
+                .is_some_and(|tag| tag.is_ascii_lowercase() || *tag == b'S')
+        })
+        .map(|entry| String::from_utf8_lossy(entry.get(2..).unwrap_or_default()).into_owned()))
+}
+
+fn ensure_clean_source(root: &Path, artifacts: &[&Path]) -> Result<()> {
+    // Reject hidden edits without changing the caller's index.
+    if let Some(path) = hidden_index_entry(root)? {
+        bail!(
             "impact verification rejects assume-unchanged or skip-worktree index flags on {path:?}; clear those flags or use a fresh full checkout, then rerun verification"
         );
     }

@@ -915,7 +915,7 @@ fn known_independent(scripts: &Scripts, tokens: &[String], depth: usize) -> Opti
         {
             Some("lint")
         }
-        "tsc" | "vue-tsc" if has(&["--noEmit"]) && !has(&["-b", "--build"]) => Some("type check"),
+        "tsc" | "vue-tsc" if no_emit(arguments) && !has(&["-b", "--build"]) => Some("type check"),
         "prettier" if !writes && has(&["--check", "-c", "--list-different", "-l"]) => {
             Some("format check")
         }
@@ -923,6 +923,21 @@ fn known_independent(scripts: &Scripts, tokens: &[String], depth: usize) -> Opti
         "knip" if !writes => Some("unused-code check"),
         _ => None,
     }
+}
+
+/// Whether the last `--noEmit` stands. TypeScript reads a boolean option's
+/// next argument, so `--noEmit false` emits.
+fn no_emit(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .enumerate()
+        .fold(false, |no_emit, (index, argument)| {
+            if argument == "--noEmit" {
+                arguments.get(index + 1).is_none_or(|next| next != "false")
+            } else {
+                no_emit
+            }
+        })
 }
 
 fn render_tokens(tokens: &[String]) -> String {
@@ -1106,6 +1121,39 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{unknown:#}").contains("does not name a step"));
+    }
+
+    #[test]
+    fn a_type_check_that_emits_keeps_its_place() {
+        // A step after a writer waits for it; a read-only type check is no writer.
+        let known = |typecheck: &str| {
+            let manifest = serde_json::json!({
+                "packageManager": "pnpm@11.22.0",
+                "scripts": {
+                    "verify": "pnpm run typecheck && pnpm run lint",
+                    "typecheck": typecheck,
+                    "lint": "eslint ."
+                }
+            });
+            let options = ImportOptions {
+                independent_known: true,
+                ..ImportOptions::default()
+            };
+            order(&planned(manifest, options).unwrap())
+        };
+        for emitting in [
+            "tsc --noEmit false",
+            "tsc -p . --noEmit true --noEmit false",
+        ] {
+            assert_eq!(
+                known(emitting)[1],
+                pair("lint", &["typecheck"]),
+                "{emitting}"
+            );
+        }
+        for read_only in ["tsc --noEmit", "tsc --noEmit -p .", "tsc --noEmit true"] {
+            assert_eq!(known(read_only)[1], pair("lint", &[]), "{read_only}");
+        }
     }
 
     #[test]

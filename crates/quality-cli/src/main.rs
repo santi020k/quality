@@ -134,7 +134,8 @@ fn run() -> Result<()> {
                     config::initial_text_with_gate(&discover_project()?, gate)?
                 );
             } else {
-                config::write_initial_with_gate(&path, &discover_project()?, force, gate)?;
+                let project = discover_project()?;
+                config::write_initial_with_gate(&path, &project, force, gate)?;
                 println!("Created {}", display_path(&path));
                 let config = Config::load_or_default(&root)?;
                 if config
@@ -146,8 +147,13 @@ fn run() -> Result<()> {
                         "The repository gate was split into {} ordered tasks; its original order is kept.",
                         config.tasks.len()
                     );
+                    // Name the script: without one, `tasks import` picks the Auto gate,
+                    // which can differ from the `--gate` this command used.
+                    let script = config::detected_gate_script(&project, gate)
+                        .map(|script| format!("{script} "))
+                        .unwrap_or_default();
                     println!(
-                        "Speed it up: `quality tasks import --independent-known --force` runs read-only checks in parallel,"
+                        "Speed it up: `quality tasks import {script}--independent-known --force` runs read-only checks in parallel,"
                     );
                     println!(
                         "and declaring `inputs` on a task lets unchanged runs reuse its pass."
@@ -230,13 +236,18 @@ fn run() -> Result<()> {
                 return Ok(());
             }
             let format = resolve_format(format, &config);
+            let settled = baseline::settlement(&config.baseline_path(&root))?;
             let live = live_progress(format, "Checking");
             let report = runner::execute(
                 &discover_project()?,
                 &config,
                 runner::Operation::Check,
-                // A baseline can suppress raw failures after the run.
-                (fail_fast && !config.baseline_path(&root).exists()).then_some(fail_level),
+                runner::FailurePolicy {
+                    // A baseline can suppress raw failures after the run.
+                    stop_at: (fail_fast && !config.baseline_path(&root).exists())
+                        .then_some(fail_level),
+                    settles: &settled,
+                },
                 changes.as_ref(),
                 &adapters,
                 runner::ExecutionSettings {
@@ -289,7 +300,8 @@ fn run() -> Result<()> {
                 &discover_project()?,
                 &config,
                 operation,
-                None,
+                // No baseline applies: only a pass unblocks dependents.
+                runner::FailurePolicy::strict(None),
                 changes.as_ref(),
                 &adapters,
                 execution_settings(execution, false),
@@ -325,7 +337,8 @@ fn run() -> Result<()> {
                 &discover_project()?,
                 &config,
                 runner::Operation::Fix,
-                None,
+                // No baseline applies: only a pass unblocks dependents.
+                runner::FailurePolicy::strict(None),
                 changes.as_ref(),
                 &adapters,
                 execution_settings(execution, false),
@@ -436,7 +449,11 @@ fn run() -> Result<()> {
                     &discover_project()?,
                     &config,
                     runner::Operation::Check,
-                    None,
+                    runner::FailurePolicy {
+                        stop_at: None,
+                        // Findings it records must not keep dependents from reporting theirs.
+                        settles: &baseline::recordable,
+                    },
                     None,
                     &AdapterSelection::default(),
                     // A baseline records what the analyzers report now, never a reused pass.

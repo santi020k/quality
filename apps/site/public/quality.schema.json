@@ -223,7 +223,18 @@
           "description": "Repository-relative files, directories, or glob patterns whose contents decide the result. A task without inputs is never cached.",
           "$ref": "#/$defs/stringArray"
         },
-        "cache": { "description": "Set to false to always run a task that declares inputs.", "type": "boolean" }
+        "cache": {
+          "description": "Set to false to always run a task that declares inputs. Setting it to true requires at least one input.",
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "required": ["cache"],
+        "properties": { "cache": { "const": true } }
+      },
+      "then": {
+        "required": ["inputs"],
+        "properties": { "inputs": { "type": "array", "minItems": 1 } }
       }
     },
     "customTool": {

@@ -20,23 +20,26 @@
 
 - Output made for whoever runs Quality, and Pawl's findings in its report.
 
-  - **People.** In a terminal, `quality check`, `format`, and `fix` show a live list of the tools while they run, then each tool with a mark and its time, each diagnostic with the line of code it points at, and a pass or fail badge with the counts and the time. `quality doctor` marks each tool, puts the tools a repository does not use on one line, and says when Pawl runs the JavaScript engines. `--help` and errors have colors. Pipes and logs keep the plain report.
-  - **Coding agents.** Quality recognizes Claude Code, Cursor, Codex, Gemini CLI, Amp, Qwen Code, Augment, Cline, OpenCode, and Antigravity by the variables they set, and the shared `AGENT` and `AI_AGENT`. An agent gets `--format agent` from `check`, `format`, `fix`, and `doctor` unless `--format` or a machine-readable `output` in `quality.yml` says otherwise, and `--help` without colors. `QUALITY_AGENT=0` or `1` settles it.
-  - **Editors.** `--format editor` prints `path:line:column: severity: message [rule]` lines for editor problem matchers. `output: editor` is accepted in `quality.yml`.
+  - **People.** In a terminal, `quality check`, `format`, and `fix` show a live list of the tools while they run, then each tool with a mark and its time, each diagnostic with the line of code it points at, and a pass or fail badge with the counts, wall time, and summed task time. A task that fails only below `--fail-level` gets a warning mark and does not count as failed, a passing task still lists its findings, and wide characters keep columns and carets aligned. `quality doctor` marks each tool, puts the tools a repository does not use on one line, and says when Pawl runs the JavaScript engines. `--help` and errors have colors. Pipes and logs keep the plain report.
+  - **Coding agents.** Quality recognizes Claude Code, Cursor, Codex, Gemini CLI, Amp, Qwen Code, Augment, Cline, OpenCode, and Antigravity by the variables they set, and the shared `AGENT` and `AI_AGENT`. An agent gets `--format agent` from `check`, `format`, `fix`, and `doctor` unless `--format` says otherwise; `check`, `format`, and `fix` also keep a machine-readable `output` from `quality.yml`, and `--help` without colors. `QUALITY_AGENT=0` or `1` settles it.
+  - **Editors.** `--format editor` prints `path:line:column: severity: message [rule]` lines for editor problem matchers, and `quality doctor --format editor` prints one record for each missing required tool. A path or rule containing a line break is printed as an escaped `quality:` record, so each record stays on one line. `output: editor` is accepted in `quality.yml`.
   - **Rust and CSpell output.** The generic parser pairs a Rust `warning:` or `error[E0308]:` heading with its `-->` location and takes Clippy's lint name from its help link, so Clippy findings carry a position and a rule. A `path:line:column - message` line, as CSpell prints it, keeps its column, and CSpell's suggested spelling stays in the message.
   - **Site.** The homepage replays a real run: a coding agent changes Rust and TypeScript, runs `quality check --changed`, and fixes what Clippy, CSpell, and Pawl report, with a panel of the tools and their times beside it.
 - Make `quality check` gates faster without changing existing configurations.
 
   Tasks accept `depends_on`, `inputs`, and `cache`. Independent tasks keep running
   in parallel; a task with `depends_on` starts only after those tasks pass, and is
-  reported as skipped (failing the run) when one does not. A task that declares
+  reported as skipped (failing the run) when one does not. A prerequisite whose
+  findings the baseline covers counts as passed, so `baseline create` records its
+  dependents' findings too. A task that declares
   `inputs` reuses its last clean pass while those files, its command, its
   dependencies, and the repository's lockfiles and runtime pins are unchanged.
   Tasks without `inputs` are never cached. Results live under `.quality/cache`
   (`cache.directory` or `QUALITY_CACHE_DIR` moves it, `cache.enabled: false` or
   `--no-cache` turns it off). The cache needs a Git work tree.
 
-  Reports gain the run's wall time, a `cached` marker, and a `skipped` list, and
+  Reports gain the run's wall time, a `cached` marker (`qualityCached` in SARIF,
+  where a reused pass is not counted as executed), and a `skipped` list, and
   readable runs inside GitHub Actions now write the per-adapter timing table to
   the job summary, slowest first.
 
@@ -60,7 +63,10 @@
   Add `quality impact run`, which computes the same plan as `quality impact plan`
   and executes its selected nodes in dependency order through the worker pool.
   `--plan` and `--results` write the files `quality impact verify` reads, and the
-  opt-in `--cache` reuses clean passes of nodes whose inputs are unchanged.
+  opt-in `--cache` reuses clean passes of nodes whose inputs are unchanged. Both
+  files must be distinct, new or untracked paths. A run that writes results
+  reuses only passes from other such runs, and a run whose results are refused
+  caches none of its passes.
 
   The reusable pnpm workflow and the `setup-pnpm` action gain opt-in inputs; every
   existing input keeps its behavior. `task-cache-save: default-branch` makes the

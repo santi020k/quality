@@ -140,7 +140,10 @@ format when completeness or a versioned machine contract is required.
 `path:line:column: severity: message [rule]`, which editor problem matchers,
 Vim's quickfix list, and Emacs's compilation mode read. A required tool that is
 missing, or a failure without a file, prints as `quality: error: ...` so it
-stays visible. For Pawl 1 findings, configure the [Pawl task](/adapters/#pawl-integration) with the `pawl-json` parser.
+stays visible; `quality doctor --format editor` prints only those records, one
+for each missing required tool. A finding whose path or rule contains a line
+break prints as an escaped `quality:` record, so every record stays on one line.
+For Pawl 1 findings, configure the [Pawl task](/adapters/#pawl-integration) with the `pawl-json` parser.
 
 ### Output for people and coding agents
 
@@ -148,8 +151,9 @@ Without `--format`, a person at a terminal gets the pretty report with colors,
 a live list of the tools while they run, and each diagnostic with the line of
 code it points at. In a pipe or a log the report keeps its plain text. When a
 coding agent runs Quality, `check`, `format`, `fix`, and `doctor` default to
-`--format agent`, ahead of `output` in `quality.yml`, and `--help` has no
-colors. Quality recognizes Claude Code, Cursor, Codex, Gemini CLI, Amp, Qwen
+`--format agent`, and `--help` has no colors. `check`, `format`, and `fix` keep
+a machine-readable `output` from `quality.yml`, such as `json` or `sarif`;
+`doctor` does not read that setting. Quality recognizes Claude Code, Cursor, Codex, Gemini CLI, Amp, Qwen
 Code, Augment, Cline, OpenCode, and Antigravity by the variables they set, and
 the shared `AGENT` and `AI_AGENT`.
 
@@ -250,6 +254,11 @@ quality baseline create
 quality baseline create --force
 quality baseline create --max-output-bytes 4194304 --timeout-seconds 120
 ```
+
+A task whose `depends_on` prerequisite fails with findings the baseline records
+still runs, so its own findings are recorded too, and later checks treat that
+prerequisite as passed. Creation is refused when a task could not run or did not
+report complete file findings.
 
 ## `quality completions`
 
@@ -356,7 +365,10 @@ files, hidden index flags, submodule changes, or a command that changes HEAD
 prevent commit-bound results from being written. Only the designated plan and
 results artifacts and ignored build outputs are allowed. Omit `--results` for
 local checks of uncommitted work; those checks do not produce commit-bound
-validation evidence.
+validation evidence. With `--results`, cached passes are saved only after that
+final check succeeds, so a refused run leaves nothing a later run could reuse.
+`--plan` and `--results` must name two different files, and neither may be a
+tracked file.
 
 ## `quality impact plan` and `quality impact verify`
 

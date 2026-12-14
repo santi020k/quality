@@ -61,8 +61,8 @@ documented migration period.
 The Action exposes `sarif`, `findings`, `tools`, and `duration-ms` outputs. Set
 `sarif: ""` to disable the public report; counts still come from a private report
 in the runner's temporary directory, removed after use. `tools` counts adapters
-that actually ran, and duration is reported even if installation or execution
-fails. On pull requests the Action compares against `origin/$GITHUB_BASE_REF`;
+that actually ran, not passes reused from the result cache, and duration is
+reported even if installation or execution fails. On pull requests the Action compares against `origin/$GITHUB_BASE_REF`;
 on pushes without a base it checks the complete project.
 
 To reuse task results between runs, restore the result cache before the Action

@@ -744,12 +744,18 @@ fn split_gate_comment(script: &str) -> String {
     )
 }
 
+/// The package script `quality init` would use as the repository gate.
+pub(crate) fn detected_gate_script(project: &Project, gate: GateProfile) -> Option<&'static str> {
+    let text = fs::read_to_string(project.root.join("package.json")).ok()?;
+    let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    gate_script(manifest.get("scripts")?.as_object()?, gate)
+}
+
 fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskConfig> {
     let path = project.root.join("package.json");
     let text = fs::read_to_string(path).ok()?;
     let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    let scripts = manifest.get("scripts")?.as_object()?;
-    let script = gate_script(scripts, gate)?;
+    let script = detected_gate_script(project, gate)?;
 
     Some(TaskConfig {
         name: Some(format!("Repository check ({script})")),
@@ -1032,22 +1038,24 @@ fn script_invokes_local_ci(
 }
 
 fn invokes_local_ci_command(command: &str) -> bool {
-    let tokens = command
-        .split(|character: char| {
-            character.is_ascii_whitespace()
-                || matches!(character, ';' | '&' | '|' | '(' | ')' | '"' | '\'')
-        })
-        .filter(|token| !token.is_empty())
-        .collect::<Vec<_>>();
-    let quality = tokens.iter().position(|token| {
-        std::path::Path::new(token)
+    let words = shell_words(command);
+    // A quoted argument can itself be a command, as in `concurrently "quality pull"`.
+    // Each such word is shorter than the command it came from, so this ends.
+    words
+        .iter()
+        .any(|word| word.contains(char::is_whitespace) && invokes_local_ci_command(word))
+        || invokes_local_ci_words(&words.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn invokes_local_ci_words(words: &[&str]) -> bool {
+    let quality = words.iter().position(|word| {
+        std::path::Path::new(word)
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
             .is_some_and(|name| matches!(name, "quality" | "quality-cli"))
-            || *token == "quality-cli"
     });
     quality.is_some_and(|index| {
-        let args = &tokens[index + 1..];
+        let args = &words[index + 1..];
         // A cargo launcher may separate its options with `--`.
         let command = args.strip_prefix(&["--"]).unwrap_or(args);
         let command = match command {
@@ -1059,6 +1067,68 @@ fn invokes_local_ci_command(command: &str) -> bool {
             .any(|pair| matches!(pair, ["ci", "local"] | ["hooks", "run"]))
             || command.first() == Some(&"pull")
     })
+}
+
+/// Splits a script into words as a POSIX shell would: quoted spans and
+/// escaped characters stay in their word, and the control operators
+/// `; & | ( )` separate words like whitespace does.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut characters = command.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\'' => {
+                in_word = true;
+                for quoted in characters.by_ref() {
+                    if quoted == '\'' {
+                        break;
+                    }
+                    word.push(quoted);
+                }
+            }
+            '"' => {
+                in_word = true;
+                while let Some(quoted) = characters.next() {
+                    match quoted {
+                        '"' => break,
+                        '\\' => match characters.next() {
+                            Some(escaped @ ('"' | '\\' | '$' | '`')) => word.push(escaped),
+                            Some('\n') | None => {}
+                            Some(other) => {
+                                word.push('\\');
+                                word.push(other);
+                            }
+                        },
+                        other => word.push(other),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                if let Some(escaped) = characters.next().filter(|escaped| *escaped != '\n') {
+                    word.push(escaped);
+                }
+            }
+            separator
+                if separator.is_ascii_whitespace()
+                    || matches!(separator, ';' | '&' | '|' | '(' | ')') =>
+            {
+                if std::mem::take(&mut in_word) {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            other => {
+                in_word = true;
+                word.push(other);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    words
 }
 
 fn command_invokes_script(command: &str, script: &str) -> bool {
@@ -1079,6 +1149,35 @@ fn command_invokes_script(command: &str, script: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recursive_hook_detection_keeps_quoted_root_paths_whole() {
+        for command in [
+            r#"quality --root "/tmp/my repo" pull -- --ff-only"#,
+            r#"quality --root="/tmp/my repo" pull"#,
+            "quality --root '/tmp/my repo' pull",
+            r"quality --root /tmp/my\ repo pull",
+            "quality --root=. pull -- --ff-only",
+            "cargo run -q -p quality-cli -- --root . pull",
+            "quality --root . ci local",
+            r#"concurrently "quality --root '/tmp/my repo' pull" "echo done""#,
+            "npm test && quality hooks run pre-push",
+        ] {
+            assert!(invokes_local_ci_command(command), "{command}");
+        }
+        for command in [
+            "git diff --check HEAD",
+            r#"quality --root "/tmp/pull dir" check"#,
+            "quality check --format json",
+            r#"echo "pull" && quality fix"#,
+        ] {
+            assert!(!invokes_local_ci_command(command), "{command}");
+        }
+        assert_eq!(
+            shell_words(r#"a "b c"d 'e "f"' g\ h;i|j"#),
+            ["a", "b cd", "e \"f\"", "g h", "i", "j"]
+        );
+    }
 
     #[test]
     fn yaml_configuration_preserves_aliases_strings_and_round_trips() {

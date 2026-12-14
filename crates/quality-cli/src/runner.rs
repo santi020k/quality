@@ -445,11 +445,34 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
     }
 }
 
+/// How a failure affects the rest of a run.
+#[derive(Clone, Copy)]
+pub struct FailurePolicy<'a> {
+    /// Stop starting tasks after a failure at this level (`--fail-fast`).
+    pub stop_at: Option<Severity>,
+    /// Failures that still count as passed for the tasks that depend on them.
+    pub settles: &'a dyn Fn(&ToolResult) -> bool,
+}
+
+impl FailurePolicy<'static> {
+    /// Only a pass lets dependents run.
+    pub fn strict(stop_at: Option<Severity>) -> Self {
+        Self {
+            stop_at,
+            settles: &passes_only,
+        }
+    }
+}
+
+fn passes_only(_: &ToolResult) -> bool {
+    false
+}
+
 pub fn execute(
     project: &Project,
     config: &Config,
     operation: Operation,
-    stop_at: Option<Severity>,
+    failures: FailurePolicy<'_>,
     changes: Option<&ChangeSet>,
     selection: &AdapterSelection,
     settings: ExecutionSettings,
@@ -481,8 +504,7 @@ pub fn execute(
             selection,
             cache_directory.as_deref(),
         );
-        include_dependents(&mut invocations, &complete);
-        include_prerequisites(&mut invocations, complete);
+        include_related(&mut invocations, complete);
     }
     let scope = (changes.is_some() || !selection.is_empty()).then(|| RunScope {
         mode: changes.map(|_| "changed"),
@@ -525,7 +547,7 @@ pub fn execute(
     let cache = cache_directory
         .filter(|_| matches!(operation, Operation::Check))
         .map(|directory| TaskCache::new(&project.root, directory));
-    let execution = run_invocations(&project.root, invocations, stop_at, settings, cache);
+    let execution = run_invocations(&project.root, invocations, failures, settings, cache);
     let mut report = RunReport::new(execution.results, scope, settings);
     report.skipped = execution.skipped;
     report.unchanged = unchanged;
@@ -535,6 +557,13 @@ pub fn execute(
 
 fn uses_cache_directory(invocation: &Invocation) -> bool {
     invocation.cache.is_some() || invocation.args.iter().any(|arg| arg == "--cache-location")
+}
+
+/// Completes a changed-file selection the same way for runs and previews:
+/// dependents first, then the prerequisites of everything selected.
+fn include_related(selected: &mut Vec<Invocation>, complete: Vec<Invocation>) {
+    include_dependents(selected, &complete);
+    include_prerequisites(selected, complete);
 }
 
 /// A changed-file run also runs every task downstream of a selected one. A
@@ -589,15 +618,18 @@ pub(crate) struct Execution {
 }
 
 /// Runs invocations through the worker pool in dependency order. A task
-/// starts only after every dependency in this run passed; otherwise it is
-/// skipped. Cached passes are reused without starting a process.
+/// starts only after every dependency in this run passed, or failed in a way
+/// `failures.settles` accepts, such as findings a baseline applied after the
+/// run will suppress; otherwise it is skipped. Cached passes are reused
+/// without starting a process.
 pub(crate) fn run_invocations(
     root: &std::path::Path,
     invocations: Vec<Invocation>,
-    stop_at: Option<Severity>,
+    failures: FailurePolicy<'_>,
     settings: ExecutionSettings,
     cache: Option<TaskCache>,
 ) -> Execution {
+    let FailurePolicy { stop_at, settles } = failures;
     let present: BTreeSet<String> = invocations.iter().map(|item| item.id.clone()).collect();
     let mut hits = cache
         .as_ref()
@@ -729,6 +761,8 @@ pub(crate) fn run_invocations(
             break;
         };
         running -= 1;
+        // Settled now, passed once the baseline applies.
+        let settled = matches!(result.status, Status::Failed) && settles(&result);
         if matches!(result.status, Status::Missing) {
             crate::progress::skipped(&result.tool);
         } else {
@@ -749,10 +783,14 @@ pub(crate) fn run_invocations(
             // dependency outside this run: its dependents still run, but
             // without its key their results are not cached.
             passed.insert(result.tool.clone());
+        } else if settled {
+            // Without a key, its dependents' results are not cached.
+            passed.insert(result.tool.clone());
         } else {
             blocked.insert(result.tool.clone());
         }
-        let failed = stop_at.is_some_and(|level| RunReport::result_failed_at(&result, level));
+        let failed =
+            !settled && stop_at.is_some_and(|level| RunReport::result_failed_at(&result, level));
         results.push(result);
         if failed {
             stopped = true;
@@ -907,7 +945,8 @@ fn cached_result(invocation: Invocation, entry: &CacheEntry) -> ToolResult {
         cached: true,
         owns_baseline: invocation.parser == DiagnosticParser::PawlJson,
         baseline_safe: true,
-        executed: true,
+        // Nothing ran: the pass is replayed from the cache.
+        executed: false,
     }
 }
 
@@ -958,7 +997,7 @@ pub fn print_check_plan(
             selection,
             cache_directory,
         );
-        include_prerequisites(&mut selected, complete);
+        include_related(&mut selected, complete);
     }
     println!("Check plan (preview only; analyzers are not executed)");
     if let Some(changes) = changes {
@@ -1001,6 +1040,12 @@ pub fn print_check_plan(
                         (Some(_), Some(_)) =>
                             "reuses a pass while its declared inputs are unchanged",
                         (Some(_), None) => "disabled for this run",
+                        (None, _)
+                            if config
+                                .tasks
+                                .get(&invocation.id)
+                                .is_some_and(|task| task.cache == Some(false)) =>
+                            "never cached (`cache: false`)",
                         (None, _) => "never cached (no declared inputs)",
                     }
                 );

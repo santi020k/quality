@@ -355,3 +355,103 @@ fn commands_that_change_source_or_head_cannot_emit_bound_results() {
         assert_no_bound_artifacts(root, &output);
     }
 }
+
+#[test]
+fn refused_results_leave_no_reusable_cached_pass() {
+    // The node passes, but edits a tracked file outside its declared inputs,
+    // so its cache key stays stable while the checkout no longer matches.
+    let (temporary, _) = repository(json!({
+        "lint": node(
+            shell("echo run >> lint.log; echo edit >> docs/guide.md"),
+            json!({"inputs": ["app/"]})
+        )
+    }));
+    let root = temporary.path();
+    let arguments = [
+        "impact",
+        "run",
+        "--full",
+        "--cache",
+        "--plan",
+        "plan.json",
+        "--results",
+        "results.json",
+    ];
+    let refused = quality(root, &arguments);
+    assert_no_bound_artifacts(root, &refused);
+    git(root, &["checkout", "--quiet", "--", "docs/guide.md"]);
+
+    let again = quality(root, &arguments);
+    assert_no_bound_artifacts(root, &again);
+    assert_eq!(
+        runs(root, "lint.log"),
+        2,
+        "a refused run must not cache the pass it could not attest"
+    );
+}
+
+#[test]
+fn local_runs_cannot_seed_passes_for_commit_bound_runs() {
+    let (temporary, _) = repository(json!({
+        "lint": node(shell("echo run >> lint.log"), json!({"inputs": ["app/"]}))
+    }));
+    let root = temporary.path();
+    // A local run may read unrelated edits, so its pass cannot vouch for a commit.
+    fs::write(root.join("docs/guide.md"), "draft\n").unwrap();
+    let local = quality(root, &["impact", "run", "--full", "--cache"]);
+    assert!(local.status.success(), "{local:?}");
+    git(root, &["checkout", "--quiet", "--", "docs/guide.md"]);
+
+    let bound = [
+        "impact",
+        "run",
+        "--full",
+        "--cache",
+        "--plan",
+        "plan.json",
+        "--results",
+        "results.json",
+    ];
+    let first = quality(root, &bound);
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(runs(root, "lint.log"), 2, "the local pass is not reused");
+    fs::remove_file(root.join("plan.json")).unwrap();
+    fs::remove_file(root.join("results.json")).unwrap();
+
+    let second = quality(root, &bound);
+    assert!(second.status.success(), "{second:?}");
+    assert_eq!(runs(root, "lint.log"), 2, "a commit-bound pass is reused");
+}
+
+#[test]
+fn artifacts_cannot_replace_tracked_files_or_each_other() {
+    let (temporary, _) = repository(json!({"test": shell("echo ran >> test.log")}));
+    let root = temporary.path();
+    let policy = fs::read(root.join("quality-impact.json")).unwrap();
+    for arguments in [
+        &["--results", "quality-impact.json"][..],
+        &["--plan", "docs/guide.md"][..],
+        &["--plan", "run.json", "--results", "./run.json"][..],
+    ] {
+        let mut command = vec!["impact", "run", "--full"];
+        command.extend(arguments);
+        let output = quality(root, &command);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+        assert_eq!(
+            runs(root, "test.log"),
+            0,
+            "{arguments:?} must fail before running"
+        );
+    }
+    assert_eq!(fs::read(root.join("quality-impact.json")).unwrap(), policy);
+    assert_eq!(
+        fs::read_to_string(root.join("docs/guide.md")).unwrap(),
+        "guide\n"
+    );
+    assert!(!root.join("run.json").exists());
+
+    // New and existing untracked artifacts stay valid destinations.
+    fs::write(root.join("results.json"), "{}").unwrap();
+    let output = attested_run(root);
+    assert!(output.status.success(), "{output:?}");
+}

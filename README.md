@@ -639,4 +639,4 @@ MIT. See [LICENSE](LICENSE).
 
 ### This repository's policy
 
-`pnpm check` runs the required Pawl task alongside Rust, Astro, spelling, Action and workflow checks. `pnpm lint` runs the JavaScript and documentation policy directly; `pnpm lint:fix` applies safe fixes. Pawl uses Biome with `@santi020k/pawl-policy`, zero warnings and no baseline. Its declared source inputs let Quality skip unrelated changes and reuse successful checks. See [the lint boundaries](docs/lint-policy.md) for the framework and generated-file contracts.
+`pnpm check` runs the required Pawl task alongside Rust, Astro, spelling, Action and workflow checks. `pnpm lint` runs the JavaScript and documentation policy directly; `pnpm lint:fix` applies safe fixes. Pawl uses Biome with `@santi020k/pawl-policy`, zero warnings and no baseline. The task declares no inputs, so Quality runs it on every check, including changed-file runs, and never caches its result. See [the lint boundaries](docs/lint-policy.md) for the framework and generated-file contracts.

@@ -89,9 +89,10 @@ unaffected.
 
 Inside a coding-agent session (Claude Code, Cursor, Codex, Gemini CLI, and the
 others listed in [AI coding agents](/ai-agents/)), Quality now prints
-`--format agent` unless `--format` is passed or `quality.yml` sets a
-machine-readable `output`. A script that reads the pretty report while an agent
-runs it should ask for a format:
+`--format agent` unless `--format` is passed. `check`, `format`, and `fix` also
+keep a machine-readable `output` set in `quality.yml`; `quality doctor` does not
+read that setting. A script that reads the pretty report while an agent runs it
+should ask for a format:
 
 ```bash
 quality check --format pretty
@@ -100,8 +101,9 @@ QUALITY_AGENT=0 quality check
 
 For complete, versioned results, use `--format json` or `--report` with SARIF.
 JSON reports keep `schema_version: 1` and add optional fields, such as the run's
-wall time and the `cached`, `skipped`, and `unchanged` task lists. Readers that
-tolerate new fields need no change.
+wall time, a `cached: true` flag on each reused entry in `results`, and the
+`skipped` and `unchanged` task lists. Readers that tolerate new fields need no
+change.
 
 ## New commands
 

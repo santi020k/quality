@@ -14,6 +14,8 @@ fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_PREFIX",
+        // Quality keeps a developer's Pawl format; fixtures test its default.
+        "PAWL_FORMAT",
     ] {
         command.env_remove(variable);
     }
@@ -273,6 +275,36 @@ fn init_preserves_the_canonical_repository_check() {
     assert_eq!(
         fs::read_to_string(temp.path().join("quality.yml")).unwrap(),
         config
+    );
+}
+
+#[test]
+fn init_hint_names_the_gate_script_it_split() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("package.json"),
+        r#"{
+            "packageManager":"pnpm@11.0.0",
+            "scripts":{
+                "verify":"pnpm run test",
+                "verify:fast":"pnpm run lint && pnpm run typecheck",
+                "lint":"eslint .",
+                "typecheck":"tsc --noEmit",
+                "test":"node --test"
+            },
+            "devDependencies":{"eslint":"9.0.0"}
+        }"#,
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["init", "--gate", "fast"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    // Without the script, `tasks import` would pick `verify`, the Auto gate.
+    assert!(
+        text.contains("`quality tasks import verify:fast --independent-known --force`"),
+        "{text}"
     );
 }
 
@@ -3073,6 +3105,21 @@ fi
     fs::write(root.join("untracked"), "").unwrap();
     assert_eq!(push(&[target]).1, no_range);
     fs::remove_file(root.join("untracked")).unwrap();
+    // Index flags hide a tracked edit from `git status`, so no range is exported.
+    for flag in ["assume-unchanged", "skip-worktree"] {
+        git(&root, &["commit", "--allow-empty", "-qm", flag]);
+        git(
+            &root,
+            &["update-index", &format!("--{flag}"), "tracked.txt"],
+        );
+        fs::write(root.join("tracked.txt"), "hidden edit\n").unwrap();
+        assert_eq!(push(&[target]).1, no_range, "{flag}");
+        git(
+            &root,
+            &["update-index", &format!("--no-{flag}"), "tracked.txt"],
+        );
+        git(&root, &["restore", "--", "tracked.txt"]);
+    }
     git(
         &root,
         &["commit", "--allow-empty", "-qm", "multiple updates"],

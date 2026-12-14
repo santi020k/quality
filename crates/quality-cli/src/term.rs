@@ -9,6 +9,8 @@
 use std::io::IsTerminal;
 use std::sync::OnceLock;
 
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
 /// The cross-agent variables: `AGENT` is the agents.md proposal, `AI_AGENT` the one Vercel reads.
 const NAMED: [&str; 2] = ["AGENT", "AI_AGENT"];
 
@@ -119,9 +121,15 @@ pub struct Terminal {
     pub animate: bool,
     pub style: Style,
     pub symbols: &'static Symbols,
-    /// The columns to lay text out in.
+    /// The columns to lay the report out in, kept between 40 and 120.
     pub width: usize,
+    /// The columns the terminal really has. Live progress fits its lines to these, since
+    /// a line that wraps would leave rows behind when the board is redrawn.
+    pub columns: usize,
 }
+
+/// Below this many columns the live view has no room for its rows, so it stays off.
+const LIVE_COLUMNS: usize = 20;
 
 impl Terminal {
     pub fn detect(
@@ -139,22 +147,23 @@ impl Terminal {
         // A person who forces colors into a pipe, as some CI setups do, still gets the full view.
         let rich =
             agent.is_none() && env("TERM").as_deref() != Some("dumb") && (stdout_tty || level > 0);
-        let width = env("COLUMNS")
-            .and_then(|value| value.parse::<usize>().ok())
+        let columns = env("COLUMNS")
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .filter(|columns| *columns > 0)
             .or_else(terminal_columns)
-            .unwrap_or(80)
-            .clamp(40, 120);
+            .unwrap_or(80);
         Self {
             agent,
             rich,
-            animate: rich && stderr_tty && !ci,
+            animate: rich && stderr_tty && !ci && columns >= LIVE_COLUMNS,
             style: Style { level },
             symbols: if rich && unicode_supported(&env) {
                 &UNICODE
             } else {
                 &ASCII
             },
-            width,
+            width: columns.clamp(40, 120),
+            columns,
         }
     }
 }
@@ -308,9 +317,16 @@ pub fn strip_ansi(text: &str) -> String {
     plain
 }
 
-/// How many columns the text takes, leaving its escapes out.
+/// The terminal cells a character takes: two for a wide one such as 漢, none for a
+/// combining mark or a control character.
+fn cells(character: char) -> usize {
+    character.width().unwrap_or(0)
+}
+
+/// How many columns the text takes, leaving its escapes out. Columns are terminal
+/// cells, so a wide character such as 漢 counts twice.
 pub fn visible_width(text: &str) -> usize {
-    strip_ansi(text).chars().count()
+    strip_ansi(text).width()
 }
 
 /// Pad text to a width by what shows, so colored text lines up with plain text.
@@ -319,12 +335,20 @@ pub fn pad(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(width.saturating_sub(shown)))
 }
 
-/// Keep plain text to a width, ending it with an ellipsis when it is cut.
+/// Keep plain text to a width in columns, ending it with an ellipsis when it is cut.
 pub fn truncate(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+    if text.width() <= width {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    let room = width.saturating_sub("…".width());
+    let mut used = 0;
+    let kept: String = text
+        .chars()
+        .take_while(|character| {
+            used += cells(*character);
+            used <= room
+        })
+        .collect();
     format!("{kept}…")
 }
 
@@ -334,7 +358,7 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
-        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+        if !line.is_empty() && line.width() + 1 + word.width() > width {
             lines.push(std::mem::take(&mut line));
         }
         if !line.is_empty() {
@@ -355,8 +379,9 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
 ///        │       ^^^^^
 /// ```
 ///
-/// Empty when the line is not in the source or is blank. Tabs count as two columns,
-/// and a line wider than the room is cut around the column.
+/// Empty when the line is not in the source or is blank. Tabs count as two columns, a
+/// wide character such as 漢 as the two it takes on screen, and a line wider than the
+/// room is cut around the column.
 pub fn code_frame(
     source: &str,
     line: u64,
@@ -394,19 +419,37 @@ pub fn code_frame(
     } else {
         at
     };
-    let span = token_length(&text[at.min(text.len())..]).max(1);
+    let at = at.min(text.len());
+    let span = token_length(&text[at..]).max(1);
+    // Positions above are characters, for slicing; what lines up on screen is cells.
+    let widths: Vec<usize> = text.iter().map(|character| cells(*character)).collect();
+    let cells_in = |from: usize, to: usize| -> usize { widths[from..to].iter().sum() };
     let number = line.to_string();
     let room = width.saturating_sub(number.len() + 10).max(20);
-    let start = if text.len() > room {
-        at.saturating_sub(room / 3).min(text.len() - room)
+    let start = if cells_in(0, text.len()) > room {
+        // A third of the room before the token, unless the end of the line fills the room.
+        let mut start = at;
+        let mut before_token = 0;
+        while start > 0 && before_token + widths[start - 1] <= room / 3 {
+            start -= 1;
+            before_token += widths[start];
+        }
+        let mut tail_start = text.len();
+        let mut tail = 0;
+        while tail_start > 0 && tail < room {
+            tail_start -= 1;
+            tail += widths[tail_start];
+        }
+        start.min(tail_start)
     } else {
         0
     };
     let lead = if start > 0 { "…" } else { "" };
     let shown: String = text[start..].iter().collect();
-    let shown = format!("{lead}{}", truncate(&shown, room - lead.chars().count()));
-    let offset = at - start + lead.chars().count();
-    let marks = span.min(room.saturating_sub(offset)).max(1);
+    let shown = format!("{lead}{}", truncate(&shown, room - lead.width()));
+    let offset = cells_in(start, at) + lead.width();
+    let token = cells_in(at, (at + span).min(text.len()));
+    let marks = token.min(room.saturating_sub(offset)).max(1);
     let bar = style.gray(symbols.bar);
     vec![
         format!("      {} {bar} {shown}", style.dim(&number)),
@@ -518,6 +561,62 @@ mod tests {
         assert!(ci.rich && !ci.animate);
         let forced = Terminal::detect(env(&[("FORCE_COLOR", "1")]), false, false);
         assert!(forced.rich && !forced.animate);
+    }
+
+    #[test]
+    fn keeps_the_real_column_count_for_live_progress() {
+        let narrow = Terminal::detect(env(&[("COLUMNS", "30")]), true, true);
+        assert_eq!((narrow.width, narrow.columns), (40, 30));
+        assert!(narrow.animate);
+        let wide = Terminal::detect(env(&[("COLUMNS", "200")]), true, true);
+        assert_eq!((wide.width, wide.columns), (120, 200));
+        let tiny = Terminal::detect(env(&[("COLUMNS", "12")]), true, true);
+        assert_eq!(tiny.columns, 12);
+        assert!(tiny.rich && !tiny.animate, "no room for the live rows");
+    }
+
+    #[test]
+    fn measures_wide_characters_by_the_cells_they_take() {
+        assert_eq!(visible_width("漢字"), 4);
+        assert_eq!(visible_width(&Style { level: 1 }.red("名前 ok")), 7);
+        assert_eq!(pad("漢字", 6), "漢字  ");
+        assert_eq!(truncate("漢字漢字漢字", 5), "漢字…");
+        assert_eq!(truncate("漢字漢字漢字", 6), "漢字…");
+        assert_eq!(truncate("漢字", 4), "漢字");
+        assert!(visible_width(&truncate("a漢字漢字漢字", 6)) <= 6);
+        assert_eq!(wrap("漢字 漢字 漢字", 9), ["漢字 漢字", "漢字"]);
+    }
+
+    #[test]
+    fn puts_the_caret_under_a_token_after_wide_characters() {
+        let style = Style { level: 0 };
+        let frame = |source: &str, line, column, width| {
+            code_frame(source, line, column, width, style, &UNICODE, |text| {
+                text.to_owned()
+            })
+        };
+        assert_eq!(
+            frame("let 名前 = 1;", 1, Some(5), 80),
+            vec!["      1 │ let 名前 = 1;", "        │     ^^^^"]
+        );
+        assert_eq!(
+            frame("名前 = unused;", 1, Some(6), 80)[1],
+            "        │        ^^^^^^"
+        );
+        // A long line of wide characters is cut by the cells it takes, around the token.
+        let source = format!("{} target {}", "漢".repeat(40), "字".repeat(40));
+        let lines = frame(&source, 1, Some(42), 40);
+        let room = 40 - 11;
+        let shown = lines[0].split("│ ").nth(1).unwrap_or_default();
+        assert!(visible_width(shown) <= room, "{shown}");
+        let caret = lines[1].split("│ ").nth(1).unwrap_or_default();
+        let offset = caret.len() - caret.trim_start().len();
+        let before: String = shown
+            .chars()
+            .take_while(|character| *character != 't')
+            .collect();
+        assert_eq!(offset, visible_width(&before), "{lines:?}");
+        assert_eq!(caret.trim_start(), "^^^^^^");
     }
 
     #[test]

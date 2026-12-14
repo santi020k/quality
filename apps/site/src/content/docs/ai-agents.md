@@ -41,8 +41,10 @@ visible to developers and compatible agents. Run the command again after a
 
 An agent gets this format without asking: when Quality recognizes the coding
 agent running it, `quality check` and `quality doctor` print the agent report
-unless `--format` says otherwise. A machine-readable `output` in `quality.yml`,
-such as `json` or `sarif`, is kept, because a program reads it. `QUALITY_AGENT=0` turns that off. Pass the
+unless `--format` says otherwise. For `quality check`, a machine-readable
+`output` in `quality.yml`, such as `json` or `sarif`, is kept, because a program
+reads it; `quality doctor` does not read that setting. `QUALITY_AGENT=0` turns
+that off. Pass the
 format explicitly in instructions so agents Quality does not recognize get it
 too:
 
@@ -149,6 +151,7 @@ condition includes runs where the analyzers found problems.
 
 ```yaml
 - name: Save review findings
+  id: findings
   if: ${{ !cancelled() && steps.quality.outputs.sarif != '' }}
   uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
   with:
@@ -157,16 +160,26 @@ condition includes runs where the analyzers found problems.
     retention-days: 1
 ```
 
+Expose the uploaded artifact's ID as an output of the quality job. It stays
+empty when Quality could not produce a report, such as after a configuration
+error.
+
+```yaml
+outputs:
+  review-artifact: ${{ steps.findings.outputs.artifact-id }}
+```
+
 In the review job, add `needs: quality` (the quality job ID) and
-`if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}`.
-Download the report before the reviewer step, then add
+`if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.quality.outputs.review-artifact != '' }}`,
+so the review is skipped instead of failing when there is no report to download.
+Download the report by ID before the reviewer step, then add
 `sarif: findings/quality.sarif` to the reviewer's inputs. This path assumes the
 Quality Action's default SARIF filename.
 
 ```yaml
 - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
   with:
-    name: quality-findings
+    artifact-ids: ${{ needs.quality.outputs.review-artifact }}
     path: findings
 ```
 
