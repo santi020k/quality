@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 
 const actionPath = "actions/setup-pnpm/action.yml";
@@ -219,6 +219,89 @@ test("the composite action restores the Quality cache that working-directory com
     assert.equal(result.status, 0, result.stderr);
     assert.equal(await readFile(output, "utf8"), `path=${expected}\n`);
     assert.equal(await readFile(environment, "utf8"), `QUALITY_CACHE_DIR=${expected}\n`);
+  }
+});
+
+test("the composite action caches package-local Playwright browsers when the path is 0", async (t) => {
+  const action = await readFile(actionPath, "utf8");
+  const steps = action.split(/(?=^ {4}- name: )/m);
+  const step = (name) => {
+    const contents = steps.find((part) => part.startsWith(`    - name: ${name}\n`));
+    assert.ok(contents, `Missing ${name} step`);
+    return contents;
+  };
+  const resolveStep = step("Resolve Playwright version");
+  assert.match(
+    step("Restore Playwright browsers"),
+    /if: inputs\.playwright-browsers != '' && steps\.playwright\.outputs\.path != ''\n/,
+  );
+  assert.ok(step("Restore Playwright browsers").includes(`path: \${{ steps.playwright.outputs.path }}`));
+  const script = resolveStep.split("      run: |\n")[1];
+  assert.ok(script, "Missing shell script");
+
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "setup-pnpm-playwright-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const bin = join(directory, "bin");
+  const project = join(directory, "project");
+  const output = join(directory, "output");
+  const environment = join(directory, "environment");
+  await mkdir(bin);
+  await writeFile(join(bin, "pnpm"), '#!/bin/sh\necho "Version 1.2.3"\n');
+  await chmod(join(bin, "pnpm"), 0o755);
+  // pnpm keeps playwright-core out of the project's own node_modules; reach it through its dependents.
+  const playwrightTest = join(project, "node_modules", "@playwright", "test");
+  const playwright = join(playwrightTest, "node_modules", "playwright");
+  const core = join(playwright, "node_modules", "playwright-core");
+  for (const [packageDirectory, name, version] of [
+    [project, "consumer", "0.0.0"],
+    [playwrightTest, "@playwright/test", "1.2.3"],
+    [playwright, "playwright", "1.2.3"],
+    [core, "playwright-core", "1.2.3"],
+  ]) {
+    await mkdir(packageDirectory, { recursive: true });
+    await writeFile(join(packageDirectory, "package.json"), JSON.stringify({ name, version }));
+  }
+
+  const run = async (browsersPath, cwd = project) => {
+    await Promise.all([writeFile(output, ""), writeFile(environment, "")]);
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], {
+      cwd,
+      env: {
+        ...process.env,
+        DEFAULT_BROWSERS_PATH: join(directory, "default-browsers"),
+        GITHUB_ENV: environment,
+        GITHUB_OUTPUT: output,
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+        // An empty value behaves like an unset one, as it does for `${PLAYWRIGHT_BROWSERS_PATH:-...}`.
+        PLAYWRIGHT_BROWSERS_PATH: browsersPath,
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return {
+      stdout: result.stdout,
+      output: await readFile(output, "utf8"),
+      environment: await readFile(environment, "utf8"),
+    };
+  };
+
+  const defaultRun = await run("");
+  assert.equal(defaultRun.output, `version=1.2.3\npath=${join(directory, "default-browsers")}\n`);
+  assert.equal(defaultRun.environment, `PLAYWRIGHT_BROWSERS_PATH=${join(directory, "default-browsers")}\n`);
+
+  const customRun = await run(join(directory, "custom"));
+  assert.equal(customRun.output, `version=1.2.3\npath=${join(directory, "custom")}\n`);
+
+  const packageLocal = await run("0");
+  assert.equal(packageLocal.output, `version=1.2.3\npath=${join(core, ".local-browsers")}\n`);
+  assert.equal(packageLocal.environment, "PLAYWRIGHT_BROWSERS_PATH=0\n");
+
+  await writeFile(join(core, "package.json"), JSON.stringify({ name: "playwright-core", version: "9.9.9" }));
+  for (const cwd of [project, directory]) {
+    const unresolved = await run("0", cwd);
+    assert.equal(unresolved.output, "version=1.2.3\npath=\n");
+    assert.equal(unresolved.environment, "PLAYWRIGHT_BROWSERS_PATH=0\n");
+    assert.match(unresolved.stdout, /::warning::Could not resolve playwright-core 1\.2\.3/);
   }
 });
 

@@ -209,13 +209,43 @@ runs:
           exit 1
         fi
         browsers_path="${PLAYWRIGHT_BROWSERS_PATH:-$DEFAULT_BROWSERS_PATH}"
+        cache_path="$browsers_path"
+        if [[ "$browsers_path" == "0" ]]; then
+          # 0 makes Playwright install into playwright-core/.local-browsers; cache that directory instead.
+          cache_path="$(PLAYWRIGHT_VERSION="$version" node --input-type=commonjs -e '
+            const { createRequire } = require("node:module");
+            const { dirname, join } = require("node:path");
+            const chains = [
+              ["@playwright/test", "playwright", "playwright-core"],
+              ["playwright", "playwright-core"],
+              ["playwright-core"],
+            ];
+            for (const chain of chains) {
+              let manifest = join(process.cwd(), "package.json");
+              try {
+                for (const name of chain) manifest = createRequire(manifest).resolve(name + "/package.json");
+              } catch {
+                continue;
+              }
+              if (require(manifest).version !== process.env.PLAYWRIGHT_VERSION) continue;
+              const directory = join(dirname(manifest), ".local-browsers");
+              if (/[\r\n]/.test(directory)) break;
+              process.stdout.write(directory);
+              process.exit(0);
+            }
+            process.exit(1);
+          ')" || cache_path=""
+          if [[ -z "$cache_path" ]]; then
+            echo "::warning::Could not resolve playwright-core $version for PLAYWRIGHT_BROWSERS_PATH=0; skipping the browser cache."
+          fi
+        fi
         echo "version=$version" >> "$GITHUB_OUTPUT"
-        echo "path=$browsers_path" >> "$GITHUB_OUTPUT"
+        echo "path=$cache_path" >> "$GITHUB_OUTPUT"
         echo "PLAYWRIGHT_BROWSERS_PATH=$browsers_path" >> "$GITHUB_ENV"
 
     - name: Restore Playwright browsers
       id: playwright-cache
-      if: inputs.playwright-browsers != ''
+      if: inputs.playwright-browsers != '' && steps.playwright.outputs.path != ''
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.playwright.outputs.path }}
