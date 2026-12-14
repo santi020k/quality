@@ -100,7 +100,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
       - name: Install representative analyzers
-        run: brew install swiftformat swiftlint
+        run: brew install swiftformat swiftlint typos-cli
       - name: Build quality and create fixture
         run: |
           cargo build --locked --package quality-cli
