@@ -481,6 +481,7 @@ pub fn execute(
             selection,
             cache_directory.as_deref(),
         );
+        include_dependents(&mut invocations, &complete);
         include_prerequisites(&mut invocations, complete);
     }
     let scope = (changes.is_some() || !selection.is_empty()).then(|| RunScope {
@@ -515,7 +516,9 @@ pub fn execute(
     if let Some(directory) = &cache_directory {
         if invocations.iter().any(uses_cache_directory) {
             if let Err(error) = crate::cache::prepare_directory(directory) {
-                eprintln!("Warning: could not prepare the quality cache: {error:#}");
+                crate::progress::note(&format!(
+                    "Warning: could not prepare the quality cache: {error:#}"
+                ));
             }
         }
     }
@@ -532,6 +535,30 @@ pub fn execute(
 
 fn uses_cache_directory(invocation: &Invocation) -> bool {
     invocation.cache.is_some() || invocation.args.iter().any(|arg| arg == "--cache-location")
+}
+
+/// A changed-file run also runs every task downstream of a selected one. A
+/// dependent's result is built on its dependency's, as its cache key is, so a
+/// rebuilt `build` runs the `e2e` that needs it even when no e2e input changed.
+fn include_dependents(selected: &mut Vec<Invocation>, complete: &[Invocation]) {
+    loop {
+        let present: BTreeSet<&str> = selected.iter().map(|item| item.id.as_str()).collect();
+        let additions: Vec<Invocation> = complete
+            .iter()
+            .filter(|invocation| {
+                !present.contains(invocation.id.as_str())
+                    && invocation
+                        .depends_on
+                        .iter()
+                        .any(|dependency| present.contains(dependency.as_str()))
+            })
+            .cloned()
+            .collect();
+        if additions.is_empty() {
+            break;
+        }
+        selected.extend(additions);
+    }
 }
 
 /// A changed-file run keeps the tasks that selected tasks depend on, so a
@@ -619,7 +646,9 @@ pub(crate) fn run_invocations(
         match worker {
             Ok(_) => workers += 1,
             Err(error) => {
-                eprintln!("Warning: could not start an analyzer worker: {error}");
+                crate::progress::note(&format!(
+                    "Warning: could not start an analyzer worker: {error}"
+                ));
                 break;
             }
         }
@@ -715,6 +744,11 @@ pub(crate) fn run_invocations(
             if let Some(key) = key {
                 passed_keys.insert(result.tool.clone(), key);
             }
+        } else if matches!(result.status, Status::Missing) && result.guidance.is_none() {
+            // An optional tool that is not installed is left out, like a
+            // dependency outside this run: its dependents still run, but
+            // without its key their results are not cached.
+            passed.insert(result.tool.clone());
         } else {
             blocked.insert(result.tool.clone());
         }
@@ -777,10 +811,10 @@ fn plan_cache(
                     Ok(key) => {
                         keys.insert(invocation.id.clone(), key);
                     }
-                    Err(error) => eprintln!(
+                    Err(error) => crate::progress::note(&format!(
                         "Note: `{}` is not cached this run: {error:#}",
                         invocation.id
-                    ),
+                    )),
                 }
             }
         }
@@ -847,10 +881,10 @@ fn run_for_cache(
         return (result, None);
     };
     if let Err(error) = cache.store(&key, &result.tool, &result.command, result.duration_ms) {
-        eprintln!(
+        crate::progress::note(&format!(
             "Warning: could not record the cached result for `{}`: {error:#}",
             result.tool
-        );
+        ));
     }
     (result, Some(key))
 }

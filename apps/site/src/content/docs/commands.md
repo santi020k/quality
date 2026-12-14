@@ -440,8 +440,9 @@ quality --root ~/Projects repositories audit --action-target "$(git rev-parse HE
 For each repository, the audit lists direct `uses` references to `santi020k/quality`,
 their workflow paths, and whether each reference needs updating. Tags and branches
 always need updating to adopt an exact SHA. JSON output includes `action_target`
-and each repository’s `action_pins`. The comparison uses local workflow files and
-has no effect on the adoption exit policy.
+and each repository’s `action_pins`. A repository whose workflows cannot be read
+reports `action_pins_error` instead, and the audit continues with the others. The
+comparison uses local workflow files and has no effect on the adoption exit policy.
 
 Create `quality.yml` only in repositories that do not already have one. Existing
 configuration is never replaced:

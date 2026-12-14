@@ -132,6 +132,21 @@ pub fn skipped(id: &str) {
     set(id, State::Skipped);
 }
 
+/// Writes a line to standard error without corrupting the live view: the board
+/// is erased, the line printed in its place, and the next frame draws below it.
+pub fn note(message: &str) {
+    let mut guard = BOARD.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut stderr = std::io::stderr().lock();
+    if let Some(board) = guard.as_mut() {
+        if board.drawn > 0 {
+            let _ = write!(stderr, "\u{1b}[{}A\r\u{1b}[0J", board.drawn);
+            board.drawn = 0;
+        }
+    }
+    let _ = writeln!(stderr, "{message}");
+    let _ = stderr.flush();
+}
+
 fn erase(lines: usize) {
     if lines > 0 {
         let mut stderr = std::io::stderr().lock();
@@ -225,4 +240,26 @@ fn fit(line: &str, width: usize) -> String {
 
 fn seconds(ms: u128) -> String {
     format!("{:.2}s", ms as f64 / 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_clears_the_board_so_the_next_frame_draws_below_it() {
+        *BOARD.lock().unwrap_or_else(PoisonError::into_inner) = Some(Board {
+            verb: "Checking",
+            tools: Vec::new(),
+            frame: 0,
+            drawn: 3,
+        });
+        note("Warning: example");
+        let drawn = BOARD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .map(|board| board.drawn);
+        assert_eq!(drawn, Some(0));
+    }
 }

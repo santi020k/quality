@@ -40,6 +40,7 @@
         "doctor_errors": { "type": "integer", "minimum": 0 },
         "missing_toolchains": { "type": "array", "items": { "type": "string" } },
         "action_pins": { "type": "array", "items": { "$ref": "#/$defs/actionPin" } },
+        "action_pins_error": { "type": "string" },
         "error": { "type": "string" }
       }
     },

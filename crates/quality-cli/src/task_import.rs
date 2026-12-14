@@ -25,10 +25,67 @@ const PACKAGE_MANAGERS: &[&str] = &["pnpm", "npm", "yarn", "bun", "npx", "pnpx",
 /// Package-manager commands that a same-named script does not replace.
 const MANAGER_BUILTINS: &[&str] = &[
     "add", "audit", "bin", "cache", "config", "create", "dedupe", "deploy", "dlx", "env", "exec",
-    "fetch", "i", "import", "init", "install", "licenses", "link", "list", "ls", "outdated",
-    "pack", "patch", "prune", "publish", "rebuild", "remove", "root", "run", "setup", "store",
-    "up", "update", "why", "x",
+    "fetch", "help", "i", "import", "info", "init", "install", "licenses", "link", "list", "ls",
+    "outdated", "pack", "patch", "prune", "publish", "rebuild", "remove", "root", "run", "setup",
+    "store", "unlink", "up", "update", "upgrade", "why", "x",
 ];
+/// Bun runs its own test runner and bundler for `bun test` and `bun build`;
+/// only `bun run <name>` reaches a script with one of these names.
+const BUN_BUILTINS: &[&str] = &["a", "build", "patch-commit", "pm", "repl", "rm", "test"];
+/// Yarn keeps these commands even when a script has the same name.
+const YARN_BUILTINS: &[&str] = &[
+    "autoclean",
+    "check",
+    "constraints",
+    "explain",
+    "generate-lock-entry",
+    "global",
+    "login",
+    "logout",
+    "node",
+    "npm",
+    "owner",
+    "plugin",
+    "policies",
+    "set",
+    "tag",
+    "team",
+    "unplug",
+    "upgrade-interactive",
+    "version",
+    "versions",
+    "workspace",
+    "workspaces",
+];
+const PNPM_BUILTINS: &[&str] = &[
+    "cat-file",
+    "cat-index",
+    "doctor",
+    "find-hash",
+    "install-test",
+    "it",
+    "ln",
+    "patch-commit",
+    "patch-remove",
+    "rm",
+    "self-update",
+    "server",
+    "un",
+    "uninstall",
+    "view",
+];
+
+/// Whether `<manager> <name>` runs the manager's own command rather than the
+/// package script called `name`.
+fn manager_builtin(manager: &str, name: &str) -> bool {
+    let own: &[&str] = match manager {
+        "bun" => BUN_BUILTINS,
+        "yarn" => YARN_BUILTINS,
+        "pnpm" => PNPM_BUILTINS,
+        _ => &[],
+    };
+    MANAGER_BUILTINS.contains(&name) || own.contains(&name)
+}
 
 /// One command of the original script, exactly as tokenized.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -187,12 +244,15 @@ fn plan_tasks(
         .collect();
 
     let mut tasks: Vec<PlannedTask> = Vec::new();
+    // The latest stage that can write. Later steps wait for it; read-only steps
+    // never join it, so nothing has to wait for them.
     let mut previous: Vec<String> = Vec::new();
     for stage in stages {
         let mut current = Vec::new();
         for step in stage {
             let id = unique_id(&step_id(&step.tokens), &mut reserved);
-            let independent = if options.independent.contains(&id) {
+            let marked = options.independent.contains(&id);
+            let independent = if marked {
                 Some("marked independent".to_owned())
             } else if options.independent_known {
                 known_independent(scripts, &step.tokens, 0)
@@ -201,12 +261,13 @@ fn plan_tasks(
                 None
             };
             let (command, args) = task_command(project, &manager, &step.tokens)?;
-            let depends_on = if independent.is_some() {
-                Vec::new()
-            } else {
+            if independent.is_none() {
                 current.push(id.clone());
-                previous.clone()
-            };
+            }
+            // A known read-only step still reads what an earlier step wrote:
+            // `codegen && tsc --noEmit` must not type-check stale sources. Only
+            // a step the caller marks independent leaves the order entirely.
+            let depends_on = if marked { Vec::new() } else { previous.clone() };
             tasks.push(PlannedTask {
                 source: render_tokens(&step.tokens),
                 task: TaskConfig {
@@ -274,7 +335,12 @@ pub fn render(plan: &ImportPlan) -> String {
             render_tokens(&planned.task.args)
         );
         let _ = match (&planned.independent, planned.task.depends_on.is_empty()) {
-            (Some(reason), _) => writeln!(output, "     Order: independent ({reason})"),
+            (Some(reason), true) => writeln!(output, "     Order: independent ({reason})"),
+            (Some(reason), false) => writeln!(
+                output,
+                "     Order: after {} ({reason}; later steps do not wait for it)",
+                planned.task.depends_on.join(", ")
+            ),
             (None, true) => writeln!(output, "     Order: starts first"),
             (None, false) => writeln!(
                 output,
@@ -575,7 +641,7 @@ fn invoked_script<'a>(scripts: &Scripts, tokens: &'a [String]) -> Option<&'a str
         }
         [manager, name]
             if matches!(manager.as_str(), "pnpm" | "yarn" | "bun")
-                && !MANAGER_BUILTINS.contains(&name.as_str()) =>
+                && !manager_builtin(manager, name) =>
         {
             name
         }
@@ -754,7 +820,7 @@ fn step_id(tokens: &[String]) -> String {
         [manager, name]
             if matches!(manager.as_str(), "pnpm" | "yarn" | "bun")
                 && !name.starts_with('-')
-                && !MANAGER_BUILTINS.contains(&name.as_str()) =>
+                && !manager_builtin(manager, name) =>
         {
             Some(name.as_str())
         }
@@ -1003,10 +1069,10 @@ mod tests {
             [
                 pair("lint", &[]),
                 pair("lint-fix", &[]),
-                pair("typecheck", &[]),
-                pair("format-check", &[]),
-                pair("spell", &[]),
-                pair("knip-2", &[]),
+                pair("typecheck", &["lint-fix"]),
+                pair("format-check", &["lint-fix"]),
+                pair("spell", &["lint-fix"]),
+                pair("knip-2", &["lint-fix"]),
                 pair("build", &["lint-fix"]),
                 pair("test", &["build"]),
             ]
@@ -1073,7 +1139,7 @@ mod tests {
                     pair("generate", &[]),
                     pair("lint", &["generate"]),
                     pair("wrapped", &["lint"]),
-                    pair("plain", &[]),
+                    pair("plain", &["wrapped"]),
                 ]
             );
             assert_eq!(
@@ -1260,6 +1326,89 @@ mod tests {
             assert_eq!(installed.tasks[1].task.command, tsc);
             assert_eq!(installed.tasks[1].task.args, ["--noEmit"]);
         }
+    }
+
+    #[test]
+    fn manager_builtins_are_not_replaced_by_same_named_scripts() {
+        for (manager, verify, expected) in [
+            (
+                "bun",
+                "bun test && bun build ./src/index.ts --outdir dist",
+                [
+                    ("bun-test", vec!["test"]),
+                    (
+                        "bun-build",
+                        vec!["build", "./src/index.ts", "--outdir", "dist"],
+                    ),
+                ],
+            ),
+            (
+                "yarn",
+                "yarn check && yarn version --patch",
+                [
+                    ("yarn-check", vec!["check"]),
+                    ("yarn-version", vec!["version", "--patch"]),
+                ],
+            ),
+        ] {
+            let plan = planned(
+                serde_json::json!({
+                    "packageManager": format!("{manager}@1.0.0"),
+                    "scripts": {
+                        "verify": verify,
+                        "test": "vitest run",
+                        "build": "tsc -b",
+                        "check": "eslint .",
+                        "version": "node bump.mjs"
+                    }
+                }),
+                ImportOptions::default(),
+            )
+            .unwrap();
+            assert!(plan.runs_outside_scripts, "{manager}");
+            for (task, (id, args)) in plan.tasks.iter().zip(expected) {
+                assert_eq!(task.id, id, "{manager}");
+                assert_eq!(task.task.command, Path::new(manager), "{manager}");
+                assert_eq!(task.task.args, args, "{manager}");
+            }
+        }
+    }
+
+    #[test]
+    fn known_read_only_steps_wait_for_earlier_writers() {
+        let plan = planned(
+            serde_json::json!({
+                "packageManager": "pnpm@11.22.0",
+                "scripts": {
+                    "verify": "pnpm run lint && pnpm run codegen && pnpm run typecheck && pnpm run test",
+                    "lint": "eslint .",
+                    "codegen": "node generate.mjs",
+                    "typecheck": "tsc --noEmit",
+                    "test": "vitest run"
+                }
+            }),
+            ImportOptions {
+                independent_known: true,
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            order(&plan),
+            [
+                pair("lint", &[]),
+                pair("codegen", &[]),
+                pair("typecheck", &["codegen"]),
+                pair("test", &["codegen"]),
+            ]
+        );
+        let rendered = render(&plan);
+        assert!(
+            rendered.contains(
+                "Order: after codegen (known read-only type check; later steps do not wait for it)"
+            ),
+            "{rendered}"
+        );
     }
 
     #[test]

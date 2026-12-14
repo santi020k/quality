@@ -2842,6 +2842,41 @@ jobs:
     assert_eq!(pins[2]["needs_update"], true);
     assert_eq!(pins[2]["workflow"], ".github/workflows/ci.yaml");
     assert!(!repo.path().join("quality.yml").exists());
+
+    // One unreadable workflow is reported on its repository; the audit goes on.
+    fs::write(
+        workflows.join("broken.yml"),
+        "jobs: [
+",
+    )
+    .unwrap();
+    let broken = quality(
+        repo.path(),
+        &[
+            "repositories",
+            "audit",
+            "--action-target",
+            &target,
+            "--format",
+            "json",
+        ],
+    );
+    assert!(broken.status.success(), "{broken:?}");
+    let report: serde_json::Value = serde_json::from_slice(&broken.stdout).unwrap();
+    assert_matches_published_schema(
+        &report,
+        include_str!("../../../apps/site/public/quality-repositories.schema.json"),
+    );
+    let entry = &report["repositories"][0];
+    assert!(entry.get("action_pins").is_none(), "{entry}");
+    assert!(
+        entry["action_pins_error"]
+            .as_str()
+            .unwrap()
+            .contains("broken.yml"),
+        "{entry}"
+    );
+    fs::remove_file(workflows.join("broken.yml")).unwrap();
     assert!(
         !quality(
             repo.path(),
@@ -3137,7 +3172,14 @@ fn pull_checks_the_gate_before_fetching_and_forwards_git_arguments() {
         remote.to_str().unwrap(),
         "source",
     ];
-    assert_eq!(quality(&checkout, &args).status.code(), Some(2));
+    let unconfigured = quality(&checkout, &args);
+    assert_eq!(unconfigured.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&unconfigured.stderr)
+            .contains("add `hooks.pre-pull` or run `git pull`"),
+        "{}",
+        String::from_utf8_lossy(&unconfigured.stderr)
+    );
     fs::write(checkout.join("quality.yml"), "version: 1\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [config, --local, --get, quality.ready]\n").unwrap();
     // This gate also works in clones where another tool manages native hooks.
     git(&checkout, &["config", "core.hooksPath", ".custom-hooks"]);
@@ -4343,4 +4385,13 @@ fn a_coding_agent_gets_the_agent_report_unless_a_format_is_given() {
     assert!(asked.trim_start().starts_with('{'), "{asked}");
     let person = String::from_utf8_lossy(&run("", &["check"]).stdout).into_owned();
     assert!(!person.starts_with("# Quality report"), "{person}");
+
+    // A machine-readable `output` feeds a program, whoever runs it.
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\noutput: json\ntools: {}\n",
+    )
+    .unwrap();
+    let configured = String::from_utf8_lossy(&run("1", &["check"]).stdout).into_owned();
+    assert!(configured.trim_start().starts_with('{'), "{configured}");
 }

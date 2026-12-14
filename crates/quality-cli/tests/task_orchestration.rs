@@ -150,6 +150,35 @@ fn a_failed_dependency_skips_its_dependents_and_fails_the_run() {
 }
 
 #[test]
+fn an_optional_dependency_that_is_not_installed_does_not_hold_back_dependents() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "format": {"command": "quality-test-missing-formatter", "required": false},
+            "test": counting("test.log", json!({"depends_on": ["format"], "inputs": ["src/"]}))
+        }
+    }));
+    let root = directory.path();
+    let (code, report) = report(root, &[]);
+    assert_eq!(code, Some(0), "{report}");
+    assert!(report.get("skipped").is_none(), "{report}");
+    assert_eq!(result(&report, "format")["status"], "missing");
+    assert_eq!(result(&report, "test")["status"], "passed");
+    assert_eq!(runs(root, "test.log"), 1);
+
+    let required = repository(json!({
+        "version": 1,
+        "tasks": {
+            "format": {"command": "quality-test-missing-formatter"},
+            "test": counting("test.log", json!({"depends_on": ["format"]}))
+        }
+    }));
+    let (code, report) = self::report(required.path(), &[]);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["skipped"][0]["tool"], "test");
+}
+
+#[test]
 fn skipped_tasks_fail_even_when_the_fail_level_tolerates_the_dependency() {
     let directory = repository(json!({
         "version": 1,
@@ -789,6 +818,13 @@ fn changed_runs_select_tasks_by_their_declared_inputs() {
     let (_, dependent) = report(root, &["--changed", "--no-cache"]);
     assert_eq!(ran(&dependent), ["audit", "build", "e2e"]);
     assert_eq!(unchanged(&dependent), ["app", "docs"]);
+    commit_all(root);
+
+    // A changed dependency runs the tasks built on it, even with their own inputs unchanged.
+    fs::write(root.join("lib/index.ts"), "two\n").unwrap();
+    let (_, upstream) = report(root, &["--changed", "--no-cache"]);
+    assert_eq!(ran(&upstream), ["audit", "build", "e2e"]);
+    assert_eq!(unchanged(&upstream), ["app", "docs"]);
     commit_all(root);
 
     // Globs follow Git: a deleted Markdown file selects `docs`, a text file does not.

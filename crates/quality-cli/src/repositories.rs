@@ -27,6 +27,9 @@ struct RepositoryEntry {
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     action_pins: Option<BTreeSet<action_pins::ActionPin>>,
+    /// Why this repository's workflows could not be compared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action_pins_error: Option<String>,
     configured: bool,
     created: bool,
     status: &'static str,
@@ -84,7 +87,11 @@ fn inspect(
     for root in repositories {
         let mut entry = inspect_one(parent, &root, apply, dry_run);
         if let Some(target) = &action_target {
-            entry.action_pins = Some(action_pins::inspect(&root, target)?);
+            // One unreadable workflow must not hide every other repository's audit.
+            match action_pins::inspect(&root, target) {
+                Ok(pins) => entry.action_pins = Some(pins),
+                Err(error) => entry.action_pins_error = Some(format!("{error:#}")),
+            }
         }
         entries.push(entry);
     }
@@ -150,6 +157,7 @@ fn inspect_one(parent: &Path, root: &Path, apply: bool, dry_run: bool) -> Reposi
     if !configured {
         return RepositoryEntry {
             action_pins: None,
+            action_pins_error: None,
             path,
             configured: false,
             created: false,
@@ -183,6 +191,7 @@ fn inspect_one(parent: &Path, root: &Path, apply: bool, dry_run: bool) -> Reposi
     let doctor_errors = missing_toolchains.len();
     RepositoryEntry {
         action_pins: None,
+        action_pins_error: None,
         path,
         configured: true,
         created,
@@ -212,6 +221,7 @@ fn invalid_entry_with_detection(
 ) -> RepositoryEntry {
     RepositoryEntry {
         action_pins: None,
+        action_pins_error: None,
         path,
         configured: true,
         created,
@@ -271,6 +281,9 @@ fn print_report(report: &AdoptionReport, format: AdoptionFormat) -> Result<()> {
                             pin.action, pin.current_ref, pin.workflow
                         );
                     }
+                }
+                if let Some(error) = &entry.action_pins_error {
+                    println!("    action pins: {error}");
                 }
                 if let Some(error) = &entry.error {
                     println!("    {error}");

@@ -57,16 +57,14 @@ fn main() {
     }
 }
 
-/// The report format: `--format` when given, the agent report when a coding agent
-/// runs Quality, and otherwise `output` from quality.yml.
+/// The report format: `--format` when given, otherwise `output` from quality.yml.
+/// A coding agent gets the agent report in place of `pretty`, which is written for
+/// a person; a machine-readable `output` is for a program and stays as configured.
 fn resolve_format(flag: Option<cli::OutputFormat>, config: &Config) -> cli::OutputFormat {
-    flag.or_else(|| {
-        term::terminal()
-            .agent
-            .is_some()
-            .then_some(cli::OutputFormat::Agent)
+    flag.unwrap_or_else(|| match config.output_format() {
+        cli::OutputFormat::Pretty if term::terminal().agent.is_some() => cli::OutputFormat::Agent,
+        configured => configured,
     })
-    .unwrap_or(config.output_format())
 }
 
 /// Live progress for the operations that run tools, in the report a person reads.
@@ -518,6 +516,12 @@ fn run() -> Result<()> {
         }
         Command::Pull { args } => {
             let config = Config::load_or_default(&root)?;
+            // A pull without its gate would look checked when nothing ran.
+            if !config.hooks.contains_key("pre-pull") {
+                anyhow::bail!(
+                    "`quality pull` runs the `pre-pull` gate before pulling, and quality.yml configures none; add `hooks.pre-pull` or run `git pull`"
+                );
+            }
             run_hook(&root, &config, "pre-pull", &args)?;
             let status = std::process::Command::new("git")
                 .arg("pull")

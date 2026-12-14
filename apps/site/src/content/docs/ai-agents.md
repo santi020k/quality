@@ -41,7 +41,8 @@ visible to developers and compatible agents. Run the command again after a
 
 An agent gets this format without asking: when Quality recognizes the coding
 agent running it, `quality check` and `quality doctor` print the agent report
-unless `--format` says otherwise. `QUALITY_AGENT=0` turns that off. Pass the
+unless `--format` says otherwise. A machine-readable `output` in `quality.yml`,
+such as `json` or `sarif`, is kept, because a program reads it. `QUALITY_AGENT=0` turns that off. Pass the
 format explicitly in instructions so agents Quality does not recognize get it
 too:
 

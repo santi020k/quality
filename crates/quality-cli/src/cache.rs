@@ -92,14 +92,22 @@ pub fn resolve_directory(root: &Path, config: &CacheConfig) -> PathBuf {
     }
 }
 
-/// Only ignore a directory we create. An existing path can contain source files.
+/// Ignores a directory we create, or an existing one that holds nothing but
+/// Quality's own cache, such as one restored or created without its
+/// `.gitignore`. Any other existing path can contain source files.
 pub fn prepare_directory(directory: &Path) -> Result<()> {
     if let Some(parent) = directory.parent() {
         fs::create_dir_all(parent)?;
     }
+    let ignore = directory.join(".gitignore");
     match fs::create_dir(directory) {
-        Ok(()) => crate::atomic::write(&directory.join(".gitignore"), b"*\n")?,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && directory.is_dir() => {}
+        Ok(()) => crate::atomic::write(&ignore, b"*\n")?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && directory.is_dir() => {
+            // Unignored results would join every `.` input and change the key they were stored under.
+            if fs::symlink_metadata(&ignore).is_err() && holds_only_cache_entries(directory) {
+                crate::atomic::write(&ignore, b"*\n")?;
+            }
+        }
         Err(error) => {
             return Err(error).with_context(|| format!("could not create {}", directory.display()));
         }
@@ -111,6 +119,39 @@ pub fn prepare_directory(directory: &Path) -> Result<()> {
         Err(error) => return Err(error).context("could not prepare the ESLint cache"),
     }
     Ok(())
+}
+
+/// Whether every entry is a task-result directory of recognized records or an
+/// ESLint cache directory Quality marked as its own.
+fn holds_only_cache_entries(directory: &Path) -> bool {
+    let Ok(listing) = fs::read_dir(directory) else {
+        return false;
+    };
+    listing.into_iter().all(|entry| {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        // A directory entry's type does not follow symlinks.
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            return false;
+        }
+        let path = entry.path();
+        match entry.file_name().to_str() {
+            Some("tasks") => fs::read_dir(&path).is_ok_and(|records| {
+                records
+                    .into_iter()
+                    .all(|record| record.is_ok_and(|record| recognized_task_entry(&record.path())))
+            }),
+            Some("eslint") => owns_eslint_directory(&path),
+            _ => false,
+        }
+    })
+}
+
+fn owns_eslint_directory(path: &Path) -> bool {
+    let marker = path.join(ESLINT_OWNER);
+    fs::symlink_metadata(&marker).is_ok_and(|metadata| metadata.is_file())
+        && fs::read_to_string(&marker).is_ok_and(|value| value == ESLINT_OWNER_CONTENT)
 }
 
 impl TaskCache {
@@ -504,11 +545,7 @@ pub fn clear(directory: &Path) -> Result<Vec<PathBuf>> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error).context("could not inspect the cache directory"),
         };
-        let owned_eslint = name == "eslint"
-            && fs::symlink_metadata(path.join(ESLINT_OWNER))
-                .is_ok_and(|metadata| metadata.is_file())
-            && fs::read_to_string(path.join(ESLINT_OWNER))
-                .is_ok_and(|value| value == ESLINT_OWNER_CONTENT);
+        let owned_eslint = name == "eslint" && owns_eslint_directory(&path);
         for entry in listing {
             let entry = entry?;
             let file = entry.path();
@@ -868,6 +905,36 @@ mod tests {
         prepare_directory(&root.join("src")).unwrap();
         let inputs = cache(root).listed_inputs(&["src/".to_owned()]).unwrap();
         assert!(inputs.contains("src/example.js"));
+    }
+
+    #[test]
+    fn an_existing_cache_without_its_ignore_file_is_ignored_again() {
+        let directory = repository();
+        let root = directory.path();
+        let cache = cache(root);
+        cache
+            .store(&"a".repeat(40), "lint", "pnpm run lint", 1)
+            .unwrap();
+        let cache_directory = root.join(DEFAULT_DIRECTORY);
+        let ignore = cache_directory.join(".gitignore");
+        fs::remove_file(&ignore).unwrap();
+        prepare_directory(&cache_directory).unwrap();
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n");
+        let inputs = cache.listed_inputs(&[".".to_owned()]).unwrap();
+        assert!(
+            !inputs.iter().any(|path| path.starts_with(".quality/")),
+            "{inputs:?}"
+        );
+
+        // A directory with anything else in it may hold sources, so it stays visible.
+        fs::remove_file(&ignore).unwrap();
+        write(&cache_directory, "notes.md", "mine");
+        prepare_directory(&cache_directory).unwrap();
+        assert!(!ignore.exists());
+        fs::remove_file(cache_directory.join("notes.md")).unwrap();
+        write(&cache_directory, "tasks/readme.json", "{}");
+        prepare_directory(&cache_directory).unwrap();
+        assert!(!ignore.exists());
     }
 
     #[test]

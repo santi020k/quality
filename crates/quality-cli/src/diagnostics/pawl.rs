@@ -75,31 +75,24 @@ struct Setup {
     fix: Option<String>,
 }
 
-fn active_engine(engine: &str) -> bool {
-    matches!(
-        engine,
-        "biome"
-            | "oxlint"
-            | "eslint"
-            | "clippy"
-            | "rustc"
-            | "rustfmt"
-            | "swiftlint"
-            | "swiftformat"
-            | "swift-format"
-            | "ktlint"
-    )
+/// Pawl names each engine with a short identifier. Any well-formed name is
+/// accepted, so a newer Pawl that adds an engine keeps its reports readable.
+fn engine_name(engine: &str) -> bool {
+    !engine.is_empty()
+        && engine.len() <= 64
+        && engine
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 impl Report {
     fn valid(&self) -> bool {
         self.report_version == 1
-            && self.engines.iter().all(|engine| active_engine(engine))
+            && self.engines.iter().all(|engine| engine_name(engine))
             && (self.has_baseline || (self.baselined == 0 && !self.can_shrink_baseline))
             && (!self.nothing_to_check || (self.findings.is_empty() && self.baselined == 0))
             && self.findings.iter().all(|finding| {
-                (active_engine(&finding.engine)
-                    || matches!(finding.engine.as_str(), "pawl" | "prettier"))
+                engine_name(&finding.engine)
                     && finding
                         .over_baseline
                         .as_ref()
@@ -207,5 +200,56 @@ pub(super) fn parse(
         diagnostics,
         fully_parsed,
         unreadable: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_report(stdout: &str, exit_code: i32) -> ParsedOutput {
+        parse(
+            "pawl",
+            Path::new("/project"),
+            Path::new("/project"),
+            &ToolOutput {
+                stdout,
+                stdout_capture: StreamCapture::Complete,
+                stderr: "",
+                combined: stdout,
+            },
+            Some(exit_code),
+        )
+    }
+
+    fn report(engine: &str) -> String {
+        serde_json::json!({
+            "reportVersion": 1, "baselined": 0, "setup": [], "engines": [engine],
+            "commands": [], "hasBaseline": false, "canShrinkBaseline": false,
+            "nothingToCheck": false, "findings": [{
+                "file": "a.css", "line": 1, "column": 1, "engine": engine,
+                "engineRule": "color-no-invalid-hex", "rule": "invalid-color",
+                "severity": "error", "fixable": false, "message": "Invalid color."
+            }]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn reports_from_engines_added_after_this_release_stay_readable() {
+        let parsed = parse_report(&report("stylelint"), 1);
+        assert!(!parsed.unreadable);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(
+            parsed.diagnostics[0].message,
+            "Invalid color. (stylelint/color-no-invalid-hex)"
+        );
+
+        for malformed in ["", "style lint", "lint\nnext"] {
+            assert!(
+                parse_report(&report(malformed), 1).unreadable,
+                "{malformed:?}"
+            );
+        }
     }
 }
