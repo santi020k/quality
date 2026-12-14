@@ -96,7 +96,7 @@ the overrides once SVGO and its selector engine resolve a patched version.
    the published Action. Standard GitHub-hosted macOS runners build Apple
    binaries for this public repository.
 3. Confirm `vX.Y.Z`, each distributed artifact, and the moving major Action tag
-   (for example `v1`) resolve to the intended merged commit.
+   (for example `v3`) resolve to the intended merged commit.
 4. Confirm the checksum-verifying installer, exact-version Action example, and
    deployed documentation against the published tag. Check homepage, docs,
    mobile navigation, theme changes, code tabs, and internal page transitions.
@@ -183,6 +183,6 @@ The upstream `http-cache-semantics` Scorecard warning remains visible. Version
 still depends on it. Its upstream OpenSSF score is 2.9 (2026-10-19), below the
 existing warning threshold of 3, because of upstream review, branch protection,
 security policy, fuzzing, and static analysis practices. Quality cannot change
-those upstream controls. No exclusion or lower threshold is added. Track this
-warning in PR #56 and reassess upstream releases and the score before rollout;
-removing Astro's caching dependency would require a separate compatibility review.
+those upstream controls. No exclusion or lower threshold is added. Reassess
+upstream releases and the score before each rollout; removing Astro's caching
+dependency would require a separate compatibility review.
