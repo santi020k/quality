@@ -771,7 +771,7 @@ fn github_project_setup(project: &Project, install_command: &str) -> String {
         || project.has_file("Cargo.toml")
     {
         steps.push(
-            "      - name: Install Rust\n        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable",
+            "      - name: Install Rust\n        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable",
         );
     }
 

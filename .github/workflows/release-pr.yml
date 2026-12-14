@@ -29,12 +29,12 @@ jobs:
         run: node scripts/check-release-preparation.mjs active
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: steps.deliberate-release.outputs.active != 'true'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.deliberate-release.outputs.active != 'true'
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@bc540ba06a4ccee415bb241490e0b25ee8e7d315 # 1.85.0
+      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
         if: steps.deliberate-release.outputs.active != 'true'
       - run: pnpm install --frozen-lockfile --ignore-scripts
         if: steps.deliberate-release.outputs.active != 'true'
