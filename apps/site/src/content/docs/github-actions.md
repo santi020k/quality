@@ -294,6 +294,11 @@ Jobs that keep their own steps get the same caches from the composite action:
     playwright-browsers: chromium
 ```
 
+Its `quality-cache-path` resolves the same way: empty means `.quality/cache`
+under `working-directory`, and later steps in the job receive the resolved path
+as `QUALITY_CACHE_DIR`, so `quality check` and `quality cache prune` use the
+directory that was restored.
+
 It exposes `task-cache-hit`, `quality-cache-hit`, `playwright-version`, and
 `playwright-cache-hit`. Split a serial gate first with `quality tasks import`
 and declare task `inputs`; a single opaque `pnpm run verify` task has nothing

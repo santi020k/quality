@@ -37,8 +37,8 @@ inputs:
     description: Restore the Quality result cache so unchanged tasks with declared inputs are reused.
     default: "false"
   quality-cache-path:
-    description: Quality cache directory. Match cache.directory or QUALITY_CACHE_DIR when the repository moves it.
-    default: .quality/cache
+    description: Absolute or checkout-relative Quality cache directory. Leave empty to use .quality/cache under working-directory. Later steps receive the resolved path as QUALITY_CACHE_DIR.
+    default: ""
   quality-cache-key:
     description: Namespace used to isolate this job's Quality result cache.
     default: quality
@@ -142,12 +142,33 @@ runs:
           task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-
           task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-
 
+    - name: Resolve Quality result cache path
+      id: quality-cache-path
+      if: inputs.quality-cache == 'true'
+      shell: bash
+      env:
+        QUALITY_CACHE_PATH: ${{ inputs.quality-cache-path }}
+        QUALITY_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        node --input-type=commonjs -e '
+          const { appendFileSync } = require("node:fs");
+          const { resolve } = require("node:path");
+          const { GITHUB_ENV, GITHUB_OUTPUT, GITHUB_WORKSPACE, QUALITY_CACHE_PATH, QUALITY_WORKING_DIRECTORY } = process.env;
+          const directory = QUALITY_CACHE_PATH
+            ? resolve(GITHUB_WORKSPACE, QUALITY_CACHE_PATH)
+            : resolve(GITHUB_WORKSPACE, QUALITY_WORKING_DIRECTORY, ".quality/cache");
+          if (/[\r\n]/.test(directory)) throw new Error("Quality cache path must be a single line.");
+          appendFileSync(GITHUB_OUTPUT, "path=" + directory + "\n");
+          // Quality runs from working-directory, so later steps must use the directory restored here.
+          appendFileSync(GITHUB_ENV, "QUALITY_CACHE_DIR=" + directory + "\n");
+        '
+
     - name: Restore and save Quality result cache
       id: quality-cache
       if: inputs.quality-cache == 'true' && (inputs.quality-cache-save == 'always' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ inputs.quality-cache-path }}
+        path: ${{ steps.quality-cache-path.outputs.path }}
         key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
         restore-keys: |
           quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-
@@ -157,7 +178,7 @@ runs:
       if: inputs.quality-cache == 'true' && inputs.quality-cache-save != 'always' && !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ inputs.quality-cache-path }}
+        path: ${{ steps.quality-cache-path.outputs.path }}
         key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
         restore-keys: |
           quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-

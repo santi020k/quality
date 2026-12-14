@@ -176,6 +176,52 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   assert.match(documentation, /quality-cache: true/);
 });
 
+test("the composite action restores the Quality cache that working-directory commands use", async (t) => {
+  const action = await readFile(actionPath, "utf8");
+  const steps = action.split(/(?=^ {4}- name: )/m);
+  const step = (name) => {
+    const contents = steps.find((part) => part.startsWith(`    - name: ${name}\n`));
+    assert.ok(contents, `Missing ${name} step`);
+    return contents;
+  };
+  const cachePath = step("Resolve Quality result cache path");
+  const directoryOutput = `\${{ steps.quality-cache-path.outputs.path }}`;
+  assert.match(action, /^ {2}quality-cache-path:\n {4}description: .+\n {4}default: ""$/m);
+  assert.match(cachePath, /if: inputs\.quality-cache == 'true'\n/);
+  for (const name of ["Restore and save Quality result cache", "Restore Quality result cache"]) {
+    assert.ok(step(name).includes(`path: ${directoryOutput}`));
+  }
+
+  const directory = await mkdtemp(join(tmpdir(), "setup-pnpm-cache-path-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workspace = join(directory, "checkout");
+  const output = join(directory, "output");
+  const environment = join(directory, "environment");
+  const script = cachePath.split("      run: |\n")[1];
+  assert.ok(script, "Missing shell script");
+  for (const [workingDirectory, override, expected] of [
+    [".", "", join(workspace, ".quality", "cache")],
+    ["apps/web", "", join(workspace, "apps", "web", ".quality", "cache")],
+    ["apps/web", "shared/cache", join(workspace, "shared", "cache")],
+  ]) {
+    await Promise.all([writeFile(output, ""), writeFile(environment, "")]);
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], {
+      env: {
+        ...process.env,
+        GITHUB_ENV: environment,
+        GITHUB_OUTPUT: output,
+        GITHUB_WORKSPACE: workspace,
+        QUALITY_CACHE_PATH: override,
+        QUALITY_WORKING_DIRECTORY: workingDirectory,
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await readFile(output, "utf8"), `path=${expected}\n`);
+    assert.equal(await readFile(environment, "utf8"), `QUALITY_CACHE_DIR=${expected}\n`);
+  }
+});
+
 test("the reusable workflow bounds the Quality cache before it is saved", async () => {
   const reusableWorkflow = await readFile(reusableWorkflowPath, "utf8");
   const prune = reusableWorkflow.indexOf("- name: Prune Quality result cache");
