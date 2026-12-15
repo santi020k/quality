@@ -30,39 +30,56 @@ tools:
     enabled: true
     required: true
 tasks:
+  pawl:
+    name: Shared JavaScript and documentation policy
+    command: pnpm
+    args: [--silent, exec, pawl, check, --ci, --format, json]
+    required: true
+    parser: pawl-json
   action-typecheck:
     name: GitHub Action type-check
     command: pnpm
     args:
-    - run
-    - check
+      - run
+      - check
     working_directory: packages/action
     required: true
     extensions:
-    - ts
+      - ts
     config_files:
-    - package.json
-    - tsconfig.json
-    - pnpm-lock.yaml
+      - package.json
+      - tsconfig.json
+      - pnpm-lock.yaml
     parser: generic
 hooks:
+  pre-commit:
+    steps:
+      - name: Check changed files with Pawl
+        command: pnpm
+        args: [--silent, exec, pawl, check, --changed, --ci, --format, json]
+        parser: pawl-json
   commit-msg:
     steps:
-    - name: Validate commit message
-      command: pnpm
-      args:
-      - exec
-      - commitprompt
-      - validate
-      - --input
-      pass_hook_args: true
+      - name: Validate commit message
+        command: pnpm
+        args:
+          - exec
+          - commitprompt
+          - validate
+          - --input
+        pass_hook_args: true
+  pre-pull:
+    steps:
+      - name: Check local edits for whitespace errors
+        command: git
+        args: [diff, --check, HEAD, --]
   pre-push:
     steps:
-    - name: Run release validation
-      command: pnpm
-      args:
-      - run
-      - pre-push
-      pass_hook_args: false
-      covers:
-      - pnpm run ci
+      - name: Run release validation
+        command: pnpm
+        args:
+          - run
+          - pre-push
+        pass_hook_args: false
+        covers:
+          - pnpm run ci

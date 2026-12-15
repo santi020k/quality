@@ -1,29 +1,28 @@
 ---
-import type { CollectionEntry } from 'astro:content';
-import { getCollection, render } from 'astro:content';
-import { Anchor, Breadcrumb, Collapsible, Icon, Pagination, ScrollProgress } from '@santi020k/lumen-astro';
-import SiteLayout from '../layouts/SiteLayout.astro';
-import { docsGroups, docsItems } from '../lib/docs-navigation';
+import type { CollectionEntry } from "astro:content";
+import { getCollection, render } from "astro:content";
+import { Anchor, BackToTop, Breadcrumb, Collapsible, Icon, Pagination, ScrollProgress } from "@santi020k/lumen-astro";
+import SiteLayout from "../layouts/SiteLayout.astro";
+import { docsGroups, docsItems } from "../lib/docs-navigation";
 
 export async function getStaticPaths() {
-	const entries = await getCollection('docs');
-	return entries.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+  const entries = await getCollection("docs");
+  return entries.map((doc) => ({ params: { slug: doc.id }, props: { entry: doc } }));
 }
 
 interface Props {
-	entry: CollectionEntry<'docs'>;
+  entry: CollectionEntry<"docs">;
 }
 
 const { entry } = Astro.props;
 const { Content, headings } = await render(entry);
-const title = `${entry.data.title} — quality`;
+const title = `${entry.data.title} — Quality by santi020k`;
 const currentIndex = docsItems.findIndex((item) => item.slug === entry.id);
-const currentGroup = docsGroups.find((group) => group.items.some((item) => item.slug === entry.id));
 const previous = currentIndex > 0 ? docsItems[currentIndex - 1] : undefined;
 const next = currentIndex >= 0 ? docsItems[currentIndex + 1] : undefined;
 const pageHeadings = headings
-	.filter((heading) => heading.depth === 2)
-	.map((heading) => ({ href: `#${heading.slug}`, label: heading.text }));
+  .filter((heading) => heading.depth === 2)
+  .map((heading) => ({ href: `#${heading.slug}`, label: heading.text }));
 ---
 
 <SiteLayout title={title} description={entry.data.description} pageType="article" sectionName={entry.data.title}>
@@ -41,7 +40,7 @@ const pageHeadings = headings
 					</nav>
 				</div>
 			))}
-			<a class="docs-sidebar-note" href="/ai-agents/">Working with an agent?<Icon name="arrow-up-right" decorative /></a>
+			<a class="docs-sidebar-note" href="/ai-agents/">Working with an agent?<Icon name="arrow-right" decorative /></a>
 		</aside>
 
 		<Collapsible class="docs-mobile-nav">
@@ -63,16 +62,14 @@ const pageHeadings = headings
 		<article class="docs-article" aria-labelledby="docs-page-title">
 			<Breadcrumb class="docs-breadcrumb">
 				<ol>
-					<li><a href="/">quality</a></li>
+					<li><a href="/">Quality</a></li>
 					<li aria-current="page"><span>{entry.data.title}</span></li>
 				</ol>
 			</Breadcrumb>
 			<header class="docs-article-header">
-				<p class="docs-eyebrow">{currentGroup?.label ?? 'Documentation'}<span aria-hidden="true">/</span>Guide {String(currentIndex + 1).padStart(2, '0')}</p>
 				<h1 id="docs-page-title">{entry.data.title}</h1>
 				<p class="docs-description">{entry.data.description}</p>
 				<div class="docs-tools">
-					<span>quality documentation</span>
 					<a href={`/${entry.id}.md`}><Icon name="file-code" decorative /> View Markdown</a>
 				</div>
 			</header>
@@ -101,6 +98,8 @@ const pageHeadings = headings
 			</Pagination>
 		</article>
 
+		<BackToTop class="docs-back-to-top" revealAfter={900} focusTarget="#docs-page-title"><Icon name="arrow-up" decorative /> Back to top</BackToTop>
+
 		{pageHeadings.length > 1 && (
 			<aside class="docs-toc" aria-label="Page contents">
 				<p class="docs-group-title">On this page</p>
@@ -112,7 +111,7 @@ const pageHeadings = headings
 
 <style>
 	.docs-layout { display: grid; grid-template-columns: 12.5rem minmax(0, 1fr) 11rem; gap: clamp(2rem, 3.7vw, 3.5rem); width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding-block: 3rem 6rem; }
-	.docs-sidebar, .docs-toc { position: sticky; top: 7.5rem; align-self: start; max-height: calc(100dvh - 9rem); overflow-y: auto; scrollbar-width: thin; }
+	.docs-sidebar, .docs-toc { align-self: start; min-width: 0; overflow-wrap: anywhere; }
 	.docs-home { display: flex; align-items: center; gap: .65rem; min-height: 2.75rem; margin-bottom: 1.6rem; color: hsl(var(--ink)); font-size: .8125rem; font-weight: 600; text-decoration: none; }
 	.docs-home :global(svg) { width: 1.1rem; height: 1.1rem; color: hsl(var(--brand)); }
 	.docs-group + .docs-group { margin-top: 1.7rem; }
@@ -130,10 +129,8 @@ const pageHeadings = headings
 	:global(.docs-breadcrumb li + li::before) { margin-inline: .65rem; }
 	:global(.docs-breadcrumb a) { display: inline-flex; align-items: center; min-height: 2.75rem; color: hsl(var(--ink-soft)); text-decoration: none; }
 	:global(.docs-breadcrumb [aria-current='page']) { color: hsl(var(--ink)); }
-	.docs-article-header { margin-bottom: 2.5rem; border-bottom: 1px solid hsl(var(--line) / .7); }
-	.docs-eyebrow { display: flex; flex-wrap: wrap; gap: .65rem; margin: 0 0 1.2rem; color: hsl(var(--brand)); font-size: .625rem; font-weight: 600; letter-spacing: .13em; text-transform: uppercase; }
-	.docs-eyebrow span { color: hsl(var(--ink-soft)); }
-	.docs-article-header h1 { margin: 0; font-size: clamp(2.35rem, 4.2vw, 3.65rem); font-weight: 500; letter-spacing: -.06em; line-height: 1.07; overflow-wrap: anywhere; }
+	.docs-article-header { border-top: 3px solid hsl(var(--ink)); padding-top: 1.5rem; margin-bottom: 2.5rem; border-bottom: 1px solid hsl(var(--line) / .7); }
+	.docs-article-header h1 { font-family: var(--display); margin: 0; font-size: clamp(2.35rem, 4.2vw, 3.65rem); font-weight: 500; letter-spacing: -.06em; line-height: 1.07; overflow-wrap: anywhere; }
 	.docs-description { margin: 1.35rem 0 1.5rem; color: hsl(var(--ink-soft)); font-size: 1rem; line-height: 1.85; }
 	.docs-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 1rem; padding-block: 1rem; color: hsl(var(--ink-soft)); font-size: .6875rem; }
 	.docs-tools a { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.75rem; font-weight: 500; text-decoration: none; }
@@ -151,7 +148,9 @@ const pageHeadings = headings
 	:global(.docs-pagination strong) { color: hsl(var(--ink)); font-size: .9375rem; font-weight: 500; line-height: 1.5; }
 	:global(.docs-pagination a:hover strong) { color: hsl(var(--brand)); }
 	:global(.docs-pagination .docs-next) { justify-content: end; justify-items: end; text-align: right; }
-	:global(.docs-mobile-nav), :global(.docs-mobile-toc) { display: none; }
+	:global(.docs-mobile-nav), :global(.docs-mobile-toc) { display: none; overflow: visible; }
+	:global(.docs-back-to-top) { position: fixed; right: max(var(--site-gutter), env(safe-area-inset-right)); bottom: max(1.25rem, env(safe-area-inset-bottom)); z-index: 20; min-height: 44px; box-shadow: 0 .5rem 1.5rem hsl(var(--ink) / .12); }
+	:global(.docs-back-to-top svg) { width: 1rem; height: 1rem; }
 	@media (max-width: 72rem) {
 		.docs-layout { grid-template-columns: 12rem minmax(0, 1fr); max-width: 66rem; gap: 2.5rem; }
 		.docs-toc { display: none; }

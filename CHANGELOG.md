@@ -8,6 +8,122 @@ release notes are generated from the same versioned changes.
 
 - No changes yet.
 
+## 3.0.0
+
+### Major Changes
+
+- Run Pawl 1 as an explicit repository task with the `pawl-json` parser. Quality reports file findings and setup failures, respects Pawl's warning budget, and leaves baseline management to Pawl.
+
+  Quality 3 also introduces new branding across the documentation and GitHub Action. The documentation uses Lumen 6.1 with self-hosted Inter, site search (Ctrl K or Command K), section permalinks, copy feedback for example commands, and horizontal scroll cues for long commands. A new guide covers upgrading from Quality 2.x.
+
+- Workflow generation now requires `quality ci github`. Move `--install`, `--shared-ref`, `--command`, and `--force` after `github` in existing scripts.
+
+### Minor Changes
+
+- Limit frozen pnpm installs to a workspace and its dependencies with the optional `install-filter` input on the shared setup Action or reusable CI workflow.
+
+- Run independent checks concurrently with `--fail-fast`. The GitHub Action accepts `fail-fast: true`, and generated standalone workflows cancel superseded PR runs.
+
+- Add an optional PR review Action for OpenAI, Anthropic, and Gemini. It reviews the diff and Quality SARIF findings with configurable token limits, reports usage, and can post a comment on the reviewed commit.
+
+- Generate pnpm workflows with an explicit PR command, a default-branch Turbo cache, and full merge-queue checks. The shared workflow supplies the PR base and tested merge commit to Turbo. Site deployments install only the documentation workspace and its dependencies.
+
+- Output made for whoever runs Quality, and Pawl's findings in its report.
+
+  - **People.** In a terminal, `quality check`, `format`, and `fix` show a live list of the tools while they run, then each tool with a mark and its time, each diagnostic with the line of code it points at, and a pass or fail badge with the counts, wall time, and summed task time. A task that fails only below `--fail-level` gets a warning mark and does not count as failed, a passing task still lists its findings, and wide characters keep columns and carets aligned. `quality doctor` marks each tool, puts the tools a repository does not use on one line, and says when Pawl runs the JavaScript engines. `--help` and errors have colors. Pipes and logs keep the plain report.
+  - **Coding agents.** Quality recognizes Claude Code, Cursor, Codex, Gemini CLI, Amp, Qwen Code, Augment, Cline, OpenCode, and Antigravity by the variables they set, and the shared `AGENT` and `AI_AGENT`. An agent gets `--format agent` from `check`, `format`, `fix`, and `doctor` unless `--format` says otherwise; `check`, `format`, and `fix` also keep a machine-readable `output` from `quality.yml`, and `--help` without colors. `QUALITY_AGENT=0` or `1` settles it.
+  - **Editors.** `--format editor` prints `path:line:column: severity: message [rule]` lines for editor problem matchers, and `quality doctor --format editor` prints one record for each missing required tool. A path or rule containing a line break is printed as an escaped `quality:` record, so each record stays on one line. `output: editor` is accepted in `quality.yml`.
+  - **Rust and CSpell output.** The generic parser pairs a Rust `warning:` or `error[E0308]:` heading with its `-->` location and takes Clippy's lint name from its help link, so Clippy findings carry a position and a rule. A `path:line:column - message` line, as CSpell prints it, keeps its column, and CSpell's suggested spelling stays in the message.
+  - **Site.** The homepage replays a real run: a coding agent changes Rust and TypeScript, runs `quality check --changed`, and fixes what Clippy, CSpell, and Pawl report, with a panel of the tools and their times beside it.
+
+- Make `quality check` gates faster without changing existing configurations.
+
+  Tasks accept `depends_on`, `inputs`, and `cache`. Independent tasks keep running
+  in parallel; a task with `depends_on` starts only after those tasks pass, and is
+  reported as skipped (failing the run) when one does not. A prerequisite whose
+  findings the baseline covers counts as passed, so `baseline create` records its
+  dependents' findings too. A task that declares
+  `inputs` reuses its last clean pass while those files, its command, its
+  dependencies, `quality.yml`, lockfiles and runtime pins are unchanged.
+  Tasks without `inputs` are never cached. Results live under `.quality/cache`
+  (`cache.directory` or `QUALITY_CACHE_DIR` moves it, `cache.enabled: false` or
+  `--no-cache` turns it off). The cache needs a Git work tree.
+
+  Reports gain the run's wall time, a `cached` marker (`qualityCached` in SARIF,
+  where a reused pass is not counted as executed), and a `skipped` list, and
+  readable runs inside GitHub Actions now write the per-adapter timing table to
+  the job summary, slowest first.
+
+  The ESLint adapter can use ESLint's own cache, but only when
+  `tools.eslint.cache: true` is set: it then passes
+  `--cache --cache-strategy content` with a location under the Quality cache
+  directory, unless its arguments are customized or the cache is disabled. It is
+  off by default because ESLint caches each file by its own contents, so
+  type-aware or cross-file rules (the default in
+  `@santi020k/eslint-config-basic`) can reuse a stale pass after another file
+  changes. Enable it only for configurations whose rules read one file at a time.
+
+  Add `quality tasks import [SCRIPT]`, which splits a serial package script (a pure
+  `&&` chain, `run-s`, `run-p`, or `npm-run-all` list, including nested scripts)
+  into one task per step. The original order is preserved with `depends_on`;
+  `--independent ID` frees a named step, and `--independent-known` frees only
+  read-only lint, type, format, spell, and unused-code checks. Scripts that need a
+  shell are refused or kept as one task. `--dry-run` prints the plan. Writing
+  edits only the `tasks` block, so comments and formatting elsewhere survive.
+
+  Add `quality impact run`, which computes the same plan as `quality impact plan`
+  and executes its selected nodes in dependency order through the worker pool.
+  `--plan` and `--results` write the files `quality impact verify` reads, and the
+  opt-in `--cache` reuses clean passes of nodes whose inputs are unchanged. Both
+  files must be distinct, new or untracked paths. A run that writes results
+  reuses only passes from other such runs, and a run whose results are refused
+  caches none of its passes.
+
+  The reusable pnpm workflow and the `setup-pnpm` action gain opt-in inputs; every
+  existing input keeps its behavior. `task-cache-save: default-branch` makes the
+  task-output cache restore-only away from the default branch, `quality-cache`
+  restores and saves the Quality result cache, and Playwright browsers are cached
+  by the installed Playwright version (the action accepts `playwright-browsers`
+  too). The workflow also accepts `pull-request-command` with `QUALITY_BASE_REF`
+  for changed-file checks and `quality-version` to install an exact release.
+  The workflow and setup action isolate result caches by installed Node.js
+  version and the full `quality-cache-key`. The new keys start with a cold cache.
+
+  `quality init` and presets for repositories without tasks split serial chains
+  of calls to named package scripts in their original order. Other gates run in
+  one `repository-check` task with the package manager's script environment.
+  Explicit imports flag direct commands that leave that environment.
+
+  `quality check --changed` selects tasks by declared `inputs`, configuration
+  files, extensions and relevant pins. It follows tracked symlinks to changed
+  targets in the project, includes affected dependents and their prerequisites,
+  and reports other tasks as `unchanged`. Disabling caching preserves these filters.
+
+  Add `quality cache dir`, `quality cache prune` (age and entry limits, with
+  `--dry-run`), and `quality cache clear`. Reusing a result refreshes it, and the
+  reusable workflow prunes before the cache is saved, so a persisted cache
+  directory stays bounded.
+
+  The Action gains `cache-directory` (also an output), `no-cache`, and
+  `prune-cache` inputs. Their defaults keep the previous behavior, and
+  `--no-cache` is passed only on request so older pinned CLI versions still work.
+
+  Migration: Quality 2.0 and 2.1 reject the new configuration keys, so upgrade
+  `.quality-version`, the Action or workflow pin, and every installed binary
+  before committing a configuration that uses `depends_on`, `inputs`, or `cache`.
+  Contributors' managed Git hooks fail with install instructions until they
+  install the pinned version. See the "Migrate to parallel, cached gates" guide.
+
+- Add `repositories audit --action-target <SHA>` to list the workflow files and shared Quality references that need updating for a rollout.
+
+- Give every pre-push step the complete Git ref update stream. Enable `expose_push_range` to pass the verified commit range to affected-workspace checks on a clean fast-forward push.
+
+- Run configured checks before pulling with `quality pull`. Git hooks and local CI start without scanning the source tree. Starter policies detect pre-pull scripts and use the locally declared Pawl for pre-commit checks when there is no repository pre-commit script.
+
+- Report when Pawl exceeds its configured warning limit, including the warning count and the limit.
+
+- Disable task-cache reuse for linked inputs and preserve unrelated files during cache cleanup. Importing a root package gate now retains workspace gates and customized execution semantics.
+
 ## 2.1.0
 
 ### Minor Changes

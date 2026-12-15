@@ -18,6 +18,8 @@ fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     ] {
         command.env_remove(variable);
     }
+    // A person's run, whatever coding agent runs the tests.
+    command.env("QUALITY_AGENT", "0");
     command
 }
 

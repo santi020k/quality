@@ -1,6 +1,6 @@
 # Impact pipelines
 
-Quality 2 separates validation planning from execution and delivery. Turborepo
+Quality separates validation planning from execution and delivery. Turborepo
 continues to schedule and cache workspace tasks; native tools keep their own
 build caches. Quality does not publish packages or deploy applications.
 
@@ -45,7 +45,27 @@ path is an explicit assertion that it cannot affect any configured check.
 
 ## Execute and verify
 
-Planning never executes commands. A trusted workflow consumes selected nodes
+`quality impact plan` never executes commands. `quality impact run` computes
+the same plan and runs its selected nodes through Quality's worker pool: a node
+starts once the nodes it depends on have passed, independent nodes run in
+parallel (`--jobs` bounds them), and the dependents of a failed node are
+skipped, which fails the run.
+
+```sh
+quality impact run --base origin/main --plan plan.json --results results.json
+quality impact run --full
+```
+
+`--plan` and `--results` write the files `quality impact verify` reads, with one
+`passed`, `failed`, or `skipped` record per selected node. `--cache` is opt-in:
+a node that declares `inputs` then reuses a clean pass while those inputs, every
+global input, the impact configuration, and the repository's lockfiles and
+runtime pins are unchanged. `always` nodes and nodes without inputs run every
+time, and a cached node runs again whenever a node that depends on it must run.
+A reused pass is recorded as `passed`; leave `--cache` off when the results are
+release-qualification evidence that must come from this run.
+
+A workflow may instead consume the plan itself: it reads the selected nodes
 and their dependency batches, runs the declared commands, and records results.
 Use Turbo for workspace parallelism and separate jobs for different platforms.
 Never execute a plan downloaded from an untrusted contributor with credentials.
@@ -55,9 +75,7 @@ Never execute a plan downloaded from an untrusted contributor with credentials.
   "schema_version": 1,
   "plan_id": "identity from the plan",
   "head": "resolved source revision from the plan",
-  "results": [
-    {"id": "site-build", "status": "passed", "exit_code": 0}
-  ]
+  "results": [{ "id": "site-build", "status": "passed", "exit_code": 0 }]
 }
 ```
 
@@ -111,8 +129,8 @@ An always-running final gate must verify every selected result. A periodic full
 run supplements, but does not replace, affected release qualification.
 
 Start with the existing repository-local affected pilot and this committed
-plan. Use the pinned published Quality 2 binary only after its normal release
-workflow succeeds; do not update consumers to an unpublished version.
+plan. Pin the published Quality 3 binary after its release workflow succeeds
+before adopting `quality impact run` in consumers.
 Restore full selection with `quality impact plan --full`. The canonical
 `pnpm validate` and production browser gate remain the recovery path. There is
 no persisted application-data migration.

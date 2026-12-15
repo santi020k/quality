@@ -17,15 +17,15 @@ current checkout. Staged, unstaged, untracked, deleted and both sides of renamed
 paths participate. CI supplies the PR base SHA and checks the checkout's merged
 revision. An inherited Turbo head cannot exclude local edits.
 
-| Changed input | Validation |
-| --- | --- |
-| Root README or documentation assets | Changed analyzers, live audit, repository script and release-reference checks |
-| Action workspace | Changed analyzers, affected workspace tests and builds, committed Action bundle verification |
-| Site workspace | Changed analyzers, affected tests and builds, complete production browser suite |
-| Rust workspace | Full analyzer check, affected tests and builds, playground verification |
-| Playground | Changed analyzers and playground verification |
-| Shared configuration, lockfiles, templates, report schemas, root scripts, unknown paths | Full validation and production browser suite |
-| Missing Git base or unavailable Turbo graph | Full validation and production browser suite |
+| Changed input                                                                           | Validation                                                                                   |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Root README or documentation assets                                                     | Changed analyzers, live audit, repository script and release-reference checks                |
+| Action workspace                                                                        | Changed analyzers, affected workspace tests and builds, committed Action bundle verification |
+| Site workspace                                                                          | Changed analyzers, affected tests and builds, complete production browser suite              |
+| Rust workspace                                                                          | Full analyzer check, affected tests and builds, playground verification                      |
+| Playground                                                                              | Changed analyzers and playground verification                                                |
+| Shared configuration, lockfiles, templates, report schemas, root scripts, unknown paths | Full validation and production browser suite                                                 |
+| Missing Git base or unavailable Turbo graph                                             | Full validation and production browser suite                                                 |
 
 Every affected run includes the live dependency audit and repository script /
 release-reference checks. Turbo selects transitive dependents, and every test
@@ -97,13 +97,13 @@ audit and separate browser job.
 Environment: Apple M5 Pro, macOS arm64, Node 22.23.1, pnpm 11.22.0 and Turbo
 2.11.7. Dependencies were installed from the existing offline store.
 
-| Edit | Full, cold | Affected, cold | Full, warm | Affected, warm | Warm reduction |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Root README | 16.19 s | 2.74 s | 12.59 s | 2.63 s | 79% |
-| Action test | 16.44 s | 6.54 s | 12.57 s | 4.84 s | 61% |
-| Site content | 16.11 s | 4.40 s | 12.51 s | 2.90 s | 77% |
-| Rust source | 16.65 s | 12.58 s | 12.32 s | 10.34 s | 16% |
-| Shared configuration | 17.72 s | 16.43 s | 12.38 s | 12.78 s | Full fallback |
+| Edit                 | Full, cold | Affected, cold | Full, warm | Affected, warm | Warm reduction |
+| -------------------- | ---------: | -------------: | ---------: | -------------: | -------------: |
+| Root README          |    16.19 s |         2.74 s |    12.59 s |         2.63 s |            79% |
+| Action test          |    16.44 s |         6.54 s |    12.57 s |         4.84 s |            61% |
+| Site content         |    16.11 s |         4.40 s |    12.51 s |         2.90 s |            77% |
+| Rust source          |    16.65 s |        12.58 s |    12.32 s |        10.34 s |            16% |
+| Shared configuration |    17.72 s |        16.43 s |    12.38 s |        12.78 s |  Full fallback |
 
 All measured deterministic commands passed. The shared-configuration row runs
 the same full workload in both modes; its small timing difference is run
@@ -134,10 +134,10 @@ local timings as an expected hosted-runner improvement.
 injected. The probe contains only harmless comments and an empty Changeset,
 and is retained as verification evidence without merging it into the release.
 
-| Revision and run | Selected workspace | Validation task | Browser result |
-| --- | --- | ---: | --- |
-| [Action comment, `2fa570b`](https://github.com/santi020k/quality/actions/runs/40232145573) | `@quality/action` | 24.95 s | Installation, build and tests skipped; planning job passed |
-| [Site comment, `84f8337`](https://github.com/santi020k/quality/actions/runs/40232368546) | `@quality/site` | 8.91 s | Required; 63 passed, one expected skip, 40.2 s |
+| Revision and run                                                                           | Selected workspace | Validation task | Browser result                                             |
+| ------------------------------------------------------------------------------------------ | ------------------ | --------------: | ---------------------------------------------------------- |
+| [Action comment, `2fa570b`](https://github.com/santi020k/quality/actions/runs/40232145573) | `@quality/action`  |         24.95 s | Installation, build and tests skipped; planning job passed |
+| [Site comment, `84f8337`](https://github.com/santi020k/quality/actions/runs/40232368546)   | `@quality/site`    |          8.91 s | Required; 63 passed, one expected skip, 40.2 s             |
 
 Both uploaded `quality-ci-plan` reports show `mode: affected`, exit code zero,
 the intended workspace, and all selected steps passing. The Action run executes

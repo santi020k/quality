@@ -1,29 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="readme-title readme-description">
-  <!-- cspell:words Segoe linejoin -->
-  <title id="readme-title">quality — One command. A clearer quality workflow.</title>
-  <desc id="readme-description">Detect · Run · Explain. Decorative checks illustration in the project's existing palette.</desc>
-  <!-- README artwork. Palette and naming follow this repository's existing brand sources. -->
-  <rect x="1" y="1" width="1198" height="358" rx="22" fill="#f9fafb" stroke="#036b9f" stroke-opacity=".24"/>
-  <path d="M778 25V335" stroke="#036b9f" stroke-opacity=".16"/>
-  <g fill="none" stroke="#036b9f" stroke-opacity=".07"><circle cx="1025" cy="180" r="205"/><circle cx="1025" cy="180" r="238"/></g>
-  <svg x="48" y="30" width="38" height="38" viewBox="0 0 64 64" aria-hidden="true">
-	<title id="logo-title">quality</title>
-	<defs>
-		<linearGradient id="quality-gradient" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
-			<stop stop-color="#2563eb" />
-			<stop offset="1" stop-color="#0ea5e9" />
-		</linearGradient>
-	</defs>
-	<rect x="2" y="2" width="60" height="60" rx="17" fill="url(#quality-gradient)" />
-	<circle cx="29" cy="29" r="14" fill="none" stroke="#fff" stroke-width="6" />
-	<path d="m38.5 38.5 9 9" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="6" />
-</svg>
-  <g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif"><text x="100" y="56" font-size="13" font-weight="600" letter-spacing="2" fill="#036b9f">DETECT · RUN · EXPLAIN</text><text x="48" y="148" font-size="62.0" font-weight="700" letter-spacing="-1.8" fill="#10131a">quality</text><text x="50" y="203" font-size="27" fill="#10131a">One command.</text><text x="50" y="241" font-size="27" fill="#10131a">A clearer quality workflow.</text><path d="M50 287H642" stroke="#036b9f" stroke-opacity=".3"/><text x="50" y="320" font-family="ui-monospace,monospace" font-size="13" letter-spacing="1" fill="#036b9f">santi020k / quality</text></g>
-  <g transform="translate(825 32)" stroke-linecap="round" stroke-linejoin="round"><path d="M70 55H230L150 145 230 235H70L150 145Z" fill="none" stroke="#036b9f" stroke-width="2"/>
-<path d="M40 212L107 145 160 190 260 54" fill="none" stroke="#036b9f" stroke-width="12"/>
-<circle cx="70" cy="55" r="9" fill="#f9fafb" stroke="#036b9f" stroke-width="3"/>
-<circle cx="230" cy="55" r="9" fill="#f9fafb" stroke="#4da8c7" stroke-width="3"/>
-<circle cx="150" cy="145" r="13" fill="#036b9f" stroke="#036b9f" stroke-width="3"/>
-<circle cx="70" cy="235" r="9" fill="#f9fafb" stroke="#4da8c7" stroke-width="3"/>
-<circle cx="230" cy="235" r="9" fill="#f9fafb" stroke="#036b9f" stroke-width="3"/></g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-3 -3 545 142" role="img" aria-label="Quality by santi020k">
+  <style>
+    @media (max-width: 260px) { #byline { display: none; } }
+  </style>
+  <g fill="#773dc3">
+    <path d="M46 0H56V19H48C39.5 19 36 22.5 36 31V46C36 58 31 65 20 68C31 71 36 78 36 90V105C36 113.5 39.5 117 48 117H56V136H46C24 136 14 126.5 14 106V91C14 81 11 77.5 0 77.5V58.5C11 58.5 14 55 14 45V30C14 9.5 24 0 46 0Z"/>
+    <path transform="translate(539 0) scale(-1 1)" d="M46 0H56V19H48C39.5 19 36 22.5 36 31V46C36 58 31 65 20 68C31 71 36 78 36 90V105C36 113.5 39.5 117 48 117H56V136H46C24 136 14 126.5 14 106V91C14 81 11 77.5 0 77.5V58.5C11 58.5 14 55 14 45V30C14 9.5 24 0 46 0Z"/>
+    <path transform="translate(333 14.5)" d="M-4.1 -14.5L4.1 -14.5L4.1 -7.101L10.507 -10.801L14.607 -3.699L8.2 0L14.607 3.699L10.507 10.801L4.1 7.101L4.1 14.5L-4.1 14.5L-4.1 7.101L-10.507 10.801L-14.607 3.699L-8.2 0L-14.607 -3.699L-10.507 -10.801L-4.1 -7.101Z"/>
+  </g>
+  <g fill="#291027" fill-rule="evenodd">
+    <path transform="translate(53 34)" d="M51 0H72V100H50V59C45 66 38 69.5 29 69.5C11.5 69.5 0 56 0 34C0 12 11.5 -1.5 29 -1.5C39 -1.5 46 2.5 51 10ZM50.5 34C50.5 23.5 45 17 36.5 17C27.5 17 22.5 23.5 22.5 34S27.5 51 36.5 51C45 51 50.5 44.5 50.5 34Z"/>
+    <path transform="translate(134 34)" d="M0 0H22V36.5C22 46 26 50.5 34 50.5C42.5 50.5 48 45 48 35V0H70V68H49V58Q42 69.5 25 69.5C9 69.5 0 59 0 41Z"/>
+    <path transform="translate(212 34)" d="M2 21C4 7 15 -1.5 34.5 -1.5C56 -1.5 66 7.5 66 25V68H45.5V59.5C41 66 33 69.5 22.5 69.5C8 69.5 0 61.5 0 50C0 36 10 29 27.5 28L44.5 27V25C44.5 18.5 41 15 34 15C28 15 24.5 17 23.5 21ZM44.5 40L31.5 41C24.5 41.5 21.5 44 21.5 48C21.5 52 25 54.5 31 54.5C39 54.5 44.5 50 44.5 43Z"/>
+    <path transform="translate(288 34)" d="M0 -32H22V68H0Z"/>
+    <path transform="translate(322 34)" d="M0 0H22V68H0Z"/>
+    <path transform="translate(353 34)" d="M0 0H10V-19H32V0H51V17.5H32V41.5Q32 50 40.5 50H51V68H34Q10 68 10 45V17.5H0Z"/>
+    <path transform="translate(409 34)" d="M0 0H23.5L39 43L53 0H76L49 77C43.5 93 35 100 18 100H0L6.5 82H17Q25 82 28 74L29.5 70Z"/>
+    <g id="byline" transform="translate(222.355 111.31) scale(1.03)">
+      <path d="M1 0H4.5V6.4Q5.8 4.4 8.3 4.4Q13 4.4 13 11.2Q13 18.3 8.2 18.3Q5.6 18.3 4.3 16.1V18H1ZM7 7.4Q4.4 7.4 4.4 11.4Q4.4 15.4 7 15.4Q9.5 15.4 9.5 11.4Q9.5 7.4 7 7.4Z"/>
+      <path transform="translate(15 0)" d="M.4 4.7H4.2L7.1 14L9.8 4.7H13.4L8.4 19.6Q7.3 23 3.7 23H1.4V20H3.4Q4.8 20 5.3 18.6L5.5 18Z"/>
+      <path transform="translate(39 0)" d="M12.2 8.6H8.9Q8.7 7 6.6 7Q4.5 7 4.5 8.4Q4.5 9.4 6.1 9.8L8.7 10.4Q12.6 11.2 12.6 14.1Q12.6 18.3 6.8 18.3Q1.3 18.3 1 13.8H4.4Q4.6 15.7 6.9 15.7Q9.2 15.7 9.2 14.3Q9.2 13.3 7.5 12.9L5.1 12.4Q1.2 11.6 1.2 8.5Q1.2 4.4 6.7 4.4Q11.8 4.4 12.2 8.6Z"/>
+      <path transform="translate(54 0)" d="M1.8 8.8Q2 4.4 7.3 4.4Q12.7 4.4 12.7 9.4V18H9.4V16.2Q8.1 18.3 5.4 18.3Q1 18.3 1 14.2Q1 10 6.5 10H9.2V9.3Q9.2 7.1 7 7.1Q5.2 7.1 5 8.8ZM9.2 12.3H6.6Q4.4 12.3 4.4 14.1Q4.4 15.6 6.3 15.6Q9.2 15.6 9.2 12.3Z"/>
+      <path transform="translate(69 0)" d="M1.2 4.7H4.6V6.8Q6 4.4 8.6 4.4Q12.8 4.4 12.8 9.4V18H9.3V10.1Q9.3 7.5 7.2 7.5Q4.7 7.5 4.7 10.4V18H1.2Z"/>
+      <path transform="translate(84 0)" d="M.5 4.7H4V1H7.5V4.7H12.5V7.6H7.5V13Q7.5 15 9.4 15H12.5V18H8.6Q4 18 4 13.4V7.6H.5Z"/>
+      <path transform="translate(99 0)" d="M1.8 4.7H9V15H13V18H1.3V15H5.5V7.6H1.8ZM5.3 -.6H9.2V2.7H5.3Z"/>
+      <path transform="translate(114 0)" d="M7 -.3Q13 -.3 13 9Q13 18.3 7 18.3Q1 18.3 1 9Q1 -.3 7 -.3ZM7 2.7Q4.3 2.7 4.3 9Q4.3 15.3 7 15.3Q9.7 15.3 9.7 9Q9.7 2.7 7 2.7ZM7 7.4A1.6 1.6 0 1 0 7 10.6A1.6 1.6 0 1 0 7 7.4Z"/>
+      <path transform="translate(129 0)" d="M1.1 5.8Q1.3 -.3 7.2 -.3Q12.8 -.3 12.8 4.8Q12.8 8.1 8.7 11.6L5 14.9H13V18H1V15L6.6 9.8Q9.3 7.3 9.3 5Q9.3 2.7 7 2.7Q4.6 2.7 4.5 5.8Z"/>
+      <path transform="translate(144 0)" d="M7 -.3Q13 -.3 13 9Q13 18.3 7 18.3Q1 18.3 1 9Q1 -.3 7 -.3ZM7 2.7Q4.3 2.7 4.3 9Q4.3 15.3 7 15.3Q9.7 15.3 9.7 9Q9.7 2.7 7 2.7ZM7 7.4A1.6 1.6 0 1 0 7 10.6A1.6 1.6 0 1 0 7 7.4Z"/>
+      <path transform="translate(159 0)" d="M1.5 0H5V10L9.3 4.7H13.5L8.5 10.5L13.9 18H9.7L6.2 12.9L5 14.3V18H1.5Z"/>
+    </g>
+  </g>
 </svg>

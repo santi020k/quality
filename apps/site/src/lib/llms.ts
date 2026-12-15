@@ -1,24 +1,24 @@
-import type { CollectionEntry } from 'astro:content';
-import { docsItems } from './docs-navigation';
+import type { CollectionEntry } from "astro:content";
+import { docsItems } from "./docs-navigation";
 
-type DocEntry = CollectionEntry<'docs'>;
+type DocEntry = CollectionEntry<"docs">;
 
 const orderById = new Map<string, number>(docsItems.map((item, index) => [item.slug, index]));
 
 export const sortDocs = (entries: DocEntry[]) =>
-	entries.toSorted((left, right) => {
-		const leftIndex = orderById.get(left.id) ?? Number.MAX_SAFE_INTEGER;
-		const rightIndex = orderById.get(right.id) ?? Number.MAX_SAFE_INTEGER;
+  entries.toSorted((left, right) => {
+    const leftIndex = orderById.get(left.id) ?? Number.MAX_SAFE_INTEGER;
+    const rightIndex = orderById.get(right.id) ?? Number.MAX_SAFE_INTEGER;
 
-		return leftIndex - rightIndex || left.id.localeCompare(right.id);
-	});
+    return leftIndex - rightIndex || left.id.localeCompare(right.id);
+  });
 
 export const renderLlmsIndex = (site: URL, entries: DocEntry[]) => {
-	const documentation = sortDocs(entries)
-		.map((entry) => `- [${entry.data.title}](${new URL(`/${entry.id}.md`, site)}): ${entry.data.description}`)
-		.join('\n');
+  const documentation = sortDocs(entries)
+    .map((entry) => `- [${entry.data.title}](${new URL(`/${entry.id}.md`, site)}): ${entry.data.description}`)
+    .join("\n");
 
-	return `# quality
+  return `# Quality by santi020k
 
 > One fast, predictable code-quality workflow for Rust, Swift, Android/Kotlin, JavaScript, TypeScript, Astro, content, and GitHub Actions repositories.
 
@@ -30,8 +30,8 @@ ${documentation}
 
 ## Machine-readable resources
 
-- [Complete documentation](${new URL('/llms-full.txt', site)}): All documentation in one Markdown document.
-- [quality.yml JSON Schema](${new URL('/quality.schema.json', site)}): Configuration schema for validation and editor assistance.
+- [Complete documentation](${new URL("/llms-full.txt", site)}): All documentation in one Markdown document.
+- [quality.yml JSON Schema](${new URL("/quality.schema.json", site)}): Configuration schema for validation and editor assistance.
 
 ## Source
 
@@ -40,11 +40,11 @@ ${documentation}
 };
 
 export const renderLlmsFull = (entries: DocEntry[]) => {
-	const documentation = sortDocs(entries)
-		.map((entry) => `# ${entry.data.title}\n\n> ${entry.data.description}\n\n${entry.body?.trim() ?? ''}`)
-		.join('\n\n---\n\n');
+  const documentation = sortDocs(entries)
+    .map((entry) => `# ${entry.data.title}\n\n> ${entry.data.description}\n\n${entry.body?.trim() ?? ""}`)
+    .join("\n\n---\n\n");
 
-	return `# quality documentation
+  return `# Quality by santi020k documentation
 
 > Complete documentation for the quality CLI, optimized for coding agents and other language-model tools.
 

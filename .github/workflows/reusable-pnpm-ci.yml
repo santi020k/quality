@@ -7,6 +7,14 @@ on:
         description: Trusted repository command to execute after dependency installation.
         required: true
         type: string
+      pull-request-command:
+        description: Trusted command that replaces command on pull_request events, such as quality check --changed "$QUALITY_BASE_REF". Needs fetch-depth 0.
+        default: ""
+        type: string
+      quality-version:
+        description: Exact Quality release tag to install before the command, such as v2.1.0. Leave empty when the repository provides quality itself.
+        default: ""
+        type: string
       pnpm-version:
         description: Explicit pnpm version. Leave empty to read packageManager from package.json.
         default: ""
@@ -17,6 +25,10 @@ on:
         type: string
       node-version-file:
         description: Repository-relative Node.js version file. Leave empty to use node-version.
+        default: ""
+        type: string
+      install-filter:
+        description: Optional pnpm workspace selector for the frozen install, such as @scope/site... to include its dependencies.
         default: ""
         type: string
       working-directory:
@@ -38,6 +50,26 @@ on:
       task-cache-config-path:
         description: Repository-relative task-runner configuration included in the cache key.
         default: turbo.json
+        type: string
+      task-cache-save:
+        description: When to save the task-output cache. Use always, or default-branch to make other refs restore-only.
+        default: always
+        type: string
+      quality-cache:
+        description: Restore the Quality result cache so unchanged tasks with declared inputs are reused.
+        default: false
+        type: boolean
+      quality-cache-path:
+        description: Absolute or checkout-relative Quality cache directory. Leave empty to use .quality/cache under working-directory.
+        default: ""
+        type: string
+      quality-cache-key:
+        description: Namespace used to isolate this job's Quality result cache.
+        default: quality
+        type: string
+      quality-cache-save:
+        description: When to save the Quality result cache. Use default-branch (other refs restore-only) or always.
+        default: default-branch
         type: string
       fetch-depth:
         description: Git history depth. Use zero when the command performs change detection.
@@ -82,20 +114,20 @@ jobs:
 
       - name: Set up repository-declared pnpm
         if: inputs.pnpm-version == ''
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           run_install: false
 
       - name: Set up explicit pnpm version
         if: inputs.pnpm-version != ''
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ inputs.pnpm-version }}
           run_install: false
 
       - name: Set up Node.js from version file
         if: inputs.node-version-file != ''
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ${{ inputs.node-version-file }}
           cache: pnpm
@@ -103,14 +135,15 @@ jobs:
 
       - name: Set up Node.js version
         if: inputs.node-version-file == ''
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
           cache: pnpm
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
 
-      - name: Restore task-output cache
-        if: inputs.task-cache-path != ''
+      - name: Restore and save task-output cache
+        id: task-cache
+        if: inputs.task-cache-path != '' && (inputs.task-cache-save != 'default-branch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ inputs.task-cache-path }}
@@ -119,9 +152,86 @@ jobs:
             task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-
             task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-
 
+      - name: Restore task-output cache
+        id: task-cache-restore
+        if: inputs.task-cache-path != '' && inputs.task-cache-save == 'default-branch' && !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ inputs.task-cache-path }}
+          key: task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-${{ github.sha }}
+          restore-keys: |
+            task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-${{ hashFiles(inputs.cache-dependency-path, inputs.task-cache-config-path) }}-
+            task-${{ runner.os }}-${{ runner.arch }}-${{ inputs.task-cache-key }}-node-${{ inputs.node-version }}-${{ hashFiles(inputs.node-version-file) }}-
+
+      - name: Resolve Quality result cache path
+        id: quality-cache-path
+        if: inputs.quality-cache
+        shell: bash
+        env:
+          QUALITY_CACHE_KEY: ${{ inputs.quality-cache-key }}
+          QUALITY_CACHE_PATH: ${{ inputs.quality-cache-path }}
+          QUALITY_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        run: |
+          node --input-type=commonjs -e '
+            const { createHash } = require("node:crypto");
+            const { appendFileSync } = require("node:fs");
+            const { resolve } = require("node:path");
+            const { GITHUB_WORKSPACE, GITHUB_OUTPUT, QUALITY_CACHE_PATH, QUALITY_WORKING_DIRECTORY } = process.env;
+            const directory = QUALITY_CACHE_PATH
+              ? resolve(GITHUB_WORKSPACE, QUALITY_CACHE_PATH)
+              : resolve(GITHUB_WORKSPACE, QUALITY_WORKING_DIRECTORY, ".quality/cache");
+            if (/[\r\n]/.test(directory)) throw new Error("Quality cache path must be a single line.");
+            // Fixed-width digests keep "quality-" from matching "quality-web-" on prefix restores.
+            const namespace = createHash("sha256").update(process.env.QUALITY_CACHE_KEY).digest("hex");
+            appendFileSync(GITHUB_OUTPUT, "path=" + directory + "\n");
+            appendFileSync(GITHUB_OUTPUT, "node-version=" + process.version + "\n");
+            appendFileSync(GITHUB_OUTPUT, "namespace=" + namespace + "\n");
+          '
+
+      - name: Restore and save Quality result cache
+        id: quality-cache
+        if: inputs.quality-cache && (inputs.quality-cache-save == 'always' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.quality-cache-path.outputs.path }}
+          key: quality-cache-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.quality-cache-path.outputs.node-version }}-${{ steps.quality-cache-path.outputs.namespace }}-${{ github.sha }}
+          restore-keys: |
+            quality-cache-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.quality-cache-path.outputs.node-version }}-${{ steps.quality-cache-path.outputs.namespace }}-
+
+      - name: Restore Quality result cache
+        id: quality-cache-restore
+        if: inputs.quality-cache && inputs.quality-cache-save != 'always' && !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.quality-cache-path.outputs.path }}
+          key: quality-cache-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.quality-cache-path.outputs.node-version }}-${{ steps.quality-cache-path.outputs.namespace }}-${{ github.sha }}
+          restore-keys: |
+            quality-cache-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.quality-cache-path.outputs.node-version }}-${{ steps.quality-cache-path.outputs.namespace }}-
+
       - name: Install frozen workspace dependencies
         working-directory: ${{ inputs.working-directory }}
-        run: pnpm install --frozen-lockfile
+        shell: bash
+        env:
+          INSTALL_FILTER: ${{ inputs.install-filter }}
+        run: |
+          if [[ -n "$INSTALL_FILTER" ]]; then
+            pnpm --filter="$INSTALL_FILTER" --fail-if-no-match install --frozen-lockfile
+          else
+            pnpm install --frozen-lockfile
+          fi
+
+      - name: Resolve Playwright version
+        if: inputs.playwright-browsers != ''
+        id: playwright
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: |
+          version="$(pnpm exec playwright --version | awk '{ print $NF }')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::Could not resolve the installed Playwright version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Restore Playwright browsers
         if: inputs.playwright-browsers != ''
@@ -129,7 +239,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ inputs.playwright-browsers }}-${{ hashFiles(inputs.cache-dependency-path) }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ inputs.playwright-browsers }}
 
       - name: Install Playwright browsers
         if: inputs.playwright-browsers != '' && steps.playwright-cache.outputs.cache-hit != 'true'
@@ -151,12 +261,82 @@ jobs:
           read -r -a browsers <<< "$PLAYWRIGHT_BROWSERS"
           pnpm exec playwright install-deps "${browsers[@]}"
 
+      - name: Install quality
+        if: inputs.quality-version != '' && runner.os != 'Windows'
+        env:
+          QUALITY_VERSION: ${{ inputs.quality-version }}
+        shell: bash
+        run: |
+          if [[ ! "$QUALITY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::quality-version must be an exact release tag such as v2.1.0."
+            exit 1
+          fi
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://raw.githubusercontent.com/santi020k/quality/${QUALITY_VERSION}/install.sh" \
+            | sh -s -- santi020k/quality "$QUALITY_VERSION"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install quality on Windows
+        if: inputs.quality-version != '' && runner.os == 'Windows'
+        env:
+          QUALITY_VERSION: ${{ inputs.quality-version }}
+        shell: pwsh
+        run: |
+          if (-not [Regex]::IsMatch($env:QUALITY_VERSION, '^v[0-9]+\.[0-9]+\.[0-9]+$')) {
+            throw 'quality-version must be an exact release tag such as v2.1.0.'
+          }
+          $asset = 'quality-x86_64-pc-windows-msvc.zip'
+          $base = "https://github.com/santi020k/quality/releases/download/$env:QUALITY_VERSION"
+          $temp = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $temp | Out-Null
+          $archive = Join-Path $temp $asset
+          $checksums = "$archive.sha256"
+          Invoke-WebRequest -Uri "$base/$asset" -OutFile $archive
+          Invoke-WebRequest -Uri "$base/$asset.sha256" -OutFile $checksums
+          $pattern = '^([0-9A-Fa-f]{64}) (?: |\*)?' + [Regex]::Escape($asset) + '$'
+          $digests = @(Get-Content -LiteralPath $checksums | ForEach-Object {
+            $entry = [Regex]::Match($_, $pattern)
+            if ($entry.Success) { $entry.Groups[1].Value }
+          })
+          if ($digests.Count -ne 1 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $digests[0]) {
+            throw "Could not verify the SHA-256 checksum of $asset."
+          }
+          $install = Join-Path $temp 'bin'
+          Expand-Archive -LiteralPath $archive -DestinationPath $install
+          if (-not (Test-Path -LiteralPath (Join-Path $install 'quality.exe') -PathType Leaf)) {
+            throw 'The release archive does not contain quality.exe.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $install -Encoding utf8
+
       - name: Run repository command
         working-directory: ${{ inputs.working-directory }}
         env:
-          QUALITY_CI_COMMAND: ${{ inputs.command }}
+          QUALITY_CI_COMMAND: ${{ github.event_name == 'pull_request' && inputs.pull-request-command != '' && inputs.pull-request-command || inputs.command }}
+          QUALITY_BASE_REF: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
+          QUALITY_PR_BASE_SHA: ${{ github.event_name == 'pull_request' && inputs.pull-request-command != '' && github.event.pull_request.base.sha || '' }}
+          RESOLVED_QUALITY_CACHE_DIR: ${{ steps.quality-cache-path.outputs.path }}
         shell: bash
-        run: bash -euo pipefail -c "$QUALITY_CI_COMMAND"
+        run: |
+          if [[ -n "$QUALITY_PR_BASE_SHA" ]]; then
+            export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"
+          fi
+          if [[ -n "$RESOLVED_QUALITY_CACHE_DIR" ]]; then
+            export QUALITY_CACHE_DIR="$RESOLVED_QUALITY_CACHE_DIR"
+          fi
+          bash -euo pipefail -c "$QUALITY_CI_COMMAND"
+
+      - name: Prune Quality result cache
+        if: always() && inputs.quality-cache && steps.quality-cache-path.outputs.path != ''
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          QUALITY_CACHE_DIR: ${{ steps.quality-cache-path.outputs.path }}
+        shell: bash
+        run: |
+          # Bound what the post-job cache save persists. Releases without the
+          # command, or a job that never installed quality, leave the cache as is.
+          if command -v quality > /dev/null; then
+            quality cache prune || true
+          fi
 
       - name: Upload failure diagnostics
         if: failure() && inputs.artifact-name != '' && inputs.artifact-path != ''

@@ -20,7 +20,19 @@
     "tool": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tool", "name", "detected", "enabled", "check_enabled", "format_or_fix_available", "available", "required", "command", "working_directory", "guidance"],
+      "required": [
+        "tool",
+        "name",
+        "detected",
+        "enabled",
+        "check_enabled",
+        "format_or_fix_available",
+        "available",
+        "required",
+        "command",
+        "working_directory",
+        "guidance"
+      ],
       "properties": {
         "tool": { "type": "string" },
         "name": { "type": "string" },

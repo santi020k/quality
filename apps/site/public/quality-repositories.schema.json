@@ -8,6 +8,7 @@
   "required": ["schema_version", "parent", "repositories", "summary"],
   "properties": {
     "schema_version": { "const": 1 },
+    "action_target": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "parent": { "type": "string" },
     "repositories": {
       "type": "array",
@@ -19,7 +20,16 @@
     "repository": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "configured", "created", "status", "detected_adapters", "generated_tasks", "doctor_errors", "missing_toolchains"],
+      "required": [
+        "path",
+        "configured",
+        "created",
+        "status",
+        "detected_adapters",
+        "generated_tasks",
+        "doctor_errors",
+        "missing_toolchains"
+      ],
       "properties": {
         "path": { "type": "string" },
         "configured": { "type": "boolean" },
@@ -29,7 +39,20 @@
         "generated_tasks": { "type": "array", "items": { "type": "string" } },
         "doctor_errors": { "type": "integer", "minimum": 0 },
         "missing_toolchains": { "type": "array", "items": { "type": "string" } },
+        "action_pins": { "type": "array", "items": { "$ref": "#/$defs/actionPin" } },
+        "action_pins_error": { "type": "string" },
         "error": { "type": "string" }
+      }
+    },
+    "actionPin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workflow", "action", "current_ref", "needs_update"],
+      "properties": {
+        "workflow": { "type": "string" },
+        "action": { "type": "string" },
+        "current_ref": { "type": "string" },
+        "needs_update": { "type": "boolean" }
       }
     },
     "summary": {

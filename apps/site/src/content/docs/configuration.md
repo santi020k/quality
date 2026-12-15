@@ -1,4 +1,5 @@
 ---
+
 title: Configuration
 description: Configure built-in and external quality analyzers.
 ---
@@ -21,9 +22,9 @@ tools:
     required: true
 ```
 
-`output` accepts `pretty`, `agent`, `json`, `sarif`, or `github`. Use `agent`
-for compact Markdown optimized for coding-agent context; use `json` or `sarif`
-for complete machine-readable reports.
+`output` accepts `pretty`, `agent`, `editor`, `json`, `sarif`, or `github`.
+Use `agent` for compact Markdown, `editor` for one diagnostic per line, and
+`json` or `sarif` for complete machine-readable reports.
 
 ## Tool settings
 
@@ -73,9 +74,10 @@ tasks:
 ```
 
 Tasks run concurrently with built-in and custom adapters. Set
-`working_directory` for a workspace-specific command. When `extensions` or
-`config_files` are present, changed-file mode skips the task unless one of
-those inputs changed. With neither field, the task always runs.
+`working_directory` for a workspace-specific command. In changed-file mode,
+`extensions`, `config_files`, and `inputs` each give Quality a reason to select
+the task. A task with none of these filters stays selected on every run.
+
 Tasks and custom adapters also accept `timeout_seconds`. In noninteractive Unix
 runs, a timeout stops the analyzer and descendants in its isolated process group.
 On Windows, timeout cleanup stops the process tree. Deliberately detached
@@ -85,8 +87,172 @@ direct child only. Output collection is bounded even when another process keeps
 an inherited pipe open. If tree cleanup fails, the report includes recovery
 guidance and the check remains failed.
 
-During initialization, a canonical root package script is added as
-`repository-check` when available. Detected analyzers receive `check: false`
+### Order, inputs, and the result cache
+
+A gate split into several tasks runs them in parallel. Declare `depends_on` when
+one task needs another's output, and `inputs` to let an unchanged task reuse its
+last pass:
+
+```yaml
+tasks:
+  lint:
+    command: pnpm
+    args: [run, lint]
+    inputs: [src/, eslint.config.js]
+  build:
+    command: pnpm
+    args: [run, build]
+    inputs: [src/, tsconfig.json]
+  test:
+    command: pnpm
+    args: [run, test]
+    depends_on: [build]
+    inputs: [src/, tests/]
+cache:
+  directory: .quality/cache
+```
+
+- `depends_on` lists other tasks. A task starts only after each of them passed.
+  When one fails, is missing, or was itself skipped, the dependent is reported as
+  skipped and the run fails: a gate that did not run cannot pass. A failure whose
+  findings the baseline suppresses counts as passed. Cycles, unknown
+  IDs, and self-references are rejected when the configuration loads. `--only`
+  and `--exclude` limit the tasks available for dependency ordering.
+- `inputs` are repository-relative files, directories, or glob patterns
+  (`src/**/*.ts`), resolved from the repository root. Git lists them, so ignored
+  build output never counts. Deleted and new files change the result.
+- `quality check --changed` selects a task when a path matches any of its
+  filters. A change to `quality.yml` selects all tasks. A change to a dependency
+  or runtime pin listed below selects tasks with `inputs` that use that pin.
+  Quality also selects tasks that depend on the affected tasks, then includes
+  the prerequisites needed to run them. In the example, changing `tsconfig.json`
+  selects both `build` and `test`.
+- If a declared input, configuration file, or pin is a tracked symlink,
+  `--changed` checks for edits to its target inside the project and for removed
+  or replaced links. A directory link can select tasks reading files below it.
+- A task **without `inputs` is never cached**. Set `cache: false` to run a task
+  every time it is selected. Its changed-file filters still apply.
+- Reports distinguish `unchanged` (outside the selected changes), `cached`
+  (a previous pass with identical inputs), and `skipped` (for example, a
+  prerequisite failed).
+
+The cache key combines the contents of `quality.yml` and the declared inputs, the task's command,
+arguments, directory, and `config_files`, the keys of the tasks it depends on,
+the Quality version, the operating system and architecture, and every
+`package.json`, lockfile, and runtime pin (`.node-version`, `.nvmrc`,
+`.tool-versions`, `rust-toolchain*`, `turbo.json`) at the repository root or in
+the task's directory. Set `QUALITY_CACHE_SALT` for anything else that changes
+results, such as a runtime version chosen by CI. Quality stores clean passes
+with zero diagnostics and complete output. It reuses cached passes for tasks
+linked by dependencies only when every task in the group has a hit. If one task
+must run, the group runs so each check sees the files its dependencies produce.
+
+Results are small JSON files under `.quality/cache`; `cache.directory` or the
+`QUALITY_CACHE_DIR` environment variable moves it, and `cache.enabled: false`
+or `quality check --no-cache` turns reuse off. Quality writes a `.gitignore`
+when it creates the cache directory. For an existing directory, add the cache
+path to the repository's `.gitignore` to keep cache files out of `git status`. Every
+distinct combination of inputs adds one entry, so a long-lived directory grows:
+`quality cache prune` removes results unused for 30 days and keeps at most the
+5000 most recently used. `quality cache clear` removes recognized task records and
+owned ESLint cache files; legacy or unknown files remain untouched. The cache
+requires a Git work tree; elsewhere tasks simply run. Tasks run without result
+caching when their working directory goes through a symlink, or when inputs
+are symlinks or fall under linked directories or submodules. Git does not
+list the contents of those paths from the parent work
+tree. Quality checks declared paths and directories around Git-listed inputs
+for links. Leave caching off for tasks that depend on ignored files or links
+inside ignored directories. Quality hashes inputs before and after each executing
+task and saves a pass only when both hashes match.
+
+### ESLint's file cache is opt-in
+
+Quality does not pass cache flags to ESLint unless you ask for them:
+
+```yaml
+tools:
+  eslint:
+    cache: true
+```
+
+With that setting the adapter adds
+`--cache --cache-location .quality/cache/eslint/ --cache-strategy content` to
+checks and fixes. It stays off when `check_args` or `fix_args` are customized,
+when `cache.enabled` is `false`, and for `quality check --no-cache`.
+
+**Do not enable it with type-aware linting.** ESLint caches each file by that
+file's own contents. A rule that reads other files can therefore report a stale
+pass: change a type in `a.ts`, and an unchanged `b.ts` that now misuses it is
+served from cache as clean. This applies to typescript-eslint's typed rules
+(`projectService` or `parserOptions.project`, `strictTypeChecked`,
+`recommendedTypeChecked`), which `@santi020k/eslint-config-basic` enables by
+default, and to cross-file rules such as `import/no-cycle` or
+`import/no-unresolved`.
+
+It is safe to enable only when every rule decides a file from that file alone,
+for example a purely syntactic configuration with no typed rules and no import
+resolution. When in doubt, leave it off: a slower correct lint beats a fast
+stale one.
+
+### Split an imported gate
+
+`quality init` and presets split a serial gate when each step calls an existing
+package script. Each task runs that script intact in its original order. Gates
+with direct commands keep their package-script environment in one
+`repository-check` task. Use `quality tasks import` to preview an explicit
+split or relax the order of a gate that `init` already split:
+
+```sh
+quality tasks import --dry-run          # print the plan and the resulting tasks
+quality tasks import verify             # write quality.yml
+quality tasks import verify --independent-known
+quality tasks import verify --independent docs,spell
+```
+
+It accepts a script that is a pure `&&` chain, or a `run-s`, `run-p`, or
+`npm-run-all [-s|-p]` list, and follows `pnpm run <script>` steps into nested
+chains. By default every step depends on the step before it, which is exactly
+what `&&` does; `run-p` groups stay parallel. Nothing is reordered unless you
+ask:
+
+- `--independent ID` frees the named steps from the order.
+- `--independent-known` frees only steps that resolve to a read-only check:
+  ESLint, Oxlint, Biome, Stylelint, markdownlint, actionlint, or ShellCheck
+  without a fix flag; `tsc`/`vue-tsc` with `--noEmit`; Prettier with `--check`;
+  CSpell, codespell, or typos without a write flag; and Knip without `--fix`.
+  Steps with output flags such as `--output-file` or `--reporter-file` keep
+  their order so later steps can read the report. Builds, tests, and anything
+  unrecognized also keep their order. A type check that
+  needs declaration files produced by an earlier build still depends on it, so
+  review the plan before using this flag.
+
+Quality rejects imports that call back into the same `quality check` gate.
+If a wrapper hides that call, Quality stops the task when it tries to run
+itself again.
+
+When you expand a nested script after `quality init`, review the replacements
+with `--dry-run`. Use `--force` to replace the original wrapper with its steps
+so they run only once. If you edited the generated chain or another task
+depends on the wrapper, reconcile those tasks in `quality.yml` first.
+
+Scripts that need a shell to mean the same thing (pipes, `||`, `;`, redirects,
+globs, variables, `cd`, inline environment variables) are refused at the top
+level and kept as one task when nested. A script with `pre`/`post` lifecycle
+scripts is never inlined. Bare commands run through `pnpm exec` or `yarn exec`
+so `node_modules/.bin` still resolves. Keep the gate whole if direct commands
+rely on variables supplied by the package script, such as `npm_lifecycle_event`.
+The import replaces the matching `repository-check` task, leaves `inputs` for
+you to declare, and edits only the `tasks` block of `quality.yml`: replaced entries
+are removed and the new tasks appended, so comments, key order, and formatting
+everywhere else are kept. The edit is applied only when the result parses to
+exactly the intended configuration. Layouts it cannot edit as text (a
+flow-style `tasks: {...}`, quoted keys, tab indentation) are rewritten from the
+parsed form instead, keeping the leading comment block, and the command says
+so.
+
+During initialization, a canonical root package script is imported when
+available: as ordered tasks when it is a pure serial chain, otherwise as one
+`repository-check` task. Detected analyzers receive `check: false`
 so that script remains the source of truth without sacrificing `quality
 format` or `quality fix`. If no composite script exists, `typecheck` or
 `type-check` is imported separately and analyzers continue to check normally.
@@ -112,7 +278,7 @@ GitHub Actions `run:` commands that a broader wrapper intentionally includes;
 it changes `quality ci plan` coverage only and never changes what is executed.
 `parser` normalizes failed output with the same `generic`, `codespell`,
 `eslint-json`, `github-annotations`, `swiftlint-json`, `ktlint-json`,
-`santi-og-json`, and `typos-json` parsers available to repository tasks. The
+`santi-og-json`, `pawl-json`, and `typos-json` parsers available to repository tasks. The
 command must emit the format selected by the parser. Commands under `covers` must be non-empty single lines. See
 [Local CI and PR gates](/local-ci/) for execution and reporting behavior.
 

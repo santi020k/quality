@@ -5,7 +5,21 @@
   "description": "Revision-bound plan. Verification additionally recomputes selection, dependency closure, batches, and the plan identity.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "quality_version", "plan_id", "config_path", "config", "source", "full_requested", "mode", "changed_paths", "reasons", "selected", "skipped", "batches"],
+  "required": [
+    "schema_version",
+    "quality_version",
+    "plan_id",
+    "config_path",
+    "config",
+    "source",
+    "full_requested",
+    "mode",
+    "changed_paths",
+    "reasons",
+    "selected",
+    "skipped",
+    "batches"
+  ],
   "properties": {
     "schema_version": { "const": 1 },
     "quality_version": { "type": "string", "minLength": 1 },
@@ -68,7 +82,18 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["kind"],
-          "properties": { "kind": { "enum": ["explicit_full", "head_unavailable", "base_unavailable", "merge_base_unavailable", "comparison_unavailable", "policy_changed"] } }
+          "properties": {
+            "kind": {
+              "enum": [
+                "explicit_full",
+                "head_unavailable",
+                "base_unavailable",
+                "merge_base_unavailable",
+                "comparison_unavailable",
+                "policy_changed"
+              ]
+            }
+          }
         },
         {
           "type": "object",
@@ -114,9 +139,16 @@
         "id": { "$ref": "quality-impact.schema.json#/$defs/nodeId" },
         "command": { "$ref": "quality-impact.schema.json#/$defs/command" },
         "args": { "$ref": "quality-impact.schema.json#/$defs/args" },
-        "working_directory": { "anyOf": [{ "$ref": "quality-impact.schema.json#/$defs/workingDirectory" }, { "type": "null" }] },
+        "working_directory": {
+          "anyOf": [{ "$ref": "quality-impact.schema.json#/$defs/workingDirectory" }, { "type": "null" }]
+        },
         "depends_on": { "$ref": "quality-impact.schema.json#/$defs/dependencies" },
-        "reasons": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/selectionReason" } }
+        "reasons": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/selectionReason" }
+        }
       }
     },
     "skippedNode": {

@@ -21,6 +21,34 @@ pub struct Config {
     pub hooks: BTreeMap<String, HookConfig>,
     #[serde(rename = "custom", skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_tools: BTreeMap<String, ExternalToolConfig>,
+    /// Result-cache policy for tasks that declare `inputs`.
+    #[serde(skip_serializing_if = "CacheConfig::is_default")]
+    pub cache: CacheConfig,
+}
+
+/// Where and whether `quality check` reuses successful task results.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CacheConfig {
+    pub enabled: bool,
+    /// Repository-relative cache directory. `QUALITY_CACHE_DIR` overrides it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory: Option<PathBuf>,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            directory: None,
+        }
+    }
+}
+
+impl CacheConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for Config {
@@ -33,6 +61,7 @@ impl Default for Config {
             tasks: BTreeMap::new(),
             hooks: BTreeMap::new(),
             custom_tools: BTreeMap::new(),
+            cache: CacheConfig::default(),
         }
     }
 }
@@ -61,6 +90,10 @@ pub struct ToolConfig {
     /// Maximum runtime for each invocation of this adapter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// Set to true to let Quality enable the adapter's own file cache (ESLint).
+    /// Off by default: a per-file cache is unsound for type-aware rules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -73,6 +106,7 @@ pub enum DiagnosticParser {
     SwiftlintJson,
     KtlintJson,
     SantiOgJson,
+    PawlJson,
     TyposJson,
     GithubAnnotations,
 }
@@ -121,7 +155,7 @@ pub struct ExternalToolConfig {
 
 /// A repository-defined quality gate. Tasks run for `quality check` only and
 /// let projects preserve their canonical lint, type-check, test, or build command.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,12 +175,33 @@ pub struct TaskConfig {
     pub parser: DiagnosticParser,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// Tasks that must pass before this one starts. A failed or skipped
+    /// dependency skips this task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// Repository-relative files, directories, or glob patterns whose contents
+    /// decide this task's result. Declaring inputs makes the task cacheable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    /// Set to false to disable result reuse without changing task selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<bool>,
+}
+
+impl TaskConfig {
+    /// A task without declared inputs is never cached.
+    pub fn cacheable(&self) -> bool {
+        !self.inputs.is_empty() && self.cache != Some(false)
+    }
 }
 
 /// Version-controlled behavior for one Git hook event.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookConfig {
+    /// Publish the verified Git commit range to pre-push steps that can use affected checks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expose_push_range: bool,
     pub steps: Vec<HookStepConfig>,
 }
 
@@ -235,7 +290,7 @@ impl Config {
         Ok(())
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let supported: Vec<_> = crate::tools::catalog()
             .into_iter()
             .map(|tool| tool.id)
@@ -274,6 +329,31 @@ impl Config {
             }
             validate_extensions(id, "task", &task.extensions)?;
             validate_timeout(id, task.timeout_seconds)?;
+            for dependency in &task.depends_on {
+                if dependency == id {
+                    anyhow::bail!("task `{id}` cannot depend on itself");
+                }
+                if !self.tasks.contains_key(dependency) {
+                    anyhow::bail!(
+                        "task `{id}` depends on `{dependency}`, which is not a configured task"
+                    );
+                }
+            }
+            for input in &task.inputs {
+                validate_input(id, input)?;
+            }
+            if task.cache == Some(true) && task.inputs.is_empty() {
+                anyhow::bail!(
+                    "task `{id}` sets `cache: true` without `inputs`; declare the files that decide its result"
+                );
+            }
+        }
+        self.validate_task_order()?;
+        if let Some(directory) = &self.cache.directory {
+            validate_working_directory("cache", directory)?;
+            if directory.as_os_str().is_empty() {
+                anyhow::bail!("cache.directory must not be empty");
+            }
         }
         for (id, tool) in &self.custom_tools {
             if supported.contains(&id.as_str()) {
@@ -293,6 +373,9 @@ impl Config {
         }
         for (event, hook) in &self.hooks {
             validate_hook_event(event)?;
+            if hook.expose_push_range && event != "pre-push" {
+                anyhow::bail!("expose_push_range can only be enabled for the pre-push hook");
+            }
             if hook.steps.is_empty() {
                 anyhow::bail!("hook `{event}` must define at least one step");
             }
@@ -321,6 +404,64 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Rejects dependency cycles so every task can eventually start.
+    fn validate_task_order(&self) -> Result<()> {
+        let mut complete = BTreeSet::new();
+        let mut pending: BTreeSet<&String> = self.tasks.keys().collect();
+        while !pending.is_empty() {
+            let ready: Vec<&String> = pending
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.tasks[*id]
+                        .depends_on
+                        .iter()
+                        .all(|dependency| complete.contains(dependency))
+                })
+                .collect();
+            if ready.is_empty() {
+                anyhow::bail!(
+                    "task dependencies form a cycle: {}",
+                    pending
+                        .iter()
+                        .map(|id| id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            for id in ready {
+                pending.remove(id);
+                complete.insert(id.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Inputs are Git pathspecs evaluated from the repository root, so they must
+/// stay inside it and must not use pathspec magic such as exclusions.
+pub(crate) fn validate_input(id: &str, input: &str) -> Result<()> {
+    use std::path::Component;
+
+    let path = Path::new(input);
+    if input.trim().is_empty()
+        || input.starts_with(':')
+        || input.starts_with('!')
+        || input.starts_with('-')
+        || input.contains(['\n', '\r', '\0'])
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::RootDir))
+    {
+        anyhow::bail!(
+            "invalid input `{input}` for `{id}`; use repository-relative files, directories, or glob patterns"
+        );
+    }
+    Ok(())
+}
+
 fn validate_hook_event(event: &str) -> Result<()> {
     const EVENTS: &[&str] = &[
         "applypatch-msg",
@@ -337,6 +478,7 @@ fn validate_hook_event(event: &str) -> Result<()> {
         "pre-auto-gc",
         "pre-commit",
         "pre-merge-commit",
+        "pre-pull",
         "pre-push",
         "pre-rebase",
         "pre-receive",
@@ -470,7 +612,8 @@ pub fn merge_preset_text_with_gate(
     profile: crate::cli::PresetProfile,
 ) -> Result<String> {
     let mut config = Config::load_or_default(&project.root)?;
-    let canonical_script_detected = detect_repository_check(project, gate).is_some();
+    let gate_tasks = detect_gate_tasks(project, gate, &config);
+    let canonical_script_detected = gate_tasks.is_some();
     for id in selected_tools {
         let mut tool = config.tools.get(id).cloned().unwrap_or_default();
         tool.enabled = Some(true);
@@ -480,16 +623,13 @@ pub fn merge_preset_text_with_gate(
         }
         config.tools.insert(id.clone(), tool);
     }
+    let mut split = None;
     if config.tasks.is_empty() {
-        if let Some(task) = detect_repository_check(project, gate) {
-            config.tasks.insert("repository-check".to_owned(), task);
+        if let Some(gate_tasks) = gate_tasks {
+            config.tasks = gate_tasks.tasks;
+            split = gate_tasks.split;
         } else if let Some(task) = detect_typecheck(project) {
             config.tasks.insert("typecheck".to_owned(), task);
-        }
-    }
-    if !config.hooks.contains_key("commit-msg") {
-        if let Some(hook) = detect_commitprompt_hook(project) {
-            config.hooks.insert("commit-msg".to_owned(), hook);
         }
     }
     for (event, hook) in detect_repository_hooks(project) {
@@ -504,6 +644,9 @@ pub fn merge_preset_text_with_gate(
     text.push_str(&format!(
         "# Generated from the `{profile}` preset; rerun `quality preset update` to refresh it.\n"
     ));
+    if let Some(script) = &split {
+        text.push_str(&split_gate_comment(script));
+    }
     text.push_str(&yaml_serde::to_string(&config).context("could not serialize configuration")?);
     Ok(text)
 }
@@ -514,8 +657,8 @@ fn policy_text_with_tools(
     selected_tools: &BTreeSet<String>,
     preset: Option<crate::cli::PresetProfile>,
 ) -> Result<String> {
-    let repository_task = detect_repository_check(project, gate);
-    let canonical_script_detected = repository_task.is_some();
+    let gate_tasks = detect_gate_tasks(project, gate, &Config::default());
+    let canonical_script_detected = gate_tasks.is_some();
     let mut tools = BTreeMap::new();
     for tool in crate::tools::catalog() {
         if selected_tools.contains(tool.id) {
@@ -532,16 +675,14 @@ fn policy_text_with_tools(
         }
     }
     let mut tasks = BTreeMap::new();
-    if let Some(task) = repository_task {
-        tasks.insert("repository-check".to_owned(), task);
+    let mut split = None;
+    if let Some(gate_tasks) = gate_tasks {
+        tasks = gate_tasks.tasks;
+        split = gate_tasks.split;
     } else if let Some(task) = detect_typecheck(project) {
         tasks.insert("typecheck".to_owned(), task);
     }
-    let mut hooks = BTreeMap::new();
-    if let Some(hook) = detect_commitprompt_hook(project) {
-        hooks.insert("commit-msg".to_owned(), hook);
-    }
-    hooks.extend(detect_repository_hooks(project));
+    let hooks = detect_repository_hooks(project);
     let config = Config {
         tools,
         tasks,
@@ -561,15 +702,82 @@ fn policy_text_with_tools(
             "# Generated from the `{profile}` preset; rerun `quality preset apply {profile}` to refresh it.\n"
         ));
     }
+    if let Some(script) = &split {
+        text.push_str(&split_gate_comment(script));
+    }
     text.push_str(&yaml_serde::to_string(&config).context("could not serialize configuration")?);
     Ok(text)
+}
+
+struct GateTasks {
+    tasks: BTreeMap<String, TaskConfig>,
+    /// The script whose steps became separate tasks, when it could be split.
+    split: Option<String>,
+}
+
+/// Split a chain of named package scripts. Keep other gates in one
+/// `repository-check` task so they retain the package manager's environment.
+fn detect_gate_tasks(project: &Project, gate: GateProfile, config: &Config) -> Option<GateTasks> {
+    let whole = detect_repository_check(project, gate)?;
+    let plan = crate::task_import::plan_repository_gate(project, config, gate);
+    Some(match plan {
+        Ok(plan) => GateTasks {
+            tasks: plan
+                .tasks
+                .into_iter()
+                .map(|planned| (planned.id, planned.task))
+                .collect(),
+            split: Some(plan.script),
+        },
+        Err(_) => GateTasks {
+            tasks: BTreeMap::from([("repository-check".to_owned(), whole)]),
+            split: None,
+        },
+    })
+}
+
+fn split_gate_comment(script: &str) -> String {
+    format!(
+        "# The `{script}` script was split into one task per step; `depends_on` keeps its order.\n\
+         # `quality tasks import {script} --independent-known --force` frees read-only checks to\n\
+         # run in parallel, and `inputs` on a task lets unchanged runs reuse its pass.\n"
+    )
+}
+
+/// The package script `quality init` would use as the repository gate.
+pub(crate) fn detected_gate_script(project: &Project, gate: GateProfile) -> Option<&'static str> {
+    let text = fs::read_to_string(project.root.join("package.json")).ok()?;
+    let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    gate_script(manifest.get("scripts")?.as_object()?, gate)
 }
 
 fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskConfig> {
     let path = project.root.join("package.json");
     let text = fs::read_to_string(path).ok()?;
     let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    let scripts = manifest.get("scripts")?.as_object()?;
+    let script = detected_gate_script(project, gate)?;
+
+    Some(TaskConfig {
+        name: Some(format!("Repository check ({script})")),
+        command: PathBuf::from(package_manager(project, &manifest)),
+        args: vec!["run".to_owned(), script.to_owned()],
+        working_directory: None,
+        required: true,
+        extensions: Vec::new(),
+        config_files: Vec::new(),
+        parser: DiagnosticParser::Generic,
+        timeout_seconds: None,
+        depends_on: Vec::new(),
+        inputs: Vec::new(),
+        cache: None,
+    })
+}
+
+/// The package script `quality init` would import as the repository gate.
+pub(crate) fn gate_script(
+    scripts: &serde_json::Map<String, serde_json::Value>,
+    gate: GateProfile,
+) -> Option<&'static str> {
     let candidates: &[&str] = match gate {
         GateProfile::Auto => &[
             "verify:quality",
@@ -595,21 +803,9 @@ fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskC
             "check",
         ],
     };
-    let script = candidates.iter().copied().find_map(|name| {
+    candidates.iter().copied().find_map(|name| {
         scripts.get(name)?.as_str()?;
-        (!script_invokes_quality(scripts, name, &mut BTreeSet::new())).then_some(name)
-    })?;
-
-    Some(TaskConfig {
-        name: Some(format!("Repository check ({script})")),
-        command: PathBuf::from(package_manager(project, &manifest)),
-        args: vec!["run".to_owned(), script.to_owned()],
-        working_directory: None,
-        required: true,
-        extensions: Vec::new(),
-        config_files: Vec::new(),
-        parser: DiagnosticParser::Generic,
-        timeout_seconds: None,
+        (!script_invokes_quality(scripts, name)).then_some(name)
     })
 }
 
@@ -619,10 +815,8 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
     let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     let scripts = manifest.get("scripts")?.as_object()?;
     let script = ["typecheck", "type-check"].into_iter().find(|name| {
-        scripts
-            .get(*name)
-            .and_then(|value| value.as_str())
-            .is_some()
+        scripts.get(*name).is_some_and(|value| value.is_string())
+            && !script_invokes_quality(scripts, name)
     })?;
 
     Some(TaskConfig {
@@ -647,48 +841,39 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
         ],
         parser: DiagnosticParser::Generic,
         timeout_seconds: None,
+        depends_on: Vec::new(),
+        inputs: Vec::new(),
+        cache: None,
     })
 }
 
-fn detect_commitprompt_hook(project: &Project) -> Option<HookConfig> {
-    let path = project.root.join("package.json");
-    let text = fs::read_to_string(path).ok()?;
-    let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    let installed = [
-        "dependencies",
-        "devDependencies",
-        "optionalDependencies",
-        "peerDependencies",
-    ]
-    .into_iter()
-    .filter_map(|field| manifest.get(field).and_then(serde_json::Value::as_object))
-    .any(|dependencies| dependencies.contains_key("@santi020k/commitprompt"));
-    if !installed {
-        return None;
-    }
-
-    let manager = package_manager(project, &manifest);
-    let mut args = match manager {
-        "npm" => vec!["exec", "--", "commitprompt"],
-        "bun" => vec!["x", "commitprompt"],
-        _ => vec!["exec", "commitprompt"],
-    }
-    .into_iter()
-    .map(str::to_owned)
-    .collect::<Vec<_>>();
-    args.extend(["validate", "--input"].map(str::to_owned));
-
-    Some(HookConfig {
+fn local_binary_hook(
+    manager: &str,
+    name: &str,
+    arguments: &[&str],
+    pass_hook_args: bool,
+) -> HookConfig {
+    let prefix: &[&str] = match manager {
+        "npm" => &["exec", "--no", "--"],
+        "bun" => &["x", "--no-install"],
+        _ => &["exec"],
+    };
+    HookConfig {
+        expose_push_range: false,
         steps: vec![HookStepConfig {
-            name: Some("Validate commit message".to_owned()),
+            name: Some(name.to_owned()),
             command: PathBuf::from(manager),
-            args,
+            args: prefix
+                .iter()
+                .chain(arguments)
+                .map(|arg| (*arg).to_owned())
+                .collect(),
             working_directory: None,
-            pass_hook_args: true,
+            pass_hook_args,
             covers: Vec::new(),
             parser: DiagnosticParser::Generic,
         }],
-    })
+    }
 }
 
 fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
@@ -699,45 +884,88 @@ fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
     else {
         return BTreeMap::new();
     };
+    let manager = package_manager(project, &manifest);
+    let mut hooks = BTreeMap::new();
+    if declares_dependency(&manifest, "@santi020k/commitprompt") {
+        hooks.insert(
+            "commit-msg".to_owned(),
+            local_binary_hook(
+                manager,
+                "Validate commit message",
+                &["commitprompt", "validate", "--input"],
+                true,
+            ),
+        );
+    }
+    if declares_dependency(&manifest, "@santi020k/pawl") {
+        hooks.insert(
+            "pre-commit".to_owned(),
+            local_binary_hook(
+                manager,
+                "Check changed files with Pawl",
+                &["pawl", "check", "--changed"],
+                false,
+            ),
+        );
+    }
     let Some(scripts) = manifest
         .get("scripts")
         .and_then(serde_json::Value::as_object)
     else {
-        return BTreeMap::new();
+        return hooks;
     };
-    let manager = package_manager(project, &manifest);
-    [
-        ("pre-commit", ["pre-commit", "precommit"]),
-        ("pre-push", ["pre-push", "prepush"]),
-    ]
-    .into_iter()
-    .filter_map(|(event, candidates)| {
-        let script = candidates.into_iter().find(|candidate| {
-            scripts
-                .get(*candidate)
-                .and_then(serde_json::Value::as_str)
-                .is_some()
-                && !script_invokes_local_ci(scripts, candidate, &mut BTreeSet::new())
-        })?;
-        Some((
-            event.to_owned(),
-            HookConfig {
-                steps: vec![HookStepConfig {
-                    name: Some(format!("Run {event} checks")),
-                    command: PathBuf::from(manager),
-                    args: vec!["run".to_owned(), script.to_owned()],
-                    working_directory: None,
-                    pass_hook_args: false,
-                    covers: Vec::new(),
-                    parser: DiagnosticParser::Generic,
-                }],
-            },
-        ))
-    })
-    .collect()
+    hooks.extend(
+        [
+            ("pre-commit", ["pre-commit", "precommit"]),
+            ("pre-pull", ["pre-pull", "prepull"]),
+            ("pre-push", ["pre-push", "prepush"]),
+        ]
+        .into_iter()
+        .filter_map(|(event, candidates)| {
+            let script = candidates.into_iter().find(|candidate| {
+                scripts
+                    .get(*candidate)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some()
+                    && !script_invokes_local_ci(scripts, candidate, &mut BTreeSet::new())
+            })?;
+            Some((
+                event.to_owned(),
+                HookConfig {
+                    expose_push_range: false,
+                    steps: vec![HookStepConfig {
+                        name: Some(format!("Run {event} checks")),
+                        command: PathBuf::from(manager),
+                        args: vec!["run".to_owned(), script.to_owned()],
+                        working_directory: None,
+                        pass_hook_args: false,
+                        covers: Vec::new(),
+                        parser: DiagnosticParser::Generic,
+                    }],
+                },
+            ))
+        }),
+    );
+    hooks
 }
 
-fn package_manager<'a>(project: &Project, manifest: &'a serde_json::Value) -> &'a str {
+pub(crate) fn declares_dependency(manifest: &serde_json::Value, name: &str) -> bool {
+    [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ]
+    .into_iter()
+    .any(|field| {
+        manifest
+            .get(field)
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|deps| deps.contains_key(name))
+    })
+}
+
+pub(crate) fn package_manager<'a>(project: &Project, manifest: &'a serde_json::Value) -> &'a str {
     manifest
         .get("packageManager")
         .and_then(|value| value.as_str())
@@ -759,30 +987,57 @@ fn package_manager<'a>(project: &Project, manifest: &'a serde_json::Value) -> &'
 }
 
 fn invokes_quality_check(command: &str) -> bool {
-    command.contains("quality check")
-        || (command.contains("quality-cli") && command.contains(" check"))
+    // Cargo may put more launcher flags between the package and the subcommand.
+    if command.contains("quality-cli") && command.contains(" check") {
+        return true;
+    }
+    let words = shell_words(command);
+    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    words.iter().enumerate().any(|(index, word)| {
+        if word.len() < command.len()
+            && word.contains(char::is_whitespace)
+            && invokes_quality_check(word)
+        {
+            return true;
+        }
+        Path::new(word)
+            .file_name()
+            .is_some_and(|name| name == "quality" || name == "quality-cli")
+            && matches!(
+                &words[index + 1..],
+                ["check", ..]
+                    | ["--root=." | "--root=./", "check", ..]
+                    | ["--root", "." | "./", "check", ..]
+            )
+    })
 }
 
-fn script_invokes_quality(
+pub(crate) fn script_invokes_quality(
     scripts: &serde_json::Map<String, serde_json::Value>,
     script: &str,
-    visiting: &mut BTreeSet<String>,
 ) -> bool {
-    if !visiting.insert(script.to_owned()) {
-        return false;
+    let mut pending = vec![script.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let Some(command) = scripts.get(&name).and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if invokes_quality_check(command) {
+            return true;
+        }
+        // Running a named script may also run its pre/post lifecycle scripts.
+        pending.extend([format!("pre{name}"), format!("post{name}")]);
+        pending.extend(
+            scripts
+                .keys()
+                .filter(|id| command_invokes_script(command, id))
+                .cloned(),
+        );
     }
-    let invokes_quality = scripts
-        .get(script)
-        .and_then(|value| value.as_str())
-        .is_some_and(|command| {
-            invokes_quality_check(command)
-                || scripts.keys().any(|dependency| {
-                    command_invokes_script(command, dependency)
-                        && script_invokes_quality(scripts, dependency, visiting)
-                })
-        });
-    visiting.remove(script);
-    invokes_quality
+    false
 }
 
 fn script_invokes_local_ci(
@@ -808,45 +1063,161 @@ fn script_invokes_local_ci(
 }
 
 fn invokes_local_ci_command(command: &str) -> bool {
-    let tokens = command
-        .split(|character: char| {
-            character.is_ascii_whitespace()
-                || matches!(character, ';' | '&' | '|' | '(' | ')' | '"' | '\'')
-        })
-        .filter(|token| !token.is_empty())
-        .collect::<Vec<_>>();
-    let quality = tokens.iter().position(|token| {
-        std::path::Path::new(token)
+    let words = shell_words(command);
+    // A quoted argument can itself be a command, as in `concurrently "quality pull"`.
+    // Each such word is shorter than the command it came from, so this ends.
+    words
+        .iter()
+        .any(|word| word.contains(char::is_whitespace) && invokes_local_ci_command(word))
+        || invokes_local_ci_words(&words.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn invokes_local_ci_words(words: &[&str]) -> bool {
+    let quality = words.iter().position(|word| {
+        std::path::Path::new(word)
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
             .is_some_and(|name| matches!(name, "quality" | "quality-cli"))
-            || *token == "quality-cli"
     });
     quality.is_some_and(|index| {
-        tokens[index + 1..]
-            .windows(2)
+        let args = &words[index + 1..];
+        // A cargo launcher may separate its options with `--`.
+        let command = args.strip_prefix(&["--"]).unwrap_or(args);
+        let command = match command {
+            ["--root", _, rest @ ..] => rest,
+            [option, rest @ ..] if option.starts_with("--root=") => rest,
+            rest => rest,
+        };
+        args.windows(2)
             .any(|pair| matches!(pair, ["ci", "local"] | ["hooks", "run"]))
+            || command.first() == Some(&"pull")
     })
 }
 
+/// Splits a script into words as a POSIX shell would: quoted spans and
+/// escaped characters stay in their word, and the control operators
+/// `; & | ( )` separate words like whitespace does.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut characters = command.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\'' => {
+                in_word = true;
+                for quoted in characters.by_ref() {
+                    if quoted == '\'' {
+                        break;
+                    }
+                    word.push(quoted);
+                }
+            }
+            '"' => {
+                in_word = true;
+                while let Some(quoted) = characters.next() {
+                    match quoted {
+                        '"' => break,
+                        '\\' => match characters.next() {
+                            Some(escaped @ ('"' | '\\' | '$' | '`')) => word.push(escaped),
+                            Some('\n') | None => {}
+                            Some(other) => {
+                                word.push('\\');
+                                word.push(other);
+                            }
+                        },
+                        other => word.push(other),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                if let Some(escaped) = characters.next().filter(|escaped| *escaped != '\n') {
+                    word.push(escaped);
+                }
+            }
+            separator
+                if separator.is_ascii_whitespace()
+                    || matches!(separator, ';' | '&' | '|' | '(' | ')') =>
+            {
+                if std::mem::take(&mut in_word) {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            other => {
+                in_word = true;
+                word.push(other);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    words
+}
+
 fn command_invokes_script(command: &str, script: &str) -> bool {
-    let tokens: Vec<_> = command
-        .split(|character: char| {
-            character.is_ascii_whitespace()
-                || matches!(character, ';' | '&' | '|' | '(' | ')' | '"' | '\'')
+    // Keep argument searches within one command. In `npm run lint && biome check`,
+    // "check" names the Biome operation, even if a package script has that name.
+    command.split([';', '&', '|', '(', ')', '\n']).any(|step| {
+        let tokens: Vec<_> = step
+            .split(|character: char| {
+                character.is_ascii_whitespace() || matches!(character, '"' | '\'')
+            })
+            .filter(|token| !token.is_empty())
+            .collect();
+        tokens.iter().enumerate().any(|(index, token)| {
+            let args = &tokens[index + 1..];
+            match *token {
+                "run" | "run-script" => {
+                    args.iter().find(|arg| !arg.starts_with('-')) == Some(&script)
+                }
+                "run-s" | "run-p" | "npm-run-all" | "npm-run-all2" => args.contains(&script),
+                "yarn" | "pnpm" | "bun" => {
+                    args.first() == Some(&script)
+                        && !crate::task_import::manager_builtin(token, script)
+                }
+                "npm" if matches!(script, "test" | "start" | "restart" | "stop") => {
+                    args.first() == Some(&script)
+                }
+                _ => false,
+            }
         })
-        .filter(|token| !token.is_empty())
-        .collect();
-    tokens.iter().enumerate().any(|(index, token)| {
-        matches!(*token, "run" | "run-script") && tokens[index + 1..].contains(&script)
-    }) || tokens
-        .windows(2)
-        .any(|tokens| matches!(tokens[0], "yarn" | "pnpm" | "bun") && tokens[1] == script)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recursive_hook_detection_keeps_quoted_root_paths_whole() {
+        for command in [
+            r#"quality --root "/tmp/my repo" pull -- --ff-only"#,
+            r#"quality --root="/tmp/my repo" pull"#,
+            "quality --root '/tmp/my repo' pull",
+            r"quality --root /tmp/my\ repo pull",
+            "quality --root=. pull -- --ff-only",
+            "cargo run -q -p quality-cli -- --root . pull",
+            "quality --root . ci local",
+            r#"concurrently "quality --root '/tmp/my repo' pull" "echo done""#,
+            "npm test && quality hooks run pre-push",
+        ] {
+            assert!(invokes_local_ci_command(command), "{command}");
+        }
+        for command in [
+            "git diff --check HEAD",
+            r#"quality --root "/tmp/pull dir" check"#,
+            "quality check --format json",
+            r#"echo "pull" && quality fix"#,
+        ] {
+            assert!(!invokes_local_ci_command(command), "{command}");
+        }
+        assert_eq!(
+            shell_words(r#"a "b c"d 'e "f"' g\ h;i|j"#),
+            ["a", "b cd", "e \"f\"", "g h", "i", "j"]
+        );
+    }
 
     #[test]
     fn yaml_configuration_preserves_aliases_strings_and_round_trips() {

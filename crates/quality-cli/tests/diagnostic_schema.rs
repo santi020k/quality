@@ -29,6 +29,7 @@ fn generic_diagnostics_use_normalized_severity_and_positive_source_positions() {
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
             .arg("--root")
             .arg(directory.path())
             .args(arguments)

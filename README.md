@@ -1,15 +1,9 @@
-<p align="center">
-  <a href="README.md">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
-      <img src="docs/assets/readme/hero-light.svg" alt="quality — One command. A clearer quality workflow." width="1200" height="360">
-    </picture>
-  </a>
-</p>
-
-<h1 align="center">quality</h1>
-
-<p align="center">One predictable quality workflow across languages and toolchains.</p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
+    <img src="docs/assets/readme/hero-light.svg" alt="Quality by santi020k" width="536">
+  </picture>
+</h1>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="license"></a>
@@ -21,6 +15,9 @@
 `quality` is one fast, predictable code-quality workflow for repositories that
 contain Rust, Swift, Android/Kotlin, Python, JavaScript, and Astro projects. It does not replace the
 ecosystem's best analyzers. It detects, runs, and explains them through one CLI.
+Add your type-check, test, and build scripts as repository tasks to bring the
+full validation gate together. [Pawl](https://pawl.santi020k.com) is an optional
+linting and formatting companion; Quality also works with your existing tools.
 
 Website and documentation: <https://quality.santi020k.com>
 
@@ -32,7 +29,7 @@ Website and documentation: <https://quality.santi020k.com>
 [Issues](https://github.com/santi020k/quality/issues) ·
 [Contributing](CONTRIBUTING.md)
 
-> Status: `2.x` stable. Public CLI, configuration, report, and Action contracts follow the
+> Status: `3.x` stable. Public CLI, configuration, report, and Action contracts follow the
 > documented compatibility policy for this major release.
 
 **Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install for development](#install-for-development) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
@@ -44,10 +41,11 @@ Website and documentation: <https://quality.santi020k.com>
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v2.1.0
+- uses: santi020k/quality@v3.0.0
   with:
-    version: v2.1.0
+    version: v3.0.0
     changed-only: true
+    fail-fast: true
     report-level: warning
     fail-level: warning
 ```
@@ -59,7 +57,10 @@ Reusable pnpm projects can also call
 optional task-output and Playwright browser caching, and failure artifacts. Individual jobs can use
 `santi020k/quality/actions/setup-pnpm@<full-commit-sha>` to share setup while keeping deployment
 credentials, migrations and smoke checks project-owned. Pin shared automation to a
-reviewed full commit SHA.
+reviewed full commit SHA. For a monorepo job that only builds one package, set
+`install-filter: "@scope/site..."` on the reusable workflow or setup action.
+The frozen install includes the selected package and its workspace dependencies.
+Use the full install for jobs that also need tools from the workspace root.
 
 ## The developer experience
 
@@ -88,8 +89,11 @@ $ quality check
 Quality checks passed (5 tools).
 ```
 
-Checks run concurrently by default. Use `--fail-fast` when a quick first
-failure is more useful than the complete report.
+Checks run concurrently by default. Use `quality check --fail-fast --jobs 4`
+to run up to four checks at once. After a failure reaches `--fail-level`,
+active checks finish and queued checks are reported as skipped. Projects with
+a baseline run all selected checks so suppressed findings cannot stop the gate.
+Set `fail-fast: true` under the GitHub Action’s `with` inputs to opt in.
 
 Bound resource use with `--jobs`, configure per-adapter `timeout_seconds`, or
 override all timeouts with `--timeout-seconds`. Each analyzer retains at most
@@ -107,12 +111,14 @@ Unix users can install a checksum-verified native binary without Rust:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/santi020k/quality/v2.1.0/install.sh \
-  | sh -s -- santi020k/quality v2.1.0
+  https://raw.githubusercontent.com/santi020k/quality/v3.0.0/install.sh \
+  | sh -s -- santi020k/quality v3.0.0
 ```
 
 Omit the version to install the latest release. Native archives are published for
 Intel and Apple Silicon macOS, x86-64 and ARM64 Linux, and x86-64 Windows.
+On [Windows](https://quality.santi020k.com/getting-started/#windows-x86-64),
+verify the ZIP in PowerShell and add the extracted directory to `PATH`.
 
 Then run these commands from any repository:
 
@@ -144,6 +150,7 @@ quality ci history     # Inspect retained metadata-only runs
 quality ci compare     # Compare recent runs with matching executed steps
 quality hooks install   # Install the Git hooks declared in quality.yml
 quality hooks status    # Verify that every configured hook is installed
+quality pull -- --ff-only # Run the configured pre-pull gate, then pull
 ```
 
 For quick local feedback, scope checks, formatting, or fixes to Git changes:
@@ -187,7 +194,8 @@ quality fix --changed --only eslint
 Selection details are retained in JSON and SARIF reports.
 
 Every command accepts `--root PATH`. Check results support `pretty`, `agent`,
-`json`, `sarif`, and `github` output. The `agent` format emits compact, bounded
+`editor`, `json`, `sarif`, and `github` output. Use `editor` for one diagnostic
+per line in an editor's problem matcher. The `agent` format emits compact, bounded
 Markdown with file-grouped findings, environment failures, and focused rerun
 commands. The GitHub format emits native workflow commands
 that become inline annotations on pull requests:
@@ -195,6 +203,7 @@ that become inline annotations on pull requests:
 ```bash
 quality doctor --format agent
 quality check --format agent
+quality check --format editor
 quality check --format github
 ```
 
@@ -204,6 +213,25 @@ Write SARIF while keeping readable terminal or GitHub output with `--report`:
 quality check --report quality.sarif
 quality check --format github --report artifacts/quality.sarif
 ```
+
+## Faster gates
+
+A gate imported as one `pnpm run verify` task is a single process: nothing in it
+runs in parallel or is cached. Split it, then declare what each task reads:
+
+```bash
+quality tasks import --dry-run   # one task per step, original order kept
+quality tasks import
+quality check                    # independent tasks run in parallel
+```
+
+Tasks accept `depends_on` for ordering and `inputs` for the content-addressed
+result cache under `.quality/cache`; a task without `inputs` is never cached and
+`--no-cache` disables reuse. Reports show each task's wall time, and GitHub
+Actions runs get a timing table in the job summary. `quality impact run`
+executes an impact plan through the same pool. See the
+[configuration guide](https://quality.santi020k.com/configuration) and the
+[recommended CI workflow](https://quality.santi020k.com/github-actions).
 
 ## Impact planning
 
@@ -215,32 +243,31 @@ for configuration, result contracts, adoption, and release boundaries.
 
 ## Supported adapters
 
-| Ecosystem | Analyzer | Check | Format/fix |
-| --- | --- | ---: | ---: |
-| Rust | Cargo fmt | yes | yes |
-| Rust | Clippy | yes | — |
-| Swift | SwiftLint | yes | fix |
-| Swift | SwiftFormat | yes | yes |
-| Android | Android Lint | yes | — |
-| Kotlin | detekt | yes | — |
-| Kotlin | ktlint | yes | yes |
-| JavaScript/TypeScript | ESLint | yes | fix |
-| JavaScript/TypeScript | Biome | yes | yes |
-| JavaScript/TypeScript | Oxlint | yes | fix |
-| Astro | Astro Check | yes | — |
-| JavaScript/TypeScript | Prettier | yes | yes |
-| Content | CSpell | yes | — |
-| Content | Codespell | yes | fix |
-| Content | Typos | yes | fix |
-| JavaScript/TypeScript | Knip | yes | — |
-| GitHub Actions | Actionlint | yes | — |
-| Web metadata | `@santi020k/og` | yes | — |
+| Ecosystem             | Analyzer        | Check | Format/fix |
+| --------------------- | --------------- | ----: | ---------: |
+| Rust                  | Cargo fmt       |   yes |        yes |
+| Rust                  | Clippy          |   yes |          — |
+| Swift                 | SwiftLint       |   yes |        fix |
+| Swift                 | SwiftFormat     |   yes |        yes |
+| Android               | Android Lint    |   yes |          — |
+| Kotlin                | detekt          |   yes |          — |
+| Kotlin                | ktlint          |   yes |        yes |
+| JavaScript/TypeScript | ESLint          |   yes |        fix |
+| JavaScript/TypeScript | Biome           |   yes |        yes |
+| JavaScript/TypeScript | Oxlint          |   yes |        fix |
+| Astro                 | Astro Check     |   yes |          — |
+| JavaScript/TypeScript | Prettier        |   yes |        yes |
+| Content               | CSpell          |   yes |          — |
+| Content               | Codespell       |   yes |        fix |
+| Content               | Typos           |   yes |        fix |
+| JavaScript/TypeScript | Knip            |   yes |          — |
+| GitHub Actions        | Actionlint      |   yes |          — |
+| Web metadata          | `@santi020k/og` |   yes |          — |
 
-**Pawl integration (beta, in progress):** repositories managed by
-[Pawl](https://pawl.santi020k.com) (`@santi020k/pawl`) leave Biome, Oxlint,
-ESLint, and Prettier to Pawl and its baseline ratchet unless `quality.yml`
-enables those adapters explicitly. A dedicated `pawl` adapter is planned; see
-[Pawl integration](https://quality.santi020k.com/adapters/#pawl-integration-beta).
+**Pawl integration.** Configure Pawl as a required task with the `pawl-json`
+parser to report findings and enforce its baseline and warning budget.
+Pawl detection disables automatic Biome, Oxlint, ESLint and Prettier checks
+across the repository. [Configure the task](https://quality.santi020k.com/adapters/#pawl-integration).
 
 ## Language-aware presets
 
@@ -333,7 +360,7 @@ custom:
 
 With `file_mode: append`, changed source paths are appended to the configured
 arguments. Use `project` for analyzers that must always inspect the whole
-project. Supported parsers are `generic`, `codespell`, `eslint-json`,
+project. Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
 `github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, and
 `typos-json`. Generic diagnostics use the familiar format:
 
@@ -369,9 +396,12 @@ Use `quality init --dry-run` to review the complete generated policy before
 writing or replacing `quality.yml`.
 
 When the root package defines `verify:quality`, `verify`, `validate`, `check`,
-`pre-push`, or `prepush`, initialization preserves the first matching script as a
-`repository-check` task. Direct analyzer checks are disabled to avoid running
-the same work twice, while their format and fix operations remain available:
+`pre-push`, or `prepush`, initialization imports the first matching script as
+the repository gate. A pure serial chain (`a && b`) becomes one task per step
+with `depends_on` preserving its order; a script that needs a shell is kept as
+a single `repository-check` task, shown below. Direct analyzer checks are
+disabled to avoid running the same work twice, while their format and fix
+operations remain available:
 
 ```yaml
 version: 1
@@ -475,7 +505,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v2.1.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v3.0.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:
@@ -510,8 +540,9 @@ when a complete, versioned JSON report is needed. That explicit report can
 contain command output and should not be committed when checks may print
 sensitive data.
 
-Quality 2 and newer enforce project pins. Write a version such as `2.0.0` to
-`.quality-version` in the selected project root. Older binaries ignore this file.
+Quality 2 and newer enforce project pins. Write the version shown by
+`quality --version` without the `quality ` prefix to `.quality-version` in the
+selected project root. Older binaries ignore this file.
 A mismatch stops before checks run and prints the exact
 checksum-verified installation command on macOS and Linux or the matching
 Windows release location, keeping hooks reproducible across a team.
@@ -533,6 +564,11 @@ The stable core is deliberately small:
 Future adapters can implement a documented plugin protocol. AI integrations
 can consume the same normalized diagnostics through `--format agent` to explain
 or propose fixes, without putting AI inside the deterministic checking path.
+
+For pull requests, the opt-in `actions/review` Action sends the diff and optional
+Quality SARIF findings to OpenAI, Anthropic, or Gemini. Select a model, set token
+limits, and read its suggestions and usage in the job summary or on the PR.
+[Set up PR reviews](apps/site/src/content/docs/ai-agents.md#review-pull-requests)
 
 ## Develop the monorepo
 
@@ -587,10 +623,11 @@ playground workflow automatically.
 
 ## Find your next step
 
-| Resource | Use it for |
-| --- | --- |
-| [Contributing](CONTRIBUTING.md) | Contributor setup and validation workflow. |
-| [Security policy](SECURITY.md) | Private vulnerability reporting and support boundaries. |
+| Resource                                                                      | Use it for                                              |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------- |
+| [Upgrade to Quality 3](https://quality.santi020k.com/upgrading-to-quality-3/) | Moving a repository from Quality 2.x to 3.0.            |
+| [Contributing](CONTRIBUTING.md)                                               | Contributor setup and validation workflow.              |
+| [Security policy](SECURITY.md)                                                | Private vulnerability reporting and support boundaries. |
 
 ## Generated social images
 
@@ -603,3 +640,7 @@ copy, asset, renderer, or generator updates invalidate preview caches. Run
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+### This repository's policy
+
+`pnpm check` runs the required Pawl task alongside Rust, Astro, spelling, Action and workflow checks. `pnpm lint` runs the JavaScript and documentation policy directly; `pnpm lint:fix` applies safe fixes. Pawl uses Biome with `@santi020k/pawl-policy`, zero warnings and no baseline. The task declares no inputs, so Quality runs it on every check, including changed-file runs, and never caches its result. See [the lint boundaries](docs/lint-policy.md) for the framework and generated-file contracts.

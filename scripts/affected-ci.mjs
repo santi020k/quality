@@ -11,9 +11,15 @@ const workspaces = new Map([
 ]);
 
 export function gitEnvironment(environment = process.env) {
-  const env = { ...environment };
-  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[key];
-  return env;
+  const excluded = new Set([
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  ]);
+  return Object.fromEntries(Object.entries(environment).filter(([key]) => !excluded.has(key)));
 }
 
 function capture(command, args, cwd, env = process.env) {
@@ -48,7 +54,11 @@ export function classify(files) {
     } else {
       const workspace = [...workspaces].find(([prefix]) => file.startsWith(prefix));
       if (workspace) packages.add(workspace[1]);
-      else if (!/^(README\.md|CONTRIBUTING\.md|CHANGELOG\.md|LICENSE|docs\/.*\.(md|svg|png|jpg|webp)|\.changeset\/[^/]+\.md)$/.test(file)) {
+      else if (
+        !/^(README\.md|CONTRIBUTING\.md|CHANGELOG\.md|LICENSE|docs\/.*\.(md|svg|png|jpg|webp)|\.changeset\/[^/]+\.md)$/.test(
+          file,
+        )
+      ) {
         fullReasons.push(`Shared or unclassified input: ${file}`);
       }
     }
@@ -58,8 +68,12 @@ export function classify(files) {
 
 export function turboPackages(source) {
   const report = JSON.parse(source);
-  if (typeof report !== "object" || report === null || !Array.isArray(report.packages) ||
-      !report.packages.every((name) => typeof name === "string")) {
+  if (
+    typeof report !== "object" ||
+    report === null ||
+    !Array.isArray(report.packages) ||
+    !report.packages.every((name) => typeof name === "string")
+  ) {
     throw new Error("Turbo returned an invalid package plan");
   }
   return report.packages.filter((name) => name !== "//");
@@ -69,8 +83,11 @@ export function createPlan({ cwd = process.cwd(), base = "origin/main", full = f
   let changes = { base: null, files: [] };
   let reasons = full ? ["Full validation explicitly requested"] : [];
   if (!full) {
-    try { changes = changedFiles(cwd, base); }
-    catch { reasons = ["Git comparison unavailable; running full validation"]; }
+    try {
+      changes = changedFiles(cwd, base);
+    } catch {
+      reasons = ["Git comparison unavailable; running full validation"];
+    }
   }
   const scope = classify(changes.files);
   reasons.push(...scope.fullReasons);
@@ -83,7 +100,22 @@ export function createPlan({ cwd = process.cwd(), base = "origin/main", full = f
     // Invoke Turbo's installed Node entry point so a read-only plan cannot
     // trigger pnpm's automatic dependency installation.
     try {
-      packages = turboPackages(capture(process.execPath, [resolve(cwd, "node_modules/turbo/bin/turbo"), "run", "test", "build", "--affected", "--dry=json", "--cache=local:"], cwd, env));
+      packages = turboPackages(
+        capture(
+          process.execPath,
+          [
+            resolve(cwd, "node_modules/turbo/bin/turbo"),
+            "run",
+            "test",
+            "build",
+            "--affected",
+            "--dry=json",
+            "--cache=local:",
+          ],
+          cwd,
+          env,
+        ),
+      );
     } catch {
       reasons.push("Turbo planning unavailable; running full validation");
     }
@@ -98,27 +130,63 @@ export function createPlan({ cwd = process.cwd(), base = "origin/main", full = f
   const cli = packages.includes("@quality/cli");
   const action = packages.includes("@quality/action");
   const docsBrowser = mode === "full" || packages.includes("@quality/site");
-  const steps = mode === "full" ? [
-    { id: "validate", args: ["run", "validate"], reason: reasons.join("; ") },
-  ] : [
-    { id: "check", args: ["run", "check", ...(cli ? [] : ["--changed", changes.base])], reason: cli ? "CLI changed; exercise all analyzers" : "Quality selects applicable changed inputs" },
-    ...(packages.length > 0 ? [{ id: "packages", args: ["exec", "turbo", "run", "test", "build", ...packages.map((name) => `--filter=${name}`)], reason: `Turbo affected packages: ${packages.join(", ")}` }] : []),
-    ...(cli || scope.playground ? [{ id: "playground", args: ["run", "playground:verify"], reason: "CLI or playground affected" }] : []),
-    // Advisory data can change independently of Git; never cache or skip this.
-    { id: "security", args: ["run", "check:security"], reason: "Live dependency audit" },
-    { id: "versions", args: ["run", "check:versions"], reason: "Release references and repository script contracts" },
-    ...(action ? [{ id: "action-dist", args: ["run", "check:action-dist"], reason: "Action source or generated bundle affected" }] : []),
-  ];
+  const steps =
+    mode === "full"
+      ? [{ id: "validate", args: ["run", "validate"], reason: reasons.join("; ") }]
+      : [
+          {
+            id: "check",
+            args: ["run", "check", ...(cli ? [] : ["--changed", changes.base])],
+            reason: cli ? "CLI changed; exercise all analyzers" : "Quality selects applicable changed inputs",
+          },
+          ...(packages.length > 0
+            ? [
+                {
+                  id: "packages",
+                  args: ["exec", "turbo", "run", "test", "build", ...packages.map((name) => `--filter=${name}`)],
+                  reason: `Turbo affected packages: ${packages.join(", ")}`,
+                },
+              ]
+            : []),
+          ...(cli || scope.playground
+            ? [{ id: "playground", args: ["run", "playground:verify"], reason: "CLI or playground affected" }]
+            : []),
+          // Advisory data can change independently of Git; never cache or skip this.
+          { id: "security", args: ["run", "check:security"], reason: "Live dependency audit" },
+          {
+            id: "versions",
+            args: ["run", "check:versions"],
+            reason: "Release references and repository script contracts",
+          },
+          ...(action
+            ? [
+                {
+                  id: "action-dist",
+                  args: ["run", "check:action-dist"],
+                  reason: "Action source or generated bundle affected",
+                },
+              ]
+            : []),
+        ];
   return {
-    version: 1, mode, requestedBase: base, base: changes.base, files: changes.files,
+    version: 1,
+    mode,
+    requestedBase: base,
+    base: changes.base,
+    files: changes.files,
     packages: mode === "full" ? [...workspaces.values()] : packages,
-    docsBrowser, reasons, steps,
-    skipped: mode === "full" ? [] : [
-      ...(!cli && !scope.playground ? ["playground: CLI and fixture unchanged"] : []),
-      ...(!action ? ["action-dist: Action unchanged"] : []),
-      ...(!docsBrowser ? ["docs-browser: documentation application unchanged"] : []),
-      ...(packages.length === 0 ? ["packages: no workspace inputs changed"] : []),
-    ],
+    docsBrowser,
+    reasons,
+    steps,
+    skipped:
+      mode === "full"
+        ? []
+        : [
+            ...(!cli && !scope.playground ? ["playground: CLI and fixture unchanged"] : []),
+            ...(action ? [] : ["action-dist: Action unchanged"]),
+            ...(docsBrowser ? [] : ["docs-browser: documentation application unchanged"]),
+            ...(packages.length === 0 ? ["packages: no workspace inputs changed"] : []),
+          ],
   };
 }
 
@@ -137,13 +205,15 @@ export function runPlan(plan, { cwd = process.cwd(), execute = spawnSync } = {})
 }
 
 function main() {
-  const { values } = parseArgs({ options: {
-    base: { type: "string", default: process.env.QUALITY_CI_BASE || "origin/main" },
-    full: { type: "boolean", default: process.env.QUALITY_CI_FULL === "true" },
-    plan: { type: "boolean", default: false },
-    "github-output": { type: "boolean", default: false },
-    report: { type: "string" },
-  } });
+  const { values } = parseArgs({
+    options: {
+      base: { type: "string", default: process.env.QUALITY_CI_BASE || "origin/main" },
+      full: { type: "boolean", default: process.env.QUALITY_CI_FULL === "true" },
+      plan: { type: "boolean", default: false },
+      "github-output": { type: "boolean", default: false },
+      report: { type: "string" },
+    },
+  });
   const start = performance.now();
   const plan = createPlan(values);
   if (values["github-output"]) {
@@ -164,6 +234,10 @@ function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { main(); }
-  catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

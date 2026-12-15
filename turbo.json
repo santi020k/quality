@@ -1,6 +1,13 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
-  "globalDependencies": ["quality-impact.json", "Cargo.toml", "Cargo.lock", "templates/**", "install.sh", "apps/site/public/quality*.schema.json"],
+  "globalDependencies": [
+    "quality-impact.json",
+    "Cargo.toml",
+    "Cargo.lock",
+    "templates/**",
+    "install.sh",
+    "apps/site/public/quality*.schema.json"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
@@ -21,5 +28,6 @@
       "cache": false,
       "persistent": true
     }
-  }
+  },
+  "globalEnv": ["PW_CHROMIUM_CHANNEL"]
 }

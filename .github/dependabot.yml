@@ -11,6 +11,13 @@ updates:
     open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(deps)"
+    ignore:
+      # astro check refuses TypeScript 7; move both packages together once it supports it.
+      - dependency-name: typescript
+        versions: [">=7"]
+      # Node types follow the Node 24 runtime of the Action, not the newest Node release.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-dependencies:
         patterns:

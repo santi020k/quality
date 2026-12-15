@@ -1,0 +1,673 @@
+---
+/**
+ * An agent session, replayed: the agent edits Rust and TypeScript, runs `quality check
+ * --changed`, and fixes what it reports. The side panel shows each tool of the run on one
+ * timeline, so the tools that run together can be seen running together.
+ *
+ * The page renders the finished session, so it reads in full without JavaScript. The script
+ * plays it when it scrolls into view, and again on Replay; with reduced motion only on Replay.
+ */
+import { runReplay } from "../lib/run-replay";
+
+// The finished panel shows the second run, each bar a share of that run's longest tool.
+const longest = Math.max(...runReplay.tools.map((tool) => tool.second.ms));
+const seconds = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
+const failing = runReplay.tools.filter((tool) => tool.first.status === "failed").length;
+---
+
+<figure class="replay" data-run-replay data-phase="done" data-first-total-ms={runReplay.firstMs} data-second-total-ms={runReplay.secondMs} aria-label="Example: a coding agent runs quality check, fixes three findings, and runs it again">
+	<figcaption class="replay-bar">
+		<span class="replay-session">
+			<span class="replay-dot" aria-hidden="true"></span>
+			<span class="replay-label">Agent session in</span>
+			<span class="replay-path">{runReplay.path}</span>
+		</span>
+		<button class="replay-again" type="button" data-replay-again>
+			<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89M13.5 2.5v3h-3"></path></svg>
+			Replay
+		</button>
+	</figcaption>
+
+	<div class="replay-body">
+		<ol class="replay-log">
+			<li class="replay-prompt" data-step><span class="replay-caret" aria-hidden="true">&gt;</span>{runReplay.prompt}</li>
+			{runReplay.edits.map((edit) => (
+				<li class="replay-tool" data-step>
+					<span class="replay-call"><b>Update</b>({edit.file})</span>
+					<span class="replay-out">{edit.summary}</span>
+				</li>
+			))}
+			<li class="replay-tool replay-run" data-step data-run="first">
+				<span class="replay-call"><b>Bash</b> <code>{runReplay.command}</code></span>
+				<span class="replay-out replay-running">Running {runReplay.tools.length} tools…</span>
+				<span class="replay-out replay-report">{runReplay.report.map((line) => <span>{line}</span>)}</span>
+			</li>
+			<li class="replay-say" data-step>{runReplay.plan}</li>
+			{runReplay.diffs.map((diff) => (
+				<li class="replay-tool" data-step>
+					<span class="replay-call"><b>Update</b>({diff.file})</span>
+					<span class="replay-diff">{diff.lines.map((line) => <span class:list={['replay-line', line.kind === '+' ? 'is-add' : line.kind === '-' ? 'is-del' : '']}><span class="replay-sign" aria-hidden="true">{line.kind}</span>{line.text}</span>)}</span>
+				</li>
+			))}
+			<li class="replay-tool replay-run" data-step data-run="second">
+				<span class="replay-call"><b>Bash</b> <code>{runReplay.command}</code></span>
+				<span class="replay-out replay-running">Running {runReplay.tools.length} tools…</span>
+				<span class="replay-out replay-report"><span>{runReplay.passed}</span><span>{`- Summary: ${runReplay.tools.length} tools; ${runReplay.tools.length} passed; 0 failed`}</span></span>
+			</li>
+			<li class="replay-say" data-step>{runReplay.done}</li>
+		</ol>
+
+		<section class="replay-panel" aria-label="The tools of the run">
+			<header class="replay-panel-head">
+				<span class="replay-panel-title">Tools</span>
+				<span class="replay-count" data-count>0</span>
+				<span class="replay-time" data-time>{seconds(runReplay.secondMs)}</span>
+			</header>
+			<ul class="replay-tools">
+				{runReplay.tools.map((tool) => (
+					<li class="replay-entry" data-tool={tool.id} data-state="passed" data-first-ms={tool.first.ms} data-first-status={tool.first.status} data-second-ms={tool.second.ms} style={`--replay-share: ${(tool.second.ms / longest).toFixed(3)}`}>
+						<svg class="replay-mark" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+							<circle class="replay-ring" cx="8" cy="8" r="5.5"></circle>
+							<path class="replay-cross" d="M5 5l6 6M11 5l-6 6"></path>
+							<path class="replay-tick" d="M3.5 8.5l3 3 6-7"></path>
+						</svg>
+						<span class="replay-name">{tool.name}</span>
+						<span class="replay-covers">{tool.covers}</span>
+						<span class="replay-ms" data-ms>{seconds(tool.second.ms)}</span>
+						<span class="replay-track" aria-hidden="true"><span class="replay-fill"></span></span>
+						{tool.first.finding && (
+							<span class="replay-finding">
+								<span class="replay-fixed">Fixed </span><span class="replay-where">{tool.first.finding.location}</span> {tool.first.finding.rule}
+							</span>
+						)}
+					</li>
+				))}
+			</ul>
+			<footer class="replay-panel-foot">
+				<p>One command, {runReplay.tools.length} tools, Rust and TypeScript.</p>
+				<p>Pawl checks the TypeScript with its own baseline, and Quality reads each finding.</p>
+			</footer>
+		</section>
+	</div>
+	<p class="replay-note">Replayed from a real run on a demo repository. {failing} of {runReplay.tools.length} tools found problems the first time.</p>
+</figure>
+
+<script>
+	const play = (root: HTMLElement): (() => void) => {
+		const steps = [...root.querySelectorAll<HTMLElement>('[data-step]')];
+		const tools = [...root.querySelectorAll<HTMLElement>('[data-tool]')];
+		const count = root.querySelector<HTMLElement>('[data-count]');
+		const time = root.querySelector<HTMLElement>('[data-time]');
+		const log = root.querySelector<HTMLElement>('.replay-log');
+		const timers: number[] = [];
+		const at = (delay: number, action: () => void) => {
+			timers.push(window.setTimeout(action, delay));
+		};
+		const seconds = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
+		const setCount = (value: number) => {
+			if (count) count.textContent = String(value);
+			root.dataset.failing = String(value);
+		};
+
+		// The window keeps the size of the finished session, so the page does not move.
+		if (log) log.style.minHeight = `${log.offsetHeight}px`;
+		root.dataset.phase = 'playing';
+		setCount(0);
+		for (const step of steps) step.dataset.shown = 'false';
+		for (const tool of tools) tool.dataset.state = 'idle';
+
+		/**
+		 * One run of the tools: all start together, each ends after its own time. `wall` is the
+		 * longest tool and scales the bars; the label shows the run's recorded total.
+		 */
+		const run = (start: number, key: 'first' | 'second', wall: number) => {
+			const total = Number(root.dataset[`${key}TotalMs`]);
+			at(start, () => {
+				root.dataset.run = key;
+				if (time) time.textContent = '…';
+				for (const tool of tools) {
+					tool.style.setProperty('--replay-share', '0');
+					tool.dataset.state = 'running';
+					const ms = tool.querySelector<HTMLElement>('[data-ms]');
+					if (ms) ms.textContent = '';
+				}
+				setCount(0);
+			});
+			let failing = 0;
+			for (const tool of tools) {
+				const ms = Number(tool.dataset[`${key}Ms`]);
+				const failed = key === 'first' && tool.dataset.firstStatus === 'failed';
+				at(start + 30, () => {
+					tool.style.setProperty('--replay-duration', `${ms}ms`);
+					tool.style.setProperty('--replay-share', String(ms / wall));
+				});
+				at(start + 30 + ms, () => {
+					tool.dataset.state = failed ? 'failed' : key === 'second' && tool.dataset.firstStatus === 'failed' ? 'fixed' : 'passed';
+					const label = tool.querySelector<HTMLElement>('[data-ms]');
+					if (label) label.textContent = seconds(ms);
+					if (failed) setCount(++failing);
+				});
+			}
+			at(start + 60 + wall, () => {
+				if (time) time.textContent = seconds(total);
+			});
+		};
+
+		let clock = 200;
+		const show = (step: HTMLElement | undefined, wait: number) => {
+			at(clock, () => {
+				if (!step) return;
+				step.dataset.shown = 'true';
+				if (step.dataset.run) step.dataset.state = 'running';
+			});
+			clock += wait;
+		};
+		const [prompt, editA, editB, firstRun, plan, diffA, diffB, secondRun, done] = steps;
+		const firstWall = tools.reduce((max, tool) => Math.max(max, Number(tool.dataset.firstMs)), 0);
+		const secondWall = tools.reduce((max, tool) => Math.max(max, Number(tool.dataset.secondMs)), 0);
+
+		show(prompt, 700);
+		show(editA, 450);
+		show(editB, 650);
+		show(firstRun, 0);
+		run(clock, 'first', firstWall);
+		clock += firstWall + 350;
+		at(clock, () => {
+			if (firstRun) firstRun.dataset.state = 'done';
+		});
+		clock += 900;
+		show(plan, 1000);
+		show(diffA, 600);
+		show(diffB, 800);
+		show(secondRun, 0);
+		run(clock, 'second', secondWall);
+		clock += secondWall + 350;
+		at(clock, () => {
+			if (secondRun) secondRun.dataset.state = 'done';
+		});
+		clock += 500;
+		show(done, 0);
+		at(clock, () => {
+			root.dataset.phase = 'done';
+		});
+
+		return () => {
+			for (const timer of timers) window.clearTimeout(timer);
+		};
+	};
+
+	const start = () => {
+		for (const root of document.querySelectorAll<HTMLElement>('[data-run-replay]:not([data-ready])')) {
+			root.dataset.ready = 'true';
+			let stop: (() => void) | undefined;
+			const replay = () => {
+				stop?.();
+				stop = play(root);
+			};
+			root.querySelector('[data-replay-again]')?.addEventListener('click', replay);
+			if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || !('IntersectionObserver' in window)) continue;
+			const observer = new IntersectionObserver((entries) => {
+				if (entries.some((entry) => entry.isIntersecting)) {
+					observer.disconnect();
+					replay();
+				}
+			}, { threshold: 0.35 });
+			observer.observe(root);
+		}
+	};
+
+	// The site swaps pages without a reload, so the replay starts on every page load.
+	document.addEventListener('astro:page-load', start);
+	start();
+</script>
+
+<style>
+	.replay {
+		container: replay / inline-size;
+		margin: 0;
+		overflow: hidden;
+		border: 1px solid hsl(var(--line));
+		border-radius: var(--ui-radius-lg);
+		background: hsl(var(--surface));
+		color: hsl(var(--ink));
+		box-shadow: 0 1.5rem 3rem hsl(var(--ink) / 0.06);
+	}
+
+	.replay-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		padding: 0.75rem 0.9rem 0.75rem 1.25rem;
+		border-bottom: 1px solid hsl(var(--line));
+		background: hsl(var(--surface-muted));
+		color: hsl(var(--ink-soft));
+		font: 500 0.75rem/1.3 var(--ui-font-mono);
+	}
+
+	.replay-session {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		min-width: 0;
+	}
+
+	.replay-path {
+		overflow: hidden;
+		color: hsl(var(--ink));
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.replay-dot {
+		flex: none;
+		width: 0.5rem;
+		height: 0.5rem;
+		border-radius: 50%;
+		background: hsl(var(--brand));
+	}
+
+	.replay-again {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		gap: 0.4rem;
+		min-height: 2.25rem;
+		padding: 0.35rem 0.7rem;
+		border: 1px solid hsl(var(--line));
+		border-radius: 999px;
+		background: hsl(var(--surface));
+		color: hsl(var(--ink));
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.replay-again:hover {
+		border-color: hsl(var(--brand));
+		color: hsl(var(--brand));
+	}
+
+	.replay-again svg {
+		width: 0.85rem;
+		height: 0.85rem;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.5;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+
+	.replay-body {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(17rem, 0.48fr);
+	}
+
+	/* The session. */
+	.replay-log {
+		display: flex;
+		flex-direction: column;
+		gap: 1rem;
+		margin: 0;
+		padding: 1.5rem 1.5rem 1.75rem;
+		list-style: none;
+		color: hsl(var(--ink-soft));
+		font: 0.75rem/1.65 var(--ui-font-mono);
+	}
+
+	[data-shown='false'] {
+		display: none;
+	}
+
+	.replay-log > li {
+		position: relative;
+		min-width: 0;
+		padding-left: 1.25rem;
+		overflow-wrap: anywhere;
+		animation: replay-in 240ms ease-out;
+	}
+
+	.replay-log > li::before {
+		position: absolute;
+		top: 0.6em;
+		left: 0.15rem;
+		width: 0.4rem;
+		height: 0.4rem;
+		border-radius: 50%;
+		background: hsl(var(--ink-muted));
+		content: '';
+	}
+
+	.replay-log > .replay-prompt::before {
+		display: none;
+	}
+
+	.replay-prompt {
+		color: hsl(var(--ink));
+		font: 500 0.95rem/1.5 var(--ui-font);
+	}
+
+	.replay-caret {
+		position: absolute;
+		left: 0;
+		color: hsl(var(--ink-muted));
+		font-family: var(--ui-font-mono);
+	}
+
+	.replay-say {
+		max-width: 60ch;
+		color: hsl(var(--ink));
+		font: 0.9rem/1.65 var(--ui-font);
+	}
+
+	.replay-call {
+		display: block;
+	}
+
+	.replay-call b {
+		color: hsl(var(--ink));
+		font-weight: 600;
+	}
+
+	.replay-call code {
+		margin-left: 0.35rem;
+		color: hsl(var(--brand));
+		font: inherit;
+	}
+
+	.replay-out {
+		display: block;
+		margin-top: 0.2rem;
+		padding-left: 1rem;
+		border-left: 1px solid hsl(var(--line));
+	}
+
+	.replay-report {
+		display: flex;
+		flex-direction: column;
+		color: hsl(var(--ink-soft));
+	}
+
+	.replay-run .replay-running,
+	.replay-run[data-state='running'] .replay-report {
+		display: none;
+	}
+
+	.replay-run[data-state='running'] .replay-running {
+		display: block;
+		animation: replay-pulse 900ms ease-in-out infinite alternate;
+	}
+
+	.replay-log > .replay-run::before {
+		background: hsl(var(--brand));
+	}
+
+	.replay-diff {
+		display: flex;
+		flex-direction: column;
+		margin-top: 0.5rem;
+		padding: 0.45rem 0;
+		border: 1px solid hsl(var(--line));
+		border-radius: 0.75rem;
+		background: hsl(var(--canvas));
+	}
+
+	.replay-line {
+		padding: 0 0.85rem;
+		white-space: pre-wrap;
+	}
+
+	.replay-sign {
+		display: inline-block;
+		width: 1.1rem;
+		color: hsl(var(--ink-muted));
+	}
+
+	.replay-line.is-add {
+		background: hsl(var(--brand) / 0.1);
+		color: hsl(var(--ink));
+	}
+
+	.replay-line.is-del {
+		background: hsl(var(--danger) / 0.08);
+	}
+
+	/* The tools of the run, on one timeline. */
+	.replay-panel {
+		display: flex;
+		flex-direction: column;
+		border-left: 1px solid hsl(var(--line));
+		background: hsl(var(--surface-muted) / 0.5);
+		font: 0.75rem/1.5 var(--ui-font-mono);
+	}
+
+	.replay-panel-head {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		padding: 1rem 1.25rem;
+		border-bottom: 1px solid hsl(var(--line));
+	}
+
+	.replay-panel-title {
+		color: hsl(var(--ink));
+		font: 600 0.85rem/1.3 var(--ui-font);
+	}
+
+	.replay-count {
+		min-width: 1.5rem;
+		padding: 0.05rem 0.45rem;
+		border-radius: 999px;
+		background: hsl(var(--brand-soft));
+		color: hsl(var(--ink));
+		font-weight: 700;
+		text-align: center;
+	}
+
+	.replay:not([data-failing='0'], [data-phase='done']) .replay-count {
+		background: hsl(var(--danger) / 0.15);
+	}
+
+	.replay-time {
+		margin-left: auto;
+		color: hsl(var(--ink-soft));
+	}
+
+	.replay-tools {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: 0.95rem;
+		margin: 0;
+		padding: 1.1rem 1.25rem;
+		list-style: none;
+	}
+
+	.replay-entry {
+		display: grid;
+		grid-template-columns: 1rem minmax(0, 1fr) auto auto;
+		align-items: center;
+		gap: 0.25rem 0.6rem;
+		color: hsl(var(--ink));
+	}
+
+	.replay-mark {
+		width: 1rem;
+		height: 1rem;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.6;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+
+	.replay-ring,
+	.replay-cross,
+	.replay-tick {
+		display: none;
+	}
+
+	.replay-entry[data-state='idle'] .replay-ring,
+	.replay-entry[data-state='running'] .replay-ring {
+		display: inline;
+		color: hsl(var(--ink-muted));
+		stroke-dasharray: 22 13;
+	}
+
+	.replay-entry[data-state='running'] .replay-mark {
+		color: hsl(var(--brand));
+		animation: replay-spin 900ms linear infinite;
+	}
+
+	.replay-entry[data-state='failed'] .replay-cross {
+		display: inline;
+	}
+
+	.replay-entry[data-state='failed'] .replay-mark {
+		color: hsl(var(--danger));
+	}
+
+	.replay-entry:is([data-state='passed'], [data-state='fixed']) .replay-tick {
+		display: inline;
+	}
+
+	.replay-entry:is([data-state='passed'], [data-state='fixed']) .replay-mark {
+		color: hsl(var(--brand));
+	}
+
+	.replay-name {
+		overflow: hidden;
+		font-weight: 600;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.replay-covers,
+	.replay-ms {
+		color: hsl(var(--ink-soft));
+	}
+
+	.replay-ms {
+		min-width: 3.25rem;
+		text-align: right;
+	}
+
+	/* Each tool's bar is its share of the longest run, so tools that run together line up. */
+	.replay-track {
+		grid-column: 2 / -1;
+		height: 0.3rem;
+		overflow: hidden;
+		border-radius: 999px;
+		background: hsl(var(--line) / 0.6);
+	}
+
+	.replay-fill {
+		display: block;
+		width: 100%;
+		height: 100%;
+		border-radius: inherit;
+		background: hsl(var(--brand));
+		transform: scaleX(var(--replay-share, 1));
+		transform-origin: left;
+		transition: transform var(--replay-duration, 0ms) linear;
+	}
+
+	.replay-entry[data-state='failed'] .replay-fill {
+		background: hsl(var(--danger));
+	}
+
+	.replay-entry[data-state='idle'] .replay-fill {
+		transform: scaleX(0);
+		transition: none;
+	}
+
+	.replay-finding {
+		grid-column: 2 / -1;
+		color: hsl(var(--ink-soft));
+		overflow-wrap: anywhere;
+	}
+
+	.replay-where {
+		color: hsl(var(--ink));
+	}
+
+	.replay-entry:not([data-state='failed'], [data-state='fixed']) .replay-finding,
+	.replay-entry[data-state='failed'] .replay-fixed {
+		display: none;
+	}
+
+	.replay-panel-foot {
+		padding: 1rem 1.25rem;
+		border-top: 1px solid hsl(var(--line));
+		color: hsl(var(--ink-soft));
+		font: 0.75rem/1.6 var(--ui-font);
+	}
+
+	.replay-panel-foot p {
+		margin: 0;
+	}
+
+	.replay-note {
+		margin: 0;
+		padding: 0.75rem 1.25rem;
+		border-top: 1px solid hsl(var(--line));
+		color: hsl(var(--ink-soft));
+		font-size: 0.75rem;
+	}
+
+	@keyframes replay-in {
+		from {
+			opacity: 0;
+			transform: translateY(4px);
+		}
+	}
+
+	@keyframes replay-pulse {
+		from {
+			opacity: 0.5;
+		}
+	}
+
+	@keyframes replay-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	@container replay (max-width: 48rem) {
+		.replay-body {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.replay-panel {
+			border-top: 1px solid hsl(var(--line));
+			border-left: 0;
+		}
+
+		.replay-log {
+			padding: 1.25rem 1rem 1.5rem;
+		}
+	}
+
+	@container replay (max-width: 28rem) {
+		.replay-label,
+		.replay-covers {
+			display: none;
+		}
+
+		.replay-entry {
+			grid-template-columns: 1rem minmax(0, 1fr) auto;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.replay-log > li,
+		.replay-entry[data-state] .replay-mark,
+		.replay-run[data-state] .replay-running {
+			animation: none;
+		}
+
+		.replay-fill {
+			transition: none;
+		}
+	}
+</style>

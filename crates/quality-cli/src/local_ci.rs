@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::CiOutputFormat;
 use crate::config::{Config, HookStepConfig};
-use crate::runner::{self, Diagnostic};
+use crate::diagnostics::{self, Diagnostic, StreamCapture, ToolOutput};
+
+mod pre_push;
 
 const REPORT_SCHEMA_VERSION: u8 = 1;
 const PLAN_SCHEMA_VERSION: u8 = 1;
@@ -238,11 +240,16 @@ pub fn print_plan(plan: &LocalCiPlan, format: CiOutputFormat) -> Result<()> {
     Ok(())
 }
 
+pub enum RunMode {
+    Hook,
+    Local { step: Option<usize> },
+}
+
 pub fn execute(
     root: &Path,
     config: &Config,
     hook_name: &str,
-    selected_step: Option<usize>,
+    mode: RunMode,
     hook_args: &[OsString],
     max_output_bytes: usize,
     show_progress: bool,
@@ -256,6 +263,10 @@ pub fn execute(
         .hooks
         .get(hook_name)
         .with_context(|| format!("hook `{hook_name}` is not configured in quality.yml"))?;
+    let selected_step = match mode {
+        RunMode::Hook => None,
+        RunMode::Local { step } => step,
+    };
     if let Some(number) = selected_step {
         if number == 0 || number > hook.steps.len() {
             anyhow::bail!(
@@ -272,6 +283,7 @@ pub fn execute(
     let started = Instant::now();
     let mut failed = false;
     let mut results = Vec::with_capacity(hook.steps.len());
+    let input = pre_push::HookInput::prepare(hook_name, hook, &mode)?;
 
     for (index, step) in hook.steps.iter().enumerate() {
         let number = index + 1;
@@ -291,7 +303,15 @@ pub fn execute(
                 step_name(step)
             );
         }
-        let result = execute_step(root, hook_name, number, step, hook_args, max_output_bytes);
+        let result = execute_step(
+            root,
+            hook_name,
+            number,
+            step,
+            hook_args,
+            max_output_bytes,
+            &input,
+        );
         failed = result.status == LocalCiStatus::Failed;
         results.push(result);
     }
@@ -948,6 +968,7 @@ fn execute_step(
     step: &HookStepConfig,
     hook_args: &[OsString],
     max_output_bytes: usize,
+    input: &pre_push::HookInput,
 ) -> LocalCiStepResult {
     let started = Instant::now();
     let directory = step
@@ -964,11 +985,13 @@ fn execute_step(
         .current_dir(&directory)
         .env("NO_COLOR", "1")
         .env("QUALITY_LOCAL_CI", "1")
-        .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    match command.spawn() {
+    match input
+        .configure(root, &mut command)
+        .and_then(|()| command.spawn())
+    {
         Ok(mut child) => {
             let stdout = child
                 .stdout
@@ -984,56 +1007,67 @@ fn execute_step(
             let (output, output_truncated) =
                 combine_limited_output(&stdout, &stderr, max_output_bytes);
             match status {
-                Ok(status) if status.success() => LocalCiStepResult {
-                    number,
-                    name: step_name(step),
-                    status: LocalCiStatus::Passed,
-                    duration_ms: started.elapsed().as_millis(),
-                    command: display,
-                    working_directory: relative_working_directory(step),
-                    exit_code: status.code(),
-                    output,
-                    output_truncated,
-                    diagnostics: Vec::new(),
-                    failure: None,
-                    rerun: None,
-                },
-                Ok(status) => {
-                    let name = step_name(step);
-                    let stdout_text =
-                        String::from_utf8_lossy(retained_tail(&stdout, stdout.bytes.len()));
-                    let stderr_text =
-                        String::from_utf8_lossy(retained_tail(&stderr, stderr.bytes.len()));
-                    let diagnostics = runner::parse_output(
-                        step.parser,
-                        &name,
-                        root,
-                        &directory,
-                        &runner::ToolOutput {
-                            stdout: &stdout_text,
-                            stdout_capture: stdout.completeness(max_output_bytes),
-                            stderr: &stderr_text,
-                            combined: &output,
-                        },
-                        true,
-                    )
-                    .diagnostics;
+                Ok(status)
+                    if status.success()
+                        && step.parser != crate::config::DiagnosticParser::PawlJson =>
+                {
                     LocalCiStepResult {
                         number,
-                        name,
-                        status: LocalCiStatus::Failed,
+                        name: step_name(step),
+                        status: LocalCiStatus::Passed,
                         duration_ms: started.elapsed().as_millis(),
                         command: display,
                         working_directory: relative_working_directory(step),
                         exit_code: status.code(),
                         output,
                         output_truncated,
-                        diagnostics,
-                        failure: Some(match status.code() {
+                        diagnostics: Vec::new(),
+                        failure: None,
+                        rerun: None,
+                    }
+                }
+                Ok(status) => {
+                    let name = step_name(step);
+                    let stdout_text =
+                        String::from_utf8_lossy(retained_tail(&stdout, stdout.bytes.len()));
+                    let stderr_text =
+                        String::from_utf8_lossy(retained_tail(&stderr, stderr.bytes.len()));
+                    let parsed = diagnostics::parse_output(
+                        step.parser,
+                        &name,
+                        root,
+                        &directory,
+                        &ToolOutput {
+                            stdout: &stdout_text,
+                            stdout_capture: stdout.completeness(max_output_bytes),
+                            stderr: &stderr_text,
+                            combined: &output,
+                        },
+                        status.code(),
+                    );
+                    let passed = status.success() && !parsed.unreadable;
+                    LocalCiStepResult {
+                        number,
+                        name,
+                        status: if passed {
+                            LocalCiStatus::Passed
+                        } else {
+                            LocalCiStatus::Failed
+                        },
+                        duration_ms: started.elapsed().as_millis(),
+                        command: display,
+                        working_directory: relative_working_directory(step),
+                        exit_code: status.code(),
+                        output,
+                        output_truncated,
+                        diagnostics: parsed.diagnostics,
+                        failure: (!passed).then(|| match status.code() {
+                            Some(0) => "could not read the check report".to_owned(),
                             Some(code) => format!("command exited with code {code}"),
                             None => "command terminated by a signal".to_owned(),
                         }),
-                        rerun: Some(rerun_command(hook_name, number, requires_hook_args)),
+                        rerun: (!passed)
+                            .then(|| rerun_command(hook_name, number, requires_hook_args)),
                     }
                 }
                 Err(error) => failed_step(
@@ -1204,13 +1238,13 @@ impl CapturedOutput {
         self.dropped || self.unfinished
     }
 
-    fn completeness(&self, limit: usize) -> runner::StreamCapture {
+    fn completeness(&self, limit: usize) -> StreamCapture {
         if self.dropped {
-            runner::StreamCapture::Truncated(limit)
+            StreamCapture::Truncated(limit)
         } else if self.unfinished {
-            runner::StreamCapture::Unfinished
+            StreamCapture::Unfinished
         } else {
-            runner::StreamCapture::Complete
+            StreamCapture::Complete
         }
     }
 }
@@ -1299,7 +1333,7 @@ fn combine_limited_output(
         .saturating_sub(stderr_keep)
         .min(limit.saturating_sub(stdout_keep + stderr_keep));
     (
-        runner::join_streams(
+        diagnostics::join_streams(
             retained_tail(stdout, stdout_keep),
             retained_tail(stderr, stderr_keep),
         ),
@@ -1634,7 +1668,7 @@ fn runner_operating_system(label: &str) -> Option<&'static str> {
     let label = label.to_ascii_lowercase();
     if label == "linux" || label == "ubuntu" || label.starts_with("ubuntu-") {
         Some("linux")
-    } else if label == "macos" || label.starts_with("macos-") {
+    } else if label == "macos" || label.starts_with("macos-") || label.starts_with("xcode-") {
         Some("macos")
     } else if label == "windows" || label.starts_with("windows-") {
         Some("windows")
@@ -2320,6 +2354,7 @@ jobs:
     fn runner_labels_map_to_their_operating_system() {
         assert_eq!(runner_operating_system("ubuntu-22.04"), Some("linux"));
         assert_eq!(runner_operating_system("macos-latest"), Some("macos"));
+        assert_eq!(runner_operating_system("xcode-27"), Some("macos"));
         assert_eq!(runner_operating_system("windows-2022"), Some("windows"));
         assert_eq!(runner_operating_system("self-hosted"), None);
         let labels =

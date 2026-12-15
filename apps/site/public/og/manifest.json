@@ -1,8 +1,8 @@
 {
-  "generatorVersion": "1.2.1",
+  "generatorVersion": "1.2.2",
   "routes": {
     "/": {
-      "alt": "One command. Every tool. — quality code-quality CLI",
+      "alt": "One command. Every tool. — Quality by santi020k",
       "description": "Run trusted code-quality tools across programming ecosystems through one deterministic workflow.",
       "images": [
         {
@@ -10,8 +10,8 @@
           "height": 630,
           "output": "index.webp",
           "primary": true,
-          "url": "/og/pages/index.webp?v=b7fec7952030",
-          "version": "b7fec7952030",
+          "url": "/og/pages/index.webp?v=2ba3b84c1230",
+          "version": "2ba3b84c1230",
           "width": 1200
         }
       ],
@@ -22,7 +22,7 @@
       "title": "One command. Every tool."
     },
     "/adapters/": {
-      "alt": "Built-in and custom adapters — quality code-quality CLI",
+      "alt": "Built-in and custom adapters — Quality by santi020k",
       "description": "Supported analyzers and the extension model for additional tools.",
       "images": [
         {
@@ -30,8 +30,8 @@
           "height": 630,
           "output": "adapters.webp",
           "primary": true,
-          "url": "/og/pages/adapters.webp?v=af35f548f95f",
-          "version": "af35f548f95f",
+          "url": "/og/pages/adapters.webp?v=00f0f10adbe3",
+          "version": "00f0f10adbe3",
           "width": 1200
         }
       ],
@@ -42,7 +42,7 @@
       "title": "Built-in and custom adapters"
     },
     "/ai-agents/": {
-      "alt": "AI coding agents — quality code-quality CLI",
+      "alt": "AI coding agents — Quality by santi020k",
       "description": "Give coding agents a deterministic quality workflow without adding an AI service.",
       "images": [
         {
@@ -50,8 +50,8 @@
           "height": 630,
           "output": "ai-agents.webp",
           "primary": true,
-          "url": "/og/pages/ai-agents.webp?v=57f97d48df71",
-          "version": "57f97d48df71",
+          "url": "/og/pages/ai-agents.webp?v=d9c15cca7b2e",
+          "version": "d9c15cca7b2e",
           "width": 1200
         }
       ],
@@ -62,7 +62,7 @@
       "title": "AI coding agents"
     },
     "/changed-files-and-baselines/": {
-      "alt": "Changed files and baselines — quality code-quality CLI",
+      "alt": "Changed files and baselines — Quality by santi020k",
       "description": "Keep local and pull-request feedback focused without hiding failures.",
       "images": [
         {
@@ -70,8 +70,8 @@
           "height": 630,
           "output": "changed-files-and-baselines.webp",
           "primary": true,
-          "url": "/og/pages/changed-files-and-baselines.webp?v=7e4cad858344",
-          "version": "7e4cad858344",
+          "url": "/og/pages/changed-files-and-baselines.webp?v=686aa834f95e",
+          "version": "686aa834f95e",
           "width": 1200
         }
       ],
@@ -82,16 +82,16 @@
       "title": "Changed files and baselines"
     },
     "/commands/": {
-      "alt": "Commands — quality code-quality CLI",
-      "description": "Command reference for the quality CLI.",
+      "alt": "Commands — Quality by santi020k",
+      "description": "Command reference for the Quality CLI.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "commands.webp",
           "primary": true,
-          "url": "/og/pages/commands.webp?v=9d60ed9d9a3d",
-          "version": "9d60ed9d9a3d",
+          "url": "/og/pages/commands.webp?v=b199a9daf120",
+          "version": "b199a9daf120",
           "width": 1200
         }
       ],
@@ -102,16 +102,16 @@
       "title": "Commands"
     },
     "/compatibility/": {
-      "alt": "Compatibility and support — quality code-quality CLI",
-      "description": "Understand quality's stable contracts, exit codes, supported platforms, and upgrade policy.",
+      "alt": "Compatibility and support — Quality by santi020k",
+      "description": "Understand Quality's stable contracts, exit codes, supported platforms, and upgrade policy.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "compatibility.webp",
           "primary": true,
-          "url": "/og/pages/compatibility.webp?v=1de8cad09305",
-          "version": "1de8cad09305",
+          "url": "/og/pages/compatibility.webp?v=e1d38a4aed85",
+          "version": "e1d38a4aed85",
           "width": 1200
         }
       ],
@@ -122,7 +122,7 @@
       "title": "Compatibility and support"
     },
     "/configuration/": {
-      "alt": "Configuration — quality code-quality CLI",
+      "alt": "Configuration — Quality by santi020k",
       "description": "Configure built-in and external quality analyzers.",
       "images": [
         {
@@ -130,8 +130,8 @@
           "height": 630,
           "output": "configuration.webp",
           "primary": true,
-          "url": "/og/pages/configuration.webp?v=ec3bb26c479b",
-          "version": "ec3bb26c479b",
+          "url": "/og/pages/configuration.webp?v=c18dbf4ad9e9",
+          "version": "c18dbf4ad9e9",
           "width": 1200
         }
       ],
@@ -142,16 +142,16 @@
       "title": "Configuration"
     },
     "/getting-started/": {
-      "alt": "Getting started — quality code-quality CLI",
-      "description": "Install quality and run the first repository check.",
+      "alt": "Getting started — Quality by santi020k",
+      "description": "Install Quality and run the first repository check.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "getting-started.webp",
           "primary": true,
-          "url": "/og/pages/getting-started.webp?v=4d4d991e400d",
-          "version": "4d4d991e400d",
+          "url": "/og/pages/getting-started.webp?v=28d9993f1ed7",
+          "version": "28d9993f1ed7",
           "width": 1200
         }
       ],
@@ -162,7 +162,7 @@
       "title": "Getting started"
     },
     "/github-actions/": {
-      "alt": "GitHub Actions — quality code-quality CLI",
+      "alt": "GitHub Actions — Quality by santi020k",
       "description": "Run changed-file checks with annotations, summaries, and SARIF.",
       "images": [
         {
@@ -170,8 +170,8 @@
           "height": 630,
           "output": "github-actions.webp",
           "primary": true,
-          "url": "/og/pages/github-actions.webp?v=3132dd60a8e3",
-          "version": "3132dd60a8e3",
+          "url": "/og/pages/github-actions.webp?v=ab3d7d827584",
+          "version": "ab3d7d827584",
           "width": 1200
         }
       ],
@@ -182,7 +182,7 @@
       "title": "GitHub Actions"
     },
     "/local-ci/": {
-      "alt": "Local CI and PR gates — quality code-quality CLI",
+      "alt": "Local CI and PR gates — Quality by santi020k",
       "description": "Run reproducible pull-request checks before pushing and inspect the remaining GitHub-only boundary.",
       "images": [
         {
@@ -190,8 +190,8 @@
           "height": 630,
           "output": "local-ci.webp",
           "primary": true,
-          "url": "/og/pages/local-ci.webp?v=3cec8bc0b75d",
-          "version": "3cec8bc0b75d",
+          "url": "/og/pages/local-ci.webp?v=f4620a8d3b1c",
+          "version": "f4620a8d3b1c",
           "width": 1200
         }
       ],
@@ -201,17 +201,37 @@
       ],
       "title": "Local CI and PR gates"
     },
+    "/migrating-to-faster-gates/": {
+      "alt": "Migrate to parallel, cached gates — Quality by santi020k",
+      "description": "Move a repository pinned to Quality 2.0 or 2.1 to ordered tasks, the result cache, and cached CI.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "migrating-to-faster-gates.webp",
+          "primary": true,
+          "url": "/og/pages/migrating-to-faster-gates.webp?v=59eb456de09a",
+          "version": "59eb456de09a",
+          "width": 1200
+        }
+      ],
+      "pathname": "/migrating-to-faster-gates/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Migrate to parallel, cached gates"
+    },
     "/overview/": {
-      "alt": "Overview — quality code-quality CLI",
-      "description": "Understand what quality does and where it fits in your development workflow.",
+      "alt": "Overview — Quality by santi020k",
+      "description": "Understand what Quality does and where it fits in your development workflow.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "overview.webp",
           "primary": true,
-          "url": "/og/pages/overview.webp?v=ca0d4cfc1ec2",
-          "version": "ca0d4cfc1ec2",
+          "url": "/og/pages/overview.webp?v=5ae10ca58432",
+          "version": "5ae10ca58432",
           "width": 1200
         }
       ],
@@ -222,7 +242,7 @@
       "title": "Overview"
     },
     "/presets/": {
-      "alt": "Language-aware presets — quality code-quality CLI",
+      "alt": "Language-aware presets — Quality by santi020k",
       "description": "Generate, inspect, upgrade, and safely merge analyzer configuration across supported ecosystems.",
       "images": [
         {
@@ -230,8 +250,8 @@
           "height": 630,
           "output": "presets.webp",
           "primary": true,
-          "url": "/og/pages/presets.webp?v=6f0b00558c8c",
-          "version": "6f0b00558c8c",
+          "url": "/og/pages/presets.webp?v=979a20f561a3",
+          "version": "979a20f561a3",
           "width": 1200
         }
       ],
@@ -240,6 +260,26 @@
         "TechArticle"
       ],
       "title": "Language-aware presets"
+    },
+    "/upgrading-to-quality-3/": {
+      "alt": "Upgrade to Quality 3 — Quality by santi020k",
+      "description": "Move a repository from Quality 2.x to 3.0, with what changed, what to edit, and how to roll back.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "upgrading-to-quality-3.webp",
+          "primary": true,
+          "url": "/og/pages/upgrading-to-quality-3.webp?v=9dfd5c151b9e",
+          "version": "9dfd5c151b9e",
+          "width": 1200
+        }
+      ],
+      "pathname": "/upgrading-to-quality-3/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Upgrade to Quality 3"
     }
   },
   "version": 1

@@ -1,17 +1,22 @@
 mod atomic;
 mod baseline;
+mod cache;
 mod changes;
 mod cli;
 mod config;
+mod diagnostics;
 mod hooks;
 mod impact;
 mod local_ci;
 mod output;
 mod presets;
 mod process;
+mod progress;
 mod project;
 mod repositories;
 mod runner;
+mod task_import;
+mod term;
 mod tools;
 mod version_pin;
 
@@ -19,11 +24,11 @@ use std::env;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use clap::{CommandFactory, Parser};
+use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{
-    AdapterSelection, BaselineCommand, CiCommand, Cli, Command, HooksCommand, InstructionsFormat,
-    PresetCommand,
+    AdapterSelection, BaselineCommand, CiCommand, Cli, Command, GithubWorkflowOptions,
+    HooksCommand, InstructionsFormat, PresetCommand, TasksCommand,
 };
 use crate::config::Config;
 use crate::project::Project;
@@ -38,13 +43,46 @@ fn main() {
         }
     };
     if let Err(error) = run() {
-        eprintln!("quality: {error:#}");
+        let term = term::terminal();
+        if term.rich {
+            eprintln!(
+                "{} {}",
+                term.style.red(term.symbols.cross),
+                term.style.red(&format!("{error:#}"))
+            );
+        } else {
+            eprintln!("quality: {error:#}");
+        }
         std::process::exit(2);
     }
 }
 
+/// The report format: `--format` when given, otherwise `output` from quality.yml.
+/// A coding agent gets the agent report in place of `pretty`, which is written for
+/// a person; a machine-readable `output` is for a program and stays as configured.
+fn resolve_format(flag: Option<cli::OutputFormat>, config: &Config) -> cli::OutputFormat {
+    flag.unwrap_or_else(|| match config.output_format() {
+        cli::OutputFormat::Pretty if term::terminal().agent.is_some() => cli::OutputFormat::Agent,
+        configured => configured,
+    })
+}
+
+/// Live progress for the operations that run tools, in the report a person reads.
+fn live_progress(format: cli::OutputFormat, verb: &'static str) -> Option<progress::Live> {
+    matches!(format, cli::OutputFormat::Pretty)
+        .then(|| progress::start(term::terminal(), verb))
+        .flatten()
+}
+
 fn run() -> Result<()> {
-    let cli = Cli::parse();
+    // A coding agent reads help without colors, whatever its terminal says.
+    let color = if term::terminal().agent.is_some() {
+        clap::ColorChoice::Never
+    } else {
+        clap::ColorChoice::Auto
+    };
+    let cli = Cli::from_arg_matches(&Cli::command().color(color).get_matches())
+        .unwrap_or_else(|error| error.exit());
     if let Command::Completions { shell } = &cli.command {
         clap_complete::generate(
             *shell,
@@ -77,7 +115,11 @@ fn run() -> Result<()> {
     if let Command::Impact { command } = cli.command {
         return impact::run(&root, command);
     }
-    let project = Project::discover(&root)?;
+    if let Command::Cache { command } = cli.command {
+        let config = Config::load_or_default(&root)?;
+        return cache::run(&root, &config.cache, command);
+    }
+    let discover_project = || Project::discover(&root);
 
     match cli.command {
         Command::Init {
@@ -87,10 +129,36 @@ fn run() -> Result<()> {
         } => {
             let path = root.join("quality.yml");
             if dry_run {
-                print!("{}", config::initial_text_with_gate(&project, gate)?);
+                print!(
+                    "{}",
+                    config::initial_text_with_gate(&discover_project()?, gate)?
+                );
             } else {
+                let project = discover_project()?;
                 config::write_initial_with_gate(&path, &project, force, gate)?;
                 println!("Created {}", display_path(&path));
+                let config = Config::load_or_default(&root)?;
+                if config
+                    .tasks
+                    .values()
+                    .any(|task| !task.depends_on.is_empty())
+                {
+                    println!(
+                        "The repository gate was split into {} ordered tasks; its original order is kept.",
+                        config.tasks.len()
+                    );
+                    // Name the script: without one, `tasks import` picks the Auto gate,
+                    // which can differ from the `--gate` this command used.
+                    let script = config::detected_gate_script(&project, gate)
+                        .map(|script| format!("{script} "))
+                        .unwrap_or_default();
+                    println!(
+                        "Speed it up: `quality tasks import {script}--independent-known --force` runs read-only checks in parallel,"
+                    );
+                    println!(
+                        "and declaring `inputs` on a task lets unchanged runs reuse its pass."
+                    );
+                }
                 println!("Next: quality doctor && quality check");
             }
         }
@@ -104,9 +172,17 @@ fn run() -> Result<()> {
                 install,
                 only,
                 gate,
-            } => presets::apply(&project, profile, &only, gate, dry_run, force, install)?,
+            } => presets::apply(
+                &discover_project()?,
+                profile,
+                &only,
+                gate,
+                dry_run,
+                force,
+                install,
+            )?,
             PresetCommand::Diff => {
-                if presets::diff(&project)? {
+                if presets::diff(&discover_project()?)? {
                     std::process::exit(1);
                 }
             }
@@ -114,12 +190,17 @@ fn run() -> Result<()> {
                 dry_run,
                 force,
                 install,
-            } => presets::update(&project, dry_run, force, install)?,
-            PresetCommand::Setup { install } => presets::setup(&project, install)?,
+            } => presets::update(&discover_project()?, dry_run, force, install)?,
+            PresetCommand::Setup { install } => presets::setup(&discover_project()?, install)?,
         },
         Command::Doctor { format } => {
             let config = Config::load_or_default(&root)?;
-            let report = runner::doctor(&project, &config);
+            let report = runner::doctor(&discover_project()?, &config);
+            let format = format.unwrap_or(if term::terminal().agent.is_some() {
+                cli::OutputFormat::Agent
+            } else {
+                cli::OutputFormat::Pretty
+            });
             output::print_doctor(&report, format)?;
             if report.has_errors() {
                 std::process::exit(1);
@@ -137,36 +218,54 @@ fn run() -> Result<()> {
             report_level,
             fail_level,
             require_checks,
+            no_cache,
         } => {
             let config = Config::load_or_default(&root)?;
             let adapters = prepare_selection(&config, adapters)?;
-            let changes = discover_changes(&root, changed.as_deref())?;
+            let mut changes = discover_changes(&root, changed.as_deref())?;
+            if let Some(changes) = &mut changes {
+                changes.include_link_targets(&root)?;
+            }
             if dry_run {
                 runner::print_check_plan(
-                    &project,
+                    &discover_project()?,
                     &config,
                     changes.as_ref(),
                     &adapters,
                     require_checks,
                     explain,
+                    !no_cache,
                 )?;
                 return Ok(());
             }
-            let mut report = runner::execute(
-                &project,
+            let format = resolve_format(format, &config);
+            let settled = baseline::settlement(&config.baseline_path(&root))?;
+            let live = live_progress(format, "Checking");
+            let report = runner::execute(
+                &discover_project()?,
                 &config,
                 runner::Operation::Check,
-                fail_fast,
+                runner::FailurePolicy {
+                    // A baseline can suppress raw failures after the run.
+                    stop_at: (fail_fast && !config.baseline_path(&root).exists())
+                        .then_some(fail_level),
+                    settles: &settled,
+                },
                 changes.as_ref(),
                 &adapters,
-                execution_settings(execution, require_checks),
-            )?;
+                runner::ExecutionSettings {
+                    cache: !no_cache,
+                    ..execution_settings(execution, require_checks)
+                },
+            );
+            drop(live);
+            let mut report = report?;
             baseline::apply(&mut report, &config.baseline_path(&root))?;
             present_run(
                 &root,
                 &report,
                 runner::Operation::Check,
-                format.unwrap_or(config.output_format()),
+                format,
                 report_path,
                 report_level,
                 fail_level,
@@ -191,20 +290,32 @@ fn run() -> Result<()> {
                 runner::Operation::Format
             };
             let changes = discover_changes(&root, changed.as_deref())?;
+            let format = resolve_format(format, &config);
+            let live = live_progress(
+                format,
+                if check {
+                    "Checking formatting"
+                } else {
+                    "Formatting"
+                },
+            );
             let report = runner::execute(
-                &project,
+                &discover_project()?,
                 &config,
                 operation,
-                false,
+                // No baseline applies: only a pass unblocks dependents.
+                runner::FailurePolicy::strict(None),
                 changes.as_ref(),
                 &adapters,
                 execution_settings(execution, false),
-            )?;
+            );
+            drop(live);
+            let report = report?;
             present_run(
                 &root,
                 &report,
                 operation,
-                format.unwrap_or(config.output_format()),
+                format,
                 report_path,
                 cli::Severity::Info,
                 cli::Severity::Info,
@@ -223,20 +334,25 @@ fn run() -> Result<()> {
             let config = Config::load_or_default(&root)?;
             let adapters = prepare_selection(&config, adapters)?;
             let changes = discover_changes(&root, changed.as_deref())?;
+            let format = resolve_format(format, &config);
+            let live = live_progress(format, "Fixing");
             let report = runner::execute(
-                &project,
+                &discover_project()?,
                 &config,
                 runner::Operation::Fix,
-                false,
+                // No baseline applies: only a pass unblocks dependents.
+                runner::FailurePolicy::strict(None),
                 changes.as_ref(),
                 &adapters,
                 execution_settings(execution, false),
-            )?;
+            );
+            drop(live);
+            let report = report?;
             present_run(
                 &root,
                 &report,
                 runner::Operation::Fix,
-                format.unwrap_or(config.output_format()),
+                format,
                 report_path,
                 cli::Severity::Info,
                 cli::Severity::Info,
@@ -245,34 +361,16 @@ fn run() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        Command::Ci {
-            command,
-            force: legacy_force,
-            install: legacy_install,
-            shared_ref: legacy_shared_ref,
-            shared_command: legacy_shared_command,
-        } => match command {
-            Some(CiCommand::Github {
-                force,
-                install,
-                shared_ref,
-                command,
-            }) => {
-                let path = generate_github_workflow(
-                    &root,
-                    &project,
-                    force,
-                    install.as_deref(),
-                    shared_ref.as_deref(),
-                    command.as_deref(),
-                )?;
+        Command::Ci { command } => match command {
+            CiCommand::Github(options) => {
+                let path = generate_github_workflow(&root, options)?;
                 println!("Created {}", display_path(&path));
             }
-            Some(CiCommand::Plan {
+            CiCommand::Plan {
                 hook,
                 format,
                 strict,
-            }) => {
+            } => {
                 let config = Config::load_or_default(&root)?;
                 let plan = local_ci::plan(&root, &config, &hook)?;
                 local_ci::print_plan(&plan, format)?;
@@ -280,7 +378,7 @@ fn run() -> Result<()> {
                     std::process::exit(1);
                 }
             }
-            Some(CiCommand::Local {
+            CiCommand::Local {
                 hook,
                 step,
                 format,
@@ -288,13 +386,15 @@ fn run() -> Result<()> {
                 no_history,
                 max_output_bytes,
                 args,
-            }) => {
+            } => {
                 let config = Config::load_or_default(&root)?;
                 let report_data = local_ci::execute(
                     &root,
                     &config,
                     &hook,
-                    step.map(std::num::NonZeroUsize::get),
+                    local_ci::RunMode::Local {
+                        step: step.map(std::num::NonZeroUsize::get),
+                    },
                     &args,
                     max_output_bytes.get(),
                     matches!(format, cli::CiOutputFormat::Pretty),
@@ -316,22 +416,22 @@ fn run() -> Result<()> {
                     std::process::exit(1);
                 }
             }
-            Some(CiCommand::History {
+            CiCommand::History {
                 hook,
                 limit,
                 format,
-            }) => {
+            } => {
                 local_ci::print_history(&root, hook.as_deref(), limit.get(), format)?;
             }
-            Some(CiCommand::Show { run, hook, format }) => {
+            CiCommand::Show { run, hook, format } => {
                 local_ci::print_history_run(&root, hook.as_deref(), &run, format)?;
             }
-            Some(CiCommand::Compare {
+            CiCommand::Compare {
                 base,
                 head,
                 hook,
                 format,
-            }) => {
+            } => {
                 local_ci::print_comparison(
                     &root,
                     hook.as_deref(),
@@ -339,22 +439,6 @@ fn run() -> Result<()> {
                     head.as_deref(),
                     format,
                 )?;
-            }
-            None => {
-                if legacy_install.is_none() && legacy_shared_ref.is_none() {
-                    anyhow::bail!(
-                        "missing CI command; use `quality ci github --install COMMAND` or `quality ci plan`"
-                    );
-                }
-                let path = generate_github_workflow(
-                    &root,
-                    &project,
-                    legacy_force,
-                    legacy_install.as_deref(),
-                    legacy_shared_ref.as_deref(),
-                    legacy_shared_command.as_deref(),
-                )?;
-                println!("Created {}", display_path(&path));
             }
         },
         Command::Baseline { command } => match command {
@@ -365,13 +449,21 @@ fn run() -> Result<()> {
             } => {
                 let config = Config::load_or_default(&root)?;
                 let report = runner::execute(
-                    &project,
+                    &discover_project()?,
                     &config,
                     runner::Operation::Check,
-                    false,
+                    runner::FailurePolicy {
+                        stop_at: None,
+                        // Findings it records must not keep dependents from reporting theirs.
+                        settles: &baseline::recordable,
+                    },
                     None,
                     &AdapterSelection::default(),
-                    execution_settings(execution, false),
+                    // A baseline records what the analyzers report now, never a reused pass.
+                    runner::ExecutionSettings {
+                        cache: false,
+                        ..execution_settings(execution, false)
+                    },
                 )?;
                 let path = output
                     .map(|path| {
@@ -400,6 +492,67 @@ fn run() -> Result<()> {
             unreachable!("repositories return before project discovery")
         }
         Command::Impact { .. } => unreachable!("impact returns before project discovery"),
+        Command::Cache { .. } => unreachable!("cache returns before project discovery"),
+        Command::Tasks {
+            command:
+                TasksCommand::Import {
+                    script,
+                    dry_run,
+                    independent,
+                    independent_known,
+                    force,
+                    gate,
+                },
+        } => {
+            let config = Config::load_or_default(&root)?;
+            let plan = task_import::plan(
+                &discover_project()?,
+                &config,
+                &task_import::ImportOptions {
+                    script,
+                    gate,
+                    independent,
+                    independent_known,
+                },
+            )?;
+            print!("{}", task_import::render(&plan));
+            if dry_run {
+                println!("\nPreview only; quality.yml would gain:\n");
+                print!("{}", task_import::render_tasks(&plan)?);
+            } else {
+                let applied = task_import::apply(&root, config, &plan, force)?;
+                println!("\nUpdated {}", display_path(&applied.path));
+                if applied.preserved {
+                    println!(
+                        "Only the tasks block changed; comments and formatting elsewhere are kept."
+                    );
+                } else {
+                    println!(
+                        "quality.yml uses a layout that could not be edited in place, so it was rewritten from its parsed form; comments below the header are not kept."
+                    );
+                }
+                println!("Next: quality check --dry-run --explain && quality check");
+            }
+        }
+        Command::Pull { args } => {
+            let config = Config::load_or_default(&root)?;
+            // A pull without its gate would look checked when nothing ran.
+            if !config.hooks.contains_key("pre-pull") {
+                anyhow::bail!(
+                    "`quality pull` runs the `pre-pull` gate before pulling, and quality.yml configures none; add `hooks.pre-pull` or run `git pull`"
+                );
+            }
+            run_hook(&root, &config, "pre-pull", &args)?;
+            let status = std::process::Command::new("git")
+                .arg("pull")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .context("could not start git pull")?;
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
+        }
         Command::Hooks { command } => {
             let config = Config::load_or_default(&root)?;
             match command {
@@ -407,18 +560,35 @@ fn run() -> Result<()> {
                 HooksCommand::Status => hooks::status(&root, &config)?,
                 HooksCommand::Uninstall => hooks::uninstall(&root, &config)?,
                 HooksCommand::Run { event, args } => {
-                    let report =
-                        local_ci::execute(&root, &config, &event, None, &args, 1024 * 1024, true)?;
-                    retain_local_ci_history(&root, &config, &report);
-                    local_ci::print_report(&report, cli::CiOutputFormat::Pretty)?;
-                    if !report.passed() {
-                        std::process::exit(1);
-                    }
+                    run_hook(&root, &config, &event, &args)?;
                 }
             }
         }
     }
 
+    Ok(())
+}
+
+fn run_hook(
+    root: &std::path::Path,
+    config: &Config,
+    event: &str,
+    args: &[std::ffi::OsString],
+) -> Result<()> {
+    let report = local_ci::execute(
+        root,
+        config,
+        event,
+        local_ci::RunMode::Hook,
+        args,
+        1024 * 1024,
+        true,
+    )?;
+    retain_local_ci_history(root, config, &report);
+    local_ci::print_report(&report, cli::CiOutputFormat::Pretty)?;
+    if !report.passed() {
+        std::process::exit(1);
+    }
     Ok(())
 }
 
@@ -446,6 +616,7 @@ fn execution_settings(
         timeout_seconds: options.timeout_seconds.map(std::num::NonZeroU64::get),
         max_output_bytes: options.max_output_bytes.get(),
         require_checks,
+        cache: defaults.cache,
     }
 }
 
@@ -496,41 +667,39 @@ fn retain_local_ci_history(
 
 fn generate_github_workflow(
     root: &std::path::Path,
-    project: &Project,
-    force: bool,
-    install_command: Option<&str>,
-    shared_ref: Option<&str>,
-    shared_command: Option<&str>,
+    options: GithubWorkflowOptions,
 ) -> Result<PathBuf> {
     let path = root.join(".github/workflows/quality.yml");
-    if path.exists() && !force {
+    if path.exists() && !options.force {
         anyhow::bail!(
             "{} already exists; pass --force to replace it",
             display_path(&path)
         );
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("could not create {}", parent.display()))?;
-    }
-    let workflow = if let Some(reference) = shared_ref {
-        if install_command.is_some() {
-            anyhow::bail!("--install and --shared-ref cannot be used together");
-        }
-        let command = shared_command
+    let workflow = if let Some(reference) = options.shared_ref.as_deref() {
+        let command = options
+            .command
+            .as_deref()
             .ok_or_else(|| anyhow::anyhow!("--command is required with --shared-ref"))?;
-        render_shared_github_workflow(root, reference, command)?
+        render_shared_github_workflow(
+            root,
+            reference,
+            command,
+            options.pull_request_command.as_deref(),
+            options.turbo_cache,
+        )?
     } else {
-        let install_command = install_command.ok_or_else(|| {
+        let install_command = options.install.as_deref().ok_or_else(|| {
             anyhow::anyhow!("--install is required unless --shared-ref is provided")
         })?;
         validate_single_line("--install", install_command)?;
+        let project = Project::discover(root)?;
         let runner = if project.has_file("Package.swift") || project.path_contains(".xcodeproj/") {
             "macos-latest"
         } else {
             "ubuntu-latest"
         };
-        let setup = github_project_setup(project, install_command);
+        let setup = github_project_setup(&project, install_command);
         include_str!("../../../templates/github-actions.yml")
             .replace("__QUALITY_RUNNER__", runner)
             .replace("__QUALITY_PROJECT_SETUP__", &setup)
@@ -545,6 +714,8 @@ fn render_shared_github_workflow(
     root: &std::path::Path,
     reference: &str,
     command: &str,
+    pull_request_command: Option<&str>,
+    turbo_cache: bool,
 ) -> Result<String> {
     validate_single_line("--shared-ref", reference)?;
     validate_single_line("--command", command)?;
@@ -564,13 +735,29 @@ fn render_shared_github_workflow(
     } else {
         "      pnpm-version: \"11.22.0\""
     };
-    let command = serde_json::to_string(command)?;
-
-    Ok(include_str!("../../../templates/github-actions-shared.yml")
+    let mut workflow = include_str!("../../../templates/github-actions-shared.yml")
         .replace("__QUALITY_SHARED_REF__", reference)
         .replace("__QUALITY_NODE_INPUT__", node_input)
         .replace("__QUALITY_PNPM_INPUT__", pnpm_input)
-        .replace("__QUALITY_SHARED_COMMAND__", &command))
+        .replace(
+            "__QUALITY_SHARED_COMMAND__",
+            &serde_json::to_string(command)?,
+        );
+    if let Some(pr_command) = pull_request_command {
+        validate_single_line("--pull-request-command", pr_command)?;
+        workflow.push_str(&format!(
+            "      pull-request-command: {}\n",
+            serde_json::to_string(pr_command)?
+        ));
+    }
+    if turbo_cache {
+        let config = ["turbo.json", "turbo.jsonc"]
+            .into_iter()
+            .find(|name| root.join(name).is_file())
+            .context("--turbo-cache requires turbo.json or turbo.jsonc in the repository root")?;
+        workflow.push_str(&format!("      task-cache-path: .turbo/cache\n      task-cache-config-path: {config}\n      task-cache-save: default-branch\n"));
+    }
+    Ok(workflow)
 }
 
 fn root_package_manager_declares_pnpm(root: &std::path::Path) -> Result<bool> {
@@ -604,7 +791,7 @@ fn github_project_setup(project: &Project, install_command: &str) -> String {
         || project.has_file("Cargo.toml")
     {
         steps.push(
-            "      - name: Install Rust\n        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable",
+            "      - name: Install Rust\n        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable",
         );
     }
 

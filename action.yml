@@ -1,4 +1,4 @@
-name: Quality
+name: Quality by santi020k
 description: Run fast, changed-file-aware code quality checks with native GitHub annotations.
 author: quality contributors
 branding:
@@ -27,6 +27,9 @@ inputs:
   require-checks:
     description: Fail when the project has no configured check adapters.
     default: "true"
+  fail-fast:
+    description: Stop starting checks after a failure and let active checks finish.
+    default: "false"
   jobs:
     description: Maximum analyzer processes to run concurrently; empty uses available parallelism.
     required: false
@@ -39,6 +42,15 @@ inputs:
   sarif:
     description: Path for the SARIF report, or an empty string to disable it.
     default: quality.sarif
+  cache-directory:
+    description: Quality result-cache directory, relative to working-directory. Empty uses the repository's configuration (.quality/cache by default). Restore it with actions/cache before this step.
+    default: ""
+  no-cache:
+    description: Run selected checks without reading or writing the result cache. Needs a CLI release with the result cache.
+    default: "false"
+  prune-cache:
+    description: After checking, remove cached results that are old or beyond the entry limit so a saved cache stays bounded.
+    default: "false"
 
 outputs:
   sarif:
@@ -49,6 +61,8 @@ outputs:
     description: Number of quality adapters that ran.
   duration-ms:
     description: Total action execution time in milliseconds.
+  cache-directory:
+    description: Absolute result-cache directory, set when the cache-directory input is provided.
 
 runs:
   using: node24

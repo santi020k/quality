@@ -1,0 +1,76 @@
+{
+  "extends": ["@santi020k/pawl-policy"],
+  "engine": "biome",
+  "formatter": "biome",
+  "style": {
+    "indent": 2,
+    "quotes": "double",
+    "semicolons": true,
+    "trailingCommas": "all",
+    "arrowParens": "always",
+    "lineWidth": 120
+  },
+  "ignore": [
+    "apps/site/public/og/manifest.json",
+    "playground/fixture/**",
+    "templates/github-actions.yml",
+    "templates/github-actions-shared.yml"
+  ],
+  "overrides": [
+    {
+      "files": [
+        "apps/site/**/*.astro",
+        "apps/site/src/content.config.ts",
+        "apps/site/src/lib/llms.ts",
+        "apps/site/src/pages/*.ts"
+      ],
+      "rules": {
+        "import/no-unresolved": "off"
+      }
+    },
+    {
+      "files": ["scripts/*.test.mjs", "apps/site/scripts/*.test.mjs"],
+      "rules": {
+        "vitest/expect-expect": "off"
+      }
+    },
+    {
+      "files": ["apps/site/tests/site.spec.ts"],
+      "rules": {
+        "vitest/no-disabled-tests": "off",
+        "no-await-in-loop": "off"
+      }
+    },
+    {
+      "files": [
+        "scripts/deployment-eligibility.mjs",
+        "scripts/deployment-eligibility.test.mjs",
+        "scripts/setup-pnpm-action.test.mjs",
+        "scripts/sync-release-version.mjs",
+        "packages/action/src/main.test.ts"
+      ],
+      "rules": {
+        "no-await-in-loop": "off"
+      }
+    },
+    {
+      "files": [
+        "scripts/affected-ci.mjs",
+        "scripts/affected-ci.test.mjs",
+        "scripts/check-release-preparation.mjs",
+        "scripts/deployment-eligibility.mjs",
+        "packages/action/src/main.ts",
+        "scripts/run-check.mjs"
+      ],
+      "rules": {
+        "turbo/no-undeclared-env-vars": "off"
+      }
+    },
+    {
+      "files": ["apps/site/src/styles/global.css"],
+      "rules": {
+        "biome:complexity/noImportantStyles": "off"
+      }
+    }
+  ]
+}

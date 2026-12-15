@@ -1,30 +1,31 @@
 ---
+
 title: Built-in and custom adapters
 description: Supported analyzers and the extension model for additional tools.
 ---
 
 ## Built-in adapters
 
-| Ecosystem | Analyzer | Check | Format or fix |
-| --- | --- | :---: | :---: |
-| Rust | Cargo fmt | ✓ | format |
-| Rust | Clippy | ✓ | — |
-| Swift | SwiftLint | ✓ | fix |
-| Swift | SwiftFormat | ✓ | format |
-| Android | Android Lint | ✓ | — |
-| Kotlin | detekt | ✓ | — |
-| Kotlin | ktlint | ✓ | format |
-| JavaScript/TypeScript | ESLint | ✓ | fix |
-| JavaScript/TypeScript | Biome | ✓ | format and fix |
-| JavaScript/TypeScript | Oxlint | ✓ | fix |
-| Astro | Astro Check | ✓ | — |
-| JavaScript/TypeScript | Prettier | ✓ | format |
-| Content | CSpell | ✓ | — |
-| Content | Codespell | ✓ | fix |
-| Content | Typos | ✓ | fix |
-| JavaScript/TypeScript | Knip | ✓ | — |
-| GitHub Actions | Actionlint | ✓ | — |
-| Web metadata | `@santi020k/og` | ✓ | — |
+| Ecosystem             | Analyzer        | Check | Format or fix  |
+| --------------------- | --------------- | :---: | :------------: |
+| Rust                  | Cargo fmt       |   ✓   |     format     |
+| Rust                  | Clippy          |   ✓   |       —        |
+| Swift                 | SwiftLint       |   ✓   |      fix       |
+| Swift                 | SwiftFormat     |   ✓   |     format     |
+| Android               | Android Lint    |   ✓   |       —        |
+| Kotlin                | detekt          |   ✓   |       —        |
+| Kotlin                | ktlint          |   ✓   |     format     |
+| JavaScript/TypeScript | ESLint          |   ✓   |      fix       |
+| JavaScript/TypeScript | Biome           |   ✓   | format and fix |
+| JavaScript/TypeScript | Oxlint          |   ✓   |      fix       |
+| Astro                 | Astro Check     |   ✓   |       —        |
+| JavaScript/TypeScript | Prettier        |   ✓   |     format     |
+| Content               | CSpell          |   ✓   |       —        |
+| Content               | Codespell       |   ✓   |      fix       |
+| Content               | Typos           |   ✓   |      fix       |
+| JavaScript/TypeScript | Knip            |   ✓   |       —        |
+| GitHub Actions        | Actionlint      |   ✓   |       —        |
+| Web metadata          | `@santi020k/og` |   ✓   |       —        |
 
 Cargo workspaces, Astro applications, Swift packages, Xcode projects, and
 Android Gradle wrappers are located independently. In a monorepo, each adapter
@@ -58,7 +59,7 @@ GitHub annotation format.
 
 Choose the stack per repository with `tools.<id>.enabled`; detection is only
 the default. Repositories managed by Pawl leave these engines to Pawl; see
-[Pawl integration (beta)](#pawl-integration-beta). Common combinations are ESLint with Prettier, Biome alone, Oxlint
+[Pawl integration](#pawl-integration). Common combinations are ESLint with Prettier, Biome alone, Oxlint
 with Prettier, Oxlint with ESLint (Oxlint for fast rules and ESLint, for example
 with `eslint-plugin-oxlint`, for the rest), and ESLint with Biome as the
 formatter:
@@ -89,31 +90,11 @@ configuration, `package.json`, lockfiles, `tsconfig`, or `quality.yml` re-run
 the whole project. Use `quality check --changed` or `quality check --only oxlint`
 for fast partial runs.
 
-## Pawl integration (beta)
+<span id="pawl-integration-beta"></span>
 
-> **Beta — in progress.** [Pawl](https://pawl.santi020k.com) (`@santi020k/pawl`)
-> compiles one rule standard for Biome, Oxlint, ESLint, and Prettier and adds
-> a baseline ratchet so existing findings can only shrink. A dedicated `pawl`
-> adapter is planned once Pawl's JSON report is stable; until then, the
-> behavior below is the only integration.
+## Pawl integration
 
-Pawl runs the JavaScript engines itself, against its own baseline in
-`.pawl/baseline.json`. Running them again from Quality would check the same
-files twice and fail on findings Pawl intentionally allows. A repository is
-treated as Pawl-managed when a `package.json` depends on `@santi020k/pawl`, a
-package script runs `pawl`, a workspace package is named `@santi020k/pawl`, or a
-`pawl.config.{ts,mts,js,mjs,json}` file exists. In that case `biome`, `oxlint`,
-`eslint`, and `prettier` are no longer auto-detected, even when their own
-configuration files are present.
-
-The decision applies to the whole repository: in a monorepo, one workspace
-that adopts Pawl turns off auto-detection of these four adapters for every
-workspace, and `quality doctor` lists them as not detected. Enable the adapters
-you still want Quality to run in `quality.yml`.
-
-Explicit configuration always wins. Run Pawl as a repository task in the
-meantime, and enable an engine adapter only when you want Quality to run it in
-addition to Pawl:
+Quality 3 can run Pawl 1 as a required repository task and read its version 1 JSON report. Install Pawl and its engines in the project, then add this task to `quality.yml`:
 
 ```yaml
 version: 1
@@ -121,16 +102,18 @@ tasks:
   pawl:
     name: Pawl
     command: pnpm
-    args: [exec, pawl, check]
-    extensions: [js, jsx, ts, tsx, mjs, cjs, mts, cts, json, css, astro, vue, svelte]
-    config_files: [package.json, biome.json, .oxlintrc.json, pawl.config.ts, .pawl/baseline.json]
+    args: [--silent, exec, pawl, check, --ci, --format, json]
+    parser: pawl-json
     required: true
 ```
 
-The planned adapter will run `pawl check --format json` on changed files,
-report each finding with its engine rule, apply `pawl fix` for `quality fix`,
-and report Pawl setup problems (exit code 2) as toolchain failures rather than
-code findings.
+Use the repository root as the working directory. Leave the task unfiltered so changes to workspaces, native code, Markdown, Docker files and policy files all run the gate. If a configured task already runs Pawl as part of a larger command, keep that task or split the commands before using the JSON parser. The parser expects one report on stdout. The pnpm flag `--silent` keeps installation progress out of that report.
+
+Quality detects a Pawl dependency, package script, workspace package named `@santi020k/pawl`, or a `pawl.config.{ts,mts,js,mjs,json}`. Detection disables automatic Biome, Oxlint, ESLint and Prettier checks across the repository. **Add the task explicitly** and check that its policy covers each workspace. Enable any Quality adapters that should still run. When Pawl owns a native tool such as Clippy or ktlint, disable that Quality adapter's check explicitly.
+
+Pawl owns its baseline and warning budget. Quality displays allowed warnings, fails when Pawl exceeds its budget, and reports setup failures separately. Use `pawl fix` for fixes. For a pull-request task, add `--since origin/main` to the arguments and fetch that base in CI. This also checks for baseline growth against the branch point. Quality's changed-file options do not rewrite repository task arguments.
+
+On Quality 2.1, use `parser: generic` and `args: [exec, pawl, check, --ci]` for a pass/fail gate.
 
 ## External adapters
 
@@ -157,7 +140,7 @@ custom:
 Use `file_mode: append` to append changed source paths to configured arguments. Use `project` for analyzers that must inspect the whole repository.
 
 Supported parsers are `generic`, `codespell`, `eslint-json`,
-`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, and
+`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, `pawl-json`, and
 `typos-json`. The `github-annotations` parser reads GitHub workflow-command
 lines such as `::error file=src/app.ts,line=3,col=5,title=rule-id::Message`
 from standard output. Generic diagnostics use:

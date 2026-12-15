@@ -18,116 +18,62 @@
     "crates/quality-cli/src/impact.rs",
     "crates/quality-cli/src/cli.rs",
     "crates/quality-cli/src/main.rs",
-    "apps/site/public/"
+    "apps/site/public/",
+    "pawl.config.json",
+    "biome.json"
   ],
   "ignored_inputs": [],
   "nodes": {
     "action": {
-      "inputs": [
-        "packages/action/"
-      ],
+      "inputs": ["packages/action/", "actions/review/"],
       "command": "pnpm",
-      "args": [
-        "exec",
-        "turbo",
-        "run",
-        "check",
-        "test",
-        "build",
-        "--filter=@quality/action"
-      ]
+      "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/action"]
     },
     "rust": {
-      "inputs": [
-        "crates/quality-cli/",
-        "playground/"
-      ],
+      "inputs": ["crates/quality-cli/", "playground/"],
       "command": "pnpm",
-      "args": [
-        "exec",
-        "turbo",
-        "run",
-        "check",
-        "test",
-        "build",
-        "--filter=@quality/cli"
-      ]
+      "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/cli"]
     },
     "site-build": {
-      "inputs": [
-        "apps/site/"
-      ],
+      "inputs": ["apps/site/"],
       "command": "pnpm",
-      "args": [
-        "exec",
-        "turbo",
-        "run",
-        "check",
-        "test",
-        "build",
-        "--filter=@quality/site"
-      ]
+      "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/site"]
     },
     "site-browser": {
       "inputs": [],
-      "depends_on": [
-        "site-build"
-      ],
+      "depends_on": ["site-build"],
       "command": "pnpm",
-      "args": [
-        "test:site"
-      ]
+      "args": ["test:site"]
     },
     "security": {
       "inputs": [],
       "always": true,
       "command": "pnpm",
-      "args": [
-        "run",
-        "check:security"
-      ]
+      "args": ["run", "check:security"]
     },
     "release-contracts": {
       "inputs": [],
       "always": true,
       "command": "pnpm",
-      "args": [
-        "run",
-        "check:versions"
-      ]
+      "args": ["run", "check:versions"]
     },
     "analyzers": {
       "inputs": [],
       "always": true,
       "command": "pnpm",
-      "args": [
-        "run",
-        "check"
-      ]
+      "args": ["run", "check"]
     },
     "playground": {
-      "inputs": [
-        "playground/"
-      ],
-      "depends_on": [
-        "rust"
-      ],
+      "inputs": ["playground/"],
+      "depends_on": ["rust"],
       "command": "pnpm",
-      "args": [
-        "run",
-        "playground:verify"
-      ]
+      "args": ["run", "playground:verify"]
     },
     "action-dist": {
       "inputs": [],
-      "depends_on": [
-        "action"
-      ],
+      "depends_on": ["action"],
       "command": "pnpm",
-      "args": [
-        "run",
-        "check:action-dist"
-      ]
+      "args": ["run", "check:action-dist"]
     }
   }
 }

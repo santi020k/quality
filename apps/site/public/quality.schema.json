@@ -13,7 +13,7 @@
     },
     "output": {
       "description": "Default output format for checks.",
-      "enum": ["pretty", "agent", "json", "sarif", "github"],
+      "enum": ["pretty", "agent", "editor", "json", "sarif", "github"],
       "default": "pretty"
     },
     "baseline": {
@@ -58,8 +58,26 @@
       "description": "Version-controlled steps for package-manager-independent Git hooks.",
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/hookEvent" },
-      "additionalProperties": { "$ref": "#/$defs/hook" },
+      "properties": { "pre-push": { "$ref": "#/$defs/hook" } },
+      "additionalProperties": {
+        "$ref": "#/$defs/hook",
+        "type": "object",
+        "properties": { "expose_push_range": { "const": false } }
+      },
       "default": {}
+    },
+    "cache": {
+      "description": "Result cache for tasks that declare inputs, and adapter caches.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "directory": {
+          "description": "Repository-relative cache directory; QUALITY_CACHE_DIR overrides it.",
+          "type": "string",
+          "default": ".quality/cache"
+        }
+      }
     },
     "custom": {
       "description": "Custom file-oriented or project-wide analyzer adapters.",
@@ -102,6 +120,7 @@
         "pre-auto-gc",
         "pre-commit",
         "pre-merge-commit",
+        "pre-pull",
         "pre-push",
         "pre-rebase",
         "pre-receive",
@@ -118,6 +137,11 @@
       "additionalProperties": false,
       "required": ["steps"],
       "properties": {
+        "expose_push_range": {
+          "description": "For pre-push, export QUALITY_PUSH_BASE and QUALITY_PUSH_HEAD for one fast-forward branch update from a clean checkout.",
+          "type": "boolean",
+          "default": false
+        },
         "steps": {
           "type": "array",
           "minItems": 1,
@@ -151,6 +175,7 @@
         "swiftlint-json",
         "ktlint-json",
         "santi-og-json",
+        "pawl-json",
         "typos-json"
       ],
       "default": "generic"
@@ -167,7 +192,12 @@
         "check_args": { "$ref": "#/$defs/stringArray" },
         "format_args": { "$ref": "#/$defs/stringArray" },
         "fix_args": { "$ref": "#/$defs/stringArray" },
-        "timeout_seconds": { "type": "integer", "minimum": 1 }
+        "timeout_seconds": { "type": "integer", "minimum": 1 },
+        "cache": {
+          "description": "Set to true to enable the adapter's own file cache (ESLint only). Off by default: ESLint caches each file by its own contents, so type-aware or cross-file rules can reuse a stale result.",
+          "type": "boolean",
+          "default": false
+        }
       }
     },
     "task": {
@@ -183,7 +213,28 @@
         "extensions": { "$ref": "#/$defs/extensions" },
         "config_files": { "$ref": "#/$defs/stringArray" },
         "parser": { "$ref": "#/$defs/parser" },
-        "timeout_seconds": { "type": "integer", "minimum": 1 }
+        "timeout_seconds": { "type": "integer", "minimum": 1 },
+        "depends_on": {
+          "description": "Tasks that must pass before this one starts. A failed or skipped dependency skips this task and fails the run.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/adapterId" }
+        },
+        "inputs": {
+          "description": "Repository-relative files, directories, or glob patterns whose contents decide the result. A task without inputs is never cached.",
+          "$ref": "#/$defs/stringArray"
+        },
+        "cache": {
+          "description": "Set to false to disable result reuse without changing task selection. Setting it to true requires at least one input.",
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "required": ["cache"],
+        "properties": { "cache": { "const": true } }
+      },
+      "then": {
+        "required": ["inputs"],
+        "properties": { "inputs": { "type": "array", "minItems": 1 } }
       }
     },
     "customTool": {

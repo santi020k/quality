@@ -1,8 +1,8 @@
 <p align="center">
   <a href="../../README.md">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/workspace-dark.svg">
-      <img src="../../docs/assets/readme/workspace-light.svg" alt="quality — One command. A clearer quality workflow." width="1200" height="220">
+      <source media="(prefers-color-scheme: dark)" srcset="../../docs/assets/readme/hero-dark.svg">
+      <img src="../../docs/assets/readme/hero-light.svg" alt="Quality by santi020k" width="536">
     </picture>
   </a>
 </p>
@@ -33,12 +33,12 @@ See the [root guide](../../README.md) for a complete workflow example and releas
 
 ## Source map
 
-| File | Responsibility |
-| --- | --- |
-| [src/main.ts](src/main.ts) | GitHub Actions entry point. |
-| [src/lib.ts](src/lib.ts) | Installation and execution helpers. |
-| [action.yml](../../action.yml) | Public action contract. |
-| [dist](dist) | Checked-in bundle used by action consumers. |
+| File                           | Responsibility                              |
+| ------------------------------ | ------------------------------------------- |
+| [src/main.ts](src/main.ts)     | GitHub Actions entry point.                 |
+| [src/lib.ts](src/lib.ts)       | Installation and execution helpers.         |
+| [action.yml](../../action.yml) | Public action contract.                     |
+| [dist](dist)                   | Checked-in bundle used by action consumers. |
 
 ## Working on the action
 
@@ -51,11 +51,11 @@ This private workspace is not an npm installation target.
 Run from the repository root after its documented setup. Use the Node.js and pnpm versions
 declared in the root [package.json](../../package.json).
 
-| Task | Command |
-| --- | --- |
+| Task                            | Command                                   |
+| ------------------------------- | ----------------------------------------- |
 | Build or compile this workspace | `pnpm --filter @quality/action run build` |
-| Run workspace diagnostics | `pnpm --filter @quality/action run check` |
-| Run workspace tests | `pnpm --filter @quality/action run test` |
+| Run workspace diagnostics       | `pnpm --filter @quality/action run check` |
+| Run workspace tests             | `pnpm --filter @quality/action run test`  |
 
 ## Resources
 

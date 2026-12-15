@@ -1,4 +1,5 @@
 ---
+
 title: GitHub Actions
 description: Run changed-file checks with annotations, summaries, and SARIF.
 ---
@@ -29,10 +30,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v2.1.0
+      - uses: santi020k/quality@v3.0.0
         id: quality
         with:
-          version: v2.1.0
+          version: v3.0.0
           changed-only: true
           report-level: warning
           fail-level: warning
@@ -42,14 +43,14 @@ jobs:
 
       - name: Upload code-scanning results
         if: always() && steps.quality.outputs.sarif != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           sarif_file: ${{ steps.quality.outputs.sarif }}
 ```
 
-With Quality 2, omitting `version` installs the same CLI version as the pinned
+Omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v2.1.0`);
+(for example `v3.0.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
 to follow the latest release. Downloaded and cached exact-version binaries are
 checked with `quality --version` before checks run.
@@ -60,14 +61,51 @@ documented migration period.
 The Action exposes `sarif`, `findings`, `tools`, and `duration-ms` outputs. Set
 `sarif: ""` to disable the public report; counts still come from a private report
 in the runner's temporary directory, removed after use. `tools` counts adapters
-that actually ran, and duration is reported even if installation or execution
-fails. On pull requests the Action compares against `origin/$GITHUB_BASE_REF`;
+that actually ran, not passes reused from the result cache, and duration is
+reported even if installation or execution fails. On pull requests the Action compares against `origin/$GITHUB_BASE_REF`;
 on pushes without a base it checks the complete project.
+
+To reuse task results between runs, restore the result cache before the Action
+and let it prune what is saved. Include the runtime your checks use in the cache
+key and every restore prefix. This example reads the installed Node.js version
+after your Node setup step.
+
+```yaml
+- id: runtime
+  shell: bash
+  run: echo "node-version=$(node --version)" >> "$GITHUB_OUTPUT"
+
+- uses: actions/cache@v6
+  with:
+    path: .quality/cache
+    key: quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-${{ github.sha }}
+    restore-keys: |
+      quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
+
+- uses: santi020k/quality@v3.0.0
+  with:
+    cache-directory: .quality/cache
+    prune-cache: true
+```
+
+`cache-directory` is relative to `working-directory`, is passed to the CLI as
+`QUALITY_CACHE_DIR`, and is echoed as an absolute path in the `cache-directory`
+output. Leave it empty to use the repository's own configuration.
+`prune-cache: true` runs `quality cache prune` after the checks so the saved
+directory stays bounded; a CLI without that command only produces a warning.
+`no-cache: true` passes `--no-cache`. To keep pull requests from saving, use
+`actions/cache/restore` on `pull_request` events and `actions/cache` on the
+default branch. All three inputs default to the previous behavior.
 
 An unsuccessful check may reflect policy findings or analyzer failures. When
 the CLI cannot complete, the Action retains its exit code and error context. `require-checks`
 defaults to true; `jobs`, `timeout-seconds`, and `max-output-bytes` expose the
-CLI's execution limits.
+CLI's execution limits. Set `fail-fast: true` to stop starting queued checks
+after a failure reaches `fail-level`. Active checks finish. When a baseline
+file is present, Quality runs the full selection before applying suppressions.
+
+To review the diff alongside these findings, pass the SARIF report to the
+optional AI review job. [Review pull requests](/ai-agents/#review-pull-requests)
 
 ## Generate a standalone workflow
 
@@ -75,7 +113,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v2.1.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v3.0.0 --locked'
 ```
 
 The generated workflow:
@@ -100,12 +138,29 @@ quality ci github \
   --command 'pnpm run verify'
 ```
 
+For a Turborepo workspace, keep root checks in the PR command and let Turbo select the affected packages. Substitute the scripts and task names your repository actually defines.
+
+```bash
+quality ci github \
+  --shared-ref '<reviewed-release-commit-sha>' \
+  --command 'pnpm run verify' \
+  --pull-request-command 'pnpm run check:root && pnpm exec turbo run check test build --affected' \
+  --turbo-cache
+```
+
+The generated caller fetches full Git history. For the PR command the shared workflow sets `TURBO_SCM_BASE` to the event's base commit and `TURBO_SCM_HEAD` to the checked-out merge commit. Pushes to main and merge-queue checks run the full command. The cache option restores `.turbo/cache`, keys it on the root `turbo.json` or `turbo.jsonc`, and saves it on the default branch. Adjust the generated path if your workspace sets a custom Turbo cache directory. [Turborepo affected runs](https://turborepo.dev/docs/reference/run#--affected)
+
 Or call `.github/workflows/reusable-pnpm-ci.yml` directly from a job. The workflow
 reads the pnpm version from `packageManager`, installs frozen dependencies, runs a
 trusted repository command and can install cached Playwright browsers or upload
 failure diagnostics. Repositories without a `packageManager` declaration must pass
 the workflow's `pnpm-version` input; generated callers add a pinned fallback. Use a
 caller matrix to shard browser jobs.
+
+For a job that builds a single workspace, set `install-filter: "@scope/site..."`
+on the reusable workflow or `setup-pnpm`. The frozen install includes that
+package and its workspace dependencies. Leave the filter empty when the job
+also needs tools installed at the repository root.
 
 Deployment credentials, database migrations, environment approvals, tagging and
 production smoke tests stay in the consuming repository. Deployment jobs can use
@@ -127,9 +182,9 @@ gates in the consuming workflow:
 - run: pnpm run verify
 ```
 
-For Turborepo or another local task runner, the next release also supports an
-opt-in task-output cache before the frozen install. The commit SHA in this example
-must be replaced with the reviewed release commit that contains these inputs:
+For Turborepo or another local task runner, `setup-pnpm` can restore cached
+task outputs before the frozen install. Replace the placeholder with a reviewed
+release commit that supports these inputs.
 
 ```yaml
 - uses: santi020k/quality/actions/setup-pnpm@<reviewed-release-commit-sha>
@@ -170,6 +225,102 @@ it does not read or own the credential. If dependency installation also requires
 private registry, provide `NODE_AUTH_TOKEN` to the setup action step so its built-in
 frozen install can authenticate. Keep that secret in the consuming repository or
 environment, and never pass it as an action input.
+
+### Recommended consumer workflow
+
+This caller cancels superseded runs, restores the pnpm store, the Turborepo task
+cache, the Quality result cache, and Playwright browsers, and checks only changed
+files on pull requests. Replace the commit SHA with the reviewed release commit
+that contains these inputs:
+
+```yaml
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@<reviewed-release-commit-sha>
+    with:
+      fetch-depth: 0
+      node-version-file: .node-version
+      quality-version: v3.0.0
+      command: quality check --require-checks
+      pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
+      quality-cache: true
+      task-cache-path: .turbo/cache
+      task-cache-save: default-branch
+      playwright-browsers: chromium
+```
+
+- **Concurrency** belongs to the caller. Cancel in-progress runs for pull
+  requests; let default-branch runs finish so they can save caches.
+- **pnpm store**: `actions/setup-node` caches it from the lockfile.
+- **Task-output cache** (`task-cache-path`): the key ends in the commit, with
+  restore prefixes for the same lockfile and task-runner configuration.
+  `task-cache-save: default-branch` saves only on the default branch and makes
+  every other ref restore-only, so pull requests cannot grow or poison the
+  cache. The default, `always`, keeps the previous behavior.
+- **Quality result cache** (`quality-cache: true`) restores `.quality/cache`
+  under `working-directory` so tasks with unchanged declared `inputs` are
+  reported as cached. It is saved on the default branch unless
+  `quality-cache-save: always` is set. Entries are content-addressed and reused
+  for identical inputs. To change the directory, set `quality-cache-path` to
+  an absolute path or a path relative to the checkout. The repository command
+  and pruning step receive the resolved path as `QUALITY_CACHE_DIR`.
+  Both the workflow and the composite action restore results only for the same
+  operating system, architecture, installed Node.js version and `quality-cache-key`.
+  Each hashes the complete namespace so `quality` and `quality-web` stay separate.
+  The first run with the new keys starts with an empty result cache.
+  The commit SHA at the end of the key lets each new commit save updated results.
+- **Pruning** runs after the repository command. The workflow calls
+  `quality cache prune` to keep at most 5000 results written or reused in the
+  last 30 days. With the composite action, add `run: quality cache prune` after
+  your checks and guard it with `if: always()`.
+- **Playwright browsers** are cached by the Playwright version resolved from the
+  installed dependency (`playwright --version`) and the browser list, so a
+  lockfile change that leaves Playwright alone keeps the cache. In the composite
+  action, a relative `PLAYWRIGHT_BROWSERS_PATH` resolves under `working-directory`.
+  Later steps receive the absolute path. The special value `0` keeps browsers
+  inside the installed `playwright-core` package.
+- **Changed-file checks**: `pull-request-command` replaces `command` on
+  `pull_request` events. `QUALITY_BASE_REF` is `origin/<base branch>`;
+  `fetch-depth: 0` makes that history available.
+- **`quality-version`** installs that exact release on Linux, macOS, or Windows
+  after verifying the archive checksum. Leave it empty when the repository
+  installs Quality itself.
+
+Jobs that keep their own steps get the same caches from the composite action:
+
+```yaml
+- uses: santi020k/quality/actions/setup-pnpm@<reviewed-release-commit-sha>
+  with:
+    node-version-file: .node-version
+    task-cache-path: .turbo/cache
+    task-cache-save: default-branch
+    quality-cache: "true"
+    playwright-browsers: chromium
+```
+
+Its `quality-cache-path` resolves the same way: empty means `.quality/cache`
+under `working-directory`, and later steps in the job receive the resolved path
+as `QUALITY_CACHE_DIR`, so `quality check` and `quality cache prune` use the
+directory that was restored.
+
+It exposes `task-cache-hit`, `quality-cache-hit`, `playwright-version`, and
+`playwright-cache-hit`. Split a serial gate first with `quality tasks import`
+and declare task `inputs`; a single opaque `pnpm run verify` task has nothing
+for these caches to reuse.
 
 ## Cost-aware CI
 

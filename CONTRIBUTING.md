@@ -41,3 +41,17 @@ pnpm changeset
 Pull requests should keep the CLI deterministic, resolve all diagnostics, and
 rebuild the committed GitHub Action bundle whenever `packages/action/src`
 changes.
+
+## Enable AI review in this repository
+
+In GitHub Actions settings, add the repository variables `QUALITY_REVIEW_PROVIDER`
+(`openai`, `anthropic`, or `gemini`) and `QUALITY_REVIEW_MODEL` (a model ID from
+that provider). Save the matching API key as the Actions secret
+`QUALITY_REVIEW_API_KEY`. Clearing either variable turns reviews off.
+
+On same-repository PRs targeting a branch that contains the reviewer, CI sends
+the PR diff and the canonical check's SARIF findings to the selected provider.
+The advisory review and token usage appear in the **AI PR review** job summary,
+including when the quality check reports findings. The job loads the reviewer
+from the PR's base commit. See the [review guide](apps/site/src/content/docs/ai-agents.md#review-pull-requests)
+for token limits and model examples.

@@ -4,14 +4,7 @@
   "title": "quality local CI report",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "schema_version",
-    "hook",
-    "started_at_unix_ms",
-    "duration_ms",
-    "status",
-    "steps"
-  ],
+  "required": ["schema_version", "hook", "started_at_unix_ms", "duration_ms", "status", "steps"],
   "properties": {
     "schema_version": { "const": 1 },
     "hook": { "type": "string" },
@@ -30,13 +23,7 @@
     "step": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "number",
-        "name",
-        "status",
-        "duration_ms",
-        "command"
-      ],
+      "required": ["number", "name", "status", "duration_ms", "command"],
       "properties": {
         "number": { "type": "integer", "minimum": 1 },
         "name": { "type": "string" },

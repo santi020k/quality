@@ -40,6 +40,7 @@ impl Repository {
     fn quality(&self, args: &[&str], inherited_repository: Option<&Self>) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_quality"));
         command
+            .env("QUALITY_AGENT", "0")
             .arg("--root")
             .arg(self.root())
             .args(args)

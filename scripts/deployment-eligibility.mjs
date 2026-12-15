@@ -17,7 +17,7 @@ export async function deploymentEligibility({ repository, sha, version }, api) {
   }
   const tag = `v${version}`;
   const release = await api(`${prefix}/releases/tags/${encodeURIComponent(tag)}`);
-  if (!release || release.draft !== false || release.prerelease !== false || release.tag_name !== tag) {
+  if (release?.draft !== false || release.prerelease !== false || release.tag_name !== tag) {
     return { eligible: false, reason: `Waiting for the published stable release ${tag}.` };
   }
   const tagged = await api(`${prefix}/commits/${encodeURIComponent(`refs/tags/${tag}`)}`);
@@ -26,12 +26,18 @@ export async function deploymentEligibility({ repository, sha, version }, api) {
   if (comparison?.status !== "ahead" && comparison?.status !== "identical") {
     throw new Error(`Release tag ${tag} is not an ancestor of the documentation source.`);
   }
-  const runs = await api(`${prefix}/actions/workflows/release.yml/runs?head_sha=${tagged.sha}&status=success&per_page=100`);
+  const runs = await api(
+    `${prefix}/actions/workflows/release.yml/runs?head_sha=${tagged.sha}&status=success&per_page=100`,
+  );
   if (!Array.isArray(runs?.workflow_runs)) throw new Error("Cannot inspect release verification runs.");
-  const candidates = runs.workflow_runs.filter((run) =>
-    run?.head_sha === tagged.sha && run.head_branch === "main" &&
-    run.head_repository?.full_name === repository && run.conclusion === "success" &&
-    (run.event === "push" || run.event === "workflow_dispatch"));
+  const candidates = runs.workflow_runs.filter(
+    (run) =>
+      run?.head_sha === tagged.sha &&
+      run.head_branch === "main" &&
+      run.head_repository?.full_name === repository &&
+      run.conclusion === "success" &&
+      (run.event === "push" || run.event === "workflow_dispatch"),
+  );
   let verified = false;
   for (const run of candidates) {
     if (!Number.isSafeInteger(run.id) || run.id < 1) throw new Error("Release verification run has no valid identity.");
@@ -68,11 +74,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const cli = JSON.parse(await readFile("crates/quality-cli/package.json", "utf8"));
     if (manifest.version !== cli.version) throw new Error("Action and CLI versions disagree.");
     if (!process.env.GH_TOKEN || !process.env.GITHUB_OUTPUT) throw new Error("Missing deployment workflow context.");
-    const result = await deploymentEligibility({
-      repository: process.env.GITHUB_REPOSITORY ?? "",
-      sha: process.env.GITHUB_SHA ?? "",
-      version: manifest.version,
-    }, (path) => githubApi(path, { token: process.env.GH_TOKEN }));
+    const result = await deploymentEligibility(
+      {
+        repository: process.env.GITHUB_REPOSITORY ?? "",
+        sha: process.env.GITHUB_SHA ?? "",
+        version: manifest.version,
+      },
+      (path) => githubApi(path, { token: process.env.GH_TOKEN }),
+    );
     await appendFile(process.env.GITHUB_OUTPUT, `eligible=${result.eligible}\nsha=${result.sha ?? ""}\n`);
     process.stdout.write(`${result.reason}\n`);
   } catch (error) {

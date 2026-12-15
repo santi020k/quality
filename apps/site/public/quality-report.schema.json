@@ -14,9 +14,34 @@
     },
     "summary": { "$ref": "#/$defs/summary" },
     "scope": { "$ref": "#/$defs/scope" },
-    "suppressed": { "type": "integer", "minimum": 0 }
+    "suppressed": { "type": "integer", "minimum": 0 },
+    "skipped": {
+      "description": "Tasks that did not start because a dependency did not pass. Any entry fails the run.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/skippedTask" }
+    },
+    "unchanged": {
+      "description": "Tasks left out of a changed-file run because none of their declared inputs changed. They do not fail the run.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/skippedTask" }
+    },
+    "duration_ms": {
+      "description": "Wall-clock time of the whole run in milliseconds.",
+      "type": "integer",
+      "minimum": 0
+    }
   },
   "$defs": {
+    "skippedTask": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "name", "reason"],
+      "properties": {
+        "tool": { "type": "string" },
+        "name": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
     "nullableString": { "type": ["string", "null"] },
     "nullableInteger": { "type": ["integer", "null"], "minimum": 0 },
     "diagnostic": {
@@ -50,13 +75,25 @@
         },
         "output": { "type": "string" },
         "output_truncated": { "type": "boolean" },
-        "guidance": { "type": "string" }
+        "guidance": { "type": "string" },
+        "cached": { "description": "The pass was reused from the result cache.", "type": "boolean" }
       }
     },
     "summary": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tools", "passed", "failed", "missing", "diagnostics", "errors", "warnings", "info", "files", "rules"],
+      "required": [
+        "tools",
+        "passed",
+        "failed",
+        "missing",
+        "diagnostics",
+        "errors",
+        "warnings",
+        "info",
+        "files",
+        "rules"
+      ],
       "properties": {
         "tools": { "type": "integer", "minimum": 0 },
         "passed": { "type": "integer", "minimum": 0 },

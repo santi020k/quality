@@ -1,9 +1,6 @@
 const prerelease = "(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?";
 const buildMetadata = "(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?";
-const releaseVersionReference = new RegExp(
-  `v\\d+\\.\\d+\\.\\d+${prerelease}${buildMetadata}`,
-  "g",
-);
+const releaseVersionReference = new RegExp(`v\\d+\\.\\d+\\.\\d+${prerelease}${buildMetadata}`, "g");
 
 export function replaceReleaseVersionReferences(contents, targetVersion) {
   return contents.replace(releaseVersionReference, (reference, offset) => {
@@ -50,10 +47,7 @@ export function mergeReleaseNotes(notes) {
 
       for (const entry of sectionEntries) {
         const existingHeading = entries.get(entry);
-        if (
-          !existingHeading ||
-          (headingPriority.get(heading) ?? 0) > (headingPriority.get(existingHeading) ?? 0)
-        ) {
+        if (!existingHeading || (headingPriority.get(heading) ?? 0) > (headingPriority.get(existingHeading) ?? 0)) {
           entries.set(entry, heading);
         }
       }
@@ -68,10 +62,7 @@ export function mergeReleaseNotes(notes) {
     )
     .map((heading) => [heading, [...entries].filter(([, value]) => value === heading)])
     .filter(([, headingEntries]) => headingEntries.length > 0)
-    .map(
-      ([heading, headingEntries]) =>
-        `### ${heading}\n\n${headingEntries.map(([entry]) => entry).join("\n\n")}`,
-    )
+    .map(([heading, headingEntries]) => `### ${heading}\n\n${headingEntries.map(([entry]) => entry).join("\n\n")}`)
     .join("\n\n");
 }
 
@@ -87,7 +78,8 @@ export function ensureReleaseHeading(contents, targetVersion, releaseNotes = "- 
   if (!unreleased.test(contents)) {
     throw new Error("Could not find the Unreleased changelog section");
   }
-  return contents.replace(unreleased, (section) =>
-    `${section.trimEnd()}\n\n## ${targetVersion}\n\n${releaseNotes.trim()}\n`,
+  return contents.replace(
+    unreleased,
+    (section) => `${section.trimEnd()}\n\n## ${targetVersion}\n\n${releaseNotes.trim()}\n`,
   );
 }

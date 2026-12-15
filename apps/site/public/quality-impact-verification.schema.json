@@ -19,7 +19,15 @@
         "required": ["id", "reason"],
         "properties": {
           "id": { "$ref": "quality-impact.schema.json#/$defs/nodeId" },
-          "reason": { "enum": ["missing result", "passed result requires exit_code 0", "node failed", "node was cancelled", "selected node was skipped"] }
+          "reason": {
+            "enum": [
+              "missing result",
+              "passed result requires exit_code 0",
+              "node failed",
+              "node was cancelled",
+              "selected node was skipped"
+            ]
+          }
         }
       }
     }

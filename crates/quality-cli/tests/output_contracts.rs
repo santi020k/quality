@@ -20,6 +20,7 @@ fn nested_project_annotations_and_sarif_use_workspace_paths() {
         }}
     }).to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(&root)
         .args(["check", "--format", "github", "--report", "report.sarif"])
@@ -56,6 +57,7 @@ fn baseline_create_accepts_explicit_execution_limits() {
         }}
     }).to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(directory.path())
         .args([

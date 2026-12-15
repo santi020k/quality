@@ -1,0 +1,37 @@
+name: Quality PR review
+description: Review a pull request with a selected AI model and optional Quality SARIF findings.
+inputs:
+  provider:
+    description: AI provider (openai, anthropic, or gemini).
+    required: true
+  model:
+    description: Text model ID from the selected provider.
+    required: true
+  api-key:
+    description: Repository secret containing the selected provider's API key.
+    required: true
+  github-token:
+    description: Token for reading the diff and optionally publishing a review.
+    default: ${{ github.token }}
+  sarif:
+    description: Optional Quality SARIF report from the same workflow run, inside the workspace.
+    required: false
+  max-input-tokens:
+    description: Skip generation when the provider counts more input tokens than this limit.
+    default: "12000"
+  max-output-tokens:
+    description: Output token limit requested from the model.
+    default: "2048"
+  publish-review:
+    description: Post the summary as a COMMENT review on the pull request.
+    default: "false"
+outputs:
+  status:
+    description: reviewed, skipped, or error.
+  input-tokens:
+    description: Provider-reported input tokens used for generation, when available.
+  output-tokens:
+    description: Provider-reported output tokens used for generation, when available.
+runs:
+  using: node24
+  main: index.mjs

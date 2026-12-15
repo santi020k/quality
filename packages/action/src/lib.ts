@@ -43,13 +43,13 @@ export function releaseRepository(
   actionRepository: string | undefined,
   fallbackRepository: string | undefined,
 ): string {
-  const repository = actionRepository || fallbackRepository;
+  const repository = actionRepository ? actionRepository : fallbackRepository;
   if (!repository) throw new Error("release repository is unavailable");
   return repository;
 }
 
 export function releaseBaseUrl(repository: string, override: string | undefined): string {
-  return (override || `https://github.com/${repository}`).replace(/\/+$/u, "");
+  return (override ? override : `https://github.com/${repository}`).replace(/\/+$/u, "");
 }
 
 export function releaseTarget(platform: NodeJS.Platform, arch: string): Platform {
@@ -92,27 +92,30 @@ export function checkArguments(inputs: {
   reportLevel: string;
   failLevel: string;
   sarif: string;
+  failFast?: boolean;
   requireChecks: boolean;
   jobs: string;
   timeoutSeconds: string;
   maxOutputBytes: string;
+  noCache?: boolean;
 }): string[] {
-  const args = [
-    "check",
-    "--format",
-    "github",
-    "--report-level",
-    inputs.reportLevel,
-    "--fail-level",
-    inputs.failLevel,
-  ];
+  const args = ["check", "--format", "github", "--report-level", inputs.reportLevel, "--fail-level", inputs.failLevel];
   if (inputs.requireChecks) args.push("--require-checks");
+  if (inputs.failFast) args.push("--fail-fast");
   if (inputs.jobs) args.push("--jobs", inputs.jobs);
   if (inputs.timeoutSeconds) args.push("--timeout-seconds", inputs.timeoutSeconds);
   if (inputs.maxOutputBytes) args.push("--max-output-bytes", inputs.maxOutputBytes);
   if (inputs.sarif) args.push("--report", inputs.sarif);
+  // Only passed on request, so releases that predate the cache keep working.
+  if (inputs.noCache) args.push("--no-cache");
   if (inputs.changedOnly && inputs.base) {
-    if (inputs.base.startsWith("-") || /[\u0000-\u001f\u007f]/u.test(inputs.base)) {
+    if (
+      inputs.base.startsWith("-") ||
+      Array.from(inputs.base).some((character) => {
+        const code = character.charCodeAt(0);
+        return code < 32 || code === 127;
+      })
+    ) {
       throw new Error("base must be a Git revision, not a command-line option or control character");
     }
     args.push(`--changed=${inputs.base}`);
@@ -140,7 +143,7 @@ export interface SarifReportSummary {
   findings: number;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

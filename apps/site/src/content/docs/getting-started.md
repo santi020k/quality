@@ -1,32 +1,77 @@
 ---
+
 title: Getting started
-description: Install quality and run the first repository check.
+description: Install Quality and run the first repository check.
 ---
 
 ## Install a native release
 
-On macOS or Linux:
+Choose the instructions for [macOS and Linux](#macos-and-linux) or
+[Windows](#windows-x86-64).
+
+### macOS and Linux
+
+Run the installer on Apple Silicon or Intel macOS, or on ARM64 or x86-64
+Linux with glibc. It verifies the archive's SHA-256 checksum.
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/santi020k/quality/v2.1.0/install.sh \
-  | sh -s -- santi020k/quality v2.1.0
+  https://raw.githubusercontent.com/santi020k/quality/v3.0.0/install.sh \
+  | sh -s -- santi020k/quality v3.0.0
 ```
 
-Install from a local checkout when developing the CLI itself:
+### Windows x86-64
+
+Download `quality-x86_64-pc-windows-msvc.zip` and its matching `.zip.sha256`
+file from [the v3.0.0 release](https://github.com/santi020k/quality/releases/tag/v3.0.0).
+Open PowerShell in the download folder and run the whole block to verify
+the checksum before extracting the CLI.
+
+```powershell
+& {
+  $ErrorActionPreference = 'Stop'
+  $zip = 'quality-x86_64-pc-windows-msvc.zip'
+  $checksum = (Get-Content -Raw -LiteralPath "$zip.sha256").Trim()
+  $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+  if ($checksum -ine "$hash  $zip") {
+    throw 'Checksum mismatch. Download both files again.'
+  }
+  $bin = Join-Path $env:LOCALAPPDATA 'Quality\bin'
+  Expand-Archive -LiteralPath $zip -DestinationPath $bin -Force
+  $env:Path = "$bin;$env:Path"
+  & (Join-Path $bin 'quality.exe') --version
+}
+```
+
+This updates `PATH` for the current session. For new terminals, add
+`%LOCALAPPDATA%\Quality\bin` to your user `Path` in **Environment Variables**.
+Open a new PowerShell window and run `quality --version` to verify the installation.
+
+### Build from source
+
+When developing the CLI itself, install from a local checkout.
 
 ```bash
 cargo install --path crates/quality-cli
 ```
 
-The release includes checksum-protected archives for x86-64 and ARM64 Linux,
-Apple Silicon and Intel macOS, and x86-64 Windows.
+## Pin the project version
 
 Quality 2 and newer support an optional `.quality-version` in the project root.
-Install the required release, then write its version without a leading `v`:
+Install the required release, then write its version without a leading `v`.
+For example, run this in Bash from the repository root.
 
-```text
-2.0.0
+```bash
+installed=$(quality --version) && printf '%s\n' "${installed#quality }" > .quality-version
+```
+
+In PowerShell, use ASCII so the file starts with the version number.
+
+```powershell
+$version = quality --version
+if ($LASTEXITCODE -eq 0) {
+  ($version -replace '^quality ', '') | Set-Content .quality-version -Encoding ascii
+}
 ```
 
 When the active CLI differs, Quality stops before executing project commands.

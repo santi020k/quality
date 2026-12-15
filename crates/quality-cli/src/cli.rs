@@ -5,11 +5,25 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
+/// The colors of `--help`: Quality's blue for headings and commands, gray for placeholders.
+pub const HELP_STYLES: clap::builder::Styles = {
+    use clap::builder::styling::{AnsiColor, Styles};
+    Styles::styled()
+        .header(AnsiColor::BrightCyan.on_default().bold())
+        .usage(AnsiColor::BrightCyan.on_default().bold())
+        .literal(AnsiColor::BrightCyan.on_default())
+        .placeholder(AnsiColor::BrightBlack.on_default())
+        .error(AnsiColor::Red.on_default().bold())
+        .valid(AnsiColor::Green.on_default())
+        .invalid(AnsiColor::Yellow.on_default())
+};
+
 #[derive(Debug, Parser)]
 #[command(
     name = "quality",
     version,
-    about = "One code-quality workflow for every project"
+    about = "One code-quality workflow for every project",
+    styles = HELP_STYLES
 )]
 pub struct Cli {
     /// Project directory. Defaults to the current directory.
@@ -41,8 +55,9 @@ pub enum Command {
     },
     /// Check installed tools and project configuration.
     Doctor {
-        #[arg(long, value_enum, default_value_t = OutputFormat::Pretty)]
-        format: OutputFormat,
+        /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Run every applicable analyzer.
     Check {
@@ -61,7 +76,7 @@ pub enum Command {
         /// Also write a SARIF report without changing console output.
         #[arg(long, value_name = "PATH")]
         report: Option<PathBuf>,
-        /// Stop after the first failure instead of running tools concurrently.
+        /// Stop scheduling on failure and finish active checks. With a baseline, evaluate the complete run.
         #[arg(long)]
         fail_fast: bool,
         /// Check files changed since BASE. With no BASE, include local changes since HEAD.
@@ -76,6 +91,9 @@ pub enum Command {
         /// Fail when no check adapters are configured, while allowing changed scopes to skip work.
         #[arg(long)]
         require_checks: bool,
+        /// Run selected checks without reading or writing the result cache.
+        #[arg(long)]
+        no_cache: bool,
     },
     /// Format the project or verify formatting without changing files.
     Format {
@@ -128,29 +146,7 @@ pub enum Command {
     /// Generate continuous-integration configuration.
     Ci {
         #[command(subcommand)]
-        command: Option<CiCommand>,
-        /// Replace an existing workflow. Deprecated shorthand for `ci github --force`.
-        #[arg(long, hide = true)]
-        force: bool,
-        /// Install command. Deprecated shorthand for `ci github --install COMMAND`.
-        #[arg(
-            long,
-            value_name = "COMMAND",
-            conflicts_with = "shared_ref",
-            hide = true
-        )]
-        install: Option<String>,
-        /// Shared workflow reference. Deprecated shorthand for `ci github --shared-ref REF`.
-        #[arg(long, value_name = "REF", conflicts_with = "install", hide = true)]
-        shared_ref: Option<String>,
-        /// Shared workflow command. Deprecated shorthand for `ci github --command COMMAND`.
-        #[arg(
-            long = "command",
-            value_name = "COMMAND",
-            requires = "shared_ref",
-            hide = true
-        )]
-        shared_command: Option<String>,
+        command: CiCommand,
     },
     /// Audit or configure a folder containing multiple Git repositories.
     Repositories {
@@ -162,10 +158,70 @@ pub enum Command {
         #[command(subcommand)]
         command: ImpactCommand,
     },
+    /// Manage the repository-defined tasks in quality.yml.
+    Tasks {
+        #[command(subcommand)]
+        command: TasksCommand,
+    },
+    /// Inspect, prune, or clear the result cache.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
     /// Install and run package-manager-independent Git hooks.
     Hooks {
         #[command(subcommand)]
         command: HooksCommand,
+    },
+    /// Run the configured pre-pull gate, then git pull with the supplied arguments.
+    Pull {
+        /// Arguments for git pull, for example: -- --ff-only origin main.
+        #[arg(last = true, value_name = "GIT_ARGS")]
+        args: Vec<OsString>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CacheCommand {
+    /// Print the resolved cache directory.
+    Dir,
+    /// Remove cached results that are old or beyond the entry limit.
+    Prune {
+        /// Remove results not written or reused within this many days.
+        #[arg(long, value_name = "DAYS", default_value = "30")]
+        max_age_days: u64,
+        /// Keep at most this many of the most recently used results.
+        #[arg(long, value_name = "COUNT", default_value = "5000")]
+        max_entries: usize,
+        /// Report what would be removed without deleting anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove every cached result and adapter cache.
+    Clear,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TasksCommand {
+    /// Split a serial package script (`a && b`, `run-s a b`) into ordered tasks.
+    Import {
+        /// Package script to split. Defaults to the detected repository gate.
+        script: Option<String>,
+        /// Print the plan and the resulting tasks without writing quality.yml.
+        #[arg(long)]
+        dry_run: bool,
+        /// Run the named step without waiting for earlier steps. Repeat or comma-separate IDs.
+        #[arg(long, value_name = "ID", value_delimiter = ',')]
+        independent: Vec<String>,
+        /// Also free read-only lint, type, format, spell, and unused-code checks from the order.
+        #[arg(long)]
+        independent_known: bool,
+        /// Replace existing tasks that use the same IDs.
+        #[arg(long)]
+        force: bool,
+        /// Choose which repository script is detected when SCRIPT is omitted.
+        #[arg(long, value_enum, default_value_t = GateProfile::Auto)]
+        gate: GateProfile,
     },
 }
 
@@ -184,6 +240,33 @@ pub enum ImpactCommand {
         /// Select every configured node, regardless of changed paths.
         #[arg(long)]
         full: bool,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Plan committed changes, then run the selected nodes in dependency order.
+    Run {
+        #[arg(long, default_value = "quality-impact.json", value_name = "PATH")]
+        config: PathBuf,
+        #[arg(long, required_unless_present = "full", value_name = "REF")]
+        base: Option<String>,
+        #[arg(long, default_value = "HEAD", value_name = "REF")]
+        head: String,
+        #[arg(long, value_enum, default_value_t = ImpactComparison::MergeBase)]
+        comparison: ImpactComparison,
+        /// Select every configured node, regardless of changed paths.
+        #[arg(long)]
+        full: bool,
+        #[command(flatten)]
+        execution: ExecutionOptions,
+        /// Reuse clean passes of nodes whose declared and global inputs are unchanged.
+        #[arg(long)]
+        cache: bool,
+        /// Write the executed plan for `quality impact verify`.
+        #[arg(long, value_name = "PATH")]
+        plan: Option<PathBuf>,
+        /// Write commit-bound results; requires a clean checkout at the planned HEAD before and after execution.
+        #[arg(long, value_name = "PATH")]
+        results: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
         format: CiOutputFormat,
     },
@@ -206,23 +289,32 @@ pub enum ImpactComparison {
     Direct,
 }
 
+#[derive(Debug, Args)]
+pub struct GithubWorkflowOptions {
+    /// Replace an existing workflow.
+    #[arg(long)]
+    pub force: bool,
+    /// Command CI should run to install quality (for example, a pinned Cargo --git command).
+    #[arg(long, value_name = "COMMAND", conflicts_with = "shared_ref")]
+    pub install: Option<String>,
+    /// Version tag or immutable commit for the shared santi020k/quality pnpm workflow.
+    #[arg(long, value_name = "REF", conflicts_with = "install")]
+    pub shared_ref: Option<String>,
+    /// Trusted repository command executed by the shared pnpm workflow.
+    #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
+    pub command: Option<String>,
+    /// Trusted command for pull requests. Other events use --command.
+    #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
+    pub pull_request_command: Option<String>,
+    /// Restore .turbo/cache and save task outputs on the default branch.
+    #[arg(long, requires = "shared_ref")]
+    pub turbo_cache: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum CiCommand {
     /// Generate a GitHub Actions workflow.
-    Github {
-        /// Replace an existing workflow.
-        #[arg(long)]
-        force: bool,
-        /// Command CI should run to install quality (for example, a pinned Cargo --git command).
-        #[arg(long, value_name = "COMMAND", conflicts_with = "shared_ref")]
-        install: Option<String>,
-        /// Version tag or immutable commit for the shared santi020k/quality pnpm workflow.
-        #[arg(long, value_name = "REF", conflicts_with = "install")]
-        shared_ref: Option<String>,
-        /// Trusted repository command executed by the shared pnpm workflow.
-        #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
-        command: Option<String>,
-    },
+    Github(GithubWorkflowOptions),
     /// Inspect pull-request workflow coverage before running a local gate.
     Plan {
         /// Configured Git hook whose steps define the local gate.
@@ -435,6 +527,9 @@ pub enum RepositoriesCommand {
         /// Exit unsuccessfully when a selected condition is found. Repeat or comma-separate values.
         #[arg(long, value_enum, value_name = "CONDITION", value_delimiter = ',')]
         fail_on: Vec<AuditFailureCondition>,
+        /// Compare shared Quality Action and reusable workflow references with a full commit SHA.
+        #[arg(long, value_name = "SHA", value_parser = parse_action_target)]
+        action_target: Option<String>,
     },
     /// Create quality.yml in repositories that do not have one.
     Apply {
@@ -444,6 +539,14 @@ pub enum RepositoriesCommand {
         #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
         format: AdoptionFormat,
     },
+}
+
+fn parse_action_target(value: &str) -> Result<String, String> {
+    if value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        Err("expected a full 40-character hexadecimal commit SHA".to_owned())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -510,6 +613,8 @@ pub enum OutputFormat {
     Pretty,
     /// Emit compact, bounded Markdown for AI coding agents.
     Agent,
+    /// Emit `file:line:col: severity: message [rule]` lines for editor problem matchers.
+    Editor,
     Json,
     Sarif,
     /// Emit GitHub Actions workflow commands for inline annotations.

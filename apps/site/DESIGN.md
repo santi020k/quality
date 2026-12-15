@@ -1,25 +1,31 @@
 # Quality documentation design
 
-Quality shares the sculpted composition of the santi020k website and theme:
-clear typography, a compact floating navigation dock, one aligned grid, open numbered rows,
-quiet reading surfaces, and short purposeful motion. It retains its own blue
-identity and the deterministic developer-tool character of the product.
+The site pairs the lowercase Wildcard wordmark and serif headings with Lumen’s
+self-hosted Inter for interface text. Curved braces enclose the name. The
+asterisk above the `i` stands for every tool in one command. The braces close
+around that asterisk to form the `{*}` icon.
+
+The site sets `color-scheme` on the logo image so `public/logo.svg` follows the
+selected theme. Plum (`#291027`) and violet (`#773dc3`) switch to ivory
+(`#faf3eb`) and lilac (`#d9afff`) in dark mode. Keep the fixed light and dark
+SVGs in `docs/assets/readme/` in sync. The wordmark hides its byline at 260px
+and below. The favicon uses simplified paths at 20px and below. The Apple
+touch icon uses the full mark on an opaque lilac square (`#e0baf7`).
 
 ## Shared contracts
 
 - `src/styles/global.css` owns Quality's public Lumen semantic token overrides,
-  shared gutters, reading styles, header, and footer. The existing blue palette is
-  explicit so future Lumen defaults cannot silently rebrand the site.
+  shared gutters, reading styles, header, and footer. It imports the Lumen foundation. Each Astro component brings its own styles.
 - `src/components/SiteHeader.astro` uses Lumen navigation, theme, button, and
-  dialog primitives. Its solid dock keeps the identity, centered desktop links, and
+  dialog primitives. Its sticky header keeps the identity, centered desktop links, and
   grouped utilities together while scrolling. The mobile dialog owns focus and
   dismissal through Lumen.
 - `src/lib/docs-navigation.ts` is the source of guide order for the sidebar,
   mobile menus, previous/next links, and language-model documentation endpoints.
 - `src/pages/index.astro` owns homepage composition and its scoped styles.
-  The terminal is explicitly labeled as an example. Lumen Code and CodeTabs
-  supply copy controls and keyboard interaction.
-- `src/pages/[slug].astro` applies one reading template to all eleven guides.
+  The example terminal uses Lumen CopyButton. CodeTabs provides keyboard navigation,
+  clipboard recovery, and a scroll cue when commands overflow.
+- `src/pages/[slug].astro` applies one reading template to every guide.
   Tables of contents come from rendered headings; every guide exposes its
   Markdown source and neighboring pages. Article content is never hidden behind
   reveal animation.
@@ -29,6 +35,14 @@ identity and the deterministic developer-tool character of the product.
 - `src/scripts/site.ts` owns only consumer lifecycle behavior: preserve theme
   during swaps, dismiss navigation before routing, and make overflowing reading
   examples keyboard reachable. Lumen owns primitive interaction behavior.
+- Header search uses Lumen SearchDialog. `src/pages/search-index.json.ts` builds
+  one record per guide and per `##`/`###` section at build time, and
+  `src/scripts/search.ts` loads it on the first query and ranks matches in the
+  browser. Without script, the trigger opens the documentation overview.
+- `scripts/heading-anchors.mjs` renders Lumen HeadingAnchor markup around guide
+  `##` and `###` headings. Satteri runs it before Astro assigns heading ids, so
+  it assigns them with Astro's slugger; the ids, the page outline, and search
+  links stay identical.
 - The existing Satteri Markdown processor applies protected external links at
   build time. Internal routes, fragments, and downloads keep native navigation.
 

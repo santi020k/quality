@@ -14,9 +14,13 @@ fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_PREFIX",
+        // Quality keeps a developer's Pawl format; fixtures test its default.
+        "PAWL_FORMAT",
     ] {
         command.env_remove(variable);
     }
+    // A person's run, whatever coding agent runs the tests.
+    command.env("QUALITY_AGENT", "0");
     command
 }
 
@@ -29,6 +33,7 @@ fn quality(root: &std::path::Path, args: &[&str]) -> Output {
         .expect("quality should execute")
 }
 
+#[cfg(unix)]
 fn quality_with_path(root: &std::path::Path, args: &[&str], path: &std::path::Path) -> Output {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let joined = std::env::join_paths(
@@ -229,7 +234,11 @@ fn init_preserves_the_canonical_repository_check() {
         temp.path().join("package.json"),
         r#"{
             "packageManager":"pnpm@11.0.0",
-            "scripts":{"verify":"pnpm run lint && pnpm run typecheck"},
+            "scripts":{
+                "verify":"pnpm run lint && pnpm run typecheck",
+                "lint":"eslint . && node check.cjs",
+                "typecheck":"tsc --noEmit"
+            },
             "devDependencies":{"eslint":"9.0.0"}
         }"#,
     )
@@ -241,10 +250,136 @@ fn init_preserves_the_canonical_repository_check() {
     let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
     assert!(config.contains("eslint:"));
     assert!(config.contains("check: false"));
-    assert!(config.contains("repository-check:"));
-    assert!(config.contains("name: Repository check (verify)"));
-    assert!(config.contains("command: pnpm"));
-    assert!(config.contains("- verify"));
+    // Each task keeps its own package script and their order is preserved.
+    assert!(!config.contains("repository-check:"), "{config}");
+    assert!(config.contains("The `verify` script was split"), "{config}");
+    assert!(config.contains("--independent-known"), "{config}");
+    let parsed: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+    assert_eq!(
+        parsed["tasks"]["lint"]["args"],
+        serde_json::json!(["run", "lint"])
+    );
+    assert!(parsed["tasks"]["lint"].get("depends_on").is_none());
+    assert_eq!(
+        parsed["tasks"]["typecheck"]["depends_on"],
+        serde_json::json!(["lint"])
+    );
+    assert!(parsed["tasks"]["typecheck"].get("inputs").is_none());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("split into 2 ordered tasks"), "{text}");
+    assert!(text.contains("declaring `inputs`"), "{text}");
+
+    // Re-running never rewrites an existing configuration implicitly.
+    let again = quality(temp.path(), &["init"]);
+    assert!(!again.status.success());
+    assert_eq!(
+        fs::read_to_string(temp.path().join("quality.yml")).unwrap(),
+        config
+    );
+}
+
+#[test]
+fn init_hint_names_the_gate_script_it_split() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("package.json"),
+        r#"{
+            "packageManager":"pnpm@11.0.0",
+            "scripts":{
+                "verify":"pnpm run test",
+                "verify:fast":"pnpm run lint && pnpm run typecheck",
+                "lint":"eslint .",
+                "typecheck":"tsc --noEmit",
+                "test":"node --test"
+            },
+            "devDependencies":{"eslint":"9.0.0"}
+        }"#,
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["init", "--gate", "fast"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    // Without the script, `tasks import` would pick `verify`, the Auto gate.
+    assert!(
+        text.contains("`quality tasks import verify:fast --independent-known --force`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn init_keeps_a_gate_that_needs_a_shell_as_one_task() {
+    for script in [
+        "pnpm run lint | tee lint.log",
+        "pnpm run lint || true",
+        ": && node --version",
+        "node lint.mjs && node build.mjs\nnode test.mjs",
+        "node lint.mjs && node check.mjs src/[ab].ts",
+        "CI=1 pnpm run lint && pnpm run typecheck",
+        "eslint .",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("package.json"),
+            serde_json::json!({
+                "packageManager": "pnpm@11.0.0",
+                "scripts": {"verify": script},
+                "devDependencies": {"eslint": "9.0.0"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let output = quality(temp.path(), &["init"]);
+
+        assert!(output.status.success(), "{script}");
+        let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
+        assert!(config.contains("repository-check:"), "{script}: {config}");
+        assert!(config.contains("name: Repository check (verify)"));
+        assert!(config.contains("command: pnpm"));
+        assert!(config.contains("- verify"));
+        assert!(config.contains("check: false"));
+        assert!(!config.contains("depends_on"), "{script}: {config}");
+        assert!(!config.contains("was split"), "{script}: {config}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("ordered tasks"));
+    }
+}
+
+#[test]
+fn generated_gates_keep_direct_commands_in_the_package_script_environment() {
+    for (manager, command) in [
+        ("npm", &["init"][..]),
+        ("bun", &["init"][..]),
+        ("pnpm", &["init"][..]),
+        (
+            "pnpm",
+            &["preset", "apply", "minimal", "--only", "javascript"][..],
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("package.json"),
+            serde_json::json!({
+                "packageManager": format!("{manager}@1.0.0"),
+                "scripts": {"verify": "printf x && node check.cjs"},
+                "devDependencies": {"eslint": "9.0.0", "typescript": "6.0.0"},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let output = quality(temp.path(), command);
+        assert!(output.status.success(), "{manager} {command:?}: {output:?}");
+        let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
+        let parsed: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+        let tasks = parsed["tasks"].as_object().unwrap();
+        assert_eq!(tasks.len(), 1, "{config}");
+        assert_eq!(tasks["repository-check"]["command"], manager);
+        assert_eq!(
+            tasks["repository-check"]["args"],
+            serde_json::json!(["run", "verify"])
+        );
+    }
 }
 
 #[test]
@@ -252,7 +387,14 @@ fn init_selects_fast_and_full_repository_gates_explicitly() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(
         temp.path().join("package.json"),
-        r#"{"scripts":{"verify:fast":"eslint .","verify:full":"pnpm test && pnpm build"}}"#,
+        r#"{
+            "scripts":{
+                "verify:fast":"eslint .",
+                "verify:full":"pnpm test && pnpm build",
+                "test":"node test.mjs",
+                "build":"node build.mjs"
+            }
+        }"#,
     )
     .unwrap();
 
@@ -265,7 +407,17 @@ fn init_selects_fast_and_full_repository_gates_explicitly() {
     let full = quality(temp.path(), &["init", "--dry-run", "--gate", "full"]);
     assert!(full.status.success());
     let full = String::from_utf8_lossy(&full.stdout);
-    assert!(full.contains("Repository check (verify:full)"));
+    // `verify:full` is a serial chain, so its steps are imported in order.
+    assert!(
+        full.contains("The `verify:full` script was split"),
+        "{full}"
+    );
+    assert!(!full.contains("Repository check"), "{full}");
+    let parsed: serde_json::Value = yaml_serde::from_str(&full).unwrap();
+    assert_eq!(
+        parsed["tasks"]["build"]["depends_on"],
+        serde_json::json!(["test"])
+    );
 }
 
 #[test]
@@ -300,8 +452,10 @@ fn init_imports_existing_pre_commit_and_pre_push_scripts() {
         temp.path().join("package.json"),
         r#"{
   "packageManager": "pnpm@11.22.0",
+  "devDependencies": {"@santi020k/pawl": "1.0.0"},
   "scripts": {
     "pre-commit": "lint-staged",
+    "prepull": "git diff --check HEAD",
     "pre-push": "pnpm run check && pnpm test"
   }
 }
@@ -322,6 +476,38 @@ fn init_imports_existing_pre_commit_and_pre_push_scripts() {
     assert!(config.contains("pre-push:"));
     assert!(config.contains("- pre-commit"));
     assert!(config.contains("- pre-push"));
+    assert!(config.contains("- prepull"));
+    assert!(!config.contains("Check changed files with Pawl"));
+}
+
+#[test]
+fn init_generates_local_companion_hooks_without_package_scripts() {
+    let temp = tempfile::tempdir().unwrap();
+    for (manager, prefix) in [
+        ("pnpm", vec!["exec"]),
+        ("npm", vec!["exec", "--no", "--"]),
+        ("bun", vec!["x", "--no-install"]),
+        ("yarn", vec!["exec"]),
+    ] {
+        let manifest = serde_json::json!({
+            "packageManager": format!("{manager}@1.0.0"),
+            "devDependencies": {"@santi020k/pawl": "1.0.0", "@santi020k/commitprompt": "1.1.0"}
+        });
+        fs::write(temp.path().join("package.json"), manifest.to_string()).unwrap();
+        let output = quality(temp.path(), &["init", "--dry-run"]);
+        assert!(output.status.success());
+        let config: serde_json::Value = yaml_serde::from_slice(&output.stdout).unwrap();
+        for (event, tail, forward) in [
+            ("pre-commit", ["pawl", "check", "--changed"], false),
+            ("commit-msg", ["commitprompt", "validate", "--input"], true),
+        ] {
+            let step = &config["hooks"][event]["steps"][0];
+            let args = prefix.iter().copied().chain(tail).collect::<Vec<_>>();
+            assert_eq!(step["args"], serde_json::json!(args));
+            assert_eq!(step["command"], manager);
+            assert_eq!(step["pass_hook_args"], forward);
+        }
+    }
 }
 
 #[test]
@@ -373,6 +559,7 @@ fn init_does_not_import_a_recursive_local_ci_hook_script() {
         r#"{
             "scripts":{
                 "pre-push":"npm run --if-present local-gate",
+                "pre-pull":"quality --root=. pull -- --ff-only",
                 "local-gate":"quality --root . ci local"
             }
         }"#,
@@ -384,6 +571,7 @@ fn init_does_not_import_a_recursive_local_ci_hook_script() {
     assert!(output.status.success());
     let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
     assert!(!config.contains("pre-push:"));
+    assert!(!config.contains("pre-pull:"));
     assert!(!config.contains("local-gate"));
 }
 
@@ -2094,6 +2282,39 @@ fn ci_generates_a_thin_shared_pnpm_workflow() {
 }
 
 #[test]
+fn shared_ci_generates_turbo_cache_and_an_event_specific_command_on_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("pnpm-lock.yaml"), "").unwrap();
+    let pr_command = r#"pnpm run check:root && pnpm exec turbo run test --affected"#;
+    let args = [
+        "ci",
+        "github",
+        "--shared-ref",
+        "v3.0.0",
+        "--command",
+        "pnpm run verify",
+        "--pull-request-command",
+        pr_command,
+        "--turbo-cache",
+    ];
+    assert_eq!(quality(root, &args).status.code(), Some(2));
+    let path = root.join(".github/workflows/quality.yml");
+    assert!(!path.exists());
+    fs::write(root.join("turbo.jsonc"), "{}").unwrap();
+    assert!(quality(root, &args).status.success());
+    let workflow: serde_json::Value = yaml_serde::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(workflow["on"].get("merge_group").is_some());
+    let inputs = &workflow["jobs"]["ci"]["with"];
+    assert_eq!(inputs["command"], "pnpm run verify");
+    assert_eq!(inputs["pull-request-command"], pr_command);
+    assert_eq!(inputs["fetch-depth"], 0);
+    assert_eq!(inputs["task-cache-path"], ".turbo/cache");
+    assert_eq!(inputs["task-cache-config-path"], "turbo.jsonc");
+    assert_eq!(inputs["task-cache-save"], "default-branch");
+}
+
+#[test]
 fn ci_shared_workflow_uses_only_root_markers_and_repository_pnpm() {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir_all(temp.path().join("packages/app")).unwrap();
@@ -2174,13 +2395,18 @@ fn ci_shared_workflow_requires_pnpm_and_a_command() {
 }
 
 #[test]
-fn ci_keeps_the_legacy_github_generator_syntax() {
+fn ci_requires_a_subcommand_before_workflow_options() {
     let temp = tempfile::tempdir().unwrap();
-
-    let output = quality(temp.path(), &["ci", "--install", "./install-quality"]);
-
-    assert!(output.status.success());
-    assert!(temp.path().join(".github/workflows/quality.yml").exists());
+    for args in [
+        &["ci"][..],
+        &["ci", "--install", "./install-quality"],
+        &["ci", "--shared-ref", "v3.0.0", "--command", "pnpm test"],
+        &["ci", "--force", "github", "--install", "./install-quality"],
+    ] {
+        let output = quality(temp.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(!temp.path().join(".github").exists());
+    }
 }
 
 #[test]
@@ -2598,6 +2824,102 @@ fn repositories_audit_and_apply_emit_an_adoption_report() {
 }
 
 #[test]
+fn repositories_audit_compares_direct_quality_workflow_references() {
+    let repo = tempfile::tempdir().unwrap();
+    initialize_git(repo.path());
+    let workflows = repo.path().join(".github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    let target = "abcde12345".repeat(4);
+    fs::write(
+        workflows.join("ci.yaml"),
+        format!(
+            r"
+jobs:
+  build:
+    steps:
+      - uses: santi020k/quality/actions/setup-pnpm@v1
+      - uses: 'santi020k/quality/actions/setup-pnpm@v1' # same pin
+      - uses: santi020k/quality@{target}
+      - uses: santi020k/quality-other@main
+      - run: echo 'uses santi020k/quality@ignored'
+  shared:
+    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@main
+"
+        ),
+    )
+    .unwrap();
+    let audit = quality(
+        repo.path(),
+        &[
+            "repositories",
+            "audit",
+            "--action-target",
+            &target.to_uppercase(),
+            "--format",
+            "json",
+        ],
+    );
+    assert!(audit.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&audit.stdout).unwrap();
+    assert_matches_published_schema(
+        &report,
+        include_str!("../../../apps/site/public/quality-repositories.schema.json"),
+    );
+    assert_eq!(report["action_target"], target);
+    let pins = report["repositories"][0]["action_pins"].as_array().unwrap();
+    assert_eq!(pins.len(), 3);
+    assert_eq!(pins[0]["needs_update"], false);
+    assert_eq!(pins[1]["current_ref"], "main");
+    assert_eq!(pins[2]["current_ref"], "v1");
+    assert_eq!(pins[2]["needs_update"], true);
+    assert_eq!(pins[2]["workflow"], ".github/workflows/ci.yaml");
+    assert!(!repo.path().join("quality.yml").exists());
+
+    // One unreadable workflow is reported on its repository; the audit goes on.
+    fs::write(
+        workflows.join("broken.yml"),
+        "jobs: [
+",
+    )
+    .unwrap();
+    let broken = quality(
+        repo.path(),
+        &[
+            "repositories",
+            "audit",
+            "--action-target",
+            &target,
+            "--format",
+            "json",
+        ],
+    );
+    assert!(broken.status.success(), "{broken:?}");
+    let report: serde_json::Value = serde_json::from_slice(&broken.stdout).unwrap();
+    assert_matches_published_schema(
+        &report,
+        include_str!("../../../apps/site/public/quality-repositories.schema.json"),
+    );
+    let entry = &report["repositories"][0];
+    assert!(entry.get("action_pins").is_none(), "{entry}");
+    assert!(
+        entry["action_pins_error"]
+            .as_str()
+            .unwrap()
+            .contains("broken.yml"),
+        "{entry}"
+    );
+    fs::remove_file(workflows.join("broken.yml")).unwrap();
+    assert!(
+        !quality(
+            repo.path(),
+            &["repositories", "audit", "--action-target", "abc123"]
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
 fn repositories_audit_can_fail_on_invalid_configuration() {
     let parent = tempfile::tempdir().unwrap();
     let repository = parent.path().join("invalid");
@@ -2667,6 +2989,276 @@ fn repositories_audit_can_fail_on_missing_toolchain() {
     assert!(String::from_utf8_lossy(&strict.stdout).contains("missing: swiftlint"));
 }
 
+#[test]
+fn push_hook_replays_real_ref_updates_and_only_exports_a_verified_range() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("work");
+    let remote = temp.path().join("remote.git");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&remote).unwrap();
+    initialize_git(&root);
+    git(&remote, &["init", "--bare"]);
+    git(&root, &["checkout", "-b", "topic"]);
+    git(
+        &root,
+        &["remote", "add", "destination", remote.to_str().unwrap()],
+    );
+    fs::write(
+        root.join("quality.yml"),
+        r#"version: 1
+hooks:
+  pre-push:
+    expose_push_range: true
+    steps:
+      - command: git
+        args: [-c, 'alias.capture=!sh capture.sh first', capture]
+      - command: git
+        args: [-c, 'alias.capture=!sh capture.sh second', capture]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("capture.sh"),
+        r#"set -eu
+cat > ".git/$1.refs"
+printf '%s/%s' "${QUALITY_PUSH_BASE-}" "${QUALITY_PUSH_HEAD-}" > ".git/$1.range"
+if test "$1" = first && test -f .git/dirty-after-first; then
+    printf 'changed by the first step\n' > tracked.txt
+fi
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("tracked.txt"), "original\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "fixture"]);
+    assert!(quality(&root, &["hooks", "install"]).status.success());
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_quality"))
+        .parent()
+        .unwrap();
+    let path = std::env::join_paths(std::iter::once(bin.to_owned()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let push = |updates: &[&str]| {
+        let pushed = isolated_command("git")
+            .current_dir(&root)
+            .args(["push", "destination"])
+            .args(updates)
+            .env("PATH", &path)
+            .env("QUALITY_PUSH_BASE", "stale")
+            .env("QUALITY_PUSH_HEAD", "stale")
+            .output()
+            .unwrap();
+        assert!(
+            pushed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&pushed.stderr)
+        );
+        let refs = fs::read_to_string(root.join(".git/first.refs")).unwrap();
+        assert!(!refs.is_empty());
+        assert_eq!(
+            refs,
+            fs::read_to_string(root.join(".git/second.refs")).unwrap()
+        );
+        let ranges = ["first", "second"]
+            .map(|step| fs::read_to_string(root.join(format!(".git/{step}.range"))).unwrap());
+        (refs, ranges)
+    };
+    let head = || {
+        let result = isolated_command("git")
+            .current_dir(&root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    let target = "refs/heads/topic:refs/heads/release-test";
+    let no_range = ["/", "/"];
+    let base = head();
+    assert_eq!(push(&[target]).1, no_range); // New remote branch.
+    git(&root, &["commit", "--allow-empty", "-qm", "fast forward"]);
+    let new_head = head();
+    let (refs, ranges) = push(&[target]);
+    assert_eq!(
+        refs.trim_end(),
+        format!("refs/heads/topic {new_head} refs/heads/release-test {base}")
+    );
+    let verified = format!("{base}/{new_head}");
+    assert_eq!(ranges, [verified.as_str(); 2]);
+    // A step may change inputs before the next check runs.
+    git(&root, &["commit", "--allow-empty", "-qm", "step mutation"]);
+    let next_head = head();
+    let dirty_marker = root.join(".git/dirty-after-first");
+    fs::write(&dirty_marker, "").unwrap();
+    assert_eq!(
+        push(&[target]).1,
+        [format!("{new_head}/{next_head}").as_str(), "/"]
+    );
+    fs::remove_file(dirty_marker).unwrap();
+    git(&root, &["restore", "--", "tracked.txt"]);
+    // A clean commit range cannot describe unstaged or untracked inputs.
+    git(&root, &["commit", "--allow-empty", "-qm", "more work"]);
+    fs::write(root.join("untracked"), "").unwrap();
+    assert_eq!(push(&[target]).1, no_range);
+    fs::remove_file(root.join("untracked")).unwrap();
+    // Index flags hide a tracked edit from `git status`, so no range is exported.
+    for flag in ["assume-unchanged", "skip-worktree"] {
+        git(&root, &["commit", "--allow-empty", "-qm", flag]);
+        git(
+            &root,
+            &["update-index", &format!("--{flag}"), "tracked.txt"],
+        );
+        fs::write(root.join("tracked.txt"), "hidden edit\n").unwrap();
+        assert_eq!(push(&[target]).1, no_range, "{flag}");
+        git(
+            &root,
+            &["update-index", &format!("--no-{flag}"), "tracked.txt"],
+        );
+        git(&root, &["restore", "--", "tracked.txt"]);
+    }
+    git(
+        &root,
+        &["commit", "--allow-empty", "-qm", "multiple updates"],
+    );
+    let (refs, ranges) = push(&[target, "HEAD:refs/heads/other"]);
+    assert_eq!(refs.lines().count(), 2);
+    assert_eq!(ranges, no_range);
+    assert_eq!(push(&[":refs/heads/other"]).1, no_range);
+    git(&root, &["checkout", "-qb", "diverged", &base]);
+    git(
+        &root,
+        &["commit", "--allow-empty", "-qm", "divergent history"],
+    );
+    assert_eq!(push(&["+HEAD:refs/heads/release-test"]).1, no_range);
+    git(&root, &["checkout", "-q", "topic"]);
+    git(&root, &["branch", "unpublished", "HEAD~1"]);
+    // A valid fast-forward to a different local commit cannot narrow checks on this checkout.
+    assert_eq!(push(&[&format!("{base}:refs/heads/side")]).1, no_range);
+    assert_eq!(
+        push(&["refs/heads/unpublished:refs/heads/side"]).1,
+        no_range
+    );
+
+    // A local replay has no Git push context, even with stale values in the shell.
+    let local = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(&root)
+        .args(["ci", "local", "--step", "1"])
+        .env("QUALITY_PUSH_BASE", &base)
+        .env("QUALITY_PUSH_HEAD", &new_head)
+        .output()
+        .unwrap();
+    assert!(local.status.success());
+    assert_eq!(
+        fs::read_to_string(root.join(".git/first.range")).unwrap(),
+        "/"
+    );
+}
+
+#[test]
+fn pre_push_fans_out_large_binary_input_without_enabling_range_detection() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        r#"version: 1
+hooks:
+  pre-push:
+    steps:
+      - command: git
+        args: [-c, 'alias.capture=!cat > .git/first', capture]
+      - command: git
+        args: [-c, 'alias.capture=!cat > .git/second', capture]
+"#,
+    )
+    .unwrap();
+    let mut hook = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(root)
+        .args(["hooks", "run", "pre-push", "origin", "fixture"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = [0xff, 0, b'\n', b' '].repeat(40_000);
+    hook.stdin.take().unwrap().write_all(&input).unwrap();
+    let output = hook.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(root.join(".git/first")).unwrap(), input);
+    assert_eq!(fs::read(root.join(".git/second")).unwrap(), input);
+}
+
+#[test]
+fn pull_checks_the_gate_before_fetching_and_forwards_git_arguments() {
+    let temp = tempfile::tempdir().unwrap();
+    let remote = temp.path().join("source repo");
+    let checkout = temp.path().join("checkout");
+    fs::create_dir(&remote).unwrap();
+    fs::create_dir(&checkout).unwrap();
+    initialize_git(&remote);
+    initialize_git(&checkout);
+    git(&remote, &["checkout", "-b", "source"]);
+    fs::write(remote.join("incoming"), "change").unwrap();
+    git(&remote, &["add", "incoming"]);
+    git(&remote, &["commit", "-qm", "fixture"]);
+    let args = [
+        "pull",
+        "--",
+        "--ff-only",
+        remote.to_str().unwrap(),
+        "source",
+    ];
+    let unconfigured = quality(&checkout, &args);
+    assert_eq!(unconfigured.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&unconfigured.stderr)
+            .contains("add `hooks.pre-pull` or run `git pull`"),
+        "{}",
+        String::from_utf8_lossy(&unconfigured.stderr)
+    );
+    fs::write(checkout.join("quality.yml"), "version: 1\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [config, --local, --get, quality.ready]\n").unwrap();
+    // This gate also works in clones where another tool manages native hooks.
+    git(&checkout, &["config", "core.hooksPath", ".custom-hooks"]);
+    assert!(quality(&checkout, &["hooks", "install"]).status.success());
+    let status = quality(&checkout, &["hooks", "status"]);
+    assert!(status.status.success());
+    assert!(String::from_utf8_lossy(&status.stdout).contains("quality pull"));
+    assert!(!checkout.join(".custom-hooks/pre-pull").exists());
+    assert_eq!(quality(&checkout, &args).status.code(), Some(1));
+    assert!(!checkout.join(".git/FETCH_HEAD").exists());
+    git(&checkout, &["config", "quality.ready", "true"]);
+    let pulled = quality(&checkout, &args);
+    assert!(
+        pulled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pulled.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join("incoming")).unwrap(),
+        "change"
+    );
+    // A passing gate must also propagate a failed pull.
+    assert!(
+        !quality(
+            &checkout,
+            &["pull", "--", remote.to_str().unwrap(), "missing"]
+        )
+        .status
+        .success()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn hooks_install_run_status_and_uninstall_managed_launchers() {
@@ -2690,6 +3282,9 @@ fn hooks_install_run_status_and_uninstall_managed_launchers() {
     let installed = quality(temp.path(), &["hooks", "install"]);
     assert!(installed.status.success());
     let launcher = temp.path().join(".git/hooks/commit-msg");
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!quality(temp.path(), &["hooks", "status"]).status.success());
+    assert!(quality(temp.path(), &["hooks", "install"]).status.success());
     let text = fs::read_to_string(&launcher).unwrap();
     assert!(text.contains("Managed by quality"));
     assert_ne!(
@@ -3694,4 +4289,156 @@ fn check_preview_keeps_forced_analyzers_without_workspace_markers() {
             "{adapter}: {text}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn pawl_findings_from_a_task_reach_the_report_with_their_files_and_rules() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    // A stand-in for pawl: it prints in the format PAWL_FORMAT asks for.
+    let command = temp.path().join("pawl.sh");
+    fs::write(
+        &command,
+        "#!/bin/sh\nif [ \"$PAWL_FORMAT\" = editor ]; then\n  echo 'web/a.ts:3:7: error: Unexpected debugger. [biome:suspicious/noDebugger]'\nelse\n  echo 'web/a.ts:3:7  error  biome   suspicious/noDebugger'\nfi\nexit 1\n",
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&command).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&command, permissions).unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\noutput: pretty\ntools: {}\ntasks:\n  pawl:\n    name: Pawl\n    command: ./pawl.sh\n",
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &report["results"][0]["diagnostics"][0];
+    assert_eq!(diagnostic["path"], "web/a.ts");
+    assert_eq!(diagnostic["line"], 3);
+    assert_eq!(diagnostic["column"], 7);
+    assert_eq!(diagnostic["rule"], "biome:suspicious/noDebugger");
+
+    let editor = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(temp.path())
+        .args(["check", "--format", "editor"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&editor.stdout),
+        "web/a.ts:3:7: error: Unexpected debugger. [biome:suspicious/noDebugger]\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn editor_output_rebases_nested_roots_to_the_invocation_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().canonicalize().unwrap();
+    let app = checkout.join("packages/app");
+    let sibling = checkout.join("packages/other");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    let outside = checkout.join("shared.ts");
+    fs::write(
+        app.join("quality.yml"),
+        serde_json::json!({
+            "version": 1,
+            "tasks": {"lint": {
+                "command": "sh",
+                "args": ["-c", "printf '%s\\n' \"$1\" \"$2\"; exit 1", "lint",
+                    "src/a.ts:3:7: error: Nested finding [lint]",
+                    format!("{}:2:4: error: Outside finding [lint]", outside.display())],
+            }},
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    for (directory, root, expected) in [
+        (
+            checkout.as_path(),
+            "packages/app",
+            "packages/app/src/a.ts".into(),
+        ),
+        (app.as_path(), ".", "src/a.ts".into()),
+        (sibling.as_path(), "../app", app.join("src/a.ts")),
+    ] {
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .current_dir(directory)
+            .args(["--root", root, "check", "--format", "editor"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "{}:3:7: error: Nested finding [lint]\n{}:2:4: error: Outside finding [lint]\n",
+                expected.display(),
+                outside.display(),
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_coding_agent_gets_the_agent_report_unless_a_format_is_given() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\noutput: pretty\ntools: {}\n",
+    )
+    .unwrap();
+    let run = |agent: &str, args: &[&str]| {
+        let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
+        // Only the variable each case sets says who runs Quality, whatever agent runs the tests.
+        for variable in [
+            "QUALITY_AGENT",
+            "AGENT",
+            "AI_AGENT",
+            "AMP_CURRENT_THREAD_ID",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CURSOR_AGENT",
+            "QWEN_CODE",
+            "GEMINI_CLI",
+            "CODEX_SANDBOX",
+            "CODEX_THREAD_ID",
+            "CODEX_CI",
+            "AUGMENT_AGENT",
+            "CLINE_ACTIVE",
+            "OPENCODE_CLIENT",
+            "ANTIGRAVITY_AGENT",
+        ] {
+            command.env_remove(variable);
+        }
+        command
+            .env("CLAUDECODE", agent)
+            .arg("--root")
+            .arg(temp.path())
+            .args(args)
+            .output()
+            .expect("quality should execute")
+    };
+
+    let agent = String::from_utf8_lossy(&run("1", &["check"]).stdout).into_owned();
+    assert!(agent.starts_with("# Quality report"), "{agent}");
+    let doctor = String::from_utf8_lossy(&run("1", &["doctor"]).stdout).into_owned();
+    assert!(!doctor.starts_with("Project:"), "{doctor}");
+    let asked =
+        String::from_utf8_lossy(&run("1", &["check", "--format", "json"]).stdout).into_owned();
+    assert!(asked.trim_start().starts_with('{'), "{asked}");
+    let person = String::from_utf8_lossy(&run("", &["check"]).stdout).into_owned();
+    assert!(!person.starts_with("# Quality report"), "{person}");
+
+    // A machine-readable `output` feeds a program, whoever runs it.
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\noutput: json\ntools: {}\n",
+    )
+    .unwrap();
+    let configured = String::from_utf8_lossy(&run("1", &["check"]).stdout).into_owned();
+    assert!(configured.trim_start().starts_with('{'), "{configured}");
 }

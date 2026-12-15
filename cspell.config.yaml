@@ -9,10 +9,22 @@ ignorePaths:
   - "**/target/**"
   - pnpm-lock.yaml
 words:
+  - CLAUDECODE
+  - COLORTERM
+  - UEFI
+  - asynckit
+  - domexception
+  - getrandom
+  - ghostty
+  - jridgewell
   - libc
+  - OPENCODE
+  - Qwen
   - SIGCONT
   - SIGTSTP
   - SIGTTIN
+  - TIOCGWINSZ
+  - truecolor
   - TSTP
   - sigaction
   - Uninit
@@ -23,6 +35,7 @@ words:
   - Ajv
   - GOPATH
   - LASTEXITCODE
+  - LOCALAPPDATA
   - connrefused
   - noprofile
   - norc
@@ -31,6 +44,7 @@ words:
   - noclobber
   - taskkill
   - aaronmgz
+  - ACDMRT
   - Cartera
   - coolstead
   - fenix
@@ -38,15 +52,20 @@ words:
   - Komori
   - memudo
   - roadscore
+  - Vercel
+  - winsize
   - workscene
   - ACMR
   - actionlint
   - apos
   - applypatch
   - astrojs
+  - autoclean
   - biomejs
   - Avenir
   - baselined
+  - Bracho
+  - cacheinfo
   - clippy
   - cppcheck
   - peekable
@@ -62,11 +81,15 @@ words:
   - domcontentloaded
   - esac
   - esbuild
+  - evenodd
   - fflate
   - fsmonitor
   - gradlew
   - GHSA
+  - gitlink
+  - gitlinks
   - hexdigit
+  - ICASE
   - jxcr
   - textconv
   - labelledby
@@ -80,10 +103,14 @@ words:
   - msvc
   - Miniflare
   - networkidle
+  - NOCTTY
+  - NONBLOCK
   - noopener
+  - NOGLOB
   - noreferrer
   - NOSYSTEM
   - pbxproj
+  - prepull
   - prepush
   - pyproject
   - rhysd
@@ -100,6 +127,7 @@ words:
   - swiftlints
   - temurin
   - tlsv
+  - unalias
   - unconfigured
   - Undici
   - unrs
@@ -135,3 +163,14 @@ words:
   - tanstack
   - vite
   - webp
+  - bunx
+  - dedupe
+  - nvmrc
+  - pathconf
+  - pathspec
+  - pathspecs
+  - pnpx
+  - prehooked
+  - preverify
+  - shellcheck
+  - vitest

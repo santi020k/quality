@@ -1,16 +1,20 @@
-//! Deterministic, committed-source impact plans. Execution and caches stay with
-//! repository commands; result records are bindings, not signed attestations.
+//! Deterministic, committed-source impact plans. `impact run` executes a plan
+//! through the shared worker pool; result records are bindings, not signed
+//! attestations.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::cache::{CacheSpec, TaskCache};
 use crate::cli::{CiOutputFormat, ImpactCommand, ImpactComparison};
+use crate::runner::{ExecutionSettings, RunReport};
+use crate::tools::Invocation;
 
 const SCHEMA_VERSION: u8 = 1;
 const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
@@ -153,7 +157,7 @@ struct SkippedNode {
     reason: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ImpactResults {
     schema_version: u8,
@@ -162,7 +166,7 @@ struct ImpactResults {
     results: Vec<NodeResult>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct NodeResult {
     id: String,
@@ -170,7 +174,7 @@ struct NodeResult {
     exit_code: Option<i32>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ResultStatus {
     Passed,
@@ -220,6 +224,92 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 CiOutputFormat::Pretty => print_plan(&plan),
             }
         }
+        ImpactCommand::Run {
+            config,
+            base,
+            head,
+            comparison,
+            full,
+            execution,
+            cache,
+            plan: plan_path,
+            results: results_path,
+            format,
+        } => {
+            let (config_path, config) = load_config(root, &config)?;
+            let plan = create_plan(
+                root,
+                config_path,
+                config,
+                base.as_deref(),
+                &head,
+                comparison,
+                full,
+            )?;
+            let defaults = ExecutionSettings::default();
+            let settings = ExecutionSettings {
+                jobs: execution
+                    .jobs
+                    .map_or(defaults.jobs, std::num::NonZeroUsize::get),
+                timeout_seconds: execution.timeout_seconds.map(std::num::NonZeroU64::get),
+                max_output_bytes: execution.max_output_bytes.get(),
+                require_checks: false,
+                cache,
+            };
+            let artifacts: Vec<PathBuf> = [plan_path.as_ref(), results_path.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(|path| root.join(path))
+                .collect();
+            ensure_artifact_destinations(&artifacts)?;
+            if results_path.is_some() {
+                ensure_execution_source(root, &plan, &artifacts)?;
+            }
+            let bound = results_path.is_some();
+            let (report, cache) = execute_plan(root, &plan, settings, bound)?;
+            // Commands may edit source or switch HEAD. Never attach their
+            // outcome to the planned commit unless that checkout still holds.
+            // A refused run also keeps its passes out of the cache, so a later
+            // run cannot reuse what this one could not attest.
+            if bound {
+                ensure_execution_source(root, &plan, &artifacts)?;
+            }
+            // A node may have redirected a parent directory since the preflight.
+            ensure_artifact_destinations(&artifacts)?;
+            if let Some(path) = plan_path {
+                crate::atomic::write(&root.join(path), &serde_json::to_vec_pretty(&plan)?)?;
+            }
+            if let Some(path) = results_path {
+                let results = plan_results(&plan, &report)?;
+                crate::atomic::write(&root.join(path), &serde_json::to_vec_pretty(&results)?)?;
+            }
+            // A write failure must also discard the held commit-bound passes.
+            if let Some(Err(error)) = cache.as_ref().map(TaskCache::publish) {
+                eprintln!("Warning: could not record cached results: {error:#}");
+            }
+            match format {
+                CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                CiOutputFormat::Pretty => {
+                    println!(
+                        "Impact run: {:?} ({} selected, {} skipped by the plan)",
+                        plan.mode,
+                        plan.selected.len(),
+                        plan.skipped.len()
+                    );
+                    crate::output::print_run(
+                        &report,
+                        crate::runner::Operation::Check,
+                        crate::cli::OutputFormat::Pretty,
+                        crate::cli::Severity::Info,
+                        crate::cli::Severity::Info,
+                        root,
+                    )?;
+                }
+            }
+            if report.failed() {
+                std::process::exit(1);
+            }
+        }
         ImpactCommand::Verify {
             plan,
             results,
@@ -251,6 +341,113 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Runs the plan's selected nodes through the shared worker pool. A node
+/// starts after its dependencies pass. With the cache enabled, a node that
+/// declares inputs reuses a clean pass while those inputs, every global input,
+/// and the impact configuration are unchanged; `always` nodes and nodes
+/// without inputs run every time. With `defer_cache`, new passes wait in the
+/// returned cache until the caller publishes them.
+fn execute_plan(
+    root: &Path,
+    plan: &ImpactPlan,
+    settings: ExecutionSettings,
+    commit_bound: bool,
+) -> Result<(RunReport, Option<TaskCache>)> {
+    let started = std::time::Instant::now();
+    let quality_config = crate::config::Config::load_or_default(root)?;
+    let invocations = plan
+        .selected
+        .iter()
+        .map(|node| {
+            let declared = &plan.config.nodes[&node.id];
+            let cacheable = !declared.always && !declared.inputs.is_empty();
+            Invocation {
+                id: node.id.clone(),
+                name: node.id.clone(),
+                command: PathBuf::from(&node.command),
+                working_directory: node
+                    .working_directory
+                    .as_ref()
+                    .map_or_else(|| root.to_path_buf(), |directory| root.join(directory)),
+                args: node.args.clone(),
+                env: BTreeMap::new(),
+                parser: crate::config::DiagnosticParser::Generic,
+                required: true,
+                install_hint: format!(
+                    "Install or configure the `{}` command declared in {}.",
+                    node.command, plan.config_path
+                ),
+                timeout_seconds: None,
+                depends_on: node.depends_on.clone(),
+                cache: cacheable.then(|| CacheSpec {
+                    inputs: declared
+                        .inputs
+                        .iter()
+                        .chain(&plan.config.global_inputs)
+                        .cloned()
+                        .collect(),
+                    config_files: vec![plan.config_path.clone()],
+                }),
+            }
+        })
+        .collect();
+    let cache = (settings.cache && quality_config.cache.enabled).then(|| {
+        let directory = crate::cache::resolve_directory(root, &quality_config.cache);
+        if commit_bound {
+            TaskCache::commit_bound(root, directory)
+        } else {
+            TaskCache::new(root, directory)
+        }
+    });
+    let execution = crate::runner::run_invocations(
+        root,
+        invocations,
+        crate::runner::FailurePolicy::strict(None),
+        settings,
+        cache.clone(),
+    );
+    let mut report = RunReport::new(execution.results, None, settings);
+    report.skipped = execution.skipped;
+    report.duration_ms = started.elapsed().as_millis();
+    Ok((report, cache))
+}
+
+/// One record per selected node, in the shape `quality impact verify` reads.
+fn plan_results(plan: &ImpactPlan, report: &RunReport) -> Result<ImpactResults> {
+    let head = plan
+        .source
+        .head
+        .clone()
+        .context("results need a resolved head revision; the plan could not resolve one")?;
+    let results = plan
+        .selected
+        .iter()
+        .map(|node| {
+            let passed = report.results.iter().any(|result| {
+                result.tool == node.id && matches!(result.status, crate::runner::Status::Passed)
+            });
+            let ran = report.results.iter().any(|result| result.tool == node.id);
+            NodeResult {
+                id: node.id.clone(),
+                status: if passed {
+                    ResultStatus::Passed
+                } else if ran {
+                    ResultStatus::Failed
+                } else {
+                    ResultStatus::Skipped
+                },
+                exit_code: passed.then_some(0),
+            }
+        })
+        .collect();
+    Ok(ImpactResults {
+        schema_version: SCHEMA_VERSION,
+        plan_id: plan.plan_id.clone(),
+        head,
+        results,
+    })
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -665,7 +862,7 @@ fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
     Ok(value)
 }
 
-fn git_command(root: &Path) -> Command {
+pub(crate) fn git_command(root: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(root);
     for key in [
@@ -677,6 +874,11 @@ fn git_command(root: &Path) -> Command {
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_PARAMETERS",
+        // Quality supplies pathspecs explicitly, including glob magic for cache inputs.
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
     ] {
         command.env_remove(key);
     }
@@ -849,9 +1051,147 @@ fn verify(root: &Path, plan: &ImpactPlan, results: &ImpactResults) -> Result<Ver
     })
 }
 
-fn ensure_clean_source(root: &Path, artifacts: &[&Path]) -> Result<()> {
-    // A normal diff trusts these index flags and can hide modified or missing
-    // tracked inputs. Reject them without changing the caller's index.
+fn ensure_execution_source(root: &Path, plan: &ImpactPlan, artifacts: &[PathBuf]) -> Result<()> {
+    let head = plan
+        .source
+        .head
+        .as_deref()
+        .context("commit-bound results require a resolved source revision")?;
+    ensure!(
+        resolve_revision(root, "HEAD")? == head,
+        "checkout HEAD does not match the impact plan revision; --results requires executing the planned commit"
+    );
+    // A first run has not written its artifacts yet. Existing designated
+    // artifacts remain allowed, while every other untracked source is rejected.
+    let existing: Vec<&Path> = artifacts
+        .iter()
+        .filter(|path| path.exists())
+        .map(PathBuf::as_path)
+        .collect();
+    ensure_clean_source(root, &existing)
+}
+
+/// Plan and results files are new or untracked artifacts. Writing one over a
+/// tracked file would change the checkout being attested, and writing both to
+/// one file would leave `impact verify` without the plan it reads.
+fn ensure_artifact_destinations(artifacts: &[PathBuf]) -> Result<()> {
+    let mut destinations = BTreeSet::new();
+    for artifact in artifacts {
+        let destination = resolved_destination(artifact)?;
+        // Let Git find the worktree containing the output. A project can
+        // live below the checkout root, or write into a different checkout.
+        let directory = destination
+            .ancestors()
+            .skip(1)
+            .find(|path| path.is_dir())
+            .context("could not locate the impact artifact's parent directory")?;
+        let relative = destination
+            .strip_prefix(directory)?
+            .to_str()
+            .context("impact artifact path must be UTF-8")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let (name, pathspec) = if ignores_case(directory)? {
+            (
+                relative.to_lowercase(),
+                format!(":(literal,icase){relative}"),
+            )
+        } else {
+            (relative.clone(), format!(":(literal){relative}"))
+        };
+        ensure!(
+            destinations.insert(directory.join(name)),
+            "--plan and --results name the same file; give each artifact its own path"
+        );
+        let tracked = git(directory, &["ls-files", "-z", "--", &pathspec])?;
+        // A temporary directory outside Git is a valid destination. An
+        // unreadable index inside a repository is not evidence of safety.
+        if !tracked.status.success() {
+            ensure!(
+                !git(directory, &["rev-parse", "--git-dir"])?
+                    .status
+                    .success(),
+                "could not check whether {} is tracked by Git",
+                artifact.display()
+            );
+            continue;
+        }
+        ensure!(
+            tracked.stdout.is_empty(),
+            "{} is tracked by Git; write impact artifacts to new or untracked paths",
+            artifact.display()
+        );
+    }
+    Ok(())
+}
+
+/// Account for case aliases before either artifact exists, without creating
+/// probe files. macOS can mount both kinds of volumes in a single checkout.
+fn ignores_case(directory: &Path) -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::ffi::CString::new(directory.as_os_str().as_encoded_bytes())?;
+        // SAFETY: the NUL-terminated path stays alive throughout the read-only query.
+        match unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) } {
+            0 => return Ok(true),
+            1 => return Ok(false),
+            _ => {}
+        }
+    }
+    // Git records its filesystem probe in the checkout. Outside Git, fall
+    // back to the platform default.
+    let setting = git(directory, &["config", "--bool", "--get", "core.ignoreCase"])?;
+    Ok(if setting.status.success() {
+        setting.stdout.starts_with(b"true")
+    } else {
+        cfg!(any(windows, target_os = "macos"))
+    })
+}
+
+/// Resolve existing directory links in order, folding `..` even when its
+/// preceding directory will only be created during the write. The atomic
+/// rename replaces the final entry itself, including a symlink at that name.
+fn resolved_destination(path: &Path) -> Result<PathBuf> {
+    let name = path
+        .file_name()
+        .context("impact artifact needs a filename")?;
+    let parent = path.parent().context("impact artifact needs a directory")?;
+    let mut directory = PathBuf::new();
+    for component in parent.components() {
+        match component {
+            Component::ParentDir => {
+                directory.pop();
+            }
+            Component::Normal(segment) => {
+                directory.push(segment);
+                match directory.canonicalize() {
+                    Ok(resolved) => directory = resolved,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!("could not resolve impact directory {}", directory.display())
+                        });
+                    }
+                }
+            }
+            _ => directory.push(component),
+        }
+    }
+    let destination = directory.join(name);
+    // Preserve the on-disk spelling of regular files on case-insensitive
+    // filesystems. Git's literal pathspec still distinguishes case.
+    if destination
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        return Ok(destination.canonicalize()?);
+    }
+    Ok(destination)
+}
+
+/// The first tracked path with an assume-unchanged or skip-worktree index flag.
+/// `git status` and `git diff` trust those flags, so they can hide modified or
+/// missing tracked files; an empty status is not proof of a clean checkout.
+pub(crate) fn hidden_index_entry(root: &Path) -> Result<Option<String>> {
     let tracked_paths = git(
         root,
         &["ls-files", "--recurse-submodules", "-v", "-z", "--", "."],
@@ -860,13 +1200,21 @@ fn ensure_clean_source(root: &Path, artifacts: &[&Path]) -> Result<()> {
         tracked_paths.status.success(),
         "could not inspect tracked source index flags"
     );
-    for entry in tracked_paths.stdout.split(|byte| *byte == 0) {
-        let Some(tag) = entry.first() else {
-            continue;
-        };
-        let path = String::from_utf8_lossy(entry.get(2..).unwrap_or_default());
-        ensure!(
-            !tag.is_ascii_lowercase() && *tag != b'S',
+    Ok(tracked_paths
+        .stdout
+        .split(|byte| *byte == 0)
+        .find(|entry| {
+            entry
+                .first()
+                .is_some_and(|tag| tag.is_ascii_lowercase() || *tag == b'S')
+        })
+        .map(|entry| String::from_utf8_lossy(entry.get(2..).unwrap_or_default()).into_owned()))
+}
+
+fn ensure_clean_source(root: &Path, artifacts: &[&Path]) -> Result<()> {
+    // Reject hidden edits without changing the caller's index.
+    if let Some(path) = hidden_index_entry(root)? {
+        bail!(
             "impact verification rejects assume-unchanged or skip-worktree index flags on {path:?}; clear those flags or use a fresh full checkout, then rerun verification"
         );
     }
@@ -1486,7 +1834,7 @@ mod tests {
     }
 
     #[test]
-    fn git_command_clears_repository_and_config_overrides() {
+    fn git_command_clears_repository_config_and_pathspec_overrides() {
         let command = git_command(Path::new("."));
         let removed: BTreeSet<_> = command
             .get_envs()
@@ -1497,6 +1845,10 @@ mod tests {
         assert!(removed.contains("GIT_WORK_TREE"));
         assert!(removed.contains("GIT_INDEX_FILE"));
         assert!(removed.contains("GIT_CONFIG_COUNT"));
+        assert!(removed.contains("GIT_LITERAL_PATHSPECS"));
+        assert!(removed.contains("GIT_GLOB_PATHSPECS"));
+        assert!(removed.contains("GIT_NOGLOB_PATHSPECS"));
+        assert!(removed.contains("GIT_ICASE_PATHSPECS"));
     }
 
     #[test]

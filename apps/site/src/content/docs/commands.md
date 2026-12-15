@@ -1,6 +1,7 @@
 ---
+
 title: Commands
-description: Command reference for the quality CLI.
+description: Command reference for the Quality CLI.
 ---
 
 ## `quality init`
@@ -8,8 +9,13 @@ description: Command reference for the quality CLI.
 Detect intentionally configured analyzers and write a starter `quality.yml`.
 Existing configuration is not overwritten implicitly. A root
 `verify:quality`, `verify`, `validate`, `check`, `pre-push`, or `prepush`
-package script is preserved as the canonical `repository-check` task without
-duplicating analyzer checks.
+package script becomes the repository gate without duplicating analyzer
+checks. A serial chain such as `pnpm run lint && pnpm run test` becomes one
+task per named script, with `depends_on` keeping the original order. Other
+gates run as one `repository-check` task in the package manager's script
+environment. For split gates, the generated file and command output point to
+`quality tasks import --independent-known --force` and declaring `inputs` as
+the next steps toward parallel, cached runs.
 Otherwise, a root `typecheck` or `type-check` script becomes a change-aware
 task.
 
@@ -130,6 +136,34 @@ includes focused rerun commands, and retains only short unstructured output
 when an adapter did not produce diagnostics. Use JSON rather than the agent
 format when completeness or a versioned machine contract is required.
 
+`--format editor` prints one line per finding in the shape compilers print,
+`path:line:column: severity: message [rule]`, which editor problem matchers,
+Vim's quickfix list, and Emacs's compilation mode read. A required tool that is
+missing, or a failure without a file, prints as `quality: error: ...` so it
+stays visible; `quality doctor --format editor` prints only those records, one
+for each missing required tool. A finding whose path or rule contains a line
+break prints as an escaped `quality:` record, so every record stays on one line.
+For Pawl 1 findings, configure the [Pawl task](/adapters/#pawl-integration) with the `pawl-json` parser.
+
+### Output for people and coding agents
+
+Without `--format`, a person at a terminal gets the pretty report with colors,
+a live list of the tools while they run, and each diagnostic with the line of
+code it points at. In a pipe or a log the report keeps its plain text. When a
+coding agent runs Quality, `check`, `format`, `fix`, and `doctor` default to
+`--format agent`, and `--help` has no colors. `check`, `format`, and `fix` keep
+a machine-readable `output` from `quality.yml`, such as `json` or `sarif`;
+`doctor` does not read that setting. Quality recognizes Claude Code, Cursor, Codex, Gemini CLI, Amp, Qwen
+Code, Augment, Cline, OpenCode, and Antigravity by the variables they set, and
+the shared `AGENT` and `AI_AGENT`.
+
+| Variable          | Effect                                            |
+| ----------------- | ------------------------------------------------- |
+| `QUALITY_AGENT=0` | A person is running Quality, whatever else is set |
+| `QUALITY_AGENT=1` | A coding agent is running Quality                 |
+| `NO_COLOR`        | No colors; the layout for people stays            |
+| `FORCE_COLOR=1`   | Colors and the layout for people, even in a pipe  |
+
 Use repeatable `--only ID` or `--exclude ID` flags to select built-in adapters,
 repository tasks, or custom tools. Comma-separated IDs are also accepted. The
 selection is recorded in JSON and SARIF output so automated reports retain the
@@ -142,6 +176,47 @@ timeouts. Analyzer output is drained safely while only the first
 Use `--require-checks` in CI to reject an empty policy. Changed-file mode may
 still complete successfully with zero executed tools when configured checks
 exist but none apply to the changed files.
+
+Tasks that declare `inputs` reuse their last clean pass while those inputs are
+unchanged. `--no-cache` disables reuse and storage for this run. It leaves
+`--changed` selection in effect. Human output marks reused tasks as `cached`,
+lists tasks skipped because a dependency
+did not pass, and ends with the run's wall time next to the summed task time.
+JSON reports carry `duration_ms` per result and for the run, `cached`, and
+`skipped`. Inside GitHub Actions, readable and `github` output both append a
+per-adapter timing table, slowest first, to the job summary. See
+[configuration](/configuration) for `depends_on`, `inputs`, and the cache.
+
+## `quality cache`
+
+```sh
+quality cache dir
+quality cache prune [--max-age-days 30] [--max-entries 5000] [--dry-run]
+quality cache clear
+```
+
+`dir` prints the resolved cache directory (`QUALITY_CACHE_DIR`, then
+`cache.directory`, then `.quality/cache`). `prune` removes task results that
+were neither written nor reused within the age limit, then the least recently
+used results beyond the entry limit; reusing a result refreshes it. `clear`
+removes recognized task-cache records and ESLint cache files in a directory
+created with Quality's ownership marker. Cleanup never recursively deletes a
+configured directory: unrelated files, damaged records, interrupted temporary
+files and legacy unmarked ESLint caches remain untouched. Symlinked cache
+subdirectories are refused. Review retained files manually before removing them.
+
+## `quality tasks import`
+
+```sh
+quality tasks import [SCRIPT] [--dry-run] [--independent ID,...] [--independent-known] [--force] [--gate auto|fast|full]
+```
+
+Splits a serial package script into one task per step, preserving its order with
+`depends_on`. Without `SCRIPT`, the script `quality init` would import is used.
+`--dry-run` prints the plan without writing; `--force` replaces tasks that
+already use the same IDs. See [configuration](/configuration) for the rules.
+When the plan contains direct commands, keep the original gate if they rely on
+its package-script environment, such as `npm_lifecycle_event`.
 
 ## `quality format`
 
@@ -181,6 +256,11 @@ quality baseline create --force
 quality baseline create --max-output-bytes 4194304 --timeout-seconds 120
 ```
 
+A task whose `depends_on` prerequisite fails with findings the baseline records
+still runs, so its own findings are recorded too, and later checks treat that
+prerequisite as passed. Creation is refused when a task could not run or did not
+report complete file findings.
+
 ## `quality completions`
 
 Generate completions for Bash, Zsh, Fish, PowerShell, or Elvish:
@@ -216,6 +296,16 @@ Git calls `quality hooks run <event>` through the managed launchers. Hook steps
 run in order, stop at the first failure, report per-step and total wall time,
 and can receive Git's hook arguments with `pass_hook_args: true`. The timed
 report includes a focused rerun command when a step fails.
+
+## `quality pull`
+
+Run the configured `pre-pull` checks and then pull from Git. Pass Git options and a remote after `--`.
+
+```bash
+quality pull -- --ff-only origin main
+```
+
+Configure the gate under `hooks.pre-pull`. To run just its checks, use `quality ci local --hook pre-pull`. [Pre-pull configuration](/local-ci/#check-before-pulling)
 
 ## `quality ci plan` and `quality ci local`
 
@@ -256,6 +346,32 @@ status and timing changes. Automatic history omits command output and diagnostic
 reports from commands that may print sensitive information. JSON plans follow
 the [`local CI plan schema`](/quality-ci-plan.schema.json).
 
+## `quality impact run`
+
+```sh
+quality impact run --base origin/main --plan plan.json --results results.json
+quality impact run --full --cache --jobs 4
+```
+
+Computes the same plan as `quality impact plan` and runs its selected nodes in
+dependency order through the worker pool. Dependents of a failed node are
+skipped and the run fails. `--plan` and `--results` write the inputs of
+`quality impact verify`. `--cache` is opt-in and reuses clean passes of nodes
+whose inputs, global inputs, and impact configuration are unchanged; `always`
+nodes and nodes without inputs run every time.
+
+`--results` requires a clean committed checkout at the planned HEAD both before
+execution and before writing artifacts. Tracked edits, unexpected untracked
+files, hidden index flags, submodule changes, or a command that changes HEAD
+prevent commit-bound results from being written. Only the designated plan and
+results artifacts and ignored build outputs are allowed. Omit `--results` for
+local checks of uncommitted work; those checks do not produce commit-bound
+validation evidence. With `--results`, Quality saves cached passes only after
+the final check succeeds and it writes all requested artifacts.
+`--plan` and `--results` must name distinct files. Quality checks each
+destination in its own Git worktree and refuses to replace tracked files or
+symlinks, even when `--root` points to a subdirectory.
+
 ## `quality impact plan` and `quality impact verify`
 
 Quality 2 plans committed-source validation graphs without executing commands:
@@ -284,11 +400,15 @@ for the configuration and result contracts, cache boundaries, and migration.
 
 ## `quality ci github`
 
+Quality 3 requires the `github` subcommand. If a script uses `quality ci --install`
+or `quality ci --shared-ref`, insert `github` before the first option. The
+[Quality 3 upgrade guide](/upgrading-to-quality-3/) lists the other changes.
+
 Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v2.1.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v3.0.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds
@@ -324,6 +444,20 @@ problem. Use the repeatable, comma-separated `--fail-on` option to make an audit
 exit unsuccessfully when it finds `invalid`, `missing-configuration`, or
 `missing-toolchain`. The selected exit policy does not change pretty or JSON
 report contents.
+
+To plan a rollout of shared Quality Actions and reusable workflows, supply a reviewed
+40-character commit SHA. For example, from a local checkout of Quality:
+
+```bash
+quality --root ~/Projects repositories audit --action-target "$(git rev-parse HEAD)"
+```
+
+For each repository, the audit lists direct `uses` references to `santi020k/quality`,
+their workflow paths, and whether each reference needs updating. Tags and branches
+always need updating to adopt an exact SHA. JSON output includes `action_target`
+and each repository’s `action_pins`. A repository whose workflows cannot be read
+reports `action_pins_error` instead, and the audit continues with the others. The
+comparison uses local workflow files and has no effect on the adoption exit policy.
 
 Create `quality.yml` only in repositories that do not already have one. Existing
 configuration is never replaced:

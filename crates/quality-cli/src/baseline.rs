@@ -5,7 +5,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::runner::{Diagnostic, RunReport, Status};
+use crate::diagnostics::Diagnostic;
+use crate::runner::{RunReport, Status, ToolResult};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +40,18 @@ pub fn create(report: &RunReport, path: &Path, force: bool) -> Result<BaselineSu
             path.display()
         );
     }
+    // A skipped task reported nothing, so a baseline would be missing its findings.
+    if !report.skipped.is_empty() {
+        let skipped: Vec<_> = report
+            .skipped
+            .iter()
+            .map(|task| format!("{} ({})", task.name, task.reason))
+            .collect();
+        anyhow::bail!(
+            "cannot create a complete baseline because these tasks did not run: {}; fix the failures that blocked them first",
+            skipped.join(", ")
+        );
+    }
     // Unreadable structured output fails even after a successful exit, so
     // incomplete findings are refused here rather than recorded as complete.
     let unsafe_failures: Vec<_> = report
@@ -63,6 +76,7 @@ pub fn create(report: &RunReport, path: &Path, force: bool) -> Result<BaselineSu
     for diagnostic in report
         .results
         .iter()
+        .filter(|result| !result.owns_baseline)
         .flat_map(|result| &result.diagnostics)
         .filter(|diagnostic| eligible(diagnostic))
     {
@@ -96,9 +110,10 @@ pub fn create(report: &RunReport, path: &Path, force: bool) -> Result<BaselineSu
     })
 }
 
-pub fn apply(report: &mut RunReport, path: &Path) -> Result<()> {
+/// Occurrences the baseline at `path` allows, by fingerprint; `None` without one.
+fn allowances(path: &Path) -> Result<Option<BTreeMap<String, usize>>> {
     if !path.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let bytes = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
     let baseline: Baseline = serde_json::from_slice(&bytes)
@@ -110,14 +125,56 @@ pub fn apply(report: &mut RunReport, path: &Path) -> Result<()> {
             path.display()
         );
     }
-    let mut remaining: BTreeMap<_, _> = baseline
-        .findings
-        .into_iter()
-        .map(|finding| (finding.fingerprint, finding.occurrences))
-        .collect();
+    Ok(Some(
+        baseline
+            .findings
+            .into_iter()
+            .map(|finding| (finding.fingerprint, finding.occurrences))
+            .collect(),
+    ))
+}
+
+/// The baseline applies after the run. A failed task whose findings it will
+/// all suppress passes then, so its dependents must run now rather than be
+/// skipped. Fingerprints name the tool, so each result is judged on its own.
+pub fn settlement(path: &Path) -> Result<impl Fn(&ToolResult) -> bool + use<>> {
+    let allowances = allowances(path)?.unwrap_or_default();
+    Ok(move |result: &ToolResult| {
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        suppressible(result)
+            && result.diagnostics.iter().all(|diagnostic| {
+                let fingerprint = fingerprint(diagnostic);
+                let allowed = allowances.get(&fingerprint).copied().unwrap_or(0);
+                let count = used.entry(fingerprint).or_default();
+                *count += 1;
+                *count <= allowed
+            })
+    })
+}
+
+/// A failure `create` records in full. `quality check` then passes it, so its
+/// dependents run now and their findings are recorded too. Pawl keeps its own
+/// baseline, and an execution failure has no findings to record.
+pub fn recordable(result: &ToolResult) -> bool {
+    suppressible(result) && result.diagnostics.iter().all(eligible)
+}
+
+fn suppressible(result: &ToolResult) -> bool {
+    matches!(result.status, Status::Failed)
+        && result.baseline_safe
+        && !result.owns_baseline
+        && !result.diagnostics.is_empty()
+}
+
+pub fn apply(report: &mut RunReport, path: &Path) -> Result<()> {
+    let Some(mut remaining) = allowances(path)? else {
+        return Ok(());
+    };
 
     for result in &mut report.results {
-        if matches!(result.status, Status::Failed) && !result.baseline_safe {
+        if result.owns_baseline
+            || (matches!(result.status, Status::Failed) && !result.baseline_safe)
+        {
             continue;
         }
         let before = result.diagnostics.len();
@@ -201,6 +258,9 @@ mod tests {
             summary: Default::default(),
             scope: None,
             suppressed: 0,
+            skipped: Vec::new(),
+            unchanged: Vec::new(),
+            duration_ms: 0,
             execution: Default::default(),
         };
         create(&initial, &path, false).unwrap();
@@ -211,6 +271,9 @@ mod tests {
             summary: Default::default(),
             scope: None,
             suppressed: 0,
+            skipped: Vec::new(),
+            unchanged: Vec::new(),
+            duration_ms: 0,
             execution: Default::default(),
         };
         apply(&mut current, &path).unwrap();
@@ -285,6 +348,8 @@ mod tests {
             output: String::new(),
             output_truncated: false,
             guidance: None,
+            cached: false,
+            owns_baseline: false,
             baseline_safe: true,
             executed: true,
         }

@@ -12,11 +12,18 @@ const ESLINT_WARNING: &str = r#"[{"filePath":"a.ts","messages":[{"ruleId":"no-co
 const NODE_WARNING: &str =
     "(node:42) ExperimentalWarning: Type Stripping is an experimental feature";
 
+fn quality(root: &Path, args: &[&str]) -> Output {
+    quality_command(root, args)
+        .output()
+        .expect("quality should execute")
+}
+
 /// Hook steps export variables such as `QUALITY_LOCAL_CI` and `GIT_DIR`; clear
 /// them so these tests behave the same when `cargo test` runs inside a hook.
-fn quality(root: &Path, args: &[&str]) -> Output {
+fn quality_command(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_quality"));
     command
+        .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(root)
         .args(args)
@@ -31,7 +38,47 @@ fn quality(root: &Path, args: &[&str]) -> Output {
     ] {
         command.env_remove(variable);
     }
-    command.output().expect("quality should execute")
+    command
+}
+
+/// The readable report a person gets in a pipe or a log, outside GitHub Actions.
+fn plain_view(root: &Path, args: &[&str]) -> Command {
+    let mut command = quality_command(root, args);
+    for variable in ["FORCE_COLOR", "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"] {
+        command.env_remove(variable);
+    }
+    command
+}
+
+/// The full view for a person at a terminal, which `FORCE_COLOR` keeps in a pipe.
+fn people_view(root: &Path, args: &[&str]) -> Command {
+    let mut command = plain_view(root, args);
+    command
+        .env("FORCE_COLOR", "1")
+        .env("TERM", "xterm-256color")
+        .env("COLUMNS", "100")
+        .env_remove("NO_COLOR");
+    command
+}
+
+/// Output without its color escapes.
+fn strip_colors(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut plain = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\u{1b}' && characters.peek() == Some(&'[') {
+            characters.next();
+            for next in characters.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        } else {
+            plain.push(character);
+        }
+    }
+    plain
 }
 
 fn describe(output: &Output) -> String {
@@ -699,4 +746,308 @@ fn default_comparisons_match_actual_executed_commands_after_an_early_failure() {
     let matching = quality(temp.path(), &["ci", "compare", "--format", "json"]);
     assert!(matching.status.success(), "{}", describe(&matching));
     assert_eq!(json(&matching)["base"]["id"], "run-1000");
+}
+
+#[test]
+fn pawl_owns_its_warning_budget_and_baseline() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut report = serde_json::json!({
+        "reportVersion": 1, "baselined": 0, "setup": [], "engines": ["biome"],
+        "commands": [], "hasBaseline": false, "canShrinkBaseline": false,
+        "nothingToCheck": false, "findings": [{
+            "file":"packages/app/a.ts", "line":2, "column":3, "engine":"biome",
+            "engineRule":"lint/noDebugger", "rule":"no-debugger", "severity":"warn",
+            "fixable":true, "message":"Remove debugger."
+        }]
+    });
+    write_task(temp.path(), &print_line(&report.to_string()), "pawl-json");
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+    assert!(output.status.success(), "{}", describe(&output));
+    let diagnostic = &json(&output)["results"][0]["diagnostics"][0];
+    assert_eq!(diagnostic["severity"], "warning");
+    assert_eq!(diagnostic["path"], "packages/app/a.ts");
+    assert_eq!(diagnostic["rule"], "no-debugger");
+
+    let created = quality(temp.path(), &["baseline", "create"]);
+    assert!(created.status.success(), "{}", describe(&created));
+    let baseline: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.path().join(".quality-baseline.json")).unwrap())
+            .unwrap();
+    assert_eq!(baseline["findings"], serde_json::json!([]));
+
+    report["maxWarnings"] = 0.into();
+    write_task(
+        temp.path(),
+        &format!("{}; exit 1", print_line(&report.to_string())),
+        "pawl-json",
+    );
+    let output = quality(
+        temp.path(),
+        &["check", "--format", "json", "--fail-level", "error"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    let result = &json(&output)["results"][0];
+    assert_eq!(result["failure_kind"], "code");
+    let diagnostic = &result["diagnostics"][1];
+    assert_eq!(diagnostic["rule"], "pawl/max-warnings");
+    assert_eq!(diagnostic["severity"], "error");
+    assert_eq!(diagnostic["path"], serde_json::Value::Null);
+    assert_eq!(
+        diagnostic["message"],
+        "Pawl exceeded its warning limit of 0 (found 1)."
+    );
+
+    let refreshed = quality(temp.path(), &["baseline", "create", "--force"]);
+    assert!(refreshed.status.success(), "{}", describe(&refreshed));
+    assert!(!quality(temp.path(), &["check"]).status.success());
+
+    report["setup"] = serde_json::json!([{"code":"engine-failed","message":"Biome failed.","fix":"Install Biome."}]);
+    report.as_object_mut().unwrap().remove("maxWarnings");
+    write_task(
+        temp.path(),
+        &format!("{}; exit 2", print_line(&report.to_string())),
+        "pawl-json",
+    );
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+    let result = &json(&output)["results"][0];
+    assert_eq!(result["failure_kind"], "toolchain");
+    assert_eq!(result["diagnostics"][1]["rule"], "engine-failed");
+    assert!(
+        !quality(temp.path(), &["baseline", "create", "--force"])
+            .status
+            .success()
+    );
+
+    for stdout in ["", "{}", "unexpected output", &report.to_string()] {
+        write_task(temp.path(), &print_line(stdout), "pawl-json");
+        let output = quality(temp.path(), &["check", "--format", "json"]);
+        assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+        assert_eq!(
+            json(&output)["results"][0]["diagnostics"][0]["rule"],
+            "tool-output-unreadable"
+        );
+    }
+}
+
+fn pawl_warning_report() -> serde_json::Value {
+    serde_json::json!({
+        "reportVersion": 1, "baselined": 0, "setup": [], "engines": ["biome"],
+        "commands": [], "hasBaseline": false, "canShrinkBaseline": false,
+        "nothingToCheck": false, "findings": [{
+            "file":"a.ts", "line":2, "column":3, "engine":"biome",
+            "engineRule":"lint/noDebugger", "rule":"no-debugger", "severity":"warn",
+            "fixable":true, "message":"Remove debugger."
+        }]
+    })
+}
+
+#[test]
+fn tasks_that_pass_with_findings_still_show_them() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("a.ts"), "const a = 1;\n  debugger;\n").unwrap();
+    write_task(
+        temp.path(),
+        &print_line(&pawl_warning_report().to_string()),
+        "pawl-json",
+    );
+
+    let plain = plain_view(temp.path(), &["check"]).output().unwrap();
+    assert!(plain.status.success(), "{}", describe(&plain));
+    let text = String::from_utf8_lossy(&plain.stdout);
+    assert!(text.contains("  ✓ lint"), "{text}");
+    assert!(
+        text.contains("    a.ts:2:3 warning: Remove debugger."),
+        "{text}"
+    );
+    assert!(text.contains("Quality checks passed"), "{text}");
+
+    let quiet = plain_view(temp.path(), &["check", "--report-level", "error"])
+        .output()
+        .unwrap();
+    assert!(quiet.status.success(), "{}", describe(&quiet));
+    assert!(
+        !String::from_utf8_lossy(&quiet.stdout).contains("Remove debugger."),
+        "{}",
+        describe(&quiet)
+    );
+
+    let rich = people_view(temp.path(), &["check"]).output().unwrap();
+    assert!(rich.status.success(), "{}", describe(&rich));
+    let text = strip_colors(&rich.stdout);
+    assert!(text.contains("✔ lint"), "{text}");
+    assert!(text.contains("a.ts:2:3  no-debugger"), "{text}");
+    assert!(text.contains("Remove debugger."), "{text}");
+    assert!(text.contains("2 │   debugger;"), "{text}");
+    assert!(text.contains(" PASS "), "{text}");
+}
+
+#[test]
+fn findings_below_the_fail_level_pass_in_reports_for_people() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("a.ts"),
+        "const a = 1;\n  console.log(a);\n",
+    )
+    .unwrap();
+    write_task(
+        temp.path(),
+        &format!("{}; exit 1", print_line(ESLINT_WARNING)),
+        "eslint-json",
+    );
+    let lenient = ["check", "--fail-level", "error"];
+
+    let plain = plain_view(temp.path(), &lenient).output().unwrap();
+    assert!(plain.status.success(), "{}", describe(&plain));
+    let text = String::from_utf8_lossy(&plain.stdout);
+    assert!(text.contains("  ! lint"), "{text}");
+    assert!(
+        text.contains("a.ts:2:3 warning: Unexpected console statement. [no-console]"),
+        "{text}"
+    );
+    assert!(text.contains("Quality checks passed (1 tools)."), "{text}");
+    assert!(!text.contains("found problems"), "{text}");
+
+    let rich = people_view(temp.path(), &lenient).output().unwrap();
+    assert!(rich.status.success(), "{}", describe(&rich));
+    let text = strip_colors(&rich.stdout);
+    assert!(text.contains("▲ lint"), "{text}");
+    assert!(text.contains("Unexpected console statement."), "{text}");
+    assert!(text.contains(" PASS  1 tools passed."), "{text}");
+    assert!(
+        !text.contains("FAIL") && !text.contains("found problems"),
+        "{text}"
+    );
+    assert!(text.contains("1 warning in 1 file"), "{text}");
+    let last = text.lines().last().unwrap_or_default();
+    assert!(
+        last.contains("Ran 1 tool in ")
+            && last.contains("s wall, ")
+            && last.contains("s of task time."),
+        "the full view ends with wall and summed task time: {text}"
+    );
+
+    let strict = people_view(temp.path(), &["check", "--fail-level", "warning"])
+        .output()
+        .unwrap();
+    assert_eq!(strict.status.code(), Some(1), "{}", describe(&strict));
+    let text = strip_colors(&strict.stdout);
+    assert!(text.contains("✖ lint"), "{text}");
+    assert!(
+        text.contains(" FAIL  1 of 1 tools found problems."),
+        "{text}"
+    );
+    let plain = plain_view(temp.path(), &["check", "--fail-level", "warning"])
+        .output()
+        .unwrap();
+    assert_eq!(plain.status.code(), Some(1), "{}", describe(&plain));
+    assert!(
+        String::from_utf8_lossy(&plain.stdout)
+            .contains("Quality checks found problems (1 of 1 tools)."),
+        "{}",
+        describe(&plain)
+    );
+}
+
+#[test]
+fn a_step_summary_nobody_asked_for_warns_when_it_cannot_be_written() {
+    let temp = tempfile::tempdir().unwrap();
+    let summary = temp.path().join("summary");
+    fs::create_dir(&summary).unwrap();
+    let run = |args: &[&str]| {
+        plain_view(temp.path(), args)
+            .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_STEP_SUMMARY", &summary)
+            .output()
+            .unwrap()
+    };
+    let warning = "Warning: could not write the GitHub step summary: ";
+
+    write_task(temp.path(), "true", "generic");
+    let passing = run(&["check"]);
+    assert_eq!(passing.status.code(), Some(0), "{}", describe(&passing));
+    assert!(
+        String::from_utf8_lossy(&passing.stderr).contains(warning),
+        "{}",
+        describe(&passing)
+    );
+    assert!(String::from_utf8_lossy(&passing.stdout).contains("Quality checks passed"));
+
+    write_task(temp.path(), "echo broken >&2; exit 1", "generic");
+    let failing = run(&["check"]);
+    assert_eq!(failing.status.code(), Some(1), "{}", describe(&failing));
+    assert!(String::from_utf8_lossy(&failing.stderr).contains(warning));
+
+    // `--format github` asks for the summary, so not writing it is still an error.
+    write_task(temp.path(), "true", "generic");
+    let explicit = run(&["check", "--format", "github"]);
+    assert_eq!(explicit.status.code(), Some(2), "{}", describe(&explicit));
+}
+
+#[test]
+fn doctor_in_the_editor_format_prints_only_matcher_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let ready = quality(temp.path(), &["doctor", "--format", "editor"]);
+    assert!(ready.status.success(), "{}", describe(&ready));
+    assert_eq!(
+        String::from_utf8_lossy(&ready.stdout),
+        "",
+        "{}",
+        describe(&ready)
+    );
+
+    let config = serde_json::json!({
+        "version": 1,
+        "tasks": { "lint": { "command": "quality-test-command-that-is-not-installed" } }
+    });
+    fs::write(temp.path().join("quality.yml"), config.to_string()).unwrap();
+    let blocked = quality(temp.path(), &["doctor", "--format", "editor"]);
+    assert_eq!(blocked.status.code(), Some(1), "{}", describe(&blocked));
+    let text = String::from_utf8_lossy(&blocked.stdout);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.starts_with("quality: error: lint is not installed. "),
+        "{text}"
+    );
+    assert!(text.ends_with(" [lint]\n"), "{text}");
+}
+
+#[test]
+fn code_excerpts_never_wait_on_a_fifo() {
+    use std::io::Read;
+    use std::process::Stdio;
+    use wait_timeout::ChildExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    // cspell:ignore mkfifo
+    let created = Command::new("mkfifo")
+        .arg(temp.path().join("a.ts"))
+        .status()
+        .unwrap();
+    assert!(created.success());
+    write_task(
+        temp.path(),
+        &format!("{}; exit 1", print_line(ESLINT_ERROR)),
+        "eslint-json",
+    );
+    let mut child = people_view(temp.path(), &["check"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let Some(status) = child
+        .wait_timeout(std::time::Duration::from_secs(60))
+        .unwrap()
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the report waited on a FIFO for its code excerpt");
+    };
+    assert_eq!(status.code(), Some(1));
+    let mut stdout = Vec::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_end(&mut stdout).unwrap();
+    }
+    let text = strip_colors(&stdout);
+    assert!(text.contains("a.ts:1:1  semi"), "{text}");
+    assert!(text.contains("Missing semicolon."), "{text}");
 }

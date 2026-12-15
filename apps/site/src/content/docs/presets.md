@@ -1,4 +1,5 @@
 ---
+
 title: Language-aware presets
 description: Generate, inspect, upgrade, and safely merge analyzer configuration across supported ecosystems.
 ---
