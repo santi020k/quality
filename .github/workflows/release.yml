@@ -55,10 +55,14 @@ jobs:
             fi
           fi
 
-          if [ "$version" = "0.0.0" ] || gh release view "$tag" >/dev/null 2>&1; then
+          # Only an explicit HTTP 404 establishes that the release is absent.
+          if [ "$version" = "0.0.0" ] || response=$(gh api --include "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" 2>/dev/null); then
             echo "release=false" >> "$GITHUB_OUTPUT"
-          else
+          elif [[ "$response" =~ ^HTTP/[^[:space:]]+[[:space:]]+404([[:space:]]|$) ]]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not check whether release ${tag} exists."
+            exit 1
           fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.release.outputs.release == 'true'
@@ -411,7 +415,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          if ! gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+          if ! response=$(gh api --include "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>/dev/null); then
+            if [[ ! "$response" =~ ^HTTP/[^[:space:]]+[[:space:]]+404([[:space:]]|$) ]]; then
+              echo "::error::Could not check whether tag ${TAG} exists."
+              exit 1
+            fi
             gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
               -f ref="refs/tags/${TAG}" -f sha="$GITHUB_SHA" >/dev/null
           fi
@@ -548,7 +556,13 @@ jobs:
 
           function tagCommit(name) {
             const ref = encodeURIComponent(`refs/tags/${name}`);
-            return stringField(request(`repos/${repository}/commits/${ref}`), 'sha', `commit for ${name}`);
+            // Full commit patches can exceed the child process output buffer on a release merge.
+            const response = spawnSync('gh', ['api', `repos/${repository}/commits/${ref}`, '--jq', '.sha'], { encoding: 'utf8' });
+            const sha = response.stdout?.trim();
+            if (response.status !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
+              throw new Error(`Could not resolve commit for ${name}: ${response.error?.message || response.stderr?.trim() || 'invalid SHA'}`);
+            }
+            return sha;
           }
 
           function mutate(args) {

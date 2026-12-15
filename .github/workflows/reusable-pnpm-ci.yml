@@ -168,10 +168,12 @@ jobs:
         if: inputs.quality-cache
         shell: bash
         env:
+          QUALITY_CACHE_KEY: ${{ inputs.quality-cache-key }}
           QUALITY_CACHE_PATH: ${{ inputs.quality-cache-path }}
           QUALITY_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         run: |
           node --input-type=commonjs -e '
+            const { createHash } = require("node:crypto");
             const { appendFileSync } = require("node:fs");
             const { resolve } = require("node:path");
             const { GITHUB_WORKSPACE, GITHUB_OUTPUT, QUALITY_CACHE_PATH, QUALITY_WORKING_DIRECTORY } = process.env;
@@ -179,7 +181,11 @@ jobs:
               ? resolve(GITHUB_WORKSPACE, QUALITY_CACHE_PATH)
               : resolve(GITHUB_WORKSPACE, QUALITY_WORKING_DIRECTORY, ".quality/cache");
             if (/[\r\n]/.test(directory)) throw new Error("Quality cache path must be a single line.");
+            // Fixed-width digests keep "quality-" from matching "quality-web-" on prefix restores.
+            const namespace = createHash("sha256").update(process.env.QUALITY_CACHE_KEY).digest("hex");
             appendFileSync(GITHUB_OUTPUT, "path=" + directory + "\n");
+            appendFileSync(GITHUB_OUTPUT, "node-version=" + process.version + "\n");
+            appendFileSync(GITHUB_OUTPUT, "namespace=" + namespace + "\n");
           '
 
       - name: Restore and save Quality result cache
@@ -188,9 +194,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.quality-cache-path.outputs.path }}
-          key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
+          key: quality-cache-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.quality-cache-path.outputs.node-version }}-${{ steps.quality-cache-path.outputs.namespace }}-${{ github.sha }}
           restore-keys: |
-            quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-
+            quality-cache-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.quality-cache-path.outputs.node-version }}-${{ steps.quality-cache-path.outputs.namespace }}-
 
       - name: Restore Quality result cache
         id: quality-cache-restore
@@ -198,9 +204,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.quality-cache-path.outputs.path }}
-          key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-${{ github.sha }}
+          key: quality-cache-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.quality-cache-path.outputs.node-version }}-${{ steps.quality-cache-path.outputs.namespace }}-${{ github.sha }}
           restore-keys: |
-            quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.quality-cache-key }}-
+            quality-cache-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.quality-cache-path.outputs.node-version }}-${{ steps.quality-cache-path.outputs.namespace }}-
 
       - name: Install frozen workspace dependencies
         working-directory: ${{ inputs.working-directory }}

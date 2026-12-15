@@ -2,22 +2,22 @@
 /* Markdown renders HeadingAnchor markup without the Astro component that would import this. */
 @import "@santi020k/lumen-astro/styles/components/heading-anchor.css";
 
-/* Ivory, lilac and plum, shared by the site and Lumen primitives. */
+/* Violet-tinted neutrals and plum ink, shared by the site and Lumen primitives. */
 :root,
 [data-theme="light"] {
-  --canvas: 32 60.0% 95.1%;
-  --surface: 34.3 100.0% 98.6%;
-  --surface-muted: 18.5 35.1% 92.7%;
-  --surface-strong: 347.1 23.3% 88.2%;
-  --line: 320 12.6% 76.7%;
+  --canvas: 260 33% 98.2%;
+  --surface: 0 0% 100%;
+  --surface-muted: 260 27% 95.5%;
+  --surface-strong: 260 24% 91%;
+  --line: 260 17% 85%;
   --ink: 304.8 43.9% 11.2%;
-  --ink-soft: 313 16.1% 28.0%;
-  --ink-muted: 321 10.8% 36.5%;
-  --brand: 287.5 37.9% 37.3%;
-  --brand-solid: 287.6 40.0% 33.3%;
-  --brand-soft: 285.7 53.8% 92.4%;
+  --ink-soft: 270 14% 30%;
+  --ink-muted: 270 10% 39%;
+  --brand: 266 53% 43%;
+  --brand-solid: 266 53% 43%;
+  --brand-soft: 266 74% 94%;
   --on-brand: 0 0% 100%;
-  --accent: 287.5 37.9% 37.3%;
+  --accent: var(--brand);
   --success: 142 76% 27%;
   --display: Georgia, "Times New Roman", serif;
   --ui-font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
@@ -27,19 +27,16 @@
   --ui-radius-lg: 1.5rem;
 }
 [data-theme="dark"] {
-  --canvas: 307.1 34.7% 9.6%;
-  --surface: 306.3 24.7% 15.1%;
-  --surface-muted: 308.6 19.6% 21.0%;
-  --surface-strong: 310.9 15.9% 27.1%;
-  --line: 311.5 13.1% 38.8%;
+  --canvas: 263 17% 9.5%;
+  --surface: 263 15% 13.5%;
+  --surface-muted: 263 14% 18%;
+  --surface-strong: 263 14% 23%;
+  --line: 263 12% 32%;
   --ink: 32 60.0% 95.1%;
-  --ink-soft: 324.7 28.8% 88.4%;
-  --ink-muted: 318 16.1% 75.7%;
+  --ink-soft: 270 18% 87%;
+  --ink-muted: 270 12% 74%;
   --brand: 277.4 79.2% 84.9%;
-  --brand-solid: 287.6 40.0% 33.3%;
-  --brand-soft: 295.6 22.0% 24.1%;
-  --on-brand: 0 0% 100%;
-  --accent: 277.4 79.2% 84.9%;
+  --brand-soft: 266 30% 24%;
   --success: 142 69% 58%;
 }
 * {

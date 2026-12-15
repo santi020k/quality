@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -117,10 +118,6 @@ test("shared pnpm automation restores caches without letting other refs save the
     assert.equal(contents.match(/uses: actions\/cache\/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/g)?.length, 2);
     assert.ok(contents.includes(`inputs.task-cache-save == 'default-branch' && !(${defaultBranch})`));
     assert.ok(contents.includes(`inputs.quality-cache-save != 'always' && !(${defaultBranch})`));
-    assert.match(
-      contents,
-      /key: quality-cache-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ inputs\.quality-cache-key \}\}-\$\{\{ github\.sha \}\}/,
-    );
     assert.match(contents, /pnpm exec playwright --version/);
     assert.match(
       contents,
@@ -176,7 +173,20 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   assert.match(documentation, /quality-cache: true/);
 });
 
-test("the composite action restores the Quality cache that working-directory commands use", async (t) => {
+function assertQualityCacheStep(step) {
+  const prefix = `quality-cache-v2-\${{ runner.os }}-\${{ runner.arch }}-node-\${{ steps.quality-cache-path.outputs.node-version }}-\${{ steps.quality-cache-path.outputs.namespace }}-`;
+  assert.ok(step.includes(`path: \${{ steps.quality-cache-path.outputs.path }}`));
+  assert.equal(step.match(/^\s+key: (.+)$/m)?.[1], `${prefix}\${{ github.sha }}`);
+  // No fallback may restore a pass from another Node release or namespace.
+  assert.equal(step.split("restore-keys: |\n")[1]?.trim(), prefix);
+}
+
+function qualityCacheOutputs(path, key) {
+  const namespace = createHash("sha256").update(key).digest("hex");
+  return `path=${path}\nnode-version=${process.version}\nnamespace=${namespace}\n`;
+}
+
+test("the composite action restores the Quality cache for the installed Node.js and working directory", async (t) => {
   const action = await readFile(actionPath, "utf8");
   const steps = action.split(/(?=^ {4}- name: )/m);
   const step = (name) => {
@@ -185,11 +195,11 @@ test("the composite action restores the Quality cache that working-directory com
     return contents;
   };
   const cachePath = step("Resolve Quality result cache path");
-  const directoryOutput = `\${{ steps.quality-cache-path.outputs.path }}`;
   assert.match(action, /^ {2}quality-cache-path:\n {4}description: .+\n {4}default: ""$/m);
   assert.match(cachePath, /if: inputs\.quality-cache == 'true'\n/);
+  assert.ok(cachePath.includes(`QUALITY_CACHE_KEY: \${{ inputs.quality-cache-key }}`));
   for (const name of ["Restore and save Quality result cache", "Restore Quality result cache"]) {
-    assert.ok(step(name).includes(`path: ${directoryOutput}`));
+    assertQualityCacheStep(step(name));
   }
 
   const directory = await mkdtemp(join(tmpdir(), "setup-pnpm-cache-path-"));
@@ -199,10 +209,11 @@ test("the composite action restores the Quality cache that working-directory com
   const environment = join(directory, "environment");
   const script = cachePath.split("      run: |\n")[1];
   assert.ok(script, "Missing shell script");
-  for (const [workingDirectory, override, expected] of [
-    [".", "", join(workspace, ".quality", "cache")],
-    ["apps/web", "", join(workspace, "apps", "web", ".quality", "cache")],
-    ["apps/web", "shared/cache", join(workspace, "shared", "cache")],
+  for (const [workingDirectory, override, key, expected] of [
+    [".", "", "quality", join(workspace, ".quality", "cache")],
+    [".", "", "quality-web", join(workspace, ".quality", "cache")],
+    ["apps/web", "", "quality", join(workspace, "apps", "web", ".quality", "cache")],
+    ["apps/web", "shared/cache", "web\nother=output", join(workspace, "shared", "cache")],
   ]) {
     await Promise.all([writeFile(output, ""), writeFile(environment, "")]);
     const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], {
@@ -211,18 +222,19 @@ test("the composite action restores the Quality cache that working-directory com
         GITHUB_ENV: environment,
         GITHUB_OUTPUT: output,
         GITHUB_WORKSPACE: workspace,
+        QUALITY_CACHE_KEY: key,
         QUALITY_CACHE_PATH: override,
         QUALITY_WORKING_DIRECTORY: workingDirectory,
       },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(await readFile(output, "utf8"), `path=${expected}\n`);
+    assert.equal(await readFile(output, "utf8"), qualityCacheOutputs(expected, key));
     assert.equal(await readFile(environment, "utf8"), `QUALITY_CACHE_DIR=${expected}\n`);
   }
 });
 
-test("the composite action caches package-local Playwright browsers when the path is 0", async (t) => {
+test("the composite action caches Playwright browsers in the directory used by the installer", async (t) => {
   const action = await readFile(actionPath, "utf8");
   const steps = action.split(/(?=^ {4}- name: )/m);
   const step = (name) => {
@@ -231,6 +243,9 @@ test("the composite action caches package-local Playwright browsers when the pat
     return contents;
   };
   const resolveStep = step("Resolve Playwright version");
+  for (const name of ["Resolve Playwright version", "Install Playwright browsers"]) {
+    assert.ok(step(name).includes(`working-directory: \${{ inputs.working-directory }}`));
+  }
   assert.match(
     step("Restore Playwright browsers"),
     /if: inputs\.playwright-browsers != '' && steps\.playwright\.outputs\.path != ''\n/,
@@ -242,7 +257,7 @@ test("the composite action caches package-local Playwright browsers when the pat
   const directory = await realpath(await mkdtemp(join(tmpdir(), "setup-pnpm-playwright-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const bin = join(directory, "bin");
-  const project = join(directory, "project");
+  const project = join(directory, "apps", "site");
   const output = join(directory, "output");
   const environment = join(directory, "environment");
   await mkdir(bin);
@@ -291,6 +306,14 @@ test("the composite action caches package-local Playwright browsers when the pat
 
   const customRun = await run(join(directory, "custom"));
   assert.equal(customRun.output, `version=1.2.3\npath=${join(directory, "custom")}\n`);
+  assert.equal(customRun.environment, `PLAYWRIGHT_BROWSERS_PATH=${join(directory, "custom")}\n`);
+
+  for (const relative of [".local-browsers", "../shared browsers"]) {
+    const nested = await run(relative);
+    const expected = join(project, relative);
+    assert.equal(nested.output, `version=1.2.3\npath=${expected}\n`);
+    assert.equal(nested.environment, `PLAYWRIGHT_BROWSERS_PATH=${expected}\n`);
+  }
 
   const packageLocal = await run("0");
   assert.equal(packageLocal.output, `version=1.2.3\npath=${join(core, ".local-browsers")}\n`);
@@ -318,7 +341,7 @@ test("the reusable workflow bounds the Quality cache before it is saved", async 
   assert.match(reusableWorkflow, /quality cache prune \|\| true/);
 });
 
-test("the reusable workflow shares one Quality cache path with nested commands and pruning", async (t) => {
+test("the reusable workflow scopes the Quality cache by installed Node.js and shares its path with pruning", async (t) => {
   const workflow = await readFile(reusableWorkflowPath, "utf8");
   const steps = workflow.split(/(?=^ {6}- name: )/m);
   const step = (name) => {
@@ -331,8 +354,9 @@ test("the reusable workflow shares one Quality cache path with nested commands a
   const command = step("Run repository command");
   assert.match(workflow, /^ {6}quality-cache-path:\n {8}description: .+\n {8}default: ""$/m);
   assert.match(cachePath, /if: inputs\.quality-cache\n/);
+  assert.ok(cachePath.includes(`QUALITY_CACHE_KEY: \${{ inputs.quality-cache-key }}`));
   for (const name of ["Restore and save Quality result cache", "Restore Quality result cache"]) {
-    assert.ok(step(name).includes(`path: ${directoryOutput}`));
+    assertQualityCacheStep(step(name));
   }
   assert.ok(command.includes(`RESOLVED_QUALITY_CACHE_DIR: ${directoryOutput}`));
   assert.ok(step("Prune Quality result cache").includes(`QUALITY_CACHE_DIR: ${directoryOutput}`));
@@ -349,21 +373,23 @@ test("the reusable workflow shares one Quality cache path with nested commands a
       encoding: "utf8",
     });
   };
-  for (const [workingDirectory, override, expected] of [
-    [".", "", join(workspace, ".quality", "cache")],
-    ["apps/site", "", join(workspace, "apps", "site", ".quality", "cache")],
-    ["apps/site", "shared/cache", join(workspace, "shared", "cache")],
-    ["apps/site", join(directory, "external cache"), join(directory, "external cache")],
+  for (const [workingDirectory, override, key, expected] of [
+    [".", "", "quality", join(workspace, ".quality", "cache")],
+    [".", "", "quality-web", join(workspace, ".quality", "cache")],
+    ["apps/site", "", "quality", join(workspace, "apps", "site", ".quality", "cache")],
+    ["apps/site", "shared/cache", "web\nother=output", join(workspace, "shared", "cache")],
+    ["apps/site", join(directory, "external cache"), "", join(directory, "external cache")],
   ]) {
     await writeFile(output, "");
     const result = run(cachePath, {
       GITHUB_WORKSPACE: workspace,
       GITHUB_OUTPUT: output,
+      QUALITY_CACHE_KEY: key,
       QUALITY_WORKING_DIRECTORY: workingDirectory,
       QUALITY_CACHE_PATH: override,
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(await readFile(output, "utf8"), `path=${expected}\n`);
+    assert.equal(await readFile(output, "utf8"), qualityCacheOutputs(expected, key));
   }
 
   await writeFile(output, "");

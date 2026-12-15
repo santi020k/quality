@@ -178,8 +178,9 @@ still complete successfully with zero executed tools when configured checks
 exist but none apply to the changed files.
 
 Tasks that declare `inputs` reuse their last clean pass while those inputs are
-unchanged; `--no-cache` runs everything from scratch and records nothing. Human
-output marks reused tasks as `cached`, lists tasks skipped because a dependency
+unchanged. `--no-cache` disables reuse and storage for this run. It leaves
+`--changed` selection in effect. Human output marks reused tasks as `cached`,
+lists tasks skipped because a dependency
 did not pass, and ends with the run's wall time next to the summed task time.
 JSON reports carry `duration_ms` per result and for the run, `cached`, and
 `skipped`. Inside GitHub Actions, readable and `github` output both append a
@@ -365,10 +366,11 @@ files, hidden index flags, submodule changes, or a command that changes HEAD
 prevent commit-bound results from being written. Only the designated plan and
 results artifacts and ignored build outputs are allowed. Omit `--results` for
 local checks of uncommitted work; those checks do not produce commit-bound
-validation evidence. With `--results`, cached passes are saved only after that
-final check succeeds, so a refused run leaves nothing a later run could reuse.
-`--plan` and `--results` must name two different files, and neither may be a
-tracked file.
+validation evidence. With `--results`, Quality saves cached passes only after
+the final check succeeds and it writes all requested artifacts.
+`--plan` and `--results` must name distinct files. Quality checks each
+destination in its own Git worktree and refuses to replace tracked files or
+symlinks, even when `--root` points to a subdirectory.
 
 ## `quality impact plan` and `quality impact verify`
 

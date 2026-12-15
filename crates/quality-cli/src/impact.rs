@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -261,7 +261,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 .flatten()
                 .map(|path| root.join(path))
                 .collect();
-            ensure_artifact_destinations(root, &artifacts)?;
+            ensure_artifact_destinations(&artifacts)?;
             if results_path.is_some() {
                 ensure_execution_source(root, &plan, &artifacts)?;
             }
@@ -274,15 +274,18 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
             if bound {
                 ensure_execution_source(root, &plan, &artifacts)?;
             }
-            if let Some(Err(error)) = cache.as_ref().map(TaskCache::publish) {
-                eprintln!("Warning: could not record cached results: {error:#}");
-            }
+            // A node may have redirected a parent directory since the preflight.
+            ensure_artifact_destinations(&artifacts)?;
             if let Some(path) = plan_path {
                 crate::atomic::write(&root.join(path), &serde_json::to_vec_pretty(&plan)?)?;
             }
             if let Some(path) = results_path {
                 let results = plan_results(&plan, &report)?;
                 crate::atomic::write(&root.join(path), &serde_json::to_vec_pretty(&results)?)?;
+            }
+            // A write failure must also discard the held commit-bound passes.
+            if let Some(Err(error)) = cache.as_ref().map(TaskCache::publish) {
+                eprintln!("Warning: could not record cached results: {error:#}");
             }
             match format {
                 CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
@@ -1071,31 +1074,49 @@ fn ensure_execution_source(root: &Path, plan: &ImpactPlan, artifacts: &[PathBuf]
 /// Plan and results files are new or untracked artifacts. Writing one over a
 /// tracked file would change the checkout being attested, and writing both to
 /// one file would leave `impact verify` without the plan it reads.
-fn ensure_artifact_destinations(root: &Path, artifacts: &[PathBuf]) -> Result<()> {
-    let destinations: Vec<PathBuf> = artifacts
-        .iter()
-        .map(|path| resolved_destination(path))
-        .collect();
-    ensure!(
-        destinations.windows(2).all(|pair| pair[0] != pair[1]),
-        "--plan and --results name the same file; give each artifact its own path"
-    );
-    let canonical_root = root.canonicalize()?;
-    for (artifact, destination) in artifacts.iter().zip(&destinations) {
-        let Ok(relative) = destination.strip_prefix(&canonical_root) else {
-            continue;
-        };
-        let relative = relative
+fn ensure_artifact_destinations(artifacts: &[PathBuf]) -> Result<()> {
+    let mut destinations = BTreeSet::new();
+    for artifact in artifacts {
+        let destination = resolved_destination(artifact)?;
+        // Let Git find the worktree containing the output. A project can
+        // live below the checkout root, or write into a different checkout.
+        let directory = destination
+            .ancestors()
+            .skip(1)
+            .find(|path| path.is_dir())
+            .context("could not locate the impact artifact's parent directory")?;
+        let relative = destination
+            .strip_prefix(directory)?
             .to_str()
             .context("impact artifact path must be UTF-8")?
             .replace(std::path::MAIN_SEPARATOR, "/");
-        let tracked = git(
-            root,
-            &["ls-files", "-z", "--", &format!(":(literal){relative}")],
-        )?;
-        // Outside a repository nothing is tracked, so there is nothing to protect.
+        let (name, pathspec) = if ignores_case(directory)? {
+            (
+                relative.to_lowercase(),
+                format!(":(literal,icase){relative}"),
+            )
+        } else {
+            (relative.clone(), format!(":(literal){relative}"))
+        };
         ensure!(
-            !tracked.status.success() || tracked.stdout.is_empty(),
+            destinations.insert(directory.join(name)),
+            "--plan and --results name the same file; give each artifact its own path"
+        );
+        let tracked = git(directory, &["ls-files", "-z", "--", &pathspec])?;
+        // A temporary directory outside Git is a valid destination. An
+        // unreadable index inside a repository is not evidence of safety.
+        if !tracked.status.success() {
+            ensure!(
+                !git(directory, &["rev-parse", "--git-dir"])?
+                    .status
+                    .success(),
+                "could not check whether {} is tracked by Git",
+                artifact.display()
+            );
+            continue;
+        }
+        ensure!(
+            tracked.stdout.is_empty(),
             "{} is tracked by Git; write impact artifacts to new or untracked paths",
             artifact.display()
         );
@@ -1103,19 +1124,68 @@ fn ensure_artifact_destinations(root: &Path, artifacts: &[PathBuf]) -> Result<()
     Ok(())
 }
 
-/// Where a destination resolves, even before it exists: links and `..` in its
-/// existing directories resolve, so two spellings of one file compare equal.
-fn resolved_destination(path: &Path) -> PathBuf {
-    if let Ok(canonical) = path.canonicalize() {
-        return canonical;
+/// Account for case aliases before either artifact exists, without creating
+/// probe files. macOS can mount both kinds of volumes in a single checkout.
+fn ignores_case(directory: &Path) -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::ffi::CString::new(directory.as_os_str().as_encoded_bytes())?;
+        // SAFETY: the NUL-terminated path stays alive throughout the read-only query.
+        match unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) } {
+            0 => return Ok(true),
+            1 => return Ok(false),
+            _ => {}
+        }
     }
-    match (
-        path.parent().and_then(|parent| parent.canonicalize().ok()),
-        path.file_name(),
-    ) {
-        (Some(parent), Some(name)) => parent.join(name),
-        _ => path.to_path_buf(),
+    // Git records its filesystem probe in the checkout. Outside Git, fall
+    // back to the platform default.
+    let setting = git(directory, &["config", "--bool", "--get", "core.ignoreCase"])?;
+    Ok(if setting.status.success() {
+        setting.stdout.starts_with(b"true")
+    } else {
+        cfg!(any(windows, target_os = "macos"))
+    })
+}
+
+/// Resolve existing directory links in order, folding `..` even when its
+/// preceding directory will only be created during the write. The atomic
+/// rename replaces the final entry itself, including a symlink at that name.
+fn resolved_destination(path: &Path) -> Result<PathBuf> {
+    let name = path
+        .file_name()
+        .context("impact artifact needs a filename")?;
+    let parent = path.parent().context("impact artifact needs a directory")?;
+    let mut directory = PathBuf::new();
+    for component in parent.components() {
+        match component {
+            Component::ParentDir => {
+                directory.pop();
+            }
+            Component::Normal(segment) => {
+                directory.push(segment);
+                match directory.canonicalize() {
+                    Ok(resolved) => directory = resolved,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!("could not resolve impact directory {}", directory.display())
+                        });
+                    }
+                }
+            }
+            _ => directory.push(component),
+        }
     }
+    let destination = directory.join(name);
+    // Preserve the on-disk spelling of regular files on case-insensitive
+    // filesystems. Git's literal pathspec still distinguishes case.
+    if destination
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        return Ok(destination.canonicalize()?);
+    }
+    Ok(destination)
 }
 
 /// The first tracked path with an assume-unchanged or skip-worktree index flag.

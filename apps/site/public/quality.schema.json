@@ -224,7 +224,7 @@
           "$ref": "#/$defs/stringArray"
         },
         "cache": {
-          "description": "Set to false to always run a task that declares inputs. Setting it to true requires at least one input.",
+          "description": "Set to false to disable result reuse without changing task selection. Setting it to true requires at least one input.",
           "type": "boolean"
         }
       },

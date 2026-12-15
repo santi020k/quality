@@ -22,9 +22,9 @@ tools:
     required: true
 ```
 
-`output` accepts `pretty`, `agent`, `json`, `sarif`, or `github`. Use `agent`
-for compact Markdown optimized for coding-agent context; use `json` or `sarif`
-for complete machine-readable reports.
+`output` accepts `pretty`, `agent`, `editor`, `json`, `sarif`, or `github`.
+Use `agent` for compact Markdown, `editor` for one diagnostic per line, and
+`json` or `sarif` for complete machine-readable reports.
 
 ## Tool settings
 
@@ -74,9 +74,10 @@ tasks:
 ```
 
 Tasks run concurrently with built-in and custom adapters. Set
-`working_directory` for a workspace-specific command. When `extensions` or
-`config_files` are present, changed-file mode skips the task unless one of
-those inputs changed. With neither field, the task always runs.
+`working_directory` for a workspace-specific command. In changed-file mode,
+`extensions`, `config_files`, and `inputs` each give Quality a reason to select
+the task. A task with none of these filters stays selected on every run.
+
 Tasks and custom adapters also accept `timeout_seconds`. In noninteractive Unix
 runs, a timeout stops the analyzer and descendants in its isolated process group.
 On Windows, timeout cleanup stops the process tree. Deliberately detached
@@ -116,22 +117,26 @@ cache:
   skipped and the run fails: a gate that did not run cannot pass. A failure whose
   findings the baseline suppresses counts as passed. Cycles, unknown
   IDs, and self-references are rejected when the configuration loads. `--only`
-  and `--exclude` order only the selected tasks; a `--changed` run keeps the
-  prerequisites of every task it selects.
+  and `--exclude` limit the tasks available for dependency ordering.
 - `inputs` are repository-relative files, directories, or glob patterns
   (`src/**/*.ts`), resolved from the repository root. Git lists them, so ignored
   build output never counts. Deleted and new files change the result.
-- With `quality check --changed`, a task that declares `inputs` runs only when
-  a changed (or deleted) path matches one of them, when one of the pins listed
-  below or `quality.yml` changed, when its `extensions` or `config_files`
-  select it, or when a selected task depends on it. Otherwise it is listed as
-  `unchanged`, which does not fail the run and is distinct from `cached` (ran
-  before with identical inputs) and `skipped` (a dependency did not pass). Tasks
-  without `inputs` keep the earlier behavior.
-- A task **without `inputs` is never cached**. Set `cache: false` on a task to
-  keep its inputs documented but always run it.
+- `quality check --changed` selects a task when a path matches any of its
+  filters. A change to `quality.yml` selects all tasks. A change to a dependency
+  or runtime pin listed below selects tasks with `inputs` that use that pin.
+  Quality also selects tasks that depend on the affected tasks, then includes
+  the prerequisites needed to run them. In the example, changing `tsconfig.json`
+  selects both `build` and `test`.
+- If a declared input, configuration file, or pin is a tracked symlink,
+  `--changed` checks for edits to its target inside the project and for removed
+  or replaced links. A directory link can select tasks reading files below it.
+- A task **without `inputs` is never cached**. Set `cache: false` to run a task
+  every time it is selected. Its changed-file filters still apply.
+- Reports distinguish `unchanged` (outside the selected changes), `cached`
+  (a previous pass with identical inputs), and `skipped` (for example, a
+  prerequisite failed).
 
-The cache key combines the contents of the declared inputs, the task's command,
+The cache key combines the contents of `quality.yml` and the declared inputs, the task's command,
 arguments, directory, and `config_files`, the keys of the tasks it depends on,
 the Quality version, the operating system and architecture, and every
 `package.json`, lockfile, and runtime pin (`.node-version`, `.nvmrc`,
@@ -152,8 +157,9 @@ distinct combination of inputs adds one entry, so a long-lived directory grows:
 5000 most recently used. `quality cache clear` removes recognized task records and
 owned ESLint cache files; legacy or unknown files remain untouched. The cache
 requires a Git work tree; elsewhere tasks simply run. Tasks run without result
-caching when their inputs are symlinks or fall under linked directories or
-submodules. Git does not list the contents of those paths from the parent work
+caching when their working directory goes through a symlink, or when inputs
+are symlinks or fall under linked directories or submodules. Git does not
+list the contents of those paths from the parent work
 tree. Quality checks declared paths and directories around Git-listed inputs
 for links. Leave caching off for tasks that depend on ignored files or links
 inside ignored directories. Quality hashes inputs before and after each executing
@@ -214,9 +220,20 @@ ask:
   ESLint, Oxlint, Biome, Stylelint, markdownlint, actionlint, or ShellCheck
   without a fix flag; `tsc`/`vue-tsc` with `--noEmit`; Prettier with `--check`;
   CSpell, codespell, or typos without a write flag; and Knip without `--fix`.
-  Builds, tests, and anything unrecognized keep their order. A type check that
+  Steps with output flags such as `--output-file` or `--reporter-file` keep
+  their order so later steps can read the report. Builds, tests, and anything
+  unrecognized also keep their order. A type check that
   needs declaration files produced by an earlier build still depends on it, so
   review the plan before using this flag.
+
+Quality rejects imports that call back into the same `quality check` gate.
+If a wrapper hides that call, Quality stops the task when it tries to run
+itself again.
+
+When you expand a nested script after `quality init`, review the replacements
+with `--dry-run`. Use `--force` to replace the original wrapper with its steps
+so they run only once. If you edited the generated chain or another task
+depends on the wrapper, reconcile those tasks in `quality.yml` first.
 
 Scripts that need a shell to mean the same thing (pipes, `||`, `;`, redirects,
 globs, variables, `cd`, inline environment variables) are refused at the top

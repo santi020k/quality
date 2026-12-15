@@ -49,11 +49,13 @@ quality check --changed --only oxlint
 quality format --changed --exclude swiftformat
 ```
 
-Repository tasks that declare `inputs` are selected by those inputs: a task
-none of whose inputs changed is reported as `unchanged` instead of running.
-Lockfiles, `package.json`, runtime pin files, and `quality.yml` select every
-such task, and a selected task keeps the tasks it depends on. See
-[configuration](/configuration/) for the exact rules.
+Repository tasks can match changes through `inputs`, `extensions`, or
+`config_files`. Editing a tracked symlink's target inside the project can
+select a task through the link. Changing `quality.yml` selects every task.
+Lockfiles, `package.json`, and runtime pins select tasks with `inputs` that
+use those files. Quality includes dependents of affected tasks and the
+prerequisites needed to run them. Remaining tasks appear as `unchanged`.
+See [task selection and caching](/configuration/#order-inputs-and-the-result-cache).
 
 ## Baseline an existing repository
 

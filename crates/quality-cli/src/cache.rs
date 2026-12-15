@@ -30,7 +30,8 @@ pub const SALT_VARIABLE: &str = "QUALITY_CACHE_SALT";
 pub const DEFAULT_DIRECTORY: &str = ".quality/cache";
 
 const ENTRY_SCHEMA_VERSION: u8 = 1;
-const KEY_VERSION: u8 = 2;
+// Older keys may have hashed a different file for a nested project root.
+const KEY_VERSION: u8 = 3;
 const ESLINT_OWNER: &str = ".quality-eslint-owner";
 const ESLINT_OWNER_CONTENT: &str = "quality-eslint-cache-v1\n";
 /// Files that pin dependency resolution or the toolchain. Each one that
@@ -223,6 +224,17 @@ impl TaskCache {
             .working_directory
             .strip_prefix(&self.root)
             .unwrap_or(Path::new(""));
+        // Retargeting a working directory can change which files a relative
+        // command reads without changing any file in its declared inputs.
+        let mut directory = self.root.clone();
+        for component in workspace.components() {
+            directory.push(component);
+            ensure!(
+                directory.symlink_metadata()?.is_dir(),
+                "cannot cache a task with a linked working directory: {}",
+                workspace.display()
+            );
+        }
         let mut files = self.listed_inputs(&spec.inputs)?;
         // Git does not enumerate descendants of symlinks or submodules. Inspect
         // directories that overlap each pattern's literal prefix to avoid missing inputs.
@@ -450,8 +462,20 @@ impl TaskCache {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let mut list = paths.join("\n").into_bytes();
-        list.push(b'\n');
+        // Git resolves --stdin-paths from the worktree root even with -C.
+        // Pass absolute filenames to Git but keep the key project-relative.
+        let root = std::path::absolute(&self.root)?;
+        let mut list = Vec::new();
+        for path in paths {
+            let absolute = root.join(path);
+            let name = absolute.to_str().context("cache paths must be UTF-8")?;
+            ensure!(
+                !name.contains(['\n', '\r']),
+                "input path {name:?} cannot be hashed safely"
+            );
+            list.extend_from_slice(name.as_bytes());
+            list.push(b'\n');
+        }
         let output =
             self.git_with_input(&["hash-object", "--no-filters", "--stdin-paths"], list)?;
         let digests: Vec<String> = output.lines().map(str::to_owned).collect();
@@ -1009,6 +1033,23 @@ mod tests {
     }
 
     #[test]
+    fn nested_project_keys_hash_the_project_file_even_with_a_matching_checkout_path() {
+        let directory = repository();
+        let root = directory.path();
+        let project = root.join("packages/site");
+        write(root, "src/a.ts", "checkout");
+        write(&project, "src/a.ts", "first");
+        let task = invocation(&project, &["src/"]);
+        let cache = cache(&project);
+        let first = cache.key(&task, &[]).unwrap();
+        write(&project, "src/a.ts", "second");
+        let second = cache.key(&task, &[]).unwrap();
+        assert_ne!(first, second);
+        fs::remove_file(root.join("src/a.ts")).unwrap();
+        assert_eq!(second, cache.key(&task, &[]).unwrap());
+    }
+
+    #[test]
     fn keys_follow_nested_configuration_changes() {
         let directory = repository();
         let root = directory.path();
@@ -1268,7 +1309,7 @@ mod tests {
         let check_changes = |base, deleted| {
             let changes = crate::changes::discover(&project.root, base).unwrap();
             assert_eq!(changes.files, [PathBuf::from("vendor")]);
-            assert!(changes.gitlinks.contains(Path::new("vendor")));
+            assert!(changes.linked_inputs.contains(Path::new("vendor")));
             assert_eq!(changes.is_deleted(Path::new("vendor")), deleted);
             assert!(
                 crate::tools::task_invocation(

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -14,8 +14,10 @@ pub struct ChangeSet {
     pub resolved_base: String,
     pub files: Vec<PathBuf>,
     pub deleted: BTreeSet<PathBuf>,
+    /// Changed gitlinks and symlinks, including aliases of changed targets.
+    /// A directory link can stand for inputs below its Git path.
     #[serde(skip)]
-    pub(crate) gitlinks: BTreeSet<PathBuf>,
+    pub(crate) linked_inputs: BTreeSet<PathBuf>,
 }
 
 pub fn discover(root: &Path, base: &str) -> Result<ChangeSet> {
@@ -41,23 +43,18 @@ pub fn discover(root: &Path, base: &str) -> Result<ChangeSet> {
         collect_diff(root, "HEAD", &mut changes)
             .context("could not inspect uncommitted changes")?;
     }
-    collect_paths(
-        root,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-        &mut changes.files,
-    )
-    .context("could not inspect untracked files")?;
+    collect_untracked(root, &mut changes).context("could not inspect untracked files")?;
 
     changes.deleted.retain(|path| !root.join(path).exists());
     changes.files.extend(changes.deleted.iter().cloned());
-    changes.files.extend(changes.gitlinks.iter().cloned());
+    changes.files.extend(changes.linked_inputs.iter().cloned());
 
     Ok(ChangeSet {
         base: base.to_owned(),
         resolved_base,
         files: changes.files.into_iter().collect(),
         deleted: changes.deleted,
-        gitlinks: changes.gitlinks,
+        linked_inputs: changes.linked_inputs,
     })
 }
 
@@ -65,18 +62,116 @@ impl ChangeSet {
     pub fn is_deleted(&self, path: &Path) -> bool {
         self.deleted.contains(path)
     }
+
+    /// Aliases can select a check or its configuration, but only actual Git
+    /// paths belong in adapter arguments and the changed-file count.
+    pub fn selection_paths(&self) -> impl Iterator<Item = &Path> {
+        self.files
+            .iter()
+            .chain(&self.linked_inputs)
+            .map(PathBuf::as_path)
+    }
+
+    /// A linked workspace can change without Git reporting any file under
+    /// its logical path. Run the whole check without appending target paths.
+    pub fn workspace_link_changed(&self, workspace: &Path) -> bool {
+        workspace
+            .ancestors()
+            .any(|path| self.linked_inputs.contains(path))
+    }
+
+    /// Git reports a target edit under its real path, never the unchanged
+    /// symlink through which a task or adapter may read it. Inspect the index
+    /// once, without following links during project discovery.
+    pub fn include_link_targets(&mut self, root: &Path) -> Result<()> {
+        if self.files.is_empty() {
+            return Ok(());
+        }
+        let output = git(root, &["ls-files", "--stage", "-z", "--", "."])?;
+        anyhow::ensure!(
+            output.status.success(),
+            "could not inspect Git links for changed task inputs"
+        );
+        let link_changed = !self.linked_inputs.is_empty();
+        let mut links: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+        for record in output.stdout.split(|byte| *byte == 0) {
+            if !record.starts_with(b"120000 ") {
+                continue;
+            }
+            let (_, path) = std::str::from_utf8(record)
+                .context("Git returned a non-UTF-8 link path")?
+                .split_once('\t')
+                .context("Git omitted the symlink path")?;
+            let link = PathBuf::from(path);
+            let absolute = root.join(&link);
+            // Canonicalization hides intermediate links. When one changes,
+            // also keep tasks reading through chains such as vendor -> current
+            // -> releases/v2, even when the final directory did not change.
+            if link_changed && uses_intermediate_link(&absolute) {
+                self.linked_inputs.insert(link);
+                continue;
+            }
+            match absolute.canonicalize() {
+                Ok(target) => {
+                    if let Ok(relative) = target.strip_prefix(root) {
+                        // A dirty submodule appears as one changed gitlink,
+                        // even when the alias points to a file inside it.
+                        if link_changed
+                            && relative
+                                .ancestors()
+                                .any(|path| self.linked_inputs.contains(path))
+                        {
+                            self.linked_inputs.insert(link);
+                            continue;
+                        }
+                        links.entry(relative.to_owned()).or_default().push(link);
+                    }
+                }
+                // Deleting the target can leave the link dangling.
+                Err(_) => {
+                    self.linked_inputs.insert(link);
+                }
+            }
+        }
+        if links.is_empty() {
+            return Ok(());
+        }
+        // A linked directory may itself contain another link to a changed file.
+        // Consume each target once, even when directories link to each other.
+        let mut pending = self.linked_inputs.iter().cloned().collect::<Vec<_>>();
+        let mut files = self.files.iter();
+        while let Some(path) = pending.pop().or_else(|| files.next().cloned()) {
+            for ancestor in path.ancestors() {
+                if let Some(aliases) = links.remove(ancestor) {
+                    for alias in aliases {
+                        if self.linked_inputs.insert(alias.clone()) {
+                            pending.push(alias);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn uses_intermediate_link(link: &Path) -> bool {
+    let (Some(parent), Ok(target)) = (link.parent(), link.read_link()) else {
+        return false;
+    };
+    parent.join(target).ancestors().any(Path::is_symlink)
 }
 
 #[derive(Default)]
 struct DiffPaths {
     files: BTreeSet<PathBuf>,
     deleted: BTreeSet<PathBuf>,
-    gitlinks: BTreeSet<PathBuf>,
+    linked_inputs: BTreeSet<PathBuf>,
 }
 
 fn collect_diff(root: &Path, comparison: &str, changes: &mut DiffPaths) -> Result<()> {
     // Keep rename reporting as a deletion and an addition. Raw mode identifies
-    // gitlinks even when a checkout no longer contains a submodule directory.
+    // symlinks and submodules even after deletion or replacement by a file.
     let args = [
         "diff",
         "--no-renames",
@@ -109,8 +204,11 @@ fn collect_diff(root: &Path, comparison: &str, changes: &mut DiffPaths) -> Resul
         let path =
             PathBuf::from(std::str::from_utf8(path).context("Git returned a non-UTF-8 path")?);
         if path.is_relative() {
-            if before == "160000" || after == "160000" {
-                changes.gitlinks.insert(path.clone());
+            if [before, after]
+                .iter()
+                .any(|mode| matches!(*mode, "120000" | "160000"))
+            {
+                changes.linked_inputs.insert(path.clone());
             }
             if status == "D" {
                 changes.deleted.insert(path);
@@ -145,8 +243,9 @@ fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
         .to_owned())
 }
 
-fn collect_paths(root: &Path, args: &[&str], paths: &mut BTreeSet<PathBuf>) -> Result<()> {
-    let output = git(root, args)?;
+fn collect_untracked(root: &Path, changes: &mut DiffPaths) -> Result<()> {
+    let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let output = git(root, &args)?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("git {} failed: {}", args.join(" "), message.trim());
@@ -159,7 +258,12 @@ fn collect_paths(root: &Path, args: &[&str], paths: &mut BTreeSet<PathBuf>) -> R
         let value = String::from_utf8(value.to_vec()).context("Git returned a non-UTF-8 path")?;
         let path = PathBuf::from(value);
         if path.is_relative() {
-            paths.insert(path);
+            // A new link can complete a previously dangling chain. Git only
+            // reports the mode for tracked paths in the raw diff.
+            if root.join(&path).is_symlink() {
+                changes.linked_inputs.insert(path.clone());
+            }
+            changes.files.insert(path);
         }
     }
     Ok(())

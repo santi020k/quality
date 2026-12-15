@@ -18,7 +18,8 @@ people who work in the repository:
 - `.quality-version` in the repository root. Quality refuses to run when it
   names a different version than the binary, and the managed Git hooks call the
   `quality` on `PATH`. Once the pin changes, each contributor's hooks fail with
-  install instructions until they install the new version:
+  install instructions until they install the new version. Follow the
+  [Windows instructions](/getting-started/#windows-x86-64) or run this on macOS or Linux.
 
   ```bash
   curl --proto '=https' --tlsv1.2 -fsSL \
@@ -121,11 +122,15 @@ change.
 
 ## Roll back
 
-Restore the previous `.quality-version`, Action tag, and workflow SHA together.
-Quality 3 does not rewrite baselines or other repository files during the
-upgrade, so a configuration without the new task keys runs on 2.x again. Revert
-a `pawl-json` task to `parser: generic` and `args: [exec, pawl, check, --ci]`,
-and remove `depends_on`, `inputs`, and `cache` before going back.
+Restore the last working 2.x `quality.yml` from Git together with
+`.quality-version`, the Action tag and `version` input, and any reusable workflow
+SHA and `quality-version` input. Restore scripts that used `quality ci --install`
+and reinstall the matching CLI on developer machines and in CI.
+
+Quality 2.x rejects `output: editor`, `hooks.pre-pull`, `expose_push_range`,
+`parser: pawl-json`, and the new `depends_on`, `inputs`, and `cache` settings.
+Restoring the entire configuration covers all of these. Run `quality doctor`
+and `quality check`, then regenerate any stored impact plans with the restored CLI.
 
 See the [3.0.0 release notes](https://github.com/santi020k/quality/releases/tag/v3.0.0)
 for everything else in this release.

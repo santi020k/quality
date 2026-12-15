@@ -117,6 +117,8 @@ curl --proto '=https' --tlsv1.2 -fsSL \
 
 Omit the version to install the latest release. Native archives are published for
 Intel and Apple Silicon macOS, x86-64 and ARM64 Linux, and x86-64 Windows.
+On [Windows](https://quality.santi020k.com/getting-started/#windows-x86-64),
+verify the ZIP in PowerShell and add the extracted directory to `PATH`.
 
 Then run these commands from any repository:
 
@@ -192,7 +194,8 @@ quality fix --changed --only eslint
 Selection details are retained in JSON and SARIF reports.
 
 Every command accepts `--root PATH`. Check results support `pretty`, `agent`,
-`json`, `sarif`, and `github` output. The `agent` format emits compact, bounded
+`editor`, `json`, `sarif`, and `github` output. Use `editor` for one diagnostic
+per line in an editor's problem matcher. The `agent` format emits compact, bounded
 Markdown with file-grouped findings, environment failures, and focused rerun
 commands. The GitHub format emits native workflow commands
 that become inline annotations on pull requests:
@@ -200,6 +203,7 @@ that become inline annotations on pull requests:
 ```bash
 quality doctor --format agent
 quality check --format agent
+quality check --format editor
 quality check --format github
 ```
 

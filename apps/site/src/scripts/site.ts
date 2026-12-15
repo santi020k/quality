@@ -6,6 +6,15 @@ document.addEventListener("astro:before-swap", (event) => {
   }
 });
 
+// Read the selected canvas before the body finishes transitioning between themes.
+const syncThemeColor = () => {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  const canvas = getComputedStyle(document.documentElement).getPropertyValue("--canvas").trim();
+  if (meta && canvas) meta.content = `hsl(${canvas})`;
+};
+document.addEventListener("astro:page-load", syncThemeColor);
+document.addEventListener("ui:theme-change", syncThemeColor);
+
 // Lumen owns dialog focus, dismissal, scroll locking, and theme interactions.
 // Close an open menu before navigation so the next page starts outside a modal.
 document.addEventListener("astro:before-preparation", () => {

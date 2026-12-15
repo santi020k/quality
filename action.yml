@@ -46,7 +46,7 @@ inputs:
     description: Quality result-cache directory, relative to working-directory. Empty uses the repository's configuration (.quality/cache by default). Restore it with actions/cache before this step.
     default: ""
   no-cache:
-    description: Run every task from scratch without reading or writing the result cache. Needs a CLI release with the result cache.
+    description: Run selected checks without reading or writing the result cache. Needs a CLI release with the result cache.
     default: "false"
   prune-cache:
     description: After checking, remove cached results that are old or beyond the entry limit so a saved cache stays bounded.

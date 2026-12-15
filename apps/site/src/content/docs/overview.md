@@ -117,6 +117,7 @@ contract.
 
 - `pretty` for local development
 - `agent` for compact, file-grouped feedback to coding agents
+- `editor` for one diagnostic per line in an editor's problem matcher
 - `json` for automation
 - `sarif` for code-scanning platforms
 - `github` for native workflow annotations

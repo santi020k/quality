@@ -67,14 +67,14 @@ function reply(data, status = 200) {
   }
   process.exit(status >= 400 ? 1 : 0);
 }
-if (args[0] === "release" && args[1] === "view") {
-  process.exit(process.env.FAKE_RELEASE_EXISTS === "true" ? 0 : 1);
-}
 const endpoint = args.find((arg) => arg.startsWith("repos/")) || "";
 if (args[0] === "api" && !args.includes("--method") && process.env.FAKE_API_FAILURE && endpoint.includes(process.env.FAKE_API_FAILURE)) {
+  if (process.env.FAKE_API_STATUS === "offline") process.exit(1);
   reply({ message: "Unavailable" }, Number(process.env.FAKE_API_STATUS || "503"));
 }
-if (args[0] === "api" && endpoint.includes("/commits/")) {
+if (args[0] === "api" && endpoint.includes("/releases/tags/")) {
+  reply({ tag_name: process.env.TAG }, process.env.FAKE_RELEASE_EXISTS === "true" ? 200 : 404);
+} else if (args[0] === "api" && endpoint.includes("/commits/")) {
   const ref = decodeURIComponent(endpoint.split("/commits/")[1]);
   const major = "v" + process.env.VERSION.split(".")[0];
   const sha = ref === "refs/tags/" + process.env.TAG ? process.env.FAKE_TAG_SHA
@@ -256,6 +256,28 @@ test("an existing release at the intended commit remains eligible for smoke on p
   assert.match(smoke, /needs\.prepare\.result == 'success'/);
 });
 
+for (const status of ["403", "503", "offline"]) {
+  test(`a failed release or tag lookup (${status}) stops before publication`, (t) => {
+    const f = fixture(t);
+    for (const [jobName, step, path] of [
+      ["prepare", "Resolve version", "/releases/tags/"],
+      ["publish", "Ensure version tag matches release commit", "/git/ref/tags/"],
+    ]) {
+      const failure = f.run(jobName, step, { FAKE_API_FAILURE: path, FAKE_API_STATUS: status });
+      assert.equal(failure.status, 1, failure.stdout);
+      assert.match(failure.stdout, /::error::Could not check/);
+      assert.equal(f.outputs().release, undefined);
+      assert.deepEqual(mutations(f.calls()), []);
+    }
+  });
+}
+
+test("a matching version tag needs no write on a publication retry", (t) => {
+  const f = fixture(t);
+  assertSuccess(f.run("publish", "Ensure version tag matches release commit"));
+  assert.deepEqual(mutations(f.calls()), []);
+});
+
 for (const [version, title, prerelease, notesHeading] of [
   ["2.0.0", "v2.0.0", "false", ""],
   ["3.0.0", "Quality 3.0.0 Bracho", "false", "## Quality 3.0.0 Bracho\n\n"],
@@ -323,6 +345,11 @@ test("stable promotion rechecks the tag and only updates latest after the major 
     f.run("promote-major-tag", "Update stable major tag and latest release", { VERSION: "2.1.0", TAG: "v2.1.0" }),
   );
   const calls = f.calls();
+  const commitReads = calls.filter((args) => args.some((arg) => arg.includes("/commits/")));
+  assert.equal(commitReads.length, 3);
+  for (const args of commitReads) {
+    assert.deepEqual(args.slice(-2), ["--jq", ".sha"]);
+  }
   assert.ok(calls.some((args) => args.includes("PATCH") && args.includes(`sha=${f.sha}`)));
   assert.deepEqual(calls.at(-1), ["release", "edit", "v2.1.0", "--repo", "fixture/quality", "--latest"]);
   const before = calls.length;
@@ -417,6 +444,9 @@ test("equal precedence cannot replace another commit or release build", (t) => {
 
 test("API failures and unresolvable pointer versions fail before any promotion", (t) => {
   const scenarios = [
+    { FAKE_API_FAILURE: "/commits/", FAKE_API_STATUS: "503" },
+    { FAKE_MAJOR_SHA: "a".repeat(39) },
+    { FAKE_LATEST_SHA: "invalid" },
     { FAKE_API_FAILURE: "/git/ref/tags/v2", FAKE_API_STATUS: "403" },
     { FAKE_API_FAILURE: "/releases/latest", FAKE_API_STATUS: "503" },
     { FAKE_API_FAILURE: "/contents/", FAKE_API_STATUS: "404" },

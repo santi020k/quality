@@ -11,7 +11,12 @@ ignorePaths:
 words:
   - CLAUDECODE
   - COLORTERM
+  - UEFI
+  - asynckit
+  - domexception
+  - getrandom
   - ghostty
+  - jridgewell
   - libc
   - OPENCODE
   - Qwen
@@ -30,6 +35,7 @@ words:
   - Ajv
   - GOPATH
   - LASTEXITCODE
+  - LOCALAPPDATA
   - connrefused
   - noprofile
   - norc
@@ -160,6 +166,7 @@ words:
   - bunx
   - dedupe
   - nvmrc
+  - pathconf
   - pathspec
   - pathspecs
   - pnpx

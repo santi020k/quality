@@ -44,7 +44,7 @@ release notes are generated from the same versioned changes.
   findings the baseline covers counts as passed, so `baseline create` records its
   dependents' findings too. A task that declares
   `inputs` reuses its last clean pass while those files, its command, its
-  dependencies, and the repository's lockfiles and runtime pins are unchanged.
+  dependencies, `quality.yml`, lockfiles and runtime pins are unchanged.
   Tasks without `inputs` are never cached. Results live under `.quality/cache`
   (`cache.directory` or `QUALITY_CACHE_DIR` moves it, `cache.enabled: false` or
   `--no-cache` turns it off). The cache needs a Git work tree.
@@ -86,17 +86,18 @@ release notes are generated from the same versioned changes.
   by the installed Playwright version (the action accepts `playwright-browsers`
   too). The workflow also accepts `pull-request-command` with `QUALITY_BASE_REF`
   for changed-file checks and `quality-version` to install an exact release.
+  The workflow and setup action isolate result caches by installed Node.js
+  version and the full `quality-cache-key`. The new keys start with a cold cache.
 
   `quality init` and presets for repositories without tasks split serial chains
   of calls to named package scripts in their original order. Other gates run in
   one `repository-check` task with the package manager's script environment.
   Explicit imports flag direct commands that leave that environment.
 
-  Declared `inputs` now also select tasks in `quality check --changed`: a task
-  none of whose inputs changed is reported under `unchanged` (pretty, agent, JSON,
-  and the job summary) instead of running, unless a selected task depends on it.
-  Lockfile, `package.json`, runtime-pin, and `quality.yml` changes still select
-  every such task. Tasks without `inputs` behave as before.
+  `quality check --changed` selects tasks by declared `inputs`, configuration
+  files, extensions and relevant pins. It follows tracked symlinks to changed
+  targets in the project, includes affected dependents and their prerequisites,
+  and reports other tasks as `unchanged`. Disabling caching preserves these filters.
 
   Add `quality cache dir`, `quality cache prune` (age and entry limits, with
   `--dry-run`), and `quality cache clear`. Reusing a result refreshes it, and the

@@ -222,7 +222,10 @@ fn run() -> Result<()> {
         } => {
             let config = Config::load_or_default(&root)?;
             let adapters = prepare_selection(&config, adapters)?;
-            let changes = discover_changes(&root, changed.as_deref())?;
+            let mut changes = discover_changes(&root, changed.as_deref())?;
+            if let Some(changes) = &mut changes {
+                changes.include_link_targets(&root)?;
+            }
             if dry_run {
                 runner::print_check_plan(
                     &discover_project()?,

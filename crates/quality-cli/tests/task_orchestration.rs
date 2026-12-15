@@ -101,6 +101,49 @@ fn result<'a>(report: &'a Value, tool: &str) -> &'a Value {
 }
 
 #[test]
+fn wrapper_scripts_cannot_reenter_a_running_check() {
+    // Bound the fixture even if the recursion guard regresses.
+    let directory = repository(json!({"version": 1, "tasks": {
+        "verify": {
+            "command": "sh",
+            "args": ["-c", "echo run >> calls.log; test ! -f entered || exit 99; touch entered; exec \"$1\" check --only verify --format pretty", "wrapper", env!("CARGO_BIN_EXE_quality")]
+        }
+    }}));
+    let root = directory.path();
+    let (code, actual) = report(root, &["--only", "verify"]);
+    assert_eq!(code, Some(1), "{actual}");
+    assert_eq!(runs(root, "calls.log"), 1);
+    let output = result(&actual, "verify")["output"].as_str().unwrap();
+    assert!(
+        output.contains("recursive Quality invocation blocked"),
+        "{output}"
+    );
+}
+
+#[test]
+fn nested_checks_can_select_another_task_or_project() {
+    let binary = env!("CARGO_BIN_EXE_quality");
+    let directory = repository(json!({"version": 1, "tasks": {
+        "verify": {"command": binary, "args": ["check", "--only", "child"]},
+        "child": {"command": binary, "args": ["--root", "nested", "check", "--only", "verify"]}
+    }}));
+    let root = directory.path();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(
+        root.join("nested/quality.yml"),
+        json!({"version": 1, "tasks": {
+            "verify": {"command": binary, "args": ["check", "--only", "child"]},
+            "child": counting("called.log", json!({}))
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let (code, actual) = report(root, &["--only", "verify"]);
+    assert_eq!(code, Some(0), "{actual}");
+    assert_eq!(runs(root, "nested/called.log"), 1);
+}
+
+#[test]
 fn dependent_tasks_wait_for_their_dependencies_and_report_wall_time() {
     let directory = repository(json!({
         "version": 1,
@@ -786,6 +829,294 @@ fn commit_all(root: &Path) {
             "snapshot",
         ],
     );
+}
+
+#[test]
+fn linked_working_directories_cannot_reuse_a_pass_after_retargeting() {
+    let directory = repository(json!({"version": 1, "tasks": {
+        "check-api": {
+            "command": "grep", "args": ["-q", "good", "flag"],
+            "working_directory": "current/app", "inputs": ["releases/"]
+        }
+    }}));
+    let root = directory.path();
+    for (name, contents) in [("a", "good"), ("b", "broken")] {
+        let app = root.join("releases").join(name).join("app");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("flag"), contents).unwrap();
+    }
+    std::os::unix::fs::symlink("releases/a", root.join("current")).unwrap();
+    commit_all(root);
+    assert_eq!(report(root, &[]).0, Some(0));
+    fs::remove_file(root.join("current")).unwrap();
+    std::os::unix::fs::symlink("releases/b", root.join("current")).unwrap();
+    let (code, actual) = report(root, &["--changed"]);
+    assert_eq!(code, Some(1), "{actual}");
+    assert_eq!(result(&actual, "check-api")["status"], "failed");
+}
+
+#[test]
+fn changed_runs_select_extension_checks_in_linked_working_directories() {
+    let directory = repository(json!({"version": 1, "tasks": {
+        "types": {
+            "command": "grep", "args": ["-q", "good", "index.ts"],
+            "working_directory": "current/app", "extensions": ["ts"]
+        },
+        "other": {"command": "true", "working_directory": "src", "extensions": ["ts"]}
+    }, "custom": {
+        "local": {
+            "command": "grep", "check_args": ["-q", "good", "index.ts"],
+            "working_directory": "current/app", "extensions": ["ts"], "file_mode": "append"
+        }
+    }, "tools": {
+        "eslint": {
+            "enabled": true, "command": "grep", "check_args": ["-q", "good", "index.ts"],
+            "working_directory": "current/app"
+        }
+    }}));
+    let root = directory.path();
+    for (name, contents) in [("a", "good"), ("b", "broken")] {
+        let app = root.join(name).join("app");
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("index.ts"), contents).unwrap();
+    }
+    std::os::unix::fs::symlink("a", root.join("current")).unwrap();
+    commit_all(root);
+    assert_eq!(report(root, &[]).0, Some(0));
+    let verify = || {
+        let (code, actual) = report(root, &["--changed"]);
+        assert_eq!(code, Some(1), "{actual}");
+        assert_eq!(actual["scope"]["files"], 1);
+        for tool in ["types", "local", "eslint@current/app"] {
+            assert_eq!(result(&actual, tool)["status"], "failed");
+        }
+        assert_eq!(actual["summary"]["tools"], 3, "{actual}");
+    };
+    fs::remove_file(root.join("current")).unwrap();
+    std::os::unix::fs::symlink("b", root.join("current")).unwrap();
+    verify();
+    commit_all(root);
+    fs::write(root.join("b/app/index.ts"), "still broken").unwrap();
+    verify();
+}
+
+#[test]
+fn linked_inputs_inside_dirty_submodules_select_their_tasks() {
+    let module = repository(json!({"version": 1}));
+    commit_all(module.path());
+    let directory = repository(json!({"version": 1, "tasks": {
+        "check-api": {"command": "grep", "args": ["-q", "const", "api.ts"], "inputs": ["api.ts"]},
+        "other": {"command": "true", "inputs": ["src/"]}
+    }}));
+    let root = directory.path();
+    git(
+        root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            module.path().to_str().unwrap(),
+            "vendor",
+        ],
+    );
+    std::os::unix::fs::symlink("vendor/src/a.ts", root.join("api.ts")).unwrap();
+    commit_all(root);
+    fs::write(root.join("vendor/src/a.ts"), "broken").unwrap();
+    let (code, actual) = report(root, &["--changed"]);
+    assert_eq!(code, Some(1), "{actual}");
+    assert_eq!(actual["scope"]["files"], 1);
+    assert_eq!(result(&actual, "check-api")["status"], "failed");
+    assert_eq!(actual["unchanged"][0]["tool"], "other");
+}
+
+#[test]
+fn changed_runs_keep_tasks_reading_removed_or_replaced_symlinks() {
+    let directory = repository(json!({"version": 1, "tasks": {
+        "check-api": {"command": "test", "args": ["-f", "vendor/a.ts"], "inputs": ["vendor/**/*.ts"]},
+        "other": counting("other.log", json!({"inputs": ["docs/"]}))
+    }}));
+    let root = directory.path();
+    std::os::unix::fs::symlink("src", root.join("vendor")).unwrap();
+    commit_all(root);
+    fs::remove_file(root.join("vendor")).unwrap();
+    let check = |base: &str| {
+        let (code, actual) = report(root, &["--changed", base, "--require-checks"]);
+        assert_eq!(code, Some(1), "{actual}");
+        assert_eq!(result(&actual, "check-api")["status"], "failed");
+        assert_eq!(actual["unchanged"][0]["tool"], "other");
+        assert_eq!(runs(root, "other.log"), 0);
+    };
+    check("HEAD");
+    fs::write(root.join("vendor"), "replacement").unwrap();
+    check("HEAD");
+    commit_all(root);
+    check("HEAD~1");
+}
+
+#[test]
+fn changed_runs_follow_intermediate_links_when_their_target_changes() {
+    let directory = repository(json!({"version": 1, "tasks": {
+        "via-link": {"command": "test", "args": ["-f", "vendor/a.ts"], "inputs": ["vendor/a.ts"]},
+        "other": counting("other.log", json!({"inputs": ["other/a.ts"]}))
+    }}));
+    let root = directory.path();
+    fs::create_dir(root.join("empty")).unwrap();
+    for (target, link) in [("current", "vendor"), ("src", "other")] {
+        std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+    }
+    commit_all(root);
+    // A new untracked link makes the previously dangling input readable.
+    std::os::unix::fs::symlink("src", root.join("current")).unwrap();
+    let (code, actual) = report(root, &["--changed"]);
+    assert_eq!(code, Some(0), "{actual}");
+    assert_eq!(result(&actual, "via-link")["status"], "passed");
+    assert_eq!(actual["unchanged"][0]["tool"], "other");
+    commit_all(root);
+    fs::remove_file(root.join("current")).unwrap();
+    std::os::unix::fs::symlink("empty", root.join("current")).unwrap();
+    let (code, actual) = report(root, &["--changed"]);
+    assert_eq!(code, Some(1), "{actual}");
+    assert_eq!(result(&actual, "via-link")["status"], "failed");
+    assert_eq!(actual["unchanged"][0]["tool"], "other");
+}
+
+#[test]
+fn changed_runs_follow_in_tree_targets_without_changing_the_file_count() {
+    let directory = repository(json!({"version": 1, "tasks": {
+        "via-dir": {"command": "grep", "args": ["-q", "const", "vendor/a.ts"], "inputs": ["vendor/**/*.ts"]},
+        "via-file": {"command": "grep", "args": ["-q", "const", "api.ts"], "inputs": ["api.ts"]},
+        "via-parent": {"command": "grep", "args": ["-q", "const", "lib/linked/a.ts"], "inputs": ["lib/linked/a.ts"]}
+    }}));
+    let root = directory.path();
+    fs::create_dir(root.join("wrapped")).unwrap();
+    for (target, link) in [
+        ("src", "vendor"),
+        ("src/a.ts", "api.ts"),
+        ("../src", "wrapped/linked"),
+        ("wrapped", "lib"),
+    ] {
+        std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+    }
+    commit_all(root);
+    fs::write(root.join("notes.txt"), "unrelated").unwrap();
+    let (code, unrelated) = report(root, &["--changed"]);
+    assert_eq!(code, Some(0), "{unrelated}");
+    assert_eq!(unrelated["summary"]["tools"], 0);
+    fs::remove_file(root.join("notes.txt")).unwrap();
+    fs::write(root.join("src/a.ts"), "broken").unwrap();
+    let verify = || {
+        let (code, actual) = report(root, &["--changed"]);
+        assert_eq!(code, Some(1), "{actual}");
+        assert_eq!(actual["scope"]["files"], 1, "{actual}");
+        assert_eq!(actual["summary"]["failed"], 3, "{actual}");
+        let preview = quality(root, &["check", "--changed", "--dry-run"]);
+        let text = String::from_utf8_lossy(&preview.stdout);
+        for task in ["via-dir", "via-file", "via-parent"] {
+            assert!(text.contains(&format!("RUN {task}")), "{text}");
+        }
+    };
+    verify();
+    fs::remove_file(root.join("src/a.ts")).unwrap();
+    verify();
+}
+
+#[test]
+fn changed_runs_follow_linked_configuration_without_adding_adapter_arguments() {
+    for inputs in [json!([]), json!(["src/"])] {
+        let directory = repository(json!({"version": 1, "tasks": {
+            "app": {
+                "command": "grep", "args": ["-q", "good", "tsconfig.json"],
+                "config_files": ["tsconfig.json"], "inputs": inputs
+            },
+            "workspace": {
+                "command": "grep", "args": ["-q", "good", "configs/base.json"],
+                "working_directory": "app", "config_files": ["./configs/base.json"], "inputs": inputs
+            },
+            "other": counting("other.log", json!({"config_files": ["other.json"]}))
+        }, "custom": {
+            "configured": {
+                "command": "sh", "check_args": ["-c", "test \"$#\" = 0", "configured"],
+                "config_files": ["tsconfig.json"]
+            },
+            "files": {
+                "command": "sh", "check_args": ["-c", "test \"$#\" = 1 && test \"$1\" = shared/base.json", "files"]
+            }
+        }}));
+        let root = directory.path();
+        fs::create_dir(root.join("app")).unwrap();
+        fs::create_dir(root.join("shared")).unwrap();
+        fs::write(root.join("shared/base.json"), "good").unwrap();
+        std::os::unix::fs::symlink("shared/base.json", root.join("tsconfig.json")).unwrap();
+        std::os::unix::fs::symlink("../shared", root.join("app/configs")).unwrap();
+        commit_all(root);
+        assert_eq!(report(root, &["--only", "app,workspace"]).0, Some(0));
+        fs::write(root.join("shared/base.json"), "broken").unwrap();
+        let (code, actual) = report(root, &["--changed"]);
+        assert_eq!(code, Some(1), "{actual}");
+        assert_eq!(actual["scope"]["files"], 1, "{actual}");
+        assert_eq!(result(&actual, "app")["status"], "failed");
+        assert_eq!(result(&actual, "workspace")["status"], "failed");
+        assert_eq!(result(&actual, "configured")["status"], "passed");
+        assert_eq!(result(&actual, "files")["status"], "passed");
+        assert_eq!(runs(root, "other.log"), 0);
+    }
+}
+
+#[test]
+fn changed_runs_follow_linked_runtime_pins_in_their_own_workspace() {
+    let directory = repository(json!({"version": 1, "tasks": {
+        "app": {
+            "command": "grep", "args": ["-q", "24", ".node-version"],
+            "working_directory": "app", "inputs": ["src/"]
+        },
+        "other": {"command": "true", "inputs": ["docs/"]}
+    }}));
+    let root = directory.path();
+    fs::create_dir(root.join("app")).unwrap();
+    fs::write(root.join("runtime"), "24").unwrap();
+    std::os::unix::fs::symlink("../runtime", root.join("app/.node-version")).unwrap();
+    commit_all(root);
+    assert_eq!(report(root, &[]).0, Some(0));
+    fs::write(root.join("runtime"), "22").unwrap();
+    let (code, actual) = report(root, &["--changed"]);
+    assert_eq!(code, Some(1), "{actual}");
+    assert_eq!(result(&actual, "app")["status"], "failed");
+    assert_eq!(actual["unchanged"][0]["tool"], "other");
+
+    std::os::unix::fs::symlink("runtime", root.join(".node-version")).unwrap();
+    commit_all(root);
+    fs::write(root.join("runtime"), "24").unwrap();
+    let (code, actual) = report(root, &["--changed"]);
+    assert_eq!(code, Some(0), "{actual}");
+    assert_eq!(result(&actual, "other")["status"], "passed");
+}
+
+#[test]
+fn changed_runs_follow_the_linked_quality_policy() {
+    let directory = repository(json!({"version": 1, "tasks": {
+        "app": {"command": "true", "inputs": ["src/"]},
+        "other": {"command": "true", "extensions": ["rs"]}
+    }, "tools": {
+        "eslint": {"enabled": true, "command": "true"}
+    }}));
+    let root = directory.path();
+    fs::rename(root.join("quality.yml"), root.join("policy")).unwrap();
+    std::os::unix::fs::symlink("policy", root.join("quality.yml")).unwrap();
+    commit_all(root);
+    assert_eq!(report(root, &["--only", "app"]).0, Some(0));
+    let contents = fs::read_to_string(root.join("policy")).unwrap();
+    fs::write(root.join("policy"), format!("{contents}\n")).unwrap();
+    let preview = quality(root, &["check", "--changed", "--dry-run"]);
+    let text = String::from_utf8_lossy(&preview.stdout);
+    for task in ["app", "other", "eslint"] {
+        assert!(text.contains(&format!("RUN {task}")), "{text}");
+    }
+    let (code, actual) = report(root, &["--changed", "--only", "app,other"]);
+    assert_eq!(code, Some(0), "{actual}");
+    assert_eq!(actual["summary"]["passed"], 2);
+    assert!(result(&actual, "app").get("cached").is_none());
 }
 
 #[test]

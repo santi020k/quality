@@ -69,7 +69,7 @@ ${verificationTask}`,
 </section>
 
 <style>
-  .companion-section { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2.5rem 3.5rem; width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin-inline: auto; padding: clamp(1.25rem, 3vw, 3rem); border: 1px solid hsl(var(--line)); border-top: 3px solid hsl(var(--brand)); border-radius: .75rem; background: hsl(var(--surface-muted)); }
+  .companion-section { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2.5rem 3.5rem; padding: clamp(1.25rem, 3vw, 3rem); border: 1px solid hsl(var(--line)); border-top: 3px solid hsl(var(--brand)); border-radius: 1rem; background: hsl(var(--surface-muted)); }
   .companion-copy, .usage-example { min-width: 0; }
   .companion-eyebrow { display: flex; align-items: center; gap: .6rem; margin: 0 0 1.25rem; color: hsl(var(--brand)); font: 600 .8125rem/1.6 var(--ui-font-mono); }
   .companion-eyebrow :global(svg) { width: 1.1rem; height: 1.1rem; }
@@ -86,12 +86,7 @@ ${verificationTask}`,
   .example-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-bottom: .85rem; color: hsl(var(--ink-soft)); font-size: .8125rem; }
   .example-heading :global(svg) { width: 1rem; height: 1rem; }
   .example-file { margin-left: auto; font-family: var(--ui-font-mono); }
-  .usage-example :global([data-slot='code-tabs']) { overflow: hidden; border: 1px solid hsl(var(--line)); border-radius: .5rem; background: hsl(var(--surface)); }
-  .usage-example :global([role='tablist']) { overflow-x: auto; }
-  .usage-example :global([role='tab']) { min-height: 2.75rem; font-size: .875rem; }
-  .usage-example :global([data-slot='code']) { margin: 0; border: 0; border-radius: 0; }
-  .usage-example :global(pre) { min-height: 19rem; padding: 1.25rem; font-size: .875rem; line-height: 1.7; }
-  .usage-example :global([data-ui-code-copy]) { min-width: 2.75rem; min-height: 2.75rem; }
+  .usage-example :global(pre) { min-height: 19rem; }
   .example-note { margin: 1rem 0 0; color: hsl(var(--ink-soft)); font-size: .875rem; line-height: 1.7; }
   .example-note code { color: hsl(var(--ink)); font: .875em var(--ui-font-mono); }
   .companion-footnote { display: flex; grid-column: 1 / -1; align-items: start; gap: .65rem; border-top: 1px solid hsl(var(--line)); padding-top: 1.25rem; color: hsl(var(--ink-soft)); }
@@ -99,5 +94,5 @@ ${verificationTask}`,
   .companion-footnote p { margin: 0; font-size: .875rem; line-height: 1.6; }
   .companion-footnote a { color: hsl(var(--brand)); text-underline-offset: .25em; }
   @media (max-width: 62rem) { .companion-section { grid-template-columns: minmax(0, 1fr); gap: 2rem; } }
-  @media (max-width: 40rem) { .example-file { margin-left: 0; } .usage-example :global(pre) { padding: 1rem; } }
+  @media (max-width: 23rem) { .example-file { margin-left: 1.5rem; } }
 </style>

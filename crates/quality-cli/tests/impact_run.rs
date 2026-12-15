@@ -391,6 +391,46 @@ fn refused_results_leave_no_reusable_cached_pass() {
 }
 
 #[test]
+fn a_failed_artifact_write_leaves_no_commit_bound_cache_entry() {
+    for broken in ["--plan", "--results"] {
+        let (temporary, _) = repository(json!({
+            "lint": node(shell("echo run >> lint.log"), json!({"inputs": ["app/"]}))
+        }));
+        let root = temporary.path();
+        let run = |plan: &str, results: &str| {
+            quality(
+                root,
+                &[
+                    "impact",
+                    "run",
+                    "--full",
+                    "--cache",
+                    "--plan",
+                    plan,
+                    "--results",
+                    results,
+                ],
+            )
+        };
+        // An empty directory is invisible to Git but cannot be replaced by a file.
+        fs::create_dir(root.join("occupied")).unwrap();
+        let failed = if broken == "--plan" {
+            run("occupied", "results.json")
+        } else {
+            run("plan.json", "occupied")
+        };
+        assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+        assert_eq!(runs(root, "lint.log"), 1);
+        let retry = run("plan.json", "results.json");
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(runs(root, "lint.log"), 2, "{broken} failed to write");
+        let cached = run("plan.json", "results.json");
+        assert!(cached.status.success(), "{cached:?}");
+        assert_eq!(runs(root, "lint.log"), 2);
+    }
+}
+
+#[test]
 fn local_runs_cannot_seed_passes_for_commit_bound_runs() {
     let (temporary, _) = repository(json!({
         "lint": node(shell("echo run >> lint.log"), json!({"inputs": ["app/"]}))
@@ -432,6 +472,8 @@ fn artifacts_cannot_replace_tracked_files_or_each_other() {
         &["--results", "quality-impact.json"][..],
         &["--plan", "docs/guide.md"][..],
         &["--plan", "run.json", "--results", "./run.json"][..],
+        &["--plan", "run.json", "--results", "missing/../run.json"][..],
+        &["--plan", "new/run.json", "--results", "new/sub/../run.json"][..],
     ] {
         let mut command = vec!["impact", "run", "--full"];
         command.extend(arguments);
@@ -449,9 +491,143 @@ fn artifacts_cannot_replace_tracked_files_or_each_other() {
         "guide\n"
     );
     assert!(!root.join("run.json").exists());
+    assert!(!root.join("missing").exists());
+    assert!(!root.join("new").exists());
 
     // New and existing untracked artifacts stay valid destinations.
     fs::write(root.join("results.json"), "{}").unwrap();
     let output = attested_run(root);
     assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn nested_projects_protect_tracked_destinations_beyond_their_root() {
+    let (temporary, _) = repository(json!({"test": shell("echo ran >> test.log")}));
+    let root = temporary.path();
+    let project = root.join("app");
+    git(
+        root,
+        &["mv", "quality-impact.json", "app/quality-impact.json"],
+    );
+    git(root, &["commit", "--quiet", "-m", "Nested project"]);
+    let guide = root.join("docs/guide.md");
+    fs::write(&guide, "uncommitted edits\n").unwrap();
+
+    for (flag, path) in [
+        ("--results", "../docs/guide.md"),
+        ("--plan", guide.to_str().unwrap()),
+        ("--plan", "../docs/GUIDE.md"),
+    ] {
+        // The uppercase spelling aliases the tracked guide only on a
+        // case-insensitive filesystem.
+        if !project.join(path).exists() {
+            continue;
+        }
+        let output = quality(&project, &["impact", "run", "--full", flag, path]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("tracked by Git"));
+        assert_eq!(fs::read_to_string(&guide).unwrap(), "uncommitted edits\n");
+        assert_eq!(runs(&project, "test.log"), 0);
+    }
+
+    let external = tempfile::tempdir().unwrap();
+    let results = external.path().join("reports/results.json");
+    for command in ["run", "verify"] {
+        let mut arguments = vec!["impact", command];
+        if command == "run" {
+            arguments.push("--full");
+        }
+        arguments.extend([
+            "--plan",
+            "../plan.json",
+            "--results",
+            results.to_str().unwrap(),
+        ]);
+        let output = quality(&project, &arguments);
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+#[test]
+fn artifact_writes_protect_the_tracked_symlink_itself() {
+    let (temporary, _) = repository(json!({"test": shell("echo ran >> test.log")}));
+    let root = temporary.path();
+    let link = root.join("results.json");
+    fs::write(root.join("built.txt"), "existing\n").unwrap();
+    std::os::unix::fs::symlink("built.txt", &link).unwrap();
+    git(root, &["add", "results.json"]);
+    git(root, &["commit", "--quiet", "-m", "Tracked link"]);
+    let output = attested_run(root);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("tracked by Git"));
+    if root.join("RESULTS.json").is_symlink() {
+        let output = quality(
+            root,
+            &["impact", "run", "--full", "--results", "RESULTS.json"],
+        );
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("tracked by Git"));
+    }
+    assert_eq!(fs::read_link(link).unwrap(), Path::new("built.txt"));
+    assert_eq!(runs(root, "test.log"), 0);
+}
+
+#[test]
+fn new_artifacts_respect_the_case_sensitivity_of_their_filesystem() {
+    let (temporary, _) = repository(json!({"test": shell("echo ran >> test.log")}));
+    let root = temporary.path();
+    let output = quality(
+        root,
+        &[
+            "impact",
+            "run",
+            "--full",
+            "--plan",
+            "plan.json",
+            "--results",
+            "PLAN.json",
+        ],
+    );
+    if root.join("QUALITY-IMPACT.JSON").is_file() {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("same file"));
+        assert_eq!(runs(root, "test.log"), 0);
+        assert!(!root.join("plan.json").exists());
+    } else {
+        assert!(output.status.success(), "{output:?}");
+        let verified = quality(
+            root,
+            &[
+                "impact",
+                "verify",
+                "--plan",
+                "plan.json",
+                "--results",
+                "PLAN.json",
+            ],
+        );
+        assert!(verified.status.success(), "{verified:?}");
+    }
+}
+
+#[test]
+fn a_node_cannot_redirect_an_artifact_into_tracked_source() {
+    let (temporary, _) = repository(json!({"test": shell("ln -s docs report.log")}));
+    let root = temporary.path();
+    let output = quality(
+        root,
+        &[
+            "impact",
+            "run",
+            "--full",
+            "--results",
+            "report.log/guide.md",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("tracked by Git"));
+    assert_eq!(
+        fs::read_to_string(root.join("docs/guide.md")).unwrap(),
+        "guide\n"
+    );
 }

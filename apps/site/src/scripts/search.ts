@@ -52,8 +52,9 @@ const score = (record: SearchRecord, terms: readonly string[], phrase: string) =
     if (weight === 0) return 0;
     total += weight;
   }
+  // Prefer a guide whose title starts with the query over a section in another guide.
   if (section.includes(phrase)) total += 10;
-  else if (!record.section && page.includes(phrase)) total += 10;
+  else if (!record.section && page.includes(phrase)) total += page.startsWith(phrase) ? 18 : 10;
   if (text.includes(phrase)) total += 2;
   return total;
 };

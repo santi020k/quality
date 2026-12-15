@@ -66,15 +66,21 @@ reported even if installation or execution fails. On pull requests the Action co
 on pushes without a base it checks the complete project.
 
 To reuse task results between runs, restore the result cache before the Action
-and let it prune what is saved. Requires a CLI release with the result cache:
+and let it prune what is saved. Include the runtime your checks use in the cache
+key and every restore prefix. This example reads the installed Node.js version
+after your Node setup step.
 
 ```yaml
+- id: runtime
+  shell: bash
+  run: echo "node-version=$(node --version)" >> "$GITHUB_OUTPUT"
+
 - uses: actions/cache@v6
   with:
     path: .quality/cache
-    key: quality-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+    key: quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-${{ github.sha }}
     restore-keys: |
-      quality-cache-${{ runner.os }}-${{ runner.arch }}-
+      quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
 - uses: santi020k/quality@v3.0.0
   with:
@@ -94,7 +100,9 @@ default branch. All three inputs default to the previous behavior.
 An unsuccessful check may reflect policy findings or analyzer failures. When
 the CLI cannot complete, the Action retains its exit code and error context. `require-checks`
 defaults to true; `jobs`, `timeout-seconds`, and `max-output-bytes` expose the
-CLI's execution limits.
+CLI's execution limits. Set `fail-fast: true` to stop starting queued checks
+after a failure reaches `fail-level`. Active checks finish. When a baseline
+file is present, Quality runs the full selection before applying suppressions.
 
 To review the diff alongside these findings, pass the SARIF report to the
 optional AI review job. [Review pull requests](/ai-agents/#review-pull-requests)
@@ -148,6 +156,11 @@ trusted repository command and can install cached Playwright browsers or upload
 failure diagnostics. Repositories without a `packageManager` declaration must pass
 the workflow's `pnpm-version` input; generated callers add a pinned fallback. Use a
 caller matrix to shard browser jobs.
+
+For a job that builds a single workspace, set `install-filter: "@scope/site..."`
+on the reusable workflow or `setup-pnpm`. The frozen install includes that
+package and its workspace dependencies. Leave the filter empty when the job
+also needs tools installed at the repository root.
 
 Deployment credentials, database migrations, environment approvals, tagging and
 production smoke tests stay in the consuming repository. Deployment jobs can use
@@ -265,16 +278,21 @@ jobs:
   for identical inputs. To change the directory, set `quality-cache-path` to
   an absolute path or a path relative to the checkout. The repository command
   and pruning step receive the resolved path as `QUALITY_CACHE_DIR`.
-- **Pruning**: the workflow runs `quality cache prune` after the command, so
-  the saved cache keeps only results written or reused in the last 30 days, at
-  most 5000 of them. The key ends in the commit SHA with an
-  operating-system, architecture, and namespace prefix as the restore key, so
-  each default-branch run restores the newest cache, adds its own results, and
-  saves a pruned copy. With the composite action, add the step yourself after
-  your checks: `run: quality cache prune`, guarded by `if: always()`.
+  Both the workflow and the composite action restore results only for the same
+  operating system, architecture, installed Node.js version and `quality-cache-key`.
+  Each hashes the complete namespace so `quality` and `quality-web` stay separate.
+  The first run with the new keys starts with an empty result cache.
+  The commit SHA at the end of the key lets each new commit save updated results.
+- **Pruning** runs after the repository command. The workflow calls
+  `quality cache prune` to keep at most 5000 results written or reused in the
+  last 30 days. With the composite action, add `run: quality cache prune` after
+  your checks and guard it with `if: always()`.
 - **Playwright browsers** are cached by the Playwright version resolved from the
   installed dependency (`playwright --version`) and the browser list, so a
-  lockfile change that leaves Playwright alone keeps the cache.
+  lockfile change that leaves Playwright alone keeps the cache. In the composite
+  action, a relative `PLAYWRIGHT_BROWSERS_PATH` resolves under `working-directory`.
+  Later steps receive the absolute path. The special value `0` keeps browsers
+  inside the installed `playwright-core` package.
 - **Changed-file checks**: `pull-request-command` replaces `command` on
   `pull_request` events. `QUALITY_BASE_REF` is `origin/<base branch>`;
   `fetch-depth: 0` makes that history available.

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -1144,6 +1145,42 @@ fn collect_invocations(
 /// The variable that sets pawl's output format when no `--format` is given.
 const PAWL_FORMAT: &str = "PAWL_FORMAT";
 
+/// An opaque wrapper can call Quality again even when the importer sees no
+/// direct reference to it. Pass the current ancestry only to the child, keeping
+/// it out of cache keys and allowing independent tasks and nested projects.
+fn spawn_analyzer(
+    mut command: Command,
+    root: &std::path::Path,
+    invocation: &Invocation,
+) -> io::Result<AnalyzerProcess> {
+    const ACTIVE: &str = "QUALITY_ACTIVE_INVOCATIONS";
+    // This identifier only lives for the process tree. Keep command arguments
+    // and paths out of the environment, including those that are not UTF-8.
+    let mut hasher = DefaultHasher::new();
+    (
+        root,
+        &invocation.id,
+        &invocation.working_directory,
+        &invocation.command,
+        &invocation.args,
+    )
+        .hash(&mut hasher);
+    let key = format!("{:016x}", hasher.finish());
+    let mut ancestors = std::env::var(ACTIVE).unwrap_or_default();
+    if ancestors.split(',').any(|ancestor| ancestor == key) {
+        return Err(io::Error::other(format!(
+            "recursive Quality invocation blocked for `{}`. Remove the call back to this check from its command.",
+            invocation.id
+        )));
+    }
+    if !ancestors.is_empty() {
+        ancestors.push(',');
+    }
+    ancestors.push_str(&key);
+    command.env(ACTIVE, ancestors);
+    AnalyzerProcess::spawn(command)
+}
+
 fn run_one(
     root: &std::path::Path,
     invocation: Invocation,
@@ -1175,7 +1212,7 @@ fn run_one_with_readers(
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = AnalyzerProcess::spawn(command);
+    let child = spawn_analyzer(command, root, &invocation);
 
     match child {
         Ok(mut child) => {

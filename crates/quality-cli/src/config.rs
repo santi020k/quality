@@ -155,7 +155,7 @@ pub struct ExternalToolConfig {
 
 /// A repository-defined quality gate. Tasks run for `quality check` only and
 /// let projects preserve their canonical lint, type-check, test, or build command.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -183,7 +183,7 @@ pub struct TaskConfig {
     /// decide this task's result. Declaring inputs makes the task cacheable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
-    /// Set to false to always run a task that declares inputs.
+    /// Set to false to disable result reuse without changing task selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<bool>,
 }
@@ -805,7 +805,7 @@ pub(crate) fn gate_script(
     };
     candidates.iter().copied().find_map(|name| {
         scripts.get(name)?.as_str()?;
-        (!script_invokes_quality(scripts, name, &mut BTreeSet::new())).then_some(name)
+        (!script_invokes_quality(scripts, name)).then_some(name)
     })
 }
 
@@ -815,10 +815,8 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
     let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     let scripts = manifest.get("scripts")?.as_object()?;
     let script = ["typecheck", "type-check"].into_iter().find(|name| {
-        scripts
-            .get(*name)
-            .and_then(|value| value.as_str())
-            .is_some()
+        scripts.get(*name).is_some_and(|value| value.is_string())
+            && !script_invokes_quality(scripts, name)
     })?;
 
     Some(TaskConfig {
@@ -989,30 +987,57 @@ pub(crate) fn package_manager<'a>(project: &Project, manifest: &'a serde_json::V
 }
 
 fn invokes_quality_check(command: &str) -> bool {
-    command.contains("quality check")
-        || (command.contains("quality-cli") && command.contains(" check"))
+    // Cargo may put more launcher flags between the package and the subcommand.
+    if command.contains("quality-cli") && command.contains(" check") {
+        return true;
+    }
+    let words = shell_words(command);
+    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    words.iter().enumerate().any(|(index, word)| {
+        if word.len() < command.len()
+            && word.contains(char::is_whitespace)
+            && invokes_quality_check(word)
+        {
+            return true;
+        }
+        Path::new(word)
+            .file_name()
+            .is_some_and(|name| name == "quality" || name == "quality-cli")
+            && matches!(
+                &words[index + 1..],
+                ["check", ..]
+                    | ["--root=." | "--root=./", "check", ..]
+                    | ["--root", "." | "./", "check", ..]
+            )
+    })
 }
 
-fn script_invokes_quality(
+pub(crate) fn script_invokes_quality(
     scripts: &serde_json::Map<String, serde_json::Value>,
     script: &str,
-    visiting: &mut BTreeSet<String>,
 ) -> bool {
-    if !visiting.insert(script.to_owned()) {
-        return false;
+    let mut pending = vec![script.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let Some(command) = scripts.get(&name).and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if invokes_quality_check(command) {
+            return true;
+        }
+        // Running a named script may also run its pre/post lifecycle scripts.
+        pending.extend([format!("pre{name}"), format!("post{name}")]);
+        pending.extend(
+            scripts
+                .keys()
+                .filter(|id| command_invokes_script(command, id))
+                .cloned(),
+        );
     }
-    let invokes_quality = scripts
-        .get(script)
-        .and_then(|value| value.as_str())
-        .is_some_and(|command| {
-            invokes_quality_check(command)
-                || scripts.keys().any(|dependency| {
-                    command_invokes_script(command, dependency)
-                        && script_invokes_quality(scripts, dependency, visiting)
-                })
-        });
-    visiting.remove(script);
-    invokes_quality
+    false
 }
 
 fn script_invokes_local_ci(
@@ -1132,18 +1157,33 @@ fn shell_words(command: &str) -> Vec<String> {
 }
 
 fn command_invokes_script(command: &str, script: &str) -> bool {
-    let tokens: Vec<_> = command
-        .split(|character: char| {
-            character.is_ascii_whitespace()
-                || matches!(character, ';' | '&' | '|' | '(' | ')' | '"' | '\'')
+    // Keep argument searches within one command. In `npm run lint && biome check`,
+    // "check" names the Biome operation, even if a package script has that name.
+    command.split([';', '&', '|', '(', ')', '\n']).any(|step| {
+        let tokens: Vec<_> = step
+            .split(|character: char| {
+                character.is_ascii_whitespace() || matches!(character, '"' | '\'')
+            })
+            .filter(|token| !token.is_empty())
+            .collect();
+        tokens.iter().enumerate().any(|(index, token)| {
+            let args = &tokens[index + 1..];
+            match *token {
+                "run" | "run-script" => {
+                    args.iter().find(|arg| !arg.starts_with('-')) == Some(&script)
+                }
+                "run-s" | "run-p" | "npm-run-all" | "npm-run-all2" => args.contains(&script),
+                "yarn" | "pnpm" | "bun" => {
+                    args.first() == Some(&script)
+                        && !crate::task_import::manager_builtin(token, script)
+                }
+                "npm" if matches!(script, "test" | "start" | "restart" | "stop") => {
+                    args.first() == Some(&script)
+                }
+                _ => false,
+            }
         })
-        .filter(|token| !token.is_empty())
-        .collect();
-    tokens.iter().enumerate().any(|(index, token)| {
-        matches!(*token, "run" | "run-script") && tokens[index + 1..].contains(&script)
-    }) || tokens
-        .windows(2)
-        .any(|tokens| matches!(tokens[0], "yarn" | "pnpm" | "bun") && tokens[1] == script)
+    })
 }
 
 #[cfg(test)]

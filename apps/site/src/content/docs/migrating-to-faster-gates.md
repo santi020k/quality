@@ -19,7 +19,8 @@ you commit a configuration that uses them**, in one change:
   file names a different version than the binary, and the managed Git hooks
   call the `quality` on `PATH`. Once the pin changes, every contributor's
   `commit-msg` and `pre-push` hooks fail with install instructions until they
-  install that version, so announce the change and include the command:
+  install that version. Share the [Windows steps](/getting-started/#windows-x86-64)
+  and the macOS and Linux installer command with your team.
 
   ```bash
   curl --proto '=https' --tlsv1.2 -fsSL \
@@ -98,8 +99,9 @@ Run `quality check` twice; the second run reports the task as `cached`. Leave
 `inputs` off tasks that read the network, the clock, or anything outside the
 repository: a task without `inputs` is never cached. Lockfiles, `package.json`,
 and runtime pin files are part of every key automatically. With
-`quality check --changed`, a task whose inputs did not change is reported as
-`unchanged` instead of running.
+`quality check --changed`, Quality also considers configuration changes
+and task dependencies. Tasks outside the [selected set](/configuration/#order-inputs-and-the-result-cache)
+appear as `unchanged`, even when `cache: false` disables reuse.
 
 Leave ESLint's own file cache off (`tools.eslint.cache`) when the configuration
 uses type-aware rules, as `@santi020k/eslint-config-basic` does by default.
@@ -132,7 +134,7 @@ recommended keys.
 
 ## Roll back
 
-Restore the previous `quality.yml` and pins from Git. Quality adds a `.gitignore` when it
-creates the cache directory. For an existing directory, check its ignore rules.
-Run `quality cache clear` to remove recognized Quality cache entries.
-It preserves unknown files and legacy unmarked adapter caches.
+If you want to clear the cache, run `quality cache clear` while Quality 3
+is still installed. It preserves unknown files and legacy unmarked adapter
+caches. Review the cache directory's `.gitignore` if Quality created it.
+Then [restore the previous configuration and pins](/upgrading-to-quality-3/#roll-back).

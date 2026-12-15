@@ -178,11 +178,26 @@ failed Checks API writes. The live advisory database is not cached. CodeQL now
 also scans pushes to `main` so PR comparisons have a current default-branch
 baseline.
 
-The upstream `http-cache-semantics` Scorecard warning remains visible. Version
-4.3.0 is the latest stable release and is required by Astro; even current Astro
-still depends on it. Its upstream OpenSSF score is 2.9 (2026-10-19), below the
-existing warning threshold of 3, because of upstream review, branch protection,
-security policy, fuzzing, and static analysis practices. Quality cannot change
-those upstream controls. No exclusion or lower threshold is added. Reassess
-upstream releases and the score before each rollout; removing Astro's caching
-dependency would require a separate compatibility review.
+### Quality 3 dependency review — 2026-12-15
+
+[Dependency Review on PR #72](https://github.com/santi020k/quality/actions/runs/49473151111/job/152298239120)
+passed with ten upstream OpenSSF Scorecard warnings below 3. Recheck the
+dependency paths with `pnpm why -r <package>` and
+`cargo tree --locked --target all -i r-efi` before the next rollout.
+
+- Wrangler's Cloudflare client brings in `abort-controller`, `humanize-ms`,
+  `node-domexception` and, through `form-data`, `asynckit`, `combined-stream`
+  and `delayed-stream`. Newer releases of `humanize-ms`, `node-domexception`
+  and `asynckit` fall outside their parents' declared ranges. Revisit those
+  paths when updating Wrangler.
+- Changesets uses `human-id`. Wrangler and Vitest use `@jridgewell/resolve-uri`
+  through source map tooling. Astro and our heading links use `github-slugger`
+  to keep fragments consistent. These packages are at their latest stable
+  versions at review time.
+- The Rust dependency `r-efi` is pulled in by `getrandom` through `tempfile`
+  for UEFI targets. The five native archives target Linux, macOS and Windows.
+
+The earlier [`http-cache-semantics` warning](https://api.scorecard.dev/projects/github.com/kornelski/http-cache-semantics)
+is tracked separately. Astro still requires the latest stable 4.3.0.
+Keep the existing Scorecard threshold and check both advisory databases
+independently with `pnpm check:security` and `cargo audit --file Cargo.lock --deny warnings`.

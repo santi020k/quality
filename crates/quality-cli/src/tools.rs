@@ -157,14 +157,14 @@ impl Tool {
                 })
                 .cloned()
                 .collect();
-            let configuration_changed = changes
-                .files
-                .iter()
-                .any(|path| self.configuration_path(path));
-            if relevant.is_empty() && !configuration_changed {
+            let check_workspace = changes.workspace_link_changed(workspace)
+                || changes
+                    .selection_paths()
+                    .any(|path| self.configuration_path(path));
+            if relevant.is_empty() && !check_workspace {
                 return None;
             }
-            if !customized && !configuration_changed {
+            if !customized && !check_workspace {
                 if active_relevant.is_empty() && self.scopes_changed_files() {
                     return None;
                 }
@@ -634,34 +634,32 @@ pub fn task_invocation(
             // by their own paths, and by the pins that join every key.
             let prefixes = crate::cache::input_prefixes(&config.inputs);
             let input_changed = !config.inputs.is_empty()
-                && changes.files.iter().any(|path| {
+                && (changes.linked_inputs.iter().any(|path| {
+                    crate::cache::input_prefix_overlaps(path, &prefixes)
+                        || crate::cache::is_pinned_file(path, workspace)
+                }) || changes.files.iter().any(|path| {
                     crate::cache::is_pinned_file(path, workspace)
                         || config
                             .inputs
                             .iter()
                             .any(|input| crate::cache::input_matches(input, path))
-                        || (changes.gitlinks.contains(path)
-                            && crate::cache::input_prefix_overlaps(path, &prefixes))
                         || crate::cache::input_overlaps_unlisted_directory(
                             &project.root,
                             path,
                             &prefixes,
                         )
-                });
+                }));
             let relevant = input_changed
-                || changes.files.iter().any(|path| {
-                    configured_path(path, &config.config_files)
-                        || path.strip_prefix(workspace).is_ok_and(|path| {
-                            (!config.extensions.is_empty()
-                                && external_accepts_extensions(path, &config.extensions))
-                                || configured_path(path, &config.config_files)
-                        })
+                || changes.workspace_link_changed(workspace)
+                || configured_file_changed(changes, workspace, &config.config_files)
+                || changes.selection_paths().any(|path| {
+                    path == Path::new("quality.yml")
+                        || (!config.extensions.is_empty()
+                            && path.strip_prefix(workspace).is_ok_and(|path| {
+                                external_accepts_extensions(path, &config.extensions)
+                            }))
                 });
-            let global_configuration_changed = changes
-                .files
-                .iter()
-                .any(|path| path == Path::new("quality.yml"));
-            if !relevant && !global_configuration_changed {
+            if !relevant {
                 return None;
             }
         }
@@ -681,9 +679,15 @@ pub fn task_invocation(
         ),
         timeout_seconds: config.timeout_seconds,
         depends_on: config.depends_on.clone(),
-        cache: config.cacheable().then(|| crate::cache::CacheSpec {
-            inputs: config.inputs.clone(),
-            config_files: config.config_files.clone(),
+        cache: config.cacheable().then(|| {
+            // The root policy selects every task. Hash it like any other
+            // input so a linked policy also gets the usual symlink safeguards.
+            let mut inputs = config.inputs.clone();
+            inputs.push("quality.yml".to_owned());
+            crate::cache::CacheSpec {
+                inputs,
+                config_files: config.config_files.clone(),
+            }
         }),
     })
 }
@@ -735,23 +739,15 @@ pub fn external_invocation(
             })
             .cloned()
             .collect();
-        let configuration_changed = changes
-            .files
-            .iter()
-            .any(|path| path == Path::new("quality.yml"))
+        let check_workspace = changes.workspace_link_changed(workspace)
             || changes
-                .files
-                .iter()
-                .any(|path| external_configuration_path(path, config))
-            || changes
-                .files
-                .iter()
-                .filter_map(|path| path.strip_prefix(workspace).ok())
-                .any(|path| external_configuration_path(path, config));
-        if relevant.is_empty() && !configuration_changed {
+                .selection_paths()
+                .any(|path| path.file_name().is_some_and(|name| name == "quality.yml"))
+            || configured_file_changed(changes, workspace, &config.config_files);
+        if relevant.is_empty() && !check_workspace {
             return None;
         }
-        if !configuration_changed && matches!(config.file_mode, ExternalFileMode::Append) {
+        if !check_workspace && matches!(config.file_mode, ExternalFileMode::Append) {
             if active_relevant.is_empty() {
                 return None;
             }
@@ -801,9 +797,23 @@ fn external_accepts_extensions(path: &Path, extensions: &[String]) -> bool {
         .is_some_and(|extension| extensions.iter().any(|value| value == extension))
 }
 
-fn external_configuration_path(path: &Path, config: &ExternalToolConfig) -> bool {
-    configured_path(path, &config.config_files)
-        || path.file_name().and_then(|value| value.to_str()) == Some("quality.yml")
+fn configured_file_changed(changes: &ChangeSet, workspace: &Path, files: &[String]) -> bool {
+    if files.is_empty() {
+        return false;
+    }
+    changes.selection_paths().any(|path| {
+        configured_path(path, files)
+            || path
+                .strip_prefix(workspace)
+                .is_ok_and(|relative| configured_path(relative, files))
+    }) || changes.linked_inputs.iter().any(|link| {
+        // Git sees a directory link as one entry. A configuration file
+        // underneath it can be relative to the project or to the workspace.
+        files.iter().any(|file| {
+            let file = Path::new(file.strip_prefix("./").unwrap_or(file));
+            file.starts_with(link) || workspace.join(file).starts_with(link)
+        })
+    })
 }
 
 pub(crate) fn configured_path(path: &Path, config_files: &[String]) -> bool {
@@ -1534,7 +1544,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from(".swiftlint.yml")],
             deleted: Default::default(),
-            gitlinks: Default::default(),
+            linked_inputs: Default::default(),
         };
 
         let invocation = tool
@@ -1674,7 +1684,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from("article.md")],
             deleted: Default::default(),
-            gitlinks: Default::default(),
+            linked_inputs: Default::default(),
         };
         let tool = catalog()
             .into_iter()
@@ -1704,7 +1714,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from("README.md")],
             deleted: Default::default(),
-            gitlinks: Default::default(),
+            linked_inputs: Default::default(),
         };
         let tool = catalog()
             .into_iter()
@@ -1735,7 +1745,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from("README.md")],
             deleted: Default::default(),
-            gitlinks: Default::default(),
+            linked_inputs: Default::default(),
         };
 
         let tools = catalog();
@@ -1797,7 +1807,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: files.iter().map(PathBuf::from).collect(),
             deleted: Default::default(),
-            gitlinks: Default::default(),
+            linked_inputs: Default::default(),
         }
     }
 
@@ -2251,7 +2261,7 @@ mod tests {
             resolved_base: "HEAD".to_owned(),
             files: vec![PathBuf::from("MainActivity.kt")],
             deleted: Default::default(),
-            gitlinks: Default::default(),
+            linked_inputs: Default::default(),
         };
 
         let invocation = tool

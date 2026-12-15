@@ -36,17 +36,32 @@ for (const theme of ["light", "dark"]) {
   }
 }
 
+test("the homepage links directly to the Quality 3 upgrade guide", async ({ page }) => {
+  await page.goto("/");
+  const upgrade = page.getByRole("main").getByRole("link", { name: "Upgrade to Quality 3", exact: true });
+  await expect(upgrade).toBeInViewport({ ratio: 1 });
+  await upgrade.click();
+  await expect(page).toHaveURL(/\/upgrading-to-quality-3\/$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Upgrade to Quality 3");
+});
+
 test("theme and interactive controls survive client navigation and history", async ({ page }, testInfo) => {
   await page.goto("/");
+  const toolbar = page.locator('meta[name="theme-color"]');
   await page.evaluate(() => {
     window.qualityNavigationProbe = "alive";
   });
   await page.getByRole("button", { name: "Toggle color theme" }).click();
   const theme = await page.locator("html").getAttribute("data-theme");
+  const canvas = await page
+    .locator("html")
+    .evaluate((root) => getComputedStyle(root).getPropertyValue("--canvas").trim());
+  await expect(toolbar).toHaveAttribute("content", `hsl(${canvas})`);
   await page.getByRole("link", { name: "Get started", exact: true }).click();
   await expect(page).toHaveURL(/\/getting-started\//);
   expect(await page.evaluate(() => window.qualityNavigationProbe)).toBe("alive");
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme ?? "dark");
+  await expect(toolbar).toHaveAttribute("content", `hsl(${canvas})`);
   if (testInfo.project.name === "mobile") {
     await page.getByRole("button", { name: "Open navigation" }).click();
     const menu = page.getByRole("dialog", { name: "Find your next step." });
@@ -199,6 +214,8 @@ test("site search opens from the keyboard and follows a section result", async (
   await expect(dialog).toBeVisible();
   const field = dialog.getByRole("searchbox", { name: "Search guides" });
   await expect(field).toBeFocused();
+  await field.fill("upgrade");
+  await expect(dialog.getByRole("link").first()).toHaveAttribute("href", /\/upgrading-to-quality-3\/$/);
   await field.fill("pawl integration");
   const result = dialog.getByRole("link", { name: /^Pawl integration/ });
   await expect(result).toBeVisible();
@@ -242,6 +259,9 @@ test("320px and enlarged text keep the entire page within the viewport", async (
         .locator(".hero-title")
         .evaluate((element) => ({ width: element.clientWidth, content: element.scrollWidth }));
       expect(heading.content, "The enlarged heading must fit its own container").toBeLessThanOrEqual(heading.width);
+      for (const tabs of await page.getByRole("tablist").all()) {
+        expect(await tabs.evaluate((list) => list.scrollWidth <= list.clientWidth), "All tab labels fit").toBe(true);
+      }
     }
     const layout = await page.evaluate(() => ({
       width: document.documentElement.scrollWidth,
