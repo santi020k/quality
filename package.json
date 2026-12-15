@@ -42,7 +42,7 @@
     "version-packages": "changeset version && node scripts/sync-release-version.mjs && cargo check --quiet --package quality-cli && pnpm install --lockfile-only && pnpm --filter @quality/action run build"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
+    "@biomejs/biome": "2.6.11",
     "@changesets/cli": "3.2.0",
     "@santi020k/commitprompt": "1.1.0",
     "@santi020k/pawl": "1.0.0",
