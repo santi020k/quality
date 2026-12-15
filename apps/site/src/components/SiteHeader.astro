@@ -25,7 +25,7 @@ const isCurrent = (href: string) =>
 <header class="site-header" data-site-header>
 	<div class="site-nav">
 		<a class="wordmark" href="/" aria-label="Quality by santi020k home">
-			<img class="brand-lettering" src="/logo.svg" alt="" width="164" height="48" />
+			<img class="brand-lettering" src="/logo.svg" alt="" width="164" height="43" />
 		</a>
 		<NavigationMenu class="nav-links" variant="unstyled" aria-label="Primary navigation">
 			{links.map((link) => <a class="nav-link" href={link.href} aria-current={isCurrent(link.href) ? 'page' : undefined}>{link.label}</a>)}
@@ -47,10 +47,10 @@ const isCurrent = (href: string) =>
 		<DialogClose variant="secondary" size="icon" commandfor="site-menu" command="close" data-ui-owner="native" aria-label="Close navigation"><Icon name="x" decorative /></DialogClose>
 	</div>
 	<nav class="site-menu-links" aria-label="Mobile navigation">
-		<a class="site-menu-home" href="/" aria-current={path === '/' ? 'page' : undefined}>Home<Icon name="arrow-up-right" decorative /></a>
+		<a class="site-menu-home" href="/" aria-current={path === '/' ? 'page' : undefined}>Home<Icon name="arrow-right" decorative /></a>
 		{docsGroups.map((group) => <div class="site-menu-group">
 			<h3>{group.label}</h3>
-			{group.items.map((item) => <a href={`/${item.slug}/`} aria-current={path === `/${item.slug}/` ? 'page' : undefined}>{item.label}<Icon name="arrow-up-right" decorative /></a>)}
+			{group.items.map((item) => <a href={`/${item.slug}/`} aria-current={path === `/${item.slug}/` ? 'page' : undefined}>{item.label}<Icon name="arrow-right" decorative /></a>)}
 		</div>)}
 	</nav>
 	<a class="site-menu-source" href="https://github.com/santi020k/quality" target="_blank" rel="noopener noreferrer">View source on GitHub<Icon name="arrow-up-right" decorative /></a>

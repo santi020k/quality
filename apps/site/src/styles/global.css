@@ -121,9 +121,10 @@ input {
   display: block;
   max-width: 100%;
   height: auto;
+  color-scheme: light;
 }
 [data-theme="dark"] .brand-lettering {
-  filter: brightness(0) invert(0.94);
+  color-scheme: dark;
 }
 .nav-links,
 .nav-actions {
@@ -175,6 +176,8 @@ input {
   border: 0;
   border-radius: 0.85rem;
   background: transparent;
+  /* Lumen's raised-button highlight drew a stray arc on the transparent toggle in dark mode. */
+  box-shadow: none;
   color: hsl(var(--ink-soft));
 }
 .nav-actions [data-slot="theme-toggle"]:hover {

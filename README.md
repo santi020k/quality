@@ -501,7 +501,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v3.0.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v3.0.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:

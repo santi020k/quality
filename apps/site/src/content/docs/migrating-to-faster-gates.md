@@ -28,7 +28,11 @@ you commit a configuration that uses them**, in one change:
   ```
 
 - The Action reference and its `version` input (`santi020k/quality@v3.0.0`).
-- The reusable workflow or `setup-pnpm` commit SHA, and `quality-version`.
+- If the reusable pnpm workflow installs Quality, update its commit SHA and set
+  `quality-version` to `v3.0.0`.
+- If you use `setup-pnpm` directly, update its commit SHA and upgrade the
+  separate step that installs Quality. Only the reusable workflow accepts
+  `quality-version`.
 - Any install command in CI, container images, or onboarding scripts.
 
 Run `quality doctor && quality check` on the new version before changing the

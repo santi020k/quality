@@ -28,8 +28,11 @@ people who work in the repository:
 
 - The Action reference and its `version` input:
   `uses: santi020k/quality@v3.0.0` with `version: v3.0.0`.
-- The commit SHA of the reusable pnpm workflow or the `setup-pnpm` action, and
-  its `quality-version` input.
+- If the reusable pnpm workflow installs Quality, update its commit SHA and set
+  `quality-version` to `v3.0.0`.
+- If you use `setup-pnpm` directly, update its commit SHA and upgrade the
+  separate step that installs Quality. Only the reusable workflow accepts
+  `quality-version`.
 - Install commands in CI images, containers, and onboarding scripts.
 
 Then run the full gate on the new version and compare it with the last 2.x run:

@@ -43,7 +43,7 @@ jobs:
 
       - name: Upload code-scanning results
         if: always() && steps.quality.outputs.sarif != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           sarif_file: ${{ steps.quality.outputs.sarif }}
 ```
@@ -105,7 +105,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/your-org/quality --tag v3.0.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v3.0.0 --locked'
 ```
 
 The generated workflow:
@@ -169,9 +169,9 @@ gates in the consuming workflow:
 - run: pnpm run verify
 ```
 
-For Turborepo or another local task runner, the next release also supports an
-opt-in task-output cache before the frozen install. The commit SHA in this example
-must be replaced with the reviewed release commit that contains these inputs:
+For Turborepo or another local task runner, `setup-pnpm` can restore cached
+task outputs before the frozen install. Replace the placeholder with a reviewed
+release commit that supports these inputs.
 
 ```yaml
 - uses: santi020k/quality/actions/setup-pnpm@<reviewed-release-commit-sha>

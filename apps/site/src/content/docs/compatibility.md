@@ -1,7 +1,7 @@
 ---
 
 title: Compatibility and support
-description: Understand quality's stable contracts, exit codes, supported platforms, and upgrade policy.
+description: Understand Quality's stable contracts, exit codes, supported platforms, and upgrade policy.
 ---
 
 ## Stable contracts

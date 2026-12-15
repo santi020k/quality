@@ -10,8 +10,8 @@
           "height": 630,
           "output": "index.webp",
           "primary": true,
-          "url": "/og/pages/index.webp?v=a4ee397fdca2",
-          "version": "a4ee397fdca2",
+          "url": "/og/pages/index.webp?v=2ba3b84c1230",
+          "version": "2ba3b84c1230",
           "width": 1200
         }
       ],
@@ -30,8 +30,8 @@
           "height": 630,
           "output": "adapters.webp",
           "primary": true,
-          "url": "/og/pages/adapters.webp?v=deecd875c669",
-          "version": "deecd875c669",
+          "url": "/og/pages/adapters.webp?v=00f0f10adbe3",
+          "version": "00f0f10adbe3",
           "width": 1200
         }
       ],
@@ -50,8 +50,8 @@
           "height": 630,
           "output": "ai-agents.webp",
           "primary": true,
-          "url": "/og/pages/ai-agents.webp?v=05053048b654",
-          "version": "05053048b654",
+          "url": "/og/pages/ai-agents.webp?v=d9c15cca7b2e",
+          "version": "d9c15cca7b2e",
           "width": 1200
         }
       ],
@@ -70,8 +70,8 @@
           "height": 630,
           "output": "changed-files-and-baselines.webp",
           "primary": true,
-          "url": "/og/pages/changed-files-and-baselines.webp?v=9953ae124b7b",
-          "version": "9953ae124b7b",
+          "url": "/og/pages/changed-files-and-baselines.webp?v=686aa834f95e",
+          "version": "686aa834f95e",
           "width": 1200
         }
       ],
@@ -83,15 +83,15 @@
     },
     "/commands/": {
       "alt": "Commands — Quality by santi020k",
-      "description": "Command reference for the quality CLI.",
+      "description": "Command reference for the Quality CLI.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "commands.webp",
           "primary": true,
-          "url": "/og/pages/commands.webp?v=7f00ab4e5c22",
-          "version": "7f00ab4e5c22",
+          "url": "/og/pages/commands.webp?v=b199a9daf120",
+          "version": "b199a9daf120",
           "width": 1200
         }
       ],
@@ -103,15 +103,15 @@
     },
     "/compatibility/": {
       "alt": "Compatibility and support — Quality by santi020k",
-      "description": "Understand quality's stable contracts, exit codes, supported platforms, and upgrade policy.",
+      "description": "Understand Quality's stable contracts, exit codes, supported platforms, and upgrade policy.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "compatibility.webp",
           "primary": true,
-          "url": "/og/pages/compatibility.webp?v=ee23b8e8f52d",
-          "version": "ee23b8e8f52d",
+          "url": "/og/pages/compatibility.webp?v=e1d38a4aed85",
+          "version": "e1d38a4aed85",
           "width": 1200
         }
       ],
@@ -130,8 +130,8 @@
           "height": 630,
           "output": "configuration.webp",
           "primary": true,
-          "url": "/og/pages/configuration.webp?v=a8d0320e9ab6",
-          "version": "a8d0320e9ab6",
+          "url": "/og/pages/configuration.webp?v=c18dbf4ad9e9",
+          "version": "c18dbf4ad9e9",
           "width": 1200
         }
       ],
@@ -143,15 +143,15 @@
     },
     "/getting-started/": {
       "alt": "Getting started — Quality by santi020k",
-      "description": "Install quality and run the first repository check.",
+      "description": "Install Quality and run the first repository check.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "getting-started.webp",
           "primary": true,
-          "url": "/og/pages/getting-started.webp?v=1b47f47086d1",
-          "version": "1b47f47086d1",
+          "url": "/og/pages/getting-started.webp?v=28d9993f1ed7",
+          "version": "28d9993f1ed7",
           "width": 1200
         }
       ],
@@ -170,8 +170,8 @@
           "height": 630,
           "output": "github-actions.webp",
           "primary": true,
-          "url": "/og/pages/github-actions.webp?v=e9f97436d1be",
-          "version": "e9f97436d1be",
+          "url": "/og/pages/github-actions.webp?v=ab3d7d827584",
+          "version": "ab3d7d827584",
           "width": 1200
         }
       ],
@@ -190,8 +190,8 @@
           "height": 630,
           "output": "local-ci.webp",
           "primary": true,
-          "url": "/og/pages/local-ci.webp?v=07785fd94124",
-          "version": "07785fd94124",
+          "url": "/og/pages/local-ci.webp?v=f4620a8d3b1c",
+          "version": "f4620a8d3b1c",
           "width": 1200
         }
       ],
@@ -210,8 +210,8 @@
           "height": 630,
           "output": "migrating-to-faster-gates.webp",
           "primary": true,
-          "url": "/og/pages/migrating-to-faster-gates.webp?v=264e1b033297",
-          "version": "264e1b033297",
+          "url": "/og/pages/migrating-to-faster-gates.webp?v=59eb456de09a",
+          "version": "59eb456de09a",
           "width": 1200
         }
       ],
@@ -223,15 +223,15 @@
     },
     "/overview/": {
       "alt": "Overview — Quality by santi020k",
-      "description": "Understand what quality does and where it fits in your development workflow.",
+      "description": "Understand what Quality does and where it fits in your development workflow.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "overview.webp",
           "primary": true,
-          "url": "/og/pages/overview.webp?v=b28676df7435",
-          "version": "b28676df7435",
+          "url": "/og/pages/overview.webp?v=5ae10ca58432",
+          "version": "5ae10ca58432",
           "width": 1200
         }
       ],
@@ -250,8 +250,8 @@
           "height": 630,
           "output": "presets.webp",
           "primary": true,
-          "url": "/og/pages/presets.webp?v=62f86afdf453",
-          "version": "62f86afdf453",
+          "url": "/og/pages/presets.webp?v=979a20f561a3",
+          "version": "979a20f561a3",
           "width": 1200
         }
       ],
@@ -270,8 +270,8 @@
           "height": 630,
           "output": "upgrading-to-quality-3.webp",
           "primary": true,
-          "url": "/og/pages/upgrading-to-quality-3.webp?v=3a566cad6153",
-          "version": "3a566cad6153",
+          "url": "/og/pages/upgrading-to-quality-3.webp?v=9dfd5c151b9e",
+          "version": "9dfd5c151b9e",
           "width": 1200
         }
       ],

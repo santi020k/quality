@@ -48,7 +48,7 @@ const checks = ["SwiftLint", "SwiftFormat", "Android Lint", "detekt", "ESLint"];
 	<div class="home">
 		<section class="cover" aria-labelledby="home-title">
 			<div class="cover-copy">
-				<img class="masthead brand-lettering" src="/logo.svg" alt="Quality by santi020k" width="1253" height="370" />
+				<img class="masthead brand-lettering" src="/logo.svg" alt="Quality by santi020k" width="545" height="142" />
 				<h1 class="hero-title" id="home-title">One command. <em>Every tool.</em></h1>
 				<p>Run your repository’s linters, formatters, and type checks together. Get the same findings locally and in CI.</p>
 				<div class="actions">
@@ -89,7 +89,7 @@ const checks = ["SwiftLint", "SwiftFormat", "Android Lint", "detekt", "ESLint"];
 		<section class="guides" aria-labelledby="guides-title">
 			<div class="guide-heading"><h2 id="guides-title">Field guides</h2><a class="text-link" href="/overview/">All documentation <Icon name="arrow-right" decorative /></a></div>
 			<div class="guide-grid">
-				{guides.map((guide) => <a class="guide" href={guide.href}><Icon name={guide.icon} decorative /><h3>{guide.title}</h3><p>{guide.body}</p><Icon class="arrow" name="arrow-up-right" decorative /></a>)}
+				{guides.map((guide) => <a class="guide" href={guide.href}><Icon name={guide.icon} decorative /><h3>{guide.title}</h3><p>{guide.body}</p><Icon class="arrow" name="arrow-right" decorative /></a>)}
 			</div>
 		</section>
 	</div>
@@ -127,6 +127,8 @@ const checks = ["SwiftLint", "SwiftFormat", "Android Lint", "detekt", "ESLint"];
 	.text-link { display: inline-flex; gap: .75rem; margin-top: 1rem; }
 	.examples { min-width: 0; }
 	.examples :global(.ui-code-tabs), .examples :global(.ui-code) { overflow: visible; }
+	/* Without the container's clipping, the code's square corners would cross its rounded border. */
+	.examples :global(.ui-code-tabs__panel pre) { border-end-start-radius: calc(var(--ui-radius-lg) - var(--ui-border-width, 1px)); border-end-end-radius: calc(var(--ui-radius-lg) - var(--ui-border-width, 1px)); }
 	.guide-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
 	.guide-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
 	.guide { position: relative; padding: 1.75rem; text-decoration: none; background: hsl(var(--surface)); border: 1px solid hsl(var(--line)); border-radius: 1rem; }

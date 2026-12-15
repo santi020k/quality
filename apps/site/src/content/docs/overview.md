@@ -1,7 +1,7 @@
 ---
 
 title: Overview
-description: Understand what quality does and where it fits in your development workflow.
+description: Understand what Quality does and where it fits in your development workflow.
 ---
 
 `quality` coordinates repository validation: linting, type checks, tests, builds, and other checks you configure. It combines native analyzers with your existing scripts across languages and toolchains.

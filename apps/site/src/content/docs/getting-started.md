@@ -1,7 +1,7 @@
 ---
 
 title: Getting started
-description: Install quality and run the first repository check.
+description: Install Quality and run the first repository check.
 ---
 
 ## Install a native release

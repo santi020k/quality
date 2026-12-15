@@ -63,7 +63,7 @@ ${verificationTask}`,
   <div class="usage-example">
     <div class="example-heading"><Icon name="file-code" decorative /><span>Try it in your repository</span><span class="example-file">pnpm project</span></div>
     <CodeTabs items={examples} ariaLabel="Repository workflow setup" codeLabel="Repository workflow example" scrollCue wrap={false} />
-    <p class="example-note">Save a configuration as <code>quality.yml</code> with Quality installed. Your tools uses an existing <code>lint</code> script; With Pawl needs Pawl and its chosen tools. Both use a <code>verify</code> script for type checks, tests, and builds in the required order, without repeating linting or calling Quality itself.</p>
+    <p class="example-note">Save a configuration as <code>quality.yml</code> with Quality installed. The <em>Your tools</em> setup runs your existing <code>lint</code> script, and <em>With Pawl</em> adds Pawl and its chosen tools. Both run a <code>verify</code> script for type checks, tests, and builds in the required order, without repeating linting or calling Quality itself.</p>
   </div>
   <div class="companion-footnote"><Icon name="check-check" decorative /><p>Independent tools. One owner per check. <a href="/adapters/#pawl-integration">Disable duplicate adapters</a> when a task already runs them.</p></div>
 </section>
