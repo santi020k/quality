@@ -6,53 +6,119 @@ use serde_json::Value;
 
 const CONFIG: &str = r#"version: 1
 release:
-  version:
-    file: app/package.json
-  sync:
-    - file: package.json
-    - file: Cargo.toml
-      pattern: '^version = "([^"]+)"$'
-  changelog: CHANGELOG.md
-  require_consumed_changesets: true
+  packages:
+    app:
+      version:
+        file: app/package.json
+      sync:
+        - file: package.json
+        - file: Cargo.toml
+          pattern: '^version = "([^"]+)"$'
+        - file: README.md
+          pattern: 'app@v{version}'
+          every: true
+      changelog: CHANGELOG.md
+      tag: v{version}
+      title: App {version}
+    site:
+      version:
+        file: site/package.json
+      changelog: site/CHANGELOG.md
 "#;
 const ROOT_MANIFEST: &str = "{\n    \"version\": \"1.0.0\",\n    \"name\": \"root\"\n}\n";
 const CARGO_MANIFEST: &str = "[package]\nversion = \"1.0.0\"\nrust-version = \"1.85\"\n";
+const CHANGELOG: &str =
+    "# Changelog\n\n## Unreleased\n\n- No changes yet.\n\n## 1.0.0 - 2026-12-16\n\n- First\n";
 
-fn release(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_quality"))
+fn command(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_quality"));
+    command
         .env("QUALITY_AGENT", "0")
+        .env_remove("GITHUB_REPOSITORY")
         .arg("--root")
         .arg(root)
         .arg("release")
+        .args(args);
+    command
+}
+
+fn release(root: &Path, args: &[&str]) -> Output {
+    command(root, args).output().unwrap()
+}
+
+fn succeeds(root: &Path, args: &[&str]) -> String {
+    let output = release(root, args);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn fails(root: &Path, args: &[&str], code: i32) -> String {
+    let output = release(root, args);
+    assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+fn write(root: &Path, path: &str, contents: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+fn read(root: &Path, path: &str) -> String {
+    fs::read_to_string(root.join(path)).unwrap()
+}
+
+fn change(root: &Path, name: &str, packages: &str, summary: &str) {
+    write(
+        root,
+        &format!(".changeset/{name}.md"),
+        &format!("---\n{packages}\n---\n\n{summary}\n"),
+    );
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=Release test",
+            "-c",
+            "user.email=release@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .output()
-        .unwrap()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn commit_all(root: &Path, message: &str) -> String {
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "--message", message]);
+    git(root, &["rev-parse", "HEAD"])
 }
 
 fn fixture() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    for directory in ["app", ".changeset"] {
-        fs::create_dir(root.join(directory)).unwrap();
-    }
     for (path, contents) in [
         ("quality.yml", CONFIG),
-        ("app/package.json", "{\"version\":\"1.1.0\"}\n"),
+        ("app/package.json", "{\"version\":\"1.0.0\"}\n"),
         ("package.json", ROOT_MANIFEST),
         ("Cargo.toml", CARGO_MANIFEST),
-        (
-            "CHANGELOG.md",
-            "# Changelog\n\n## 1.1.0 - 2026-12-16\n\n- New\n\n## 1.0.0\n\n- Old\n",
-        ),
-        (".changeset/README.md", "# Changesets\n"),
+        ("README.md", "Use app@v1.0.0 or app@v1.0.0.\n"),
+        ("CHANGELOG.md", CHANGELOG),
+        ("site/package.json", "{\"version\":\"0.1.0\"}\n"),
+        (".changeset/README.md", "# Changes\n"),
     ] {
-        fs::write(root.join(path), contents).unwrap();
+        write(directory.path(), path, contents);
     }
     directory
 }
 
-fn report(output: &Output) -> Value {
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {output:?}"))
+fn report(output: &str) -> Value {
+    serde_json::from_str(output).unwrap_or_else(|error| panic!("{error}: {output}"))
 }
 
 fn rules(report: &Value) -> Vec<&str> {
@@ -65,140 +131,716 @@ fn rules(report: &Value) -> Vec<&str> {
 }
 
 #[test]
-fn sync_prepares_a_release_that_check_accepts() {
+fn add_status_and_version_prepare_a_release_that_check_accepts() {
     let directory = fixture();
     let root = directory.path();
-
-    let before = release(root, &["check", "--format", "json"]);
-    assert_eq!(before.status.code(), Some(1));
     assert_eq!(
-        rules(&report(&before)),
-        ["version-mismatch", "version-mismatch"]
+        succeeds(
+            root,
+            &[
+                "add",
+                "minor",
+                "-p",
+                "app",
+                "-m",
+                "Add `--watch` to the runner."
+            ]
+        ),
+        "Created .changeset/add-watch-to-the-runner.md\n"
+    );
+    change(
+        root,
+        "fix",
+        "app: patch\nsite: patch",
+        "Fix it.\n\nDetails.",
     );
 
-    let preview = release(root, &["sync", "--dry-run"]);
-    assert!(preview.status.success());
-    assert!(String::from_utf8_lossy(&preview.stdout).contains("Would update package.json"));
-    assert_eq!(
-        fs::read_to_string(root.join("package.json")).unwrap(),
-        ROOT_MANIFEST
-    );
+    let status = report(&succeeds(root, &["status", "--format", "json"]));
+    assert_eq!(status["releases"][0]["name"], "app");
+    assert_eq!(status["releases"][0]["next"], "1.1.0");
+    assert_eq!(status["releases"][0]["tag"], "v1.1.0");
+    assert_eq!(status["releases"][1]["next"], "0.1.1");
+    assert_eq!(status["releases"][1]["tag"], Value::Null);
 
-    assert!(release(root, &["sync"]).status.success());
+    let before = read(root, "app/package.json");
+    assert!(succeeds(root, &["version", "--dry-run"]).contains("Would update CHANGELOG.md"));
+    assert_eq!(read(root, "app/package.json"), before);
+
+    succeeds(root, &["version"]);
+    assert_eq!(read(root, "app/package.json"), "{\"version\":\"1.1.0\"}\n");
     assert_eq!(
-        fs::read_to_string(root.join("package.json")).unwrap(),
+        read(root, "package.json"),
         ROOT_MANIFEST.replace("1.0.0", "1.1.0")
     );
     assert_eq!(
-        fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+        read(root, "Cargo.toml"),
         CARGO_MANIFEST.replace("1.0.0", "1.1.0")
     );
-    let repeated = release(root, &["sync"]);
-    assert!(String::from_utf8_lossy(&repeated.stdout).contains("already uses 1.1.0"));
+    assert_eq!(
+        read(root, "CHANGELOG.md"),
+        CHANGELOG.replace(
+            "## 1.0.0",
+            "## 1.1.0\n\n### Minor Changes\n\n- Add `--watch` to the runner.\n\n### Patch Changes\n\n- Fix it.\n\n  Details.\n\n## 1.0.0"
+        )
+    );
+    assert_eq!(
+        read(root, "site/CHANGELOG.md"),
+        "# site\n\n## 0.1.1\n\n### Patch Changes\n\n- Fix it.\n\n  Details.\n"
+    );
+    assert!(!root.join(".changeset/fix.md").exists());
+    assert!(root.join(".changeset/README.md").exists());
 
-    let after = release(root, &["check", "--tag", "v1.1.0", "--format", "json"]);
-    assert!(after.status.success(), "{after:?}");
-    let after = report(&after);
-    assert_eq!(after["tag"], "v1.1.0");
-    assert_eq!(after["passed"], true);
-    assert_eq!(after["prerelease"], false);
+    let checked = report(&succeeds(
+        root,
+        &["check", "--tag", "v1.1.0", "--format", "json"],
+    ));
+    assert_eq!(checked["passed"], true);
+    assert_eq!(checked["packages"][0]["tag"], "v1.1.0");
+    assert!(succeeds(root, &["notes", "-p", "app"]).starts_with("### Minor Changes\n"));
+    assert!(succeeds(root, &["status"]).contains("Nothing to release."));
 }
 
 #[test]
-fn check_reports_every_problem_together() {
+fn check_reports_every_problem_and_sync_repairs_versions() {
     let directory = fixture();
     let root = directory.path();
-    fs::write(root.join("app/package.json"), "{\"version\":\"1.2\"}").unwrap();
-    fs::write(root.join(".changeset/new-thing.md"), "---\n---\n").unwrap();
-
-    let output = release(root, &["check", "--tag", "v1.1.0", "--format", "json"]);
+    write(root, "app/package.json", "{\"version\":\"1.2.0\"}\n");
+    change(root, "late", "app: patch", "Late.");
+    let output = release(root, &["check", "--tag", "v9.0.0", "--format", "json"]);
     assert_eq!(output.status.code(), Some(1));
+    let checked = report(&String::from_utf8(output.stdout).unwrap());
     assert_eq!(
-        rules(&report(&output)),
+        rules(&checked),
         [
-            "invalid-version",
-            "tag-mismatch",
+            "version-mismatch",
             "version-mismatch",
             "version-mismatch",
             "missing-notes",
-            "pending-changeset"
+            "tag-mismatch",
+            "pending-change"
         ]
     );
-    assert_eq!(release(root, &["sync"]).status.code(), Some(2));
+
+    assert_eq!(release(root, &["sync", "--check"]).status.code(), Some(1));
+    assert_eq!(read(root, "package.json"), ROOT_MANIFEST);
+    succeeds(root, &["sync"]);
+    succeeds(root, &["sync", "--check"]);
+    assert_eq!(read(root, "README.md"), "Use app@v1.2.0 or app@v1.2.0.\n");
 }
 
 #[test]
-fn prerelease_mode_ignores_consumed_changesets() {
+fn an_invalid_entry_changes_nothing() {
     let directory = fixture();
     let root = directory.path();
-    assert!(release(root, &["sync"]).status.success());
-    fs::write(root.join(".changeset/used.md"), "---\n---\n").unwrap();
-    fs::write(
-        root.join(".changeset/pre.json"),
-        r#"{"mode":"pre","tag":"beta","changesets":["used"]}"#,
-    )
-    .unwrap();
-    assert!(release(root, &["check"]).status.success());
+    write(root, "README.md", "No reference\n");
+    change(root, "fix", "app: patch", "Fix it.");
+    assert!(fails(root, &["version"], 2).contains("README.md"));
+    assert_eq!(read(root, "app/package.json"), "{\"version\":\"1.0.0\"}\n");
+    assert_eq!(read(root, "CHANGELOG.md"), CHANGELOG);
+    assert!(root.join(".changeset/fix.md").exists());
 
-    fs::write(
-        root.join(".changeset/pre.json"),
-        r#"{"mode":"exit","tag":"beta","changesets":["used"]}"#,
-    )
-    .unwrap();
-    assert_eq!(release(root, &["check"]).status.code(), Some(1));
+    change(root, "fix", "other: patch", "Fix it.");
+    assert!(fails(root, &["status"], 2).contains("`other`"));
 }
 
 #[test]
-fn an_invalid_entry_leaves_every_file_untouched() {
+fn prereleases_keep_changes_for_the_stable_version() {
     let directory = fixture();
     let root = directory.path();
-    fs::write(root.join("Cargo.toml"), "[package]\n").unwrap();
-
-    let output = release(root, &["sync"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("matched 0 times"));
-    assert_eq!(
-        fs::read_to_string(root.join("package.json")).unwrap(),
-        ROOT_MANIFEST
-    );
+    change(root, "next", "app: major", "Replace it.");
+    for expected in ["2.0.0-rc.0", "2.0.0-rc.1"] {
+        succeeds(root, &["version", "--prerelease", "rc"]);
+        assert!(read(root, "app/package.json").contains(expected));
+        // The pending file belongs to the stable version, not to this one.
+        succeeds(root, &["check"]);
+    }
+    succeeds(root, &["version"]);
+    assert!(read(root, "app/package.json").contains("\"2.0.0\""));
+    assert!(!root.join(".changeset/next.md").exists());
+    succeeds(root, &["check"]);
+    assert!(fails(root, &["version", "--prerelease", "a.b"], 2).contains("prerelease name"));
 }
 
 #[test]
-fn notes_print_or_write_one_section() {
-    let directory = fixture();
-    let root = directory.path();
-    assert_eq!(release(root, &["notes"]).stdout, b"- New\n");
-    let written = release(root, &["notes", "--output", "notes.md"]);
-    assert!(written.status.success());
-    assert!(written.stdout.is_empty());
-    assert_eq!(fs::read(root.join("notes.md")).unwrap(), b"- New\n");
-
-    fs::write(root.join("CHANGELOG.md"), "# Changelog\n\n## 1.1.0\n").unwrap();
-    let empty = release(root, &["notes"]);
-    assert_eq!(empty.status.code(), Some(2));
-    assert!(empty.stdout.is_empty());
-}
-
-#[test]
-fn commands_explain_a_missing_release_section() {
+fn versions_follow_dependencies_and_groups() {
     let directory = tempfile::tempdir().unwrap();
-    let output = release(directory.path(), &["check"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("add a `release` section"));
+    let root = directory.path();
+    write(
+        root,
+        "quality.yml",
+        "version: 1\nrelease:\n  packages:\n    '@x/a': { version: { file: a/package.json }, changelog: a/CHANGELOG.md }\n    b: { version: { file: b/package.json }, changelog: b/CHANGELOG.md }\n    c: { version: { file: c/package.json } }\n    d: { version: { file: d/package.json } }\n    e: { version: { file: e/package.json } }\n    f: { version: { file: f/package.json } }\n  fixed: [[d, e]]\n",
+    );
+    for (name, contents) in [
+        ("a", r#"{"name":"@x/a","version":"1.0.0"}"#),
+        (
+            "b",
+            r#"{"name":"b","version":"2.0.0","dependencies":{"@x/a":"^1.0.0"}}"#,
+        ),
+        (
+            "c",
+            r#"{"name":"c","version":"3.0.0","dependencies":{"b":"workspace:*"}}"#,
+        ),
+        ("d", r#"{"name":"d","version":"1.0.0"}"#),
+        ("e", r#"{"name":"e","version":"1.4.0"}"#),
+        (
+            "f",
+            r#"{"name":"f","version":"1.0.0","devDependencies":{"@x/a":"^1.0.0"}}"#,
+        ),
+    ] {
+        write(root, &format!("{name}/package.json"), contents);
+    }
+    let next = |root: &Path| -> Vec<(String, String)> {
+        report(&succeeds(root, &["status", "--format", "json"]))["releases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|release| {
+                (
+                    release["name"].as_str().unwrap().to_owned(),
+                    release["next"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let pairs = |expected: &[(&str, &str)]| -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|(name, version)| ((*name).to_owned(), (*version).to_owned()))
+            .collect()
+    };
+
+    // A minor version stays inside `^1.0.0`, so dependents do not move.
+    change(root, "a", "'@x/a': minor", "Add.");
+    assert_eq!(next(root), pairs(&[("@x/a", "1.1.0")]));
+    change(root, "a", "'@x/a': major\nd: minor", "Replace.");
+    assert_eq!(
+        next(root),
+        pairs(&[
+            ("@x/a", "2.0.0"),
+            ("b", "2.0.1"),
+            ("c", "3.0.1"),
+            ("d", "1.5.0"),
+            ("e", "1.5.0"),
+        ])
+    );
+    succeeds(root, &["version"]);
+    assert!(read(root, "b/package.json").contains(r#""@x/a":"^2.0.0""#));
+    assert!(read(root, "c/package.json").contains(r#""b":"workspace:*""#));
+    // A development range follows without releasing its package.
+    assert_eq!(
+        read(root, "f/package.json"),
+        r#"{"name":"f","version":"1.0.0","devDependencies":{"@x/a":"^2.0.0"}}"#
+    );
+    assert!(read(root, "b/CHANGELOG.md").contains("- Updated dependency: @x/a@2.0.0"));
 }
 
-#[cfg(unix)]
 #[test]
-fn links_cannot_leave_the_repository() {
+fn rejects_unclear_configuration() {
     let directory = fixture();
-    let outside = tempfile::tempdir().unwrap();
-    let target = outside.path().join("package.json");
-    fs::write(&target, ROOT_MANIFEST).unwrap();
-    fs::remove_file(directory.path().join("package.json")).unwrap();
-    std::os::unix::fs::symlink(&target, directory.path().join("package.json")).unwrap();
+    let root = directory.path();
+    let package = "{ version: { file: app/package.json }";
+    for release in [
+        "{ packages: {} }".to_owned(),
+        format!("{{ packages: {{ a: {package}, tag: 'v{{version}}' }} }} }}"),
+        format!("{{ packages: {{ a: {package}, changelog: C.md, tag: release }} }} }}"),
+        format!("{{ packages: {{ a: {package}, changelog: C.md, tag: 'v {{version}}' }} }} }}"),
+        format!("{{ packages: {{ a: {package}, major_tag: true }} }} }}"),
+        format!("{{ packages: {{ a: {package}, changelog: ../C.md }} }} }}"),
+        format!("{{ packages: {{ a: {package} }} }}, fixed: [[a, b]] }}"),
+        format!("{{ packages: {{ a: {package} }} }}, fixed: [[a]], linked: [[a]] }}"),
+        format!("{{ packages: {{ a: {package} }} }}, repository: name }}"),
+        "{ packages: { a: { version: { file: ../a.json } } } }".to_owned(),
+        "{ packages: { a: { version: { file: a.json, every: true } } } }".to_owned(),
+    ] {
+        write(
+            root,
+            "quality.yml",
+            &format!("version: 1\nrelease: {release}\n"),
+        );
+        assert_eq!(release_code(root), Some(2), "{release}");
+    }
+    write(root, "quality.yml", "version: 1\n");
+    assert!(fails(root, &["check"], 2).contains("release init"));
+}
 
-    let output = release(directory.path(), &["sync"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("outside the repository"));
-    assert_eq!(fs::read_to_string(target).unwrap(), ROOT_MANIFEST);
+fn release_code(root: &Path) -> Option<i32> {
+    release(root, &["check"]).status.code()
+}
+
+#[test]
+fn status_since_requires_a_change_file_for_changed_packages() {
+    let directory = fixture();
+    let root = directory.path();
+    git(root, &["init", "--quiet", "--initial-branch", "main"]);
+    commit_all(root, "Start");
+    succeeds(root, &["status", "--since", "main"]);
+    write(root, "site/page.md", "New\n");
+    let output = release(root, &["status", "--since", "main"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8(output.stderr).unwrap().contains("site"));
+    succeeds(root, &["add", "--empty"]);
+    succeeds(root, &["status", "--since", "main"]);
+}
+
+#[test]
+fn changelog_entries_link_to_their_pull_request() {
+    let directory = fixture();
+    let root = directory.path();
+    write(
+        root,
+        "quality.yml",
+        &CONFIG.replace("release:\n", "release:\n  repository: owner/app\n"),
+    );
+    git(root, &["init", "--quiet", "--initial-branch", "main"]);
+    change(root, "one", "app: patch", "Fix one.");
+    commit_all(root, "fix: one (#12)");
+    change(root, "two", "app: patch", "Fix two.");
+    let commit = commit_all(root, "fix: two");
+    succeeds(root, &["version"]);
+    let changelog = read(root, "CHANGELOG.md");
+    assert!(changelog.contains("- Fix one. ([#12](https://github.com/owner/app/pull/12))"));
+    assert!(changelog.contains(&format!(
+        "- Fix two. ([{}](https://github.com/owner/app/commit/{commit}))",
+        &commit[..7]
+    )));
+}
+
+#[test]
+fn init_converts_changesets_and_detects_tags() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for (path, contents) in [
+        ("quality.yml", "# Keep this comment\nversion: 1\n"),
+        (
+            "package.json",
+            "{\"name\":\"root\",\"version\":\"0.0.0\",\"workspaces\":[\"packages/*\"]}",
+        ),
+        (
+            "packages/a/package.json",
+            "{\"name\":\"@x/a\",\"version\":\"1.2.0\"}",
+        ),
+        (
+            "packages/b/package.json",
+            "{\"name\":\"@x/b\",\"version\":\"1.2.0\",\"private\":true}",
+        ),
+        (
+            "packages/ignored/package.json",
+            "{\"name\":\"@x/ignored\",\"version\":\"1.0.0\",\"private\":true}",
+        ),
+        (
+            ".changeset/config.json",
+            r#"{"changelog":["@changesets/changelog-github",{"repo":"x/repo"}],"fixed":[["@x/*"]],"ignore":["@x/ignored"],"privatePackages":{"version":true,"tag":false}}"#,
+        ),
+    ] {
+        write(root, path, contents);
+    }
+    git(root, &["init", "--quiet", "--initial-branch", "main"]);
+    commit_all(root, "Start");
+    git(root, &["tag", "@x/a@1.2.0"]);
+    assert!(succeeds(root, &["init", "--dry-run"]).starts_with("release:\n"));
+    succeeds(root, &["init"]);
+    let config = read(root, "quality.yml");
+    assert!(config.starts_with("# Keep this comment\nversion: 1\nrelease:\n"));
+    assert!(config.contains("repository: x/repo"));
+    assert!(config.contains("tag: '@x/a@{version}'"));
+    assert!(!config.contains("ignored"));
+    change(root, "a", "'@x/a': minor", "Add.");
+    let status = report(&succeeds(root, &["status", "--format", "json"]));
+    assert_eq!(status["releases"][1]["name"], "@x/b");
+    assert_eq!(status["releases"][1]["next"], "1.3.0");
+    assert!(fails(root, &["init"], 2).contains("already has"));
+
+    succeeds(root, &["workflow"]);
+    let workflow = read(root, ".github/workflows/release.yml");
+    assert!(!workflow.contains("__QUALITY"));
+    assert!(workflow.contains("id-token: write"));
+    assert!(workflow.contains(concat!("santi020k/quality v", env!("CARGO_PKG_VERSION"))));
+    assert!(fails(root, &["workflow"], 2).contains("--force"));
+}
+
+/// GitHub and npm as small stateful programs, so a test can interrupt and rerun a release.
+#[cfg(unix)]
+mod publishing {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    const GH: &str = r#"#!/bin/sh
+# State: refs/<tag> holds a commit, objects/<sha> a tag object, releases/<tag>/ a release.
+set -eu
+echo "$*" >> "$FAKE/calls"
+reply() { printf 'HTTP/2.0 %s X\r\nA: b\r\n\r\n%s' "$1" "$2"; [ "$1" = 200 ] || { echo "gh: HTTP $1" >&2; exit 1; }; exit 0; }
+release_json() {
+  assets=; for file in "$FAKE/releases/$1/assets"/*; do [ -e "$file" ] && assets="$assets{\"name\":\"${file##*/}\"},"; done
+  printf '{"tag_name":"%s","draft":%s,"assets":[%s]}' "$1" "$(cat "$FAKE/releases/$1/draft")" "${assets%,}"
+}
+if [ "$1 $2" = "api --include" ]; then
+  path=${5#repos/owner/app/}
+  if [ -e "$FAKE/fail" ] && case "$path" in *"$(cat "$FAKE/fail")"*) true;; *) false;; esac; then reply 503 '{}'; fi
+  case "$path" in
+    git/ref/tags/*) tag=${path#git/ref/tags/}; [ -e "$FAKE/refs/$tag" ] || reply 404 '{}'
+      sha=$(cat "$FAKE/refs/$tag"); type=commit; [ -e "$FAKE/objects/$sha" ] && type=tag
+      reply 200 "{\"object\":{\"sha\":\"$sha\",\"type\":\"$type\"}}" ;;
+    git/tags/*) reply 200 "{\"object\":{\"sha\":\"$(cat "$FAKE/objects/${path#git/tags/}")\",\"type\":\"commit\"}}" ;;
+    contents/*) file=${path#contents/}; ref=${file#*ref=}; file=${file%%\?*}
+      reply 200 "$(git show "$ref:$file")" ;;
+    releases/tags/*) tag=${path#releases/tags/}
+      if [ -d "$FAKE/releases/$tag" ] && [ "$(cat "$FAKE/releases/$tag/draft")" = false ]; then reply 200 "$(release_json "$tag")"; fi
+      reply 404 '{}' ;;
+    releases/latest) [ -e "$FAKE/latest" ] || reply 404 '{}'; reply 200 "{\"tag_name\":\"$(cat "$FAKE/latest")\"}" ;;
+    releases\?*) all=; for item in "$FAKE/releases"/*; do [ -d "$item" ] && all="$all$(release_json "${item##*/}"),"; done
+      reply 200 "[${all%,}]" ;;
+  esac
+  reply 500 '{}'
+fi
+field() { printf '%s' "$body" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+if [ "$1 $2" = "api --method" ]; then
+  body=$(cat); path=${6#repos/owner/app/}
+  case "$3 $path" in
+    "POST git/tags") sha=$(printf '%040d' "$(ls "$FAKE/objects" | wc -l)"); field object > "$FAKE/objects/$sha"; echo "{\"sha\":\"$sha\"}" ;;
+    "POST git/refs") ref=$(field ref); field sha > "$FAKE/refs/${ref#refs/tags/}"; echo '{}' ;;
+    "PATCH git/refs/tags/"*) field sha > "$FAKE/refs/${path#git/refs/tags/}"; echo '{}' ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
+case "$1 $2" in
+  "release create") mkdir -p "$FAKE/releases/$3/assets"; echo true > "$FAKE/releases/$3/draft"
+    while [ $# -gt 1 ]; do [ "$1" = --notes-file ] && cp "$2" "$FAKE/notes"; shift; done ;;
+  "release upload") [ -e "$FAKE/fail-upload" ] && exit 1; tag=$3; shift 6; cp "$@" "$FAKE/releases/$tag/assets/" ;;
+  "release edit") case "$*" in *--draft=false*) echo false > "$FAKE/releases/$3/draft" ;; *--latest) echo "$3" > "$FAKE/latest" ;; esac ;;
+  "pr list") cat "$FAKE/prs" ;;
+  "pr create"|"pr edit") echo "https://github.com/owner/app/pull/7"
+    while [ $# -gt 1 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE/body"; shift; done ;;
+  *) exit 1 ;;
+esac
+"#;
+    const NPM: &str = r#"#!/bin/sh
+set -eu
+echo "npm $*" >> "$FAKE/calls"
+case "$1" in
+  view) [ -e "$FAKE/npm-down" ] && { echo "ETIMEDOUT" >&2; exit 1; }
+    [ -e "$FAKE/npm/$2" ] && { echo "\"${2##*@}\""; exit 0; }; echo "npm error code E404" >&2; exit 1 ;;
+  publish) touch "$FAKE/npm/app@$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' package.json)" ;;
+esac
+"#;
+
+    struct Remote {
+        _directory: tempfile::TempDir,
+        repository: tempfile::TempDir,
+        fake: std::path::PathBuf,
+    }
+
+    impl Remote {
+        fn new(config: &str) -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let fake = directory.path().join("state");
+            for path in ["refs", "objects", "releases", "npm"] {
+                fs::create_dir_all(fake.join(path)).unwrap();
+            }
+            fs::write(fake.join("prs"), "[]").unwrap();
+            fs::write(fake.join("calls"), "").unwrap();
+            for (name, script) in [("gh", GH), ("npm", NPM)] {
+                let path = directory.path().join(name);
+                fs::write(&path, script).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let repository = fixture();
+            let root = repository.path();
+            write(root, "quality.yml", config);
+            git(root, &["init", "--quiet", "--initial-branch", "main"]);
+            commit_all(root, "Start");
+            Self {
+                _directory: directory,
+                repository,
+                fake,
+            }
+        }
+
+        fn root(&self) -> &Path {
+            self.repository.path()
+        }
+
+        fn run(&self, args: &[&str]) -> Output {
+            let path = format!(
+                "{}:{}",
+                self._directory.path().display(),
+                std::env::var("PATH").unwrap()
+            );
+            command(self.root(), args)
+                .env("PATH", path)
+                .env("FAKE", &self.fake)
+                .env("GITHUB_REPOSITORY", "owner/app")
+                .output()
+                .unwrap()
+        }
+
+        fn ok(&self, args: &[&str]) -> String {
+            let output = self.run(args);
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        }
+
+        fn refused(&self, args: &[&str]) -> String {
+            let output = self.run(args);
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        }
+
+        fn state(&self, path: &str) -> Option<String> {
+            fs::read_to_string(self.fake.join(path))
+                .ok()
+                .map(|text| text.trim().to_owned())
+        }
+
+        fn set(&self, path: &str, text: &str) {
+            let path = self.fake.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        /// Mutating calls since the last look.
+        fn writes(&self) -> Vec<String> {
+            let calls = self.state("calls").unwrap();
+            self.set("calls", "");
+            calls
+                .lines()
+                .filter(|call| {
+                    !call.starts_with("api --include")
+                        && !call.starts_with("pr list")
+                        && !call.starts_with("npm view")
+                })
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    fn with_major_tag() -> String {
+        CONFIG.replace("      title:", "      major_tag: true\n      title:")
+    }
+
+    #[test]
+    fn publishes_once_and_leaves_later_commits_alone() {
+        let remote = Remote::new(&with_major_tag());
+        let root = remote.root();
+        let commit = git(root, &["rev-parse", "HEAD"]);
+        let planned = report(&remote.ok(&["publish", "--dry-run", "--format", "json"]));
+        assert_eq!(planned["published"], true);
+        assert_eq!(planned["packages"][0]["state"], "absent");
+        assert!(remote.writes().is_empty());
+
+        write(root, "dist/app.tar.gz", "binary");
+        let published = report(&remote.ok(&["publish", "--assets", "dist", "--format", "json"]));
+        assert_eq!(published["packages"][0]["tag"], "v1.0.0");
+        let object = remote.state("refs/v1.0.0").unwrap();
+        assert_eq!(remote.state(&format!("objects/{object}")).unwrap(), commit);
+        assert_eq!(remote.state("releases/v1.0.0/draft").unwrap(), "false");
+        assert!(remote.state("releases/v1.0.0/assets/app.tar.gz").is_some());
+        assert_eq!(remote.state("notes").unwrap(), "- First");
+        assert_eq!(remote.state("refs/v1").unwrap(), commit);
+        assert_eq!(remote.state("latest").unwrap(), "v1.0.0");
+        assert!(
+            remote
+                .writes()
+                .iter()
+                .any(|call| call.contains("--title App 1.0.0"))
+        );
+
+        // A rerun changes nothing, and neither does a later commit with this version.
+        remote.ok(&["publish", "--assets", "dist"]);
+        assert!(remote.writes().is_empty());
+        write(root, "dist/extra.tar.gz", "binary");
+        assert!(
+            remote
+                .refused(&["publish", "--assets", "dist"])
+                .contains("already published without extra.tar.gz")
+        );
+        change(root, "next", "app: patch", "Next.");
+        commit_all(root, "Later");
+        assert!(remote.ok(&["publish"]).contains("already released"));
+        assert!(remote.writes().is_empty());
+    }
+
+    #[test]
+    fn an_interrupted_release_resumes_from_its_draft() {
+        let remote = Remote::new(CONFIG);
+        write(remote.root(), "dist/app.tar.gz", "binary");
+        remote.set("fail-upload", "");
+        remote.refused(&["publish", "--assets", "dist"]);
+        assert_eq!(remote.state("releases/v1.0.0/draft").unwrap(), "true");
+        assert_eq!(remote.state("latest"), None);
+        fs::remove_file(remote.fake.join("fail-upload")).unwrap();
+        remote.writes();
+        remote.ok(&["publish", "--assets", "dist"]);
+        assert_eq!(remote.state("releases/v1.0.0/draft").unwrap(), "false");
+        assert!(
+            !remote
+                .writes()
+                .iter()
+                .any(|call| call.contains("git/tags") || call.contains("release create"))
+        );
+    }
+
+    #[test]
+    fn refuses_unknown_or_conflicting_states_without_writing() {
+        let remote = Remote::new(CONFIG);
+        let root = remote.root();
+        remote.set("fail", "git/ref/tags");
+        assert!(remote.refused(&["publish"]).contains("could not read"));
+        remote.set("fail", "releases");
+        remote.refused(&["publish"]);
+        fs::remove_file(remote.fake.join("fail")).unwrap();
+
+        // The version tag is on a commit that declares another version.
+        let first = git(root, &["rev-parse", "HEAD"]);
+        change(root, "next", "app: patch", "Next.");
+        succeeds(root, &["version"]);
+        assert!(remote.refused(&["publish"]).contains("local changes"));
+        commit_all(root, "Prepare");
+        remote.set("refs/v1.0.1", &first);
+        assert!(
+            remote
+                .refused(&["publish"])
+                .contains("declares version 1.0.0")
+        );
+        fs::remove_file(remote.fake.join("refs/v1.0.1")).unwrap();
+
+        // A release without a tag cannot be traced to a commit.
+        remote.set("releases/v1.0.1/draft", "false");
+        assert!(remote.refused(&["publish"]).contains("without its tag"));
+        fs::remove_dir_all(remote.fake.join("releases/v1.0.1")).unwrap();
+
+        change(root, "late", "app: patch", "Late.");
+        commit_all(root, "Late");
+        assert!(remote.refused(&["publish"]).contains("not ready"));
+        assert!(remote.writes().is_empty());
+    }
+
+    #[test]
+    fn promotion_never_moves_backwards() {
+        let remote = Remote::new(&with_major_tag());
+        let root = remote.root();
+        remote.ok(&["publish", "--no-promote"]);
+        assert_eq!(remote.state("refs/v1"), None);
+        assert_eq!(remote.state("latest"), None);
+        remote.ok(&["promote"]);
+        let first = git(root, &["rev-parse", "HEAD"]);
+        assert_eq!(remote.state("refs/v1").unwrap(), first);
+
+        change(root, "next", "app: minor", "Next.");
+        succeeds(root, &["version"]);
+        let second = commit_all(root, "Prepare");
+        assert!(remote.refused(&["promote"]).contains("does not exist"));
+        remote.ok(&["publish"]);
+        assert_eq!(remote.state("refs/v1").unwrap(), second);
+        assert_eq!(remote.state("latest").unwrap(), "v1.1.0");
+
+        // A backport from the first commit keeps the newer pointers.
+        git(root, &["checkout", "--quiet", "-B", "backport", &first]);
+        change(root, "fix", "app: patch", "Fix.");
+        succeeds(root, &["version"]);
+        commit_all(root, "Backport");
+        remote.ok(&["publish"]);
+        assert_eq!(remote.state("releases/v1.0.1/draft").unwrap(), "false");
+        assert_eq!(remote.state("refs/v1").unwrap(), second);
+        assert_eq!(remote.state("latest").unwrap(), "v1.1.0");
+    }
+
+    #[test]
+    fn publishes_npm_before_the_tag_and_never_twice() {
+        let config = CONFIG
+            .replace("      title:", "      npm: [app]\n      title:")
+            .replace(
+                "release:\n",
+                "release:\n  before_publish: [{ command: touch, args: [built] }]\n",
+            );
+        let remote = Remote::new(&config);
+        let root = remote.root();
+        write(
+            root,
+            "app/package.json",
+            "{\"name\":\"app\",\"version\":\"1.0.0\"}\n",
+        );
+        commit_all(root, "Name");
+        remote.set("npm-down", "");
+        assert!(remote.refused(&["publish"]).contains("could not check"));
+        fs::remove_file(remote.fake.join("npm-down")).unwrap();
+        remote.writes();
+        remote.ok(&["publish"]);
+        let writes = remote.writes();
+        assert_eq!(writes[0], "npm publish --access public");
+        assert!(writes[1].contains("git/tags"));
+        assert!(root.join("built").exists());
+        fs::remove_file(root.join("built")).unwrap();
+        remote.ok(&["publish"]);
+        assert!(remote.writes().is_empty());
+        assert!(!root.join("built").exists());
+
+        change(root, "next", "app: patch", "Next.");
+        succeeds(root, &["version", "--prerelease", "beta"]);
+        commit_all(root, "Beta");
+        remote.ok(&["publish"]);
+        let writes = remote.writes();
+        assert_eq!(writes[0], "npm publish --access public --tag beta");
+        assert!(writes.iter().any(|call| call.contains("--prerelease ")));
+        assert_eq!(remote.state("latest").unwrap(), "v1.0.0");
+    }
+
+    #[test]
+    fn a_package_can_have_only_a_tag() {
+        let remote = Remote::new(&CONFIG.replace(
+            "      title: App {version}\n",
+            "      github_release: false\n",
+        ));
+        remote.ok(&["publish"]);
+        assert_eq!(remote.writes().len(), 2);
+        assert!(remote.state("refs/v1.0.0").is_some());
+        remote.ok(&["publish"]);
+        assert!(remote.writes().is_empty());
+    }
+
+    #[test]
+    fn maintains_one_release_pull_request() {
+        let remote = Remote::new(CONFIG);
+        let root = remote.root();
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "--quiet", "--bare"]);
+        git(
+            root,
+            &["remote", "add", "origin", origin.path().to_str().unwrap()],
+        );
+        assert!(remote.ok(&["pr"]).contains("No pending changes"));
+        change(root, "next", "app: minor", "Add it.");
+        let head = commit_all(root, "feat: next");
+        assert!(remote.ok(&["pr", "--dry-run"]).contains("Would push"));
+        assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+
+        // A deliberate release branch already owns the next version.
+        remote.set("prs", r#"[{"number":3,"headRefName":"release/v2.0.0"}]"#);
+        assert!(remote.ok(&["pr"]).contains("Pull request #3"));
+        remote.set("prs", "[]");
+
+        remote.ok(&["pr"]);
+        assert_eq!(git(root, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+        assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+        assert!(root.join(".changeset/next.md").exists());
+        let pushed = git(
+            origin.path(),
+            &["show", "refs/heads/release/next:app/package.json"],
+        );
+        assert!(pushed.contains("1.1.0"));
+        assert_eq!(
+            git(
+                origin.path(),
+                &["log", "-1", "--format=%s", "refs/heads/release/next"]
+            ),
+            "chore(release): prepare app 1.1.0"
+        );
+        assert!(remote.state("body").unwrap().contains("- Add it."));
+
+        remote.set("prs", r#"[{"number":7,"headRefName":"release/next"}]"#);
+        remote.writes();
+        assert!(remote.ok(&["pr"]).contains("Updated pull request #7"));
+        assert!(remote.writes()[0].starts_with("pr edit 7"));
+    }
 }

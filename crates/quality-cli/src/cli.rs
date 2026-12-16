@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
+use crate::release::Level;
+
 /// The colors of `--help`: Quality's blue for headings and commands, gray for placeholders.
 pub const HELP_STYLES: clap::builder::Styles = {
     use clap::builder::styling::{AnsiColor, Styles};
@@ -158,7 +160,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ImpactCommand,
     },
-    /// Verify and prepare one version without publishing it (experimental).
+    /// Version, describe, and publish releases from reviewed change files.
     Release {
         #[command(subcommand)]
         command: ReleaseCommand,
@@ -208,25 +210,113 @@ pub enum CacheCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ReleaseCommand {
-    /// Verify that version files, changelog, Changesets, and tag agree.
+    /// Add a `release` section to quality.yml, converting Changesets when present.
+    Init {
+        /// Print the section without writing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Describe one user-visible change for the next release.
+    Add {
+        /// How much the change moves the version.
+        #[arg(value_enum, required_unless_present = "empty")]
+        level: Option<Level>,
+        /// Record that the work needs no release.
+        #[arg(long, conflicts_with_all = ["level", "package"])]
+        empty: bool,
+        /// Affected package. Repeat it for several; optional with one package.
+        #[arg(short, long, value_name = "NAME")]
+        package: Vec<String>,
+        /// Text for the changelog, in Markdown.
+        #[arg(short, long, value_name = "TEXT")]
+        message: Option<String>,
+    },
+    /// Show the versions that the pending changes would produce.
+    Status {
+        /// Fail when a package changed since this revision without a change file.
+        #[arg(long, value_name = "REF")]
+        since: Option<String>,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Apply the pending changes: versions, changelogs, and generated files.
+    Version {
+        /// Prepare `-<NAME>.N` and keep the change files for the stable version.
+        #[arg(long, value_name = "NAME")]
+        prerelease: Option<String>,
+        /// Report the result without writing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Verify that version files, changelogs, changes, and tags agree.
     Check {
         /// Tag that the prepared version must produce.
         #[arg(long, value_name = "TAG")]
         tag: Option<String>,
+        /// Check only this package. Repeat it for several.
+        #[arg(short, long, value_name = "NAME")]
+        package: Vec<String>,
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
         format: CiOutputFormat,
     },
-    /// Copy the source version into the configured files.
+    /// Copy each package's version into the files that repeat it.
     Sync {
-        /// Report the files that would change without writing them.
+        /// Fail when a file is out of date instead of updating it.
         #[arg(long)]
-        dry_run: bool,
+        check: bool,
     },
-    /// Print the changelog section of the prepared version.
+    /// Print the changelog section of the current version.
     Notes {
+        /// Package to read; optional with one package.
+        #[arg(short, long, value_name = "NAME")]
+        package: Option<String>,
         /// Write the notes to this path instead of printing them.
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
+    },
+    /// Write a GitHub workflow that maintains the release pull request and publishes.
+    Workflow {
+        /// Command that installs Quality. Defaults to this version's installer.
+        #[arg(long, value_name = "COMMAND")]
+        install: Option<String>,
+        /// Replace an existing workflow.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Push the next versions to a branch and open or update its pull request.
+    Pr {
+        /// Branch that receives the release.
+        #[arg(long, default_value = "main")]
+        base: String,
+        /// Branch that Quality owns and force-pushes.
+        #[arg(long, default_value = "release/next")]
+        branch: String,
+        /// Report the result without writing or pushing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Publish every version that is not released yet: npm, tag, GitHub Release.
+    Publish {
+        /// Publish only this package. Repeat it for several.
+        #[arg(short, long, value_name = "NAME")]
+        package: Vec<String>,
+        /// File, or directory of files, to attach to the GitHub Release.
+        #[arg(long, value_name = "PATH")]
+        assets: Vec<PathBuf>,
+        /// Leave the major tag and GitHub's latest release for `promote`.
+        #[arg(long)]
+        no_promote: bool,
+        /// Inspect the remote state without changing it.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Point the major tag and GitHub's latest release at the published version.
+    Promote {
+        /// Promote only this package. Repeat it for several.
+        #[arg(short, long, value_name = "NAME")]
+        package: Vec<String>,
     },
 }
 

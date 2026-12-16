@@ -1,0 +1,1072 @@
+//! Publishing: the release pull request, npm packages, tags, and GitHub Releases.
+//!
+//! Every remote state is read before the first write, and only an explicit 404
+//! means that something does not exist. Rerunning a finished release changes nothing.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+use serde_json::Value;
+
+use super::files::Files;
+use super::semver::Version;
+use super::{Package, REPORT_SCHEMA_VERSION, ReleaseConfig, VERSION_PLACEHOLDER};
+use crate::cli::CiOutputFormat;
+
+const RELEASE_PAGE: usize = 100;
+
+pub struct PublishOptions {
+    pub only: Vec<String>,
+    pub assets: Vec<PathBuf>,
+    pub promote: bool,
+    pub dry_run: bool,
+    pub format: CiOutputFormat,
+}
+
+fn command(name: &str, root: &Path) -> Result<Command> {
+    let program = which::which(name).with_context(|| format!("`{name}` is required to publish"))?;
+    let mut command = Command::new(program);
+    command.current_dir(root);
+    Ok(command)
+}
+
+fn failure(name: &str, output: &Output) -> anyhow::Error {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = if stderr.trim().is_empty() {
+        String::from_utf8_lossy(&output.stdout)
+    } else {
+        stderr
+    };
+    anyhow::anyhow!("{name} failed: {}", reason.trim())
+}
+
+/// Runs Git and returns its trimmed output.
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = crate::changes::git(root, args)?;
+    if !output.status.success() {
+        return Err(failure(
+            &format!("git {}", args.first().unwrap_or(&"")),
+            &output,
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+struct GitHub<'a> {
+    root: &'a Path,
+    repository: String,
+}
+
+impl<'a> GitHub<'a> {
+    fn new(root: &'a Path, config: &ReleaseConfig) -> Result<Self> {
+        let repository = std::env::var("GITHUB_REPOSITORY")
+            .ok()
+            .filter(|repository| !repository.is_empty())
+            .or_else(|| config.repository.clone())
+            .or_else(|| repository_from_remote(&git(root, &["remote", "get-url", "origin"]).ok()?))
+            .context("set release.repository in quality.yml to the GitHub `owner/name`")?;
+        super::validate_repository(&repository)?;
+        Ok(Self { root, repository })
+    }
+
+    fn endpoint(&self, path: &str) -> String {
+        format!("repos/{}/{path}", self.repository)
+    }
+
+    fn gh<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String> {
+        let output = command("gh", self.root)?
+            .args(args)
+            .output()
+            .context("could not start `gh`")?;
+        if !output.status.success() {
+            return Err(failure("gh", &output));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    /// The response body, or `None` for an explicit 404. Any other failure is an error,
+    /// because it says nothing about whether the resource exists.
+    fn get_text(&self, path: &str, accept: &str) -> Result<Option<String>> {
+        let endpoint = self.endpoint(path);
+        let output = command("gh", self.root)?
+            .args(["api", "--include", "-H", &format!("Accept: {accept}")])
+            .arg(&endpoint)
+            .output()
+            .context("could not start `gh`")?;
+        let text = String::from_utf8(output.stdout.clone())
+            .with_context(|| format!("GitHub returned invalid text for {endpoint}"))?;
+        let status = text
+            .lines()
+            .next()
+            .filter(|line| line.starts_with("HTTP/"))
+            .and_then(|line| line.split_whitespace().nth(1));
+        if status == Some("404") {
+            return Ok(None);
+        }
+        if !output.status.success() {
+            return Err(failure("gh", &output))
+                .with_context(|| format!("could not read {endpoint}"));
+        }
+        let body = ["\r\n\r\n", "\n\n"]
+            .iter()
+            .filter_map(|separator| {
+                text.find(separator)
+                    .map(|index| (index, index + separator.len()))
+            })
+            .min()
+            .map(|(_, body)| text[body..].to_owned())
+            .with_context(|| format!("GitHub returned no headers for {endpoint}"))?;
+        Ok(Some(body))
+    }
+
+    fn get(&self, path: &str) -> Result<Option<Value>> {
+        self.get_text(path, "application/vnd.github+json")?
+            .map(|body| {
+                serde_json::from_str(&body)
+                    .with_context(|| format!("GitHub returned invalid JSON for {path}"))
+            })
+            .transpose()
+    }
+
+    fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
+        let endpoint = self.endpoint(path);
+        let mut child = command("gh", self.root)?
+            .args(["api", "--method", method, "--input", "-"])
+            .arg(&endpoint)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("could not start `gh`")?;
+        child
+            .stdin
+            .take()
+            .context("could not write to `gh`")?
+            .write_all(body.to_string().as_bytes())?;
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            return Err(failure("gh", &output))
+                .with_context(|| format!("could not write {endpoint}"));
+        }
+        serde_json::from_slice(&output.stdout)
+            .with_context(|| format!("GitHub returned invalid JSON for {endpoint}"))
+    }
+
+    /// The commit behind a tag, through annotated tag objects.
+    fn tag_commit(&self, tag: &str) -> Result<Option<String>> {
+        let Some(reference) = self.get(&format!("git/ref/tags/{}", encode(tag)))? else {
+            return Ok(None);
+        };
+        let mut object = reference;
+        loop {
+            let sha = text_at(&object, "/object/sha")?;
+            match text_at(&object, "/object/type")?.as_str() {
+                "commit" => return Ok(Some(sha)),
+                "tag" => {
+                    object = self
+                        .get(&format!("git/tags/{sha}"))?
+                        .with_context(|| format!("tag `{tag}` points to a missing object"))?;
+                }
+                other => anyhow::bail!("tag `{tag}` points to a {other}, not a commit"),
+            }
+        }
+    }
+
+    /// The version that a package declared at another commit.
+    fn version_at(&self, package: &Package, commit: &str) -> Result<String> {
+        let path = package.version.file.to_string_lossy().replace('\\', "/");
+        let path = path.trim_start_matches("./");
+        let text = self
+            .get_text(
+                &format!(
+                    "contents/{}?ref={commit}",
+                    path.split('/').map(encode).collect::<Vec<_>>().join("/")
+                ),
+                "application/vnd.github.raw+json",
+            )?
+            .with_context(|| format!("{path} does not exist at {commit}"))?;
+        package.version.read(&text)
+    }
+
+    /// A release by tag. GitHub hides drafts from the tag endpoint.
+    fn release(&self, tag: &str) -> Result<Option<Value>> {
+        if let Some(release) = self.get(&format!("releases/tags/{}", encode(tag)))? {
+            return Ok(Some(release));
+        }
+        for page in 1.. {
+            let releases = self
+                .get(&format!("releases?per_page={RELEASE_PAGE}&page={page}"))?
+                .context("could not list releases")?;
+            let releases = releases.as_array().context("could not list releases")?;
+            if let Some(release) = releases
+                .iter()
+                .find(|release| release.get("tag_name").and_then(Value::as_str) == Some(tag))
+            {
+                return Ok(Some(release.clone()));
+            }
+            if releases.len() < RELEASE_PAGE {
+                break;
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// `owner/name` from an HTTPS or SSH GitHub remote.
+fn repository_from_remote(remote: &str) -> Option<String> {
+    let (_, path) = remote.split_once("github.com")?;
+    let path = path.trim_start_matches([':', '/']);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    Some(path.strip_suffix(".git").unwrap_or(path).to_owned())
+}
+
+/// Percent-encodes one URL path segment.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+fn text_at(value: &Value, pointer: &str) -> Result<String> {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .with_context(|| format!("GitHub's response has no `{pointer}`"))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum State {
+    /// Nothing exists yet.
+    Absent,
+    /// The tag exists on this commit without a release.
+    Tagged,
+    /// A release exists but was never published.
+    Draft,
+    /// The release is public on this commit.
+    Released,
+    /// An earlier commit already released this version.
+    Earlier,
+}
+
+#[derive(Serialize)]
+struct PublishReport {
+    schema_version: u8,
+    repository: String,
+    commit: String,
+    dry_run: bool,
+    /// Whether this run published, or would publish, anything.
+    published: bool,
+    packages: Vec<PackageReport>,
+}
+
+#[derive(Serialize)]
+struct PackageReport {
+    name: String,
+    version: String,
+    prerelease: bool,
+    tag: Option<String>,
+    /// State before this run.
+    state: Option<State>,
+    npm: Vec<NpmReport>,
+    publish: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct NpmReport {
+    name: String,
+    directory: PathBuf,
+    published: bool,
+}
+
+/// Reads what already exists for one tagged version, and refuses anything unexpected.
+fn inspect(
+    github: &GitHub,
+    package: &Package,
+    version: &str,
+    tag: &str,
+    commit: &str,
+) -> Result<(State, Option<Value>)> {
+    let tagged = github.tag_commit(tag)?;
+    let release = github.release(tag)?;
+    let Some(tagged) = tagged else {
+        if release.is_some() {
+            anyhow::bail!(
+                "release `{tag}` exists without its tag, so its commit cannot be checked"
+            );
+        }
+        return Ok((State::Absent, None));
+    };
+    if tagged != commit {
+        // Later commits carry the same version until the next one is prepared.
+        let released = github.version_at(package, &tagged)?;
+        if released != version {
+            anyhow::bail!("tag `{tag}` is on {tagged}, which declares version {released}");
+        }
+        return Ok((State::Earlier, release));
+    }
+    let state = match &release {
+        None if !package.github_release => State::Released,
+        None => State::Tagged,
+        Some(release) if release.get("draft") == Some(&Value::Bool(true)) => State::Draft,
+        Some(_) => State::Released,
+    };
+    Ok((state, release))
+}
+
+/// Files to attach, by name. A directory contributes its direct files.
+fn collect_assets(root: &Path, paths: &[PathBuf]) -> Result<BTreeMap<String, PathBuf>> {
+    let mut files = Vec::new();
+    for path in paths {
+        let absolute = root.join(path);
+        if absolute.is_dir() {
+            let before = files.len();
+            for entry in std::fs::read_dir(&absolute)
+                .with_context(|| format!("could not read {}", path.display()))?
+            {
+                let entry = entry?.path();
+                if entry.is_file() {
+                    files.push(entry);
+                }
+            }
+            if files.len() == before {
+                anyhow::bail!("{} has no files to attach", path.display());
+            }
+        } else if absolute.is_file() {
+            files.push(absolute);
+        } else {
+            anyhow::bail!("asset {} does not exist", path.display());
+        }
+    }
+    let mut assets = BTreeMap::new();
+    for file in files {
+        let name = file
+            .file_name()
+            .and_then(OsStr::to_str)
+            .with_context(|| format!("asset {} needs a readable name", file.display()))?
+            .to_owned();
+        if let Some(other) = assets.insert(name.clone(), file) {
+            anyhow::bail!("two assets are named {name}, including {}", other.display());
+        }
+    }
+    Ok(assets)
+}
+
+/// Whether the registry already has this version. Only npm's own "not found" means no.
+fn npm_published(root: &Path, name: &str, version: &str) -> Result<bool> {
+    let output = command("npm", root)?
+        .args(["view", &format!("{name}@{version}"), "version", "--json"])
+        .output()
+        .context("could not start `npm`")?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if output.status.success() {
+        // An existing package without this version prints nothing.
+        return Ok(text.contains(version));
+    }
+    if text.contains("E404") {
+        return Ok(false);
+    }
+    Err(failure("npm view", &output))
+        .with_context(|| format!("could not check whether {name}@{version} is published"))
+}
+
+fn npm_packages(root: &Path, package: &Package, version: &str) -> Result<Vec<NpmReport>> {
+    package
+        .npm
+        .iter()
+        .map(|directory| {
+            let manifest = npm_manifest(root, directory)?;
+            let name = text_field(&manifest, "name", directory)?;
+            let declared = text_field(&manifest, "version", directory)?;
+            if declared != version {
+                anyhow::bail!(
+                    "{} declares version {declared}, expected {version}",
+                    directory.display()
+                );
+            }
+            if manifest.get("private") == Some(&Value::Bool(true)) {
+                anyhow::bail!("{} is private and cannot be published", directory.display());
+            }
+            Ok(NpmReport {
+                published: npm_published(root, &name, version)?,
+                name,
+                directory: directory.clone(),
+            })
+        })
+        .collect()
+}
+
+fn npm_manifest(root: &Path, directory: &Path) -> Result<Value> {
+    let path = root.join(directory).join("package.json");
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("could not read {}/package.json", directory.display()))?;
+    serde_json::from_str(&text)
+        .with_context(|| format!("could not parse {}/package.json", directory.display()))
+}
+
+fn text_field(manifest: &Value, field: &str, directory: &Path) -> Result<String> {
+    manifest
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .with_context(|| format!("{}/package.json has no `{field}`", directory.display()))
+}
+
+fn npm_publish(root: &Path, package: &NpmReport, version: &Version) -> Result<()> {
+    // pnpm replaces `workspace:` ranges with the versions being published.
+    let pnpm = root.join("pnpm-lock.yaml").is_file();
+    let mut publish = command(
+        if pnpm { "pnpm" } else { "npm" },
+        &root.join(&package.directory),
+    )?;
+    publish.arg("publish");
+    if pnpm {
+        publish.arg("--no-git-checks");
+    }
+    let manifest = npm_manifest(root, &package.directory)?;
+    if manifest.pointer("/publishConfig/access").is_none() {
+        publish.args(["--access", "public"]);
+    }
+    if let Some(channel) = version.pre.as_deref().and_then(|pre| pre.split('.').next()) {
+        // Never let a prerelease become the version that `npm install` selects.
+        let numeric = channel.chars().all(|character| character.is_ascii_digit());
+        publish.args(["--tag", if numeric { "next" } else { channel }]);
+    }
+    let status = publish
+        .stdout(std::io::stderr())
+        .status()
+        .context("could not start the package manager")?;
+    if !status.success() {
+        anyhow::bail!("publishing {}@{version} failed with {status}", package.name);
+    }
+    Ok(())
+}
+
+struct Target<'a> {
+    name: &'a str,
+    package: &'a Package,
+    version: Version,
+    tag: Option<String>,
+    state: Option<State>,
+    npm: Vec<NpmReport>,
+    release: Option<Value>,
+}
+
+impl Target<'_> {
+    fn needs_publishing(&self) -> bool {
+        matches!(
+            self.state,
+            Some(State::Absent | State::Tagged | State::Draft)
+        ) || self.npm.iter().any(|package| !package.published)
+    }
+}
+
+pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) -> Result<()> {
+    let mut files = Files::new(root);
+    for name in &options.only {
+        config.package(name)?;
+    }
+    let selected: Vec<(&str, &Package)> = config
+        .packages
+        .iter()
+        .filter(|(name, _)| options.only.is_empty() || options.only.contains(name))
+        .map(|(name, package)| (name.as_str(), package))
+        .filter(|(_, package)| package.tag.is_some() || !package.npm.is_empty())
+        .collect();
+    let assets = collect_assets(root, &options.assets)?;
+    let tagged = selected
+        .iter()
+        .filter(|(_, package)| package.has_release())
+        .count();
+    if !assets.is_empty() && tagged != 1 {
+        anyhow::bail!("choose the package that receives the assets with --package");
+    }
+
+    let github = GitHub::new(root, config)?;
+    let commit = git(root, &["rev-parse", "HEAD"])?;
+    let mut targets = Vec::new();
+    for (name, package) in selected {
+        let version = package.version(&mut files)?;
+        let parsed =
+            Version::parse(&version).with_context(|| format!("release package `{name}`"))?;
+        let tag = package.tag_for(&version);
+        let (state, release) = match &tag {
+            Some(tag) => {
+                let (state, release) = inspect(&github, package, &version, tag, &commit)?;
+                (Some(state), release)
+            }
+            None => (None, None),
+        };
+        let npm = npm_packages(root, package, &version)?;
+        // npm is published before the tag, so this commit is not the one to repair it.
+        if state == Some(State::Earlier) && npm.iter().any(|package| !package.published) {
+            anyhow::bail!(
+                "`{name}` {version} is tagged on an earlier commit but missing from npm; rerun the release from its tag"
+            );
+        }
+        targets.push(Target {
+            name,
+            package,
+            version: parsed,
+            tag,
+            state,
+            npm,
+            release,
+        });
+    }
+
+    let unpublished: Vec<String> = targets
+        .iter()
+        .filter(|target| target.needs_publishing())
+        .map(|target| target.name.to_owned())
+        .collect();
+    if !unpublished.is_empty() {
+        let report = super::check(root, config, None, &unpublished)?;
+        if !report.passed {
+            let findings: Vec<String> = report
+                .findings
+                .iter()
+                .map(|finding| format!("  {}: {}", finding.file.display(), finding.message))
+                .collect();
+            anyhow::bail!(
+                "the checkout is not ready to release:\n{}",
+                findings.join("\n")
+            );
+        }
+        // Inspection is useful before everything is committed; publishing is not.
+        if !options.dry_run
+            && !git(root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty()
+        {
+            anyhow::bail!("commit or discard local changes before publishing");
+        }
+    }
+    for target in &targets {
+        check_released_assets(target, &assets)?;
+    }
+
+    let report = PublishReport {
+        schema_version: REPORT_SCHEMA_VERSION,
+        repository: github.repository.clone(),
+        commit: commit.clone(),
+        dry_run: options.dry_run,
+        published: !unpublished.is_empty(),
+        packages: targets
+            .iter()
+            .map(|target| PackageReport {
+                name: target.name.to_owned(),
+                version: target.version.to_string(),
+                prerelease: target.version.is_prerelease(),
+                tag: target.tag.clone(),
+                state: target.state,
+                npm: target.npm.clone(),
+                publish: target.needs_publishing(),
+            })
+            .collect(),
+    };
+    if !options.dry_run {
+        if !unpublished.is_empty() {
+            for step in &config.before_publish {
+                step.run(root)?;
+            }
+        }
+        // npm cannot be undone or replaced, so a tag never announces a package it lacks.
+        for target in &targets {
+            for package in target.npm.iter().filter(|package| !package.published) {
+                eprintln!("Publishing {}@{} to npm", package.name, target.version);
+                npm_publish(root, package, &target.version)?;
+            }
+        }
+        for target in &targets {
+            publish_release(&github, target, &commit, &assets, &mut files)?;
+        }
+        if options.promote {
+            for target in &targets {
+                if target.state != Some(State::Earlier) {
+                    promote_target(&github, config, target, &commit)?;
+                }
+            }
+        }
+    }
+    print_report(&report, options.format)
+}
+
+/// A published release is immutable: it already has these files, or the run fails.
+fn check_released_assets(target: &Target, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
+    let (Some(State::Released), Some(release)) = (target.state, &target.release) else {
+        return Ok(());
+    };
+    let attached: Vec<&str> = release
+        .get("assets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|asset| asset.get("name").and_then(Value::as_str))
+        .collect();
+    let missing: Vec<&str> = assets
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !attached.contains(name))
+        .collect();
+    if !missing.is_empty() {
+        anyhow::bail!(
+            "release `{}` is already published without {}",
+            target.tag.as_deref().unwrap_or_default(),
+            missing.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn publish_release(
+    github: &GitHub,
+    target: &Target,
+    commit: &str,
+    assets: &BTreeMap<String, PathBuf>,
+    files: &mut Files,
+) -> Result<()> {
+    let (Some(tag), Some(state)) = (&target.tag, target.state) else {
+        return Ok(());
+    };
+    if matches!(state, State::Released | State::Earlier) {
+        return Ok(());
+    }
+    let version = target.version.to_string();
+    let title = target.package.title.as_ref().map_or_else(
+        || tag.clone(),
+        |title| title.replace(VERSION_PLACEHOLDER, &version),
+    );
+    if state == State::Absent {
+        eprintln!("Creating tag {tag}");
+        let object = github.send(
+            "POST",
+            "git/tags",
+            &serde_json::json!({
+                "tag": tag, "message": title, "object": commit, "type": "commit",
+            }),
+        )?;
+        github.send(
+            "POST",
+            "git/refs",
+            &serde_json::json!({
+                "ref": format!("refs/tags/{tag}"), "sha": text_at(&object, "/sha")?,
+            }),
+        )?;
+    }
+    if !target.package.github_release {
+        eprintln!("Published {tag}");
+        return Ok(());
+    }
+    if state != State::Draft {
+        // A draft keeps an interrupted upload from being public.
+        let mut notes = tempfile::NamedTempFile::new()?;
+        notes.write_all(target.package.notes(files, &version)?.as_bytes())?;
+        notes.flush()?;
+        eprintln!("Creating release {tag}");
+        github.gh(&[
+            OsStr::new("release"),
+            OsStr::new("create"),
+            OsStr::new(tag),
+            OsStr::new("--repo"),
+            OsStr::new(&github.repository),
+            OsStr::new("--verify-tag"),
+            OsStr::new("--draft"),
+            OsStr::new("--title"),
+            OsStr::new(&title),
+            OsStr::new(if target.version.is_prerelease() {
+                "--prerelease"
+            } else {
+                "--prerelease=false"
+            }),
+            OsStr::new("--notes-file"),
+            notes.path().as_os_str(),
+        ])?;
+    }
+    if !assets.is_empty() {
+        eprintln!("Uploading {} assets to {tag}", assets.len());
+        let mut args: Vec<&OsStr> = [
+            "release",
+            "upload",
+            tag,
+            "--repo",
+            &github.repository,
+            "--clobber",
+        ]
+        .map(OsStr::new)
+        .to_vec();
+        args.extend(assets.values().map(|path| path.as_os_str()));
+        github.gh(&args)?;
+    }
+    github.gh(&[
+        "release",
+        "edit",
+        tag,
+        "--repo",
+        &github.repository,
+        "--draft=false",
+        "--latest=false",
+    ])?;
+    eprintln!("Published {tag}");
+    Ok(())
+}
+
+pub fn promote(root: &Path, config: &ReleaseConfig, only: &[String]) -> Result<()> {
+    let mut files = Files::new(root);
+    for name in only {
+        config.package(name)?;
+    }
+    let github = GitHub::new(root, config)?;
+    let commit = git(root, &["rev-parse", "HEAD"])?;
+    for (name, package) in &config.packages {
+        if package.tag.is_none() || (!only.is_empty() && !only.contains(name)) {
+            continue;
+        }
+        let version = package.version(&mut files)?;
+        let target = Target {
+            name,
+            package,
+            tag: package.tag_for(&version),
+            version: Version::parse(&version)?,
+            state: None,
+            npm: Vec::new(),
+            release: None,
+        };
+        promote_target(&github, config, &target, &commit)?;
+    }
+    Ok(())
+}
+
+/// Moves the major tag and GitHub's latest release forward, never back. Both are
+/// read before either changes.
+fn promote_target(
+    github: &GitHub,
+    config: &ReleaseConfig,
+    target: &Target,
+    commit: &str,
+) -> Result<()> {
+    let (Some(tag), package, version) = (&target.tag, target.package, &target.version) else {
+        return Ok(());
+    };
+    if version.is_prerelease() {
+        eprintln!("{tag} is a prerelease and is not promoted.");
+        return Ok(());
+    }
+    if !package.major_tag && !config.owns_latest(package) {
+        return Ok(());
+    }
+    match github.tag_commit(tag)? {
+        Some(tagged) if tagged == commit => {}
+        Some(tagged) => anyhow::bail!("tag `{tag}` is on {tagged}, not on {commit}"),
+        None => anyhow::bail!("tag `{tag}` does not exist; publish it first"),
+    }
+
+    let major_tag = package
+        .tag_for(&version.major.to_string())
+        .filter(|_| package.major_tag && version.major > 0);
+    let current_major = match &major_tag {
+        Some(major_tag) => github.tag_commit(major_tag)?,
+        None => None,
+    };
+    let move_major = match (&major_tag, &current_major) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(major_tag), Some(current)) => {
+            let declared = Version::parse(&github.version_at(package, current)?)
+                .with_context(|| format!("could not read the version behind `{major_tag}`"))?;
+            if declared.major != version.major {
+                anyhow::bail!("`{major_tag}` points to version {declared}");
+            }
+            newer(version, &declared, commit == current, major_tag)?
+        }
+    };
+
+    let mut mark_latest = false;
+    if config.owns_latest(package) {
+        mark_latest = match github.get("releases/latest")? {
+            None => true,
+            Some(latest) => {
+                let latest = text_at(&latest, "/tag_name")?;
+                match package.version_in(&latest) {
+                    Some(current) => newer(version, &current, &latest == tag, "latest release")?,
+                    // The marker belongs to something this package replaces.
+                    None => true,
+                }
+            }
+        };
+    }
+
+    if let Some(major_tag) = &major_tag {
+        if !move_major {
+            eprintln!("Keeping {major_tag}.");
+        } else if current_major.is_some() {
+            github.send(
+                "PATCH",
+                &format!("git/refs/tags/{}", encode(major_tag)),
+                &serde_json::json!({ "sha": commit, "force": true }),
+            )?;
+            eprintln!("Moved {major_tag} to {version}.");
+        } else {
+            github.send(
+                "POST",
+                "git/refs",
+                &serde_json::json!({ "ref": format!("refs/tags/{major_tag}"), "sha": commit }),
+            )?;
+            eprintln!("Created {major_tag} at {version}.");
+        }
+    }
+    if mark_latest {
+        github.gh(&[
+            "release",
+            "edit",
+            tag,
+            "--repo",
+            &github.repository,
+            "--latest",
+        ])?;
+        eprintln!("{tag} is now the latest release.");
+    }
+    Ok(())
+}
+
+/// Whether a pointer should move. Equal precedence on different commits is ambiguous.
+fn newer(candidate: &Version, current: &Version, same: bool, pointer: &str) -> Result<bool> {
+    let precedence = |version: &Version| Version {
+        build: None,
+        ..version.clone()
+    };
+    if precedence(candidate) == precedence(current) && !same {
+        anyhow::bail!("`{pointer}` already points to a different release of {current}");
+    }
+    Ok(candidate > current && !same)
+}
+
+fn print_report(report: &PublishReport, format: CiOutputFormat) -> Result<()> {
+    if matches!(format, CiOutputFormat::Json) {
+        println!("{}", serde_json::to_string_pretty(report)?);
+        return Ok(());
+    }
+    for package in &report.packages {
+        println!(
+            "{} {}: {}",
+            package.name,
+            package.version,
+            match (package.publish, report.dry_run) {
+                (false, _) => "already released",
+                (true, true) => "would be published",
+                (true, false) => "published",
+            }
+        );
+    }
+    if report.packages.is_empty() {
+        println!("No package has a `tag` or `npm` entry to publish.");
+    }
+    Ok(())
+}
+
+pub fn pull_request(
+    root: &Path,
+    config: &ReleaseConfig,
+    base: &str,
+    branch: &str,
+    dry_run: bool,
+) -> Result<()> {
+    if branch == base {
+        anyhow::bail!("--branch must differ from --base, because Quality force-pushes it");
+    }
+    let mut files = Files::new(root);
+    let (_, _, releases) = super::pending(root, config, &mut files, None)?;
+    if releases.is_empty() {
+        println!("No pending changes to release.");
+        return Ok(());
+    }
+    if dry_run {
+        super::version(root, config, None, true)?;
+        println!("Would push {branch} and open a pull request into {base}.");
+        return Ok(());
+    }
+    if !git(root, &["status", "--porcelain"])?.is_empty() {
+        anyhow::bail!("commit or discard local changes before preparing the release");
+    }
+    let github = GitHub::new(root, config)?;
+    let open = github.gh(&[
+        "pr",
+        "list",
+        "--repo",
+        &github.repository,
+        "--base",
+        base,
+        "--state",
+        "open",
+        "--limit",
+        "200",
+        "--json",
+        "number,headRefName,isCrossRepository",
+    ])?;
+    let open: Vec<Value> = serde_json::from_str(&open).context("could not list pull requests")?;
+    let own: Vec<(&str, u64)> = open
+        .iter()
+        .filter(|request| request.get("isCrossRepository") != Some(&Value::Bool(true)))
+        .filter_map(|request| {
+            Some((
+                request.get("headRefName")?.as_str()?,
+                request.get("number")?.as_u64()?,
+            ))
+        })
+        .collect();
+    if let Some((other, number)) = own
+        .iter()
+        .find(|(head, _)| *head != branch && head.starts_with("release/"))
+    {
+        println!("Pull request #{number} already prepares a release on {other}.");
+        return Ok(());
+    }
+
+    let original = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let original = if original == "HEAD" {
+        git(root, &["rev-parse", "HEAD"])?
+    } else {
+        original
+    };
+    git(root, &["checkout", "--quiet", "-B", branch])?;
+    let result = push_release(root, config, &github, base, branch, &own);
+    if result.is_ok() {
+        git(root, &["checkout", "--quiet", &original])?;
+    }
+    result.with_context(|| format!("the release is prepared on local branch `{branch}`"))
+}
+
+fn push_release(
+    root: &Path,
+    config: &ReleaseConfig,
+    github: &GitHub,
+    base: &str,
+    branch: &str,
+    open: &[(&str, u64)],
+) -> Result<()> {
+    let releases = super::version(root, config, None, false)?;
+    let title = match releases.as_slice() {
+        [release] => format!("chore(release): prepare {} {}", release.name, release.next),
+        _ => "chore(release): prepare package versions".to_owned(),
+    };
+    let mut body = "Merging this pull request releases these versions. Quality updates it when more changes land.\n".to_owned();
+    let mut files = Files::new(root);
+    for release in &releases {
+        let package = &config.packages[&release.name];
+        body.push_str(&format!("\n## {} {}\n\n", release.name, release.next));
+        match &package.changelog {
+            Some(_) => body.push_str(&package.notes(&mut files, &release.next.to_string())?),
+            None => body.push_str("This package has no changelog.\n"),
+        }
+    }
+    // GitHub rejects longer descriptions.
+    if body.chars().count() > 60_000 {
+        body = body.chars().take(60_000).collect();
+        body.push_str("\n\nThe changelogs hold the rest of these notes.\n");
+    }
+
+    git(root, &["add", "--all"])?;
+    let mut commit = Vec::new();
+    if crate::changes::git(root, &["config", "user.email"])?
+        .stdout
+        .is_empty()
+    {
+        commit.extend([
+            "-c",
+            "user.name=github-actions[bot]",
+            "-c",
+            "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+        ]);
+    }
+    commit.extend(["commit", "--quiet", "--message", &title]);
+    git(root, &commit)?;
+    git(
+        root,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            "origin",
+            &format!("HEAD:refs/heads/{branch}"),
+        ],
+    )?;
+
+    let mut file = tempfile::NamedTempFile::new()?;
+    file.write_all(body.as_bytes())?;
+    file.flush()?;
+    let body = file.path().to_str().context("unreadable temporary path")?;
+    let existing = open
+        .iter()
+        .find(|(head, _)| *head == branch)
+        .map(|(_, number)| number.to_string());
+    let shared = [
+        "--repo",
+        &github.repository,
+        "--title",
+        &title,
+        "--body-file",
+        body,
+    ];
+    if let Some(number) = existing {
+        github.gh(&[&["pr", "edit", &number], shared.as_slice()].concat())?;
+        println!("Updated pull request #{number}: {title}");
+    } else {
+        let url = github.gh(&[
+            &["pr", "create", "--base", base, "--head", branch],
+            shared.as_slice(),
+        ]
+        .concat())?;
+        println!("Opened {url}: {title}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_github_remotes() {
+        for remote in [
+            "git@github.com:owner/name.git",
+            "https://github.com/owner/name",
+            "https://token@github.com/owner/name.git/",
+            "ssh://git@github.com/owner/name.git",
+        ] {
+            assert_eq!(
+                repository_from_remote(remote).as_deref(),
+                Some("owner/name"),
+                "{remote}"
+            );
+        }
+        assert_eq!(repository_from_remote("https://example.com/a/b"), None);
+    }
+
+    #[test]
+    fn encodes_scoped_tags() {
+        assert_eq!(encode("@scope/a@1.0.0"), "%40scope%2Fa%401.0.0");
+    }
+
+    #[test]
+    fn pointers_only_move_forward() {
+        let version = |text: &str| Version::parse(text).unwrap();
+        assert!(newer(&version("2.1.0"), &version("2.0.0"), false, "v2").unwrap());
+        assert!(!newer(&version("2.0.1"), &version("2.1.0"), false, "v2").unwrap());
+        assert!(!newer(&version("2.1.0"), &version("2.1.0"), true, "v2").unwrap());
+        assert!(newer(&version("2.1.0"), &version("2.1.0"), false, "v2").is_err());
+        assert!(newer(&version("2.1.0+b"), &version("2.1.0+a"), false, "v2").is_err());
+    }
+}

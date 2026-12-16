@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Prepare or publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write__QUALITY_NPM_PERMISSION__
+    env:
+      # A fine-grained token lets checks run on the pull request that Quality opens.
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
+__QUALITY_PROJECT_SETUP__
+
+      - name: Install quality
+        run: |
+          __QUALITY_INSTALL_COMMAND__
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Maintain the release pull request
+        run: quality release pr
+
+      - name: Publish unreleased versions
+        run: quality release publish
