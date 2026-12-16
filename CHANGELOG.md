@@ -3,6 +3,24 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.0.0
+
+### Major Changes
+
+- Version, tag, and publish packages with `quality release`. ([4c7ba53](https://github.com/santi020k/quality/commit/4c7ba53cd2bd0cc4df9715e0e7240e65c6cd8050))
+
+  It turns change files into versions, changelogs, annotated tags, GitHub Releases, and npm packages, keeps a release pull request up to date, and can be rerun safely. `quality release init` converts a Changesets configuration and keeps its pending change files. See the [releases guide](https://quality.santi020k.com/releases/).
+
+  Migration: existing configuration, commands, and reports work unchanged. Update `.quality-version`, the Action, and CI together before adding a `release` section, because Quality 3 rejects it. Follow [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/).
+
+### Minor Changes
+
+- Run the [Tilde](https://github.com/santi020k/tilde) spell checker. Quality detects `tilde.toml`, checks changed files, and refuses a report that was cut short. Presets keep an existing Tilde configuration, and generated workflows install it. ([b6ddf90](https://github.com/santi020k/quality/commit/b6ddf906808121d2b9b13f7c21fc9c96800bb007))
+
+### Patch Changes
+
+- Bundle `semver` 7.8.6 in the Action to fix a [denial of service in version range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). ([8a9f274](https://github.com/santi020k/quality/commit/8a9f274887e86f80ad0e2c31d743e4df947cbd89))
+
 ## 3.0.0
 
 ### Major Changes

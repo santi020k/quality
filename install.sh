@@ -6,7 +6,7 @@ version=${2:-latest}
 
 usage() {
     echo "Usage: install.sh OWNER/REPOSITORY [VERSION]" >&2
-    echo "Example: install.sh your-org/quality v3.0.0" >&2
+    echo "Example: install.sh your-org/quality v4.0.0" >&2
     exit 2
 }
 

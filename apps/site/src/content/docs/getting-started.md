@@ -16,14 +16,14 @@ Linux with glibc. It verifies the archive's SHA-256 checksum.
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/santi020k/quality/v3.0.0/install.sh \
-  | sh -s -- santi020k/quality v3.0.0
+  https://raw.githubusercontent.com/santi020k/quality/v4.0.0/install.sh \
+  | sh -s -- santi020k/quality v4.0.0
 ```
 
 ### Windows x86-64
 
 Download `quality-x86_64-pc-windows-msvc.zip` and its matching `.zip.sha256`
-file from [the v3.0.0 release](https://github.com/santi020k/quality/releases/tag/v3.0.0).
+file from [the v4.0.0 release](https://github.com/santi020k/quality/releases/tag/v4.0.0).
 Open PowerShell in the download folder and run the whole block to verify
 the checksum before extracting the CLI.
 
