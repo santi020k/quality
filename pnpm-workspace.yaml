@@ -19,6 +19,7 @@ overrides:
   "undici@>=7.0.0 <7.30.2": 7.30.2
   "undici@>=8.0.0 <8.12.2": 8.12.3
   "fast-uri@>=3.0.0 <3.1.9": 3.1.9
+  "semver@>=7.0.0 <7.8.6": 7.8.6
   "ws@>=8.0.0 <8.23.0": 8.23.2
   # These SVG optimizer dependencies still request the affected css-what 7.
   "svgo>css-what": 8.1.0

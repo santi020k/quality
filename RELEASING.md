@@ -163,6 +163,14 @@ consumer permits a patched version, then regenerate the lockfile and require a
 clean audit and full validation. The Action distribution is rebuilt to include
 Undici 6.29.1; updating the lockfile alone does not patch the shipped bundle.
 
+### semver advisory — 2026-12-16
+
+`@actions/tool-cache` resolved `semver` 7.8.5, which is affected by a
+[denial of service in range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
+A bounded override pins 7.8.6, and the
+Action distribution is rebuilt to include it. Remove the override under the same
+rule as those above.
+
 ### Rust audit and workflow follow-up
 
 The CLI now uses the YAML organization's maintained `yaml_serde` 0.10.7 with
