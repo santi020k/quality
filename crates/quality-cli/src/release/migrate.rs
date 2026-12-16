@@ -135,8 +135,11 @@ fn propose(root: &Path, changesets: Option<&Changesets>) -> Result<(ReleaseConfi
                 version: candidate.location,
                 sync: Vec::new(),
                 paths: Vec::new(),
-                changelog: (writes_changelogs || tag.is_some())
-                    .then(|| candidate.directory.join("CHANGELOG.md")),
+                changelog: (writes_changelogs || tag.is_some()).then(|| {
+                    // The configuration is shared, so it never holds a Windows separator.
+                    let path = candidate.directory.join("CHANGELOG.md");
+                    PathBuf::from(path.to_string_lossy().replace('\\', "/"))
+                }),
                 tag,
                 github_release: true,
                 title: None,
@@ -165,6 +168,17 @@ fn propose(root: &Path, changesets: Option<&Changesets>) -> Result<(ReleaseConfi
             "`quality release publish` will publish these packages to npm: {}. Remove `npm` from any that should not be.",
             published.join(", ")
         ));
+    }
+
+    let before_publish: Vec<Step> = if published.is_empty() {
+        Vec::new()
+    } else {
+        build_step(root).into_iter().collect()
+    };
+    if !published.is_empty() && before_publish.is_empty() {
+        notes.push(
+            "the root package.json has no `build` script; if a package must be built before npm publishes it, add the command to `before_publish`".to_owned(),
+        );
     }
 
     let groups = |groups: &[Vec<String>]| -> Result<Vec<Vec<String>>> {
@@ -196,9 +210,29 @@ fn propose(root: &Path, changesets: Option<&Changesets>) -> Result<(ReleaseConfi
         linked: groups(changesets.map_or(&[], |config| config.linked.as_slice()))?,
         packages,
         after_version: lockfile_steps(root),
-        before_publish: Vec::new(),
+        before_publish,
     };
     Ok((config, notes))
+}
+
+/// The root build script, so npm never receives a package without its built files.
+fn build_step(root: &Path) -> Option<Step> {
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("package.json")).ok()?).ok()?;
+    manifest.pointer("/scripts/build")?;
+    let command = [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+    ]
+    .into_iter()
+    .find(|(lockfile, _)| root.join(lockfile).is_file())
+    .map_or("npm", |(_, command)| command);
+    Some(Step {
+        command: command.to_owned(),
+        args: ["run", "build"].map(str::to_owned).to_vec(),
+    })
 }
 
 /// Commands that keep lockfiles in step with the new versions.

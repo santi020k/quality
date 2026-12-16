@@ -33,7 +33,8 @@ tags. It left two tools, two configurations, and the glue between them.
 - **Safe to rerun.** A finished release changes nothing. An interrupted one
   continues from its tag or draft.
 - **Irreversible steps first.** npm comes before the tag, so a tag never announces
-  a package that is missing. Releases start as drafts, so nobody sees one without
+  a package that is missing. `publish` first confirms that GitHub has the commit.
+  Releases start as drafts, so nobody sees one without
   its files.
 - **Pointers move forward.** The major tag and GitHub's latest release never go
   back to an older version, and equal versions on different commits fail.
@@ -56,7 +57,7 @@ tags. It left two tools, two configurations, and the glue between them.
 
 The planner was compared with Changesets 3.2 on copies of 15 repositories, using
 their pending changes and about 240 generated scenarios. Versions, changelogs, and
-dependency ranges matched except in one intended case: Changesets rewrites a peer
+dependency ranges matched except in one known, intended case: Changesets rewrites a peer
 range with alternatives, such as `^4 || ^5`, to a single version. Quality leaves it
 for a person to decide.
 

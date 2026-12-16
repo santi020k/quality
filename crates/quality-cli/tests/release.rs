@@ -334,6 +334,67 @@ fn versions_follow_dependencies_and_groups() {
     assert!(read(root, "b/CHANGELOG.md").contains("- Updated dependency: @x/a@2.0.0"));
 }
 
+/// Releases `lib` with one change and returns `app`'s manifest after each command.
+fn app_after(lib: &str, app: &str, level: &str, commands: &[&[&str]]) -> Vec<String> {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(
+        root,
+        "quality.yml",
+        "version: 1\nrelease:\n  packages:\n    lib: { version: { file: lib/package.json } }\n    app: { version: { file: app/package.json } }\n",
+    );
+    write(root, "lib/package.json", lib);
+    write(root, "app/package.json", app);
+    change(root, "lib", &format!("lib: {level}"), "Change.");
+    commands
+        .iter()
+        .map(|command| {
+            succeeds(root, command);
+            read(root, "app/package.json")
+        })
+        .collect()
+}
+
+#[test]
+fn dependents_become_stable_with_the_package_they_follow() {
+    assert_eq!(
+        app_after(
+            r#"{"name":"lib","version":"1.0.0"}"#,
+            r#"{"name":"app","version":"1.0.0","dependencies":{"lib":"^1.0.0"}}"#,
+            "major",
+            &[&["version", "--prerelease", "rc"], &["version"]],
+        ),
+        [
+            r#"{"name":"app","version":"1.0.1-rc.0","dependencies":{"lib":"^2.0.0-rc.0"}}"#,
+            r#"{"name":"app","version":"1.0.1","dependencies":{"lib":"^2.0.0"}}"#,
+        ]
+    );
+}
+
+#[test]
+fn rewritten_ranges_keep_their_protocol_and_their_target() {
+    assert_eq!(
+        app_after(
+            r#"{"name":"lib","version":"1.0.0"}"#,
+            r#"{"name":"app","version":"1.0.0","dependencies":{"lib":"workspace:^1.0.0"}}"#,
+            "major",
+            &[&["version"]],
+        ),
+        [r#"{"name":"app","version":"1.0.1","dependencies":{"lib":"workspace:^2.0.0"}}"#]
+    );
+    // This range already points at an older published version.
+    let pinned = r#"{"name":"app","version":"1.0.0","dependencies":{"lib":"^1.0.0"}}"#;
+    assert_eq!(
+        app_after(
+            r#"{"name":"lib","version":"2.0.0"}"#,
+            pinned,
+            "patch",
+            &[&["version"]],
+        ),
+        [pinned]
+    );
+}
+
 #[test]
 fn rejects_unclear_configuration() {
     let directory = fixture();
@@ -381,6 +442,14 @@ fn status_since_requires_a_change_file_for_changed_packages() {
     succeeds(root, &["add", "--empty"]);
     succeeds(root, &["status", "--since", "main"]);
     commit_all(root, "Site");
+
+    // Removing a change file does not describe anything.
+    change(root, "old", "site: patch", "Old.");
+    commit_all(root, "Old");
+    fs::remove_file(root.join(".changeset/old.md")).unwrap();
+    write(root, "site/page.md", "Newer\n");
+    fails(root, &["status", "--since", "HEAD"], 1);
+    git(root, &["checkout", "--quiet", "--", "."]);
 
     // A package can own several paths, and the most specific one wins.
     write(root, "action/main.ts", "export {};\n");
@@ -438,6 +507,33 @@ fn changelog_entries_link_to_their_pull_request() {
         "- Fix two. ([{}](https://github.com/owner/app/commit/{commit}))",
         &commit[..7]
     )));
+
+    // A shallow clone cannot tell which commit added a file.
+    let clone = tempfile::tempdir().unwrap();
+    change(root, "three", "app: patch", "Fix three.");
+    commit_all(root, "fix: three (#13)");
+    write(root, "other.txt", "Other\n");
+    commit_all(root, "fix: other (#14)");
+    git(
+        clone.path(),
+        &[
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            &format!(
+                "file:///{}",
+                root.to_str()
+                    .unwrap()
+                    .replace('\\', "/")
+                    .trim_start_matches('/')
+            ),
+            "copy",
+        ],
+    );
+    let copy = clone.path().join("copy");
+    succeeds(&copy, &["version"]);
+    assert!(read(&copy, "CHANGELOG.md").contains("- Fix three.\n"));
 }
 
 #[test]
@@ -448,7 +544,7 @@ fn init_converts_changesets_and_detects_tags() {
         ("quality.yml", "# Keep this comment\nversion: 1\n"),
         (
             "package.json",
-            "{\"name\":\"root\",\"version\":\"0.0.0\",\"workspaces\":[\"packages/*\"]}",
+            "{\"name\":\"root\",\"version\":\"0.0.0\",\"workspaces\":[\"packages/*\"],\"scripts\":{\"build\":\"tsc\"}}",
         ),
         (
             "packages/a/package.json",
@@ -478,6 +574,9 @@ fn init_converts_changesets_and_detects_tags() {
     assert!(config.starts_with("# Keep this comment\nversion: 1\nrelease:\n"));
     assert!(config.contains("repository: x/repo"));
     assert!(config.contains("tag: '@x/a@{version}'"));
+    assert!(
+        config.contains("before_publish:\n  - command: npm\n    args:\n    - run\n    - build")
+    );
     assert!(!config.contains("ignored"));
     change(root, "a", "'@x/a': minor", "Add.");
     let status = report(&succeeds(root, &["status", "--format", "json"]));
@@ -517,6 +616,7 @@ if [ "$1 $2" = "api --include" ]; then
       sha=$(cat "$FAKE/refs/$tag"); type=commit; [ -e "$FAKE/objects/$sha" ] && type=tag
       reply 200 "{\"object\":{\"sha\":\"$sha\",\"type\":\"$type\"}}" ;;
     git/tags/*) reply 200 "{\"object\":{\"sha\":\"$(cat "$FAKE/objects/${path#git/tags/}")\",\"type\":\"commit\"}}" ;;
+    git/commits/*) [ -e "$FAKE/unpushed" ] && reply 404 '{}'; reply 200 '{}' ;;
     contents/*) file=${path#contents/}; ref=${file#*ref=}; file=${file%%\?*}
       reply 200 "$(git show "$ref:$file")" ;;
     releases/tags/*) tag=${path#releases/tags/}
@@ -555,6 +655,7 @@ set -eu
 echo "npm $*" >> "$FAKE/calls"
 case "$1" in
   view) [ -e "$FAKE/npm-down" ] && { echo "ETIMEDOUT" >&2; exit 1; }
+    if [ "$3" = dist-tags.latest ]; then [ -e "$FAKE/npm-latest" ] && { echo "\"$(cat "$FAKE/npm-latest")\""; exit 0; }; fi
     [ -e "$FAKE/npm/$2" ] && { echo "\"${2##*@}\""; exit 0; }; echo "npm error code E404" >&2; exit 1 ;;
   publish) touch "$FAKE/npm/app@$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' package.json)" ;;
 esac
@@ -745,10 +846,21 @@ esac
         assert!(remote.refused(&["publish"]).contains("without its tag"));
         fs::remove_dir_all(remote.fake.join("releases/v1.0.1")).unwrap();
 
-        change(root, "late", "app: patch", "Late.");
-        commit_all(root, "Late");
+        remote.set("unpushed", "");
+        assert!(remote.refused(&["publish"]).contains("not on GitHub"));
+        fs::remove_file(remote.fake.join("unpushed")).unwrap();
+        write(root, "README.md", "Use app@v1.0.0.\n");
+        commit_all(root, "Drift");
         assert!(remote.refused(&["publish"]).contains("not ready"));
         assert!(remote.writes().is_empty());
+
+        // A change that lands after the version was prepared waits for the next one.
+        succeeds(root, &["sync"]);
+        change(root, "late", "app: patch", "Late.");
+        commit_all(root, "Late");
+        assert_eq!(release_code(root), Some(1));
+        remote.ok(&["publish"]);
+        assert_eq!(remote.state("releases/v1.0.1/draft").unwrap(), "false");
     }
 
     #[test]
@@ -819,6 +931,29 @@ esac
         assert_eq!(writes[0], "npm publish --access public --tag beta");
         assert!(writes.iter().any(|call| call.contains("--prerelease ")));
         assert_eq!(remote.state("latest").unwrap(), "v1.0.0");
+
+        // A backport keeps npm's `latest` on the newer version.
+        succeeds(root, &["version"]);
+        commit_all(root, "Stable");
+        remote.set("npm-latest", "1.1.0");
+        remote.ok(&["publish"]);
+        assert_eq!(
+            remote.writes()[0],
+            "npm publish --access public --tag release-1.0"
+        );
+    }
+
+    #[test]
+    fn refuses_to_publish_workspace_ranges_without_pnpm() {
+        let remote = Remote::new(&CONFIG.replace("      title:", "      npm: [app]\n      title:"));
+        write(
+            remote.root(),
+            "app/package.json",
+            r#"{"name":"app","version":"1.0.0","dependencies":{"lib":"workspace:^"}}"#,
+        );
+        commit_all(remote.root(), "Depend");
+        assert!(remote.refused(&["publish"]).contains("only pnpm replaces"));
+        assert!(remote.writes().is_empty());
     }
 
     #[test]

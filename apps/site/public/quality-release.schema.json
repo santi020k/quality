@@ -18,7 +18,12 @@
     "check": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "passed", "packages", "findings"],
+      "required": [
+        "schema_version",
+        "passed",
+        "packages",
+        "findings"
+      ],
       "properties": {
         "schema_version": {
           "const": 1
@@ -31,7 +36,12 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "version", "tag", "prerelease"],
+            "required": [
+              "name",
+              "version",
+              "tag",
+              "prerelease"
+            ],
             "properties": {
               "name": {
                 "type": "string"
@@ -40,7 +50,10 @@
                 "type": "string"
               },
               "tag": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "prerelease": {
                 "type": "boolean"
@@ -53,7 +66,12 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["rule", "package", "file", "message"],
+            "required": [
+              "rule",
+              "package",
+              "file",
+              "message"
+            ],
             "properties": {
               "rule": {
                 "enum": [
@@ -67,7 +85,10 @@
                 ]
               },
               "package": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "file": {
                 "type": "string"
@@ -84,7 +105,11 @@
     "status": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "changes", "releases"],
+      "required": [
+        "schema_version",
+        "changes",
+        "releases"
+      ],
       "properties": {
         "schema_version": {
           "const": 1
@@ -100,13 +125,25 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "bump", "current", "next", "tag", "changes"],
+            "required": [
+              "name",
+              "bump",
+              "current",
+              "next",
+              "tag",
+              "changes"
+            ],
             "properties": {
               "name": {
                 "type": "string"
               },
               "bump": {
-                "enum": ["none", "patch", "minor", "major"]
+                "enum": [
+                  "none",
+                  "patch",
+                  "minor",
+                  "major"
+                ]
               },
               "current": {
                 "type": "string"
@@ -115,7 +152,10 @@
                 "type": "string"
               },
               "tag": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "changes": {
                 "type": "array",
@@ -132,7 +172,14 @@
     "publish": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "repository", "commit", "dry_run", "published", "packages"],
+      "required": [
+        "schema_version",
+        "repository",
+        "commit",
+        "dry_run",
+        "published",
+        "packages"
+      ],
       "properties": {
         "schema_version": {
           "const": 1
@@ -154,7 +201,15 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "version", "prerelease", "tag", "state", "npm", "publish"],
+            "required": [
+              "name",
+              "version",
+              "prerelease",
+              "tag",
+              "state",
+              "npm",
+              "publish"
+            ],
             "properties": {
               "name": {
                 "type": "string"
@@ -166,17 +221,32 @@
                 "type": "boolean"
               },
               "tag": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
-                "enum": ["absent", "tagged", "draft", "released", "earlier", null]
+                "enum": [
+                  "absent",
+                  "tagged",
+                  "draft",
+                  "released",
+                  "earlier",
+                  null
+                ]
               },
               "npm": {
                 "type": "array",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["name", "directory", "published"],
+                  "required": [
+                    "name",
+                    "directory",
+                    "published",
+                    "tag"
+                  ],
                   "properties": {
                     "name": {
                       "type": "string"
@@ -186,6 +256,13 @@
                     },
                     "published": {
                       "type": "boolean"
+                    },
+                    "tag": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "npm tag to publish under, or null for latest."
                     }
                   }
                 }

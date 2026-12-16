@@ -652,7 +652,11 @@ fn missing_changes(root: &Path, config: &ReleaseConfig, base: &str) -> Result<Ve
                 .file_stem()
                 .is_some_and(|stem| stem.eq_ignore_ascii_case("readme"))
     };
-    if changes.files.iter().any(|path| is_change_file(path)) {
+    if changes
+        .files
+        .iter()
+        .any(|path| is_change_file(path) && !changes.deleted.contains(path))
+    {
         return Ok(Vec::new());
     }
     let mut touched = BTreeSet::new();
@@ -703,10 +707,9 @@ fn add(
     Ok(())
 }
 
-/// A link to the pull request or commit that introduced a change file. History
-/// that is missing, as in a shallow clone, leaves the entry without a link.
+/// A link to the pull request or commit that introduced a change file.
 fn change_link(root: &Path, repository: &str, file: &Path) -> Option<String> {
-    let file = file.to_str()?;
+    let file = &file.to_str()?.replace('\\', "/");
     let output = crate::changes::git(
         root,
         &[
@@ -800,9 +803,14 @@ fn version(
     }
     let mut files = Files::new(root);
     let (changes, packages, releases) = pending(root, config, &mut files, prerelease)?;
+    // A shallow clone attributes every file to its oldest commit.
+    let repository = config.repository.as_deref().filter(|_| {
+        crate::changes::git(root, &["rev-parse", "--is-shallow-repository"])
+            .is_ok_and(|output| output.stdout.starts_with(b"false"))
+    });
     let links: Vec<Option<String>> = changes
         .iter()
-        .map(|change| change_link(root, config.repository.as_deref()?, &change.file))
+        .map(|change| change_link(root, repository?, &change.file))
         .collect();
     let next: BTreeMap<&str, &Version> = releases
         .iter()
@@ -835,7 +843,7 @@ fn version(
         for dependency in dependencies {
             let range = next
                 .get(dependency.package.as_str())
-                .and_then(|version| dependency.range.rewrite(version));
+                .and_then(|version| dependency.rewrite(version));
             if let Some(range) = range {
                 let key = dependency.key.replace('~', "~0").replace('/', "~1");
                 let pointer = format!("/{}/{key}", dependency.field);

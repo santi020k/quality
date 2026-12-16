@@ -288,6 +288,8 @@ struct NpmReport {
     name: String,
     directory: PathBuf,
     published: bool,
+    /// The npm tag to publish under, or `None` for `latest`.
+    tag: Option<String>,
 }
 
 /// Reads what already exists for one tagged version, and refuses anything unexpected.
@@ -363,26 +365,72 @@ fn collect_assets(root: &Path, paths: &[PathBuf]) -> Result<BTreeMap<String, Pat
     Ok(assets)
 }
 
-/// Whether the registry already has this version. Only npm's own "not found" means no.
-fn npm_published(root: &Path, name: &str, version: &str) -> Result<bool> {
+/// One registry field, or `None` when npm itself says that it does not exist.
+fn npm_view(root: &Path, package: &str, field: &str) -> Result<Option<String>> {
     let output = command("npm", root)?
-        .args(["view", &format!("{name}@{version}"), "version", "--json"])
+        .args(["view", package, field, "--json"])
         .output()
         .context("could not start `npm`")?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let text = String::from_utf8_lossy(&output.stdout);
     if output.status.success() {
-        // An existing package without this version prints nothing.
-        return Ok(text.contains(version));
+        // An existing package without this version or field prints nothing.
+        let text = text.trim();
+        return if text.is_empty() {
+            Ok(None)
+        } else {
+            serde_json::from_str(text)
+                .map(Some)
+                .with_context(|| format!("npm returned an unexpected {field} for {package}"))
+        };
     }
-    if text.contains("E404") {
-        return Ok(false);
+    if text.contains("E404") || String::from_utf8_lossy(&output.stderr).contains("E404") {
+        return Ok(None);
     }
     Err(failure("npm view", &output))
-        .with_context(|| format!("could not check whether {name}@{version} is published"))
+        .with_context(|| format!("could not check whether {package} is published"))
+}
+
+/// The npm tag for a version that must not become `latest`.
+fn npm_tag(root: &Path, name: &str, version: &Version) -> Result<Option<String>> {
+    if let Some(channel) = version.pre.as_deref().and_then(|pre| pre.split('.').next()) {
+        // npm tags cannot look like versions.
+        let numeric = channel.chars().all(|character| character.is_ascii_digit());
+        return Ok(Some(if numeric { "next" } else { channel }.to_owned()));
+    }
+    let Some(latest) = npm_view(root, name, "dist-tags.latest")? else {
+        return Ok(None);
+    };
+    let latest = Version::parse(&latest)
+        .with_context(|| format!("could not read the latest version of {name}"))?;
+    Ok((latest > *version).then(|| format!("release-{}.{}", version.major, version.minor)))
+}
+
+/// Only pnpm replaces `workspace:` ranges with the versions being published.
+fn uses_pnpm(root: &Path) -> bool {
+    root.join("pnpm-lock.yaml").is_file()
+}
+
+/// Consumers cannot install a package whose manifest still has `workspace:` ranges.
+fn refuse_workspace_ranges(manifest: &Value, directory: &Path) -> Result<()> {
+    for field in ["dependencies", "optionalDependencies", "peerDependencies"] {
+        let local = manifest
+            .get(field)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .find(|(_, range)| {
+                range
+                    .as_str()
+                    .is_some_and(|range| range.starts_with("workspace:"))
+            });
+        if let Some((name, range)) = local {
+            anyhow::bail!(
+                "{}/package.json needs `{name}` as {range}, which only pnpm replaces when publishing; write a version range instead",
+                directory.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn npm_packages(root: &Path, package: &Package, version: &str) -> Result<Vec<NpmReport>> {
@@ -402,8 +450,18 @@ fn npm_packages(root: &Path, package: &Package, version: &str) -> Result<Vec<Npm
             if manifest.get("private") == Some(&Value::Bool(true)) {
                 anyhow::bail!("{} is private and cannot be published", directory.display());
             }
+            let published = npm_view(root, &format!("{name}@{version}"), "version")?.is_some();
+            let tag = if published {
+                None
+            } else {
+                if !uses_pnpm(root) {
+                    refuse_workspace_ranges(&manifest, directory)?;
+                }
+                npm_tag(root, &name, &Version::parse(version)?)?
+            };
             Ok(NpmReport {
-                published: npm_published(root, &name, version)?,
+                published,
+                tag,
                 name,
                 directory: directory.clone(),
             })
@@ -428,8 +486,7 @@ fn text_field(manifest: &Value, field: &str, directory: &Path) -> Result<String>
 }
 
 fn npm_publish(root: &Path, package: &NpmReport, version: &Version) -> Result<()> {
-    // pnpm replaces `workspace:` ranges with the versions being published.
-    let pnpm = root.join("pnpm-lock.yaml").is_file();
+    let pnpm = uses_pnpm(root);
     let mut publish = command(
         if pnpm { "pnpm" } else { "npm" },
         &root.join(&package.directory),
@@ -442,10 +499,8 @@ fn npm_publish(root: &Path, package: &NpmReport, version: &Version) -> Result<()
     if manifest.pointer("/publishConfig/access").is_none() {
         publish.args(["--access", "public"]);
     }
-    if let Some(channel) = version.pre.as_deref().and_then(|pre| pre.split('.').next()) {
-        // Never let a prerelease become the version that `npm install` selects.
-        let numeric = channel.chars().all(|character| character.is_ascii_digit());
-        publish.args(["--tag", if numeric { "next" } else { channel }]);
+    if let Some(tag) = &package.tag {
+        publish.args(["--tag", tag]);
     }
     let status = publish
         .stdout(std::io::stderr())
@@ -537,9 +592,14 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
         .collect();
     if !unpublished.is_empty() {
         let report = super::check(root, config, None, &unpublished)?;
-        if !report.passed {
-            let findings: Vec<String> = report
-                .findings
+        // A change that landed after this version was prepared belongs to the next one.
+        let findings: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.rule != super::Rule::PendingChange)
+            .collect();
+        if !findings.is_empty() {
+            let findings: Vec<String> = findings
                 .iter()
                 .map(|finding| format!("  {}: {}", finding.file.display(), finding.message))
                 .collect();
@@ -553,6 +613,10 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
             && !git(root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty()
         {
             anyhow::bail!("commit or discard local changes before publishing");
+        }
+        // npm comes first, so find out now whether the commit can be tagged.
+        if !options.dry_run && github.get(&format!("git/commits/{commit}"))?.is_none() {
+            anyhow::bail!("commit {commit} is not on GitHub; push it before publishing");
         }
     }
     for target in &targets {

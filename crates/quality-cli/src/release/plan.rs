@@ -39,15 +39,27 @@ pub struct Dependency {
     pub package: String,
     /// Name in package.json.
     pub key: String,
-    pub range: Range,
+    range: Range,
+    /// Whether the range uses the `workspace:` protocol.
+    local: bool,
+}
+
+impl Dependency {
+    /// The range text for a new version, when the manifest spells one out.
+    pub fn rewrite(&self, next: &Version) -> Option<String> {
+        let range = self.range.rewrite(next)?;
+        Some(if self.local {
+            format!("workspace:{range}")
+        } else {
+            range
+        })
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub enum Range {
+enum Range {
     /// `workspace:*` or an exact version: publishing pins the current version.
-    Exact {
-        written: bool,
-    },
+    Exact(Option<Version>),
     /// `^1.2.3`, or `workspace:^` for the current version.
     Caret(Option<Version>),
     Tilde(Option<Version>),
@@ -59,7 +71,7 @@ impl Range {
     fn parse(text: &str) -> Self {
         let local = text.strip_prefix("workspace:");
         match local.unwrap_or(text) {
-            "*" if local.is_some() => return Self::Exact { written: false },
+            "*" if local.is_some() => return Self::Exact(None),
             "^" if local.is_some() => return Self::Caret(None),
             "~" if local.is_some() => return Self::Tilde(None),
             _ => {}
@@ -70,8 +82,8 @@ impl Range {
             Self::Caret(Some(version))
         } else if let Some(version) = text.strip_prefix('~').and_then(parse) {
             Self::Tilde(Some(version))
-        } else if parse(text).is_some() {
-            Self::Exact { written: true }
+        } else if let Some(version) = parse(text) {
+            Self::Exact(Some(version))
         } else {
             Self::Custom
         }
@@ -79,17 +91,32 @@ impl Range {
 
     fn accepts(&self, current: &Version, next: &Version) -> bool {
         match self {
-            Self::Exact { .. } => false,
+            Self::Exact(_) => false,
             Self::Caret(base) => base.as_ref().unwrap_or(current).caret_accepts(next),
             Self::Tilde(base) => base.as_ref().unwrap_or(current).tilde_accepts(next),
             Self::Custom => true,
         }
     }
 
-    /// The range text for a new version, when the manifest spells one out.
-    pub fn rewrite(&self, next: &Version) -> Option<String> {
+    /// Whether the range follows the package in this repository. One that already
+    /// excludes its version, such as `^1.0.0` beside 2.0.0, points at the registry.
+    fn follows(&self, current: &Version) -> bool {
         match self {
-            Self::Exact { written: true } => Some(next.to_string()),
+            Self::Exact(Some(base)) => base == current,
+            Self::Caret(Some(base)) | Self::Tilde(Some(base)) => {
+                let same_prerelease = base.is_prerelease()
+                    && (base.major, base.minor, base.patch)
+                        == (current.major, current.minor, current.patch)
+                    && current >= base;
+                same_prerelease || base == current || self.accepts(current, current)
+            }
+            _ => true,
+        }
+    }
+
+    fn rewrite(&self, next: &Version) -> Option<String> {
+        match self {
+            Self::Exact(Some(_)) => Some(next.to_string()),
             Self::Caret(Some(_)) => Some(format!("^{next}")),
             Self::Tilde(Some(_)) => Some(format!("~{next}")),
             _ => None,
@@ -152,13 +179,15 @@ pub fn read_packages(files: &mut Files, config: &ReleaseConfig) -> Result<Packag
                     let (Some(package), Some(range)) = (names.get(key), range.as_str()) else {
                         continue;
                     };
-                    if package != name {
+                    let parsed = Range::parse(range);
+                    if package != name && parsed.follows(&versions[package]) {
                         found.push(Dependency {
                             field,
                             installed,
                             package: package.clone(),
                             key: key.clone(),
-                            range: Range::parse(range),
+                            range: parsed,
+                            local: range.starts_with("workspace:"),
                         });
                     }
                 }
@@ -231,11 +260,14 @@ pub fn releases(
         }
         for (name, dependencies) in &packages.dependencies {
             let outdated = dependencies.iter().any(|dependency| {
+                let current = &packages.versions[&dependency.package];
                 dependency.installed
                     && next(&dependency.package, &levels).is_some_and(|next| {
-                        !dependency
-                            .range
-                            .accepts(&packages.versions[&dependency.package], &next)
+                        // Both got a prerelease together, so both become stable together.
+                        let stabilizes = prerelease.is_none()
+                            && current.is_prerelease()
+                            && packages.versions[name].is_prerelease();
+                        stabilizes || !dependency.range.accepts(current, &next)
                     })
             });
             if outdated {
@@ -297,12 +329,12 @@ mod tests {
     fn reads_dependency_ranges() {
         let version = |text: &str| Version::parse(text).unwrap();
         for (text, range) in [
-            ("workspace:*", Range::Exact { written: false }),
+            ("workspace:*", Range::Exact(None)),
             ("workspace:^", Range::Caret(None)),
             ("workspace:~", Range::Tilde(None)),
             ("workspace:^1.0.0", Range::Caret(Some(version("1.0.0")))),
             ("^1.0.0", Range::Caret(Some(version("1.0.0")))),
-            ("1.0.0", Range::Exact { written: true }),
+            ("1.0.0", Range::Exact(Some(version("1.0.0")))),
             ("*", Range::Custom),
             (">=1.0.0", Range::Custom),
             ("^1.0.0 || ^2.0.0", Range::Custom),
@@ -314,5 +346,20 @@ mod tests {
             Some("^2.0.0")
         );
         assert_eq!(Range::parse("workspace:^").rewrite(&version("2.0.0")), None);
+        for (range, current, follows) in [
+            ("^1.0.0", "1.4.0", true),
+            ("^1.0.0", "2.0.0", false),
+            ("~1.0.0", "1.1.0", false),
+            ("1.0.0", "1.0.0", true),
+            ("1.0.0", "1.0.1", false),
+            ("^2.0.0-rc.0", "2.0.0-rc.1", true),
+            ("workspace:^", "2.0.0", true),
+        ] {
+            assert_eq!(
+                Range::parse(range).follows(&version(current)),
+                follows,
+                "{range} {current}"
+            );
+        }
     }
 }

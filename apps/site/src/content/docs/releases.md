@@ -72,7 +72,7 @@ pull requests, add this to CI with the full Git history:
 quality release status --since "origin/$GITHUB_BASE_REF"
 ```
 
-It fails when a package's files changed without a new change file.
+It fails when a package's files changed and no change file was added or updated.
 
 ## Prepare versions
 
@@ -95,8 +95,9 @@ commands to refresh lockfiles and generated files.
 
 Packages that install a released package through `dependencies`,
 `optionalDependencies`, or `peerDependencies` get a patch release when the new
-version leaves their range. A range that combines alternatives, such as
-`^4 || ^5`, is left as you wrote it.
+version leaves their range. Quality leaves two kinds of range as you wrote them:
+alternatives such as `^4 || ^5`, and a range that already excludes the version in
+this repository.
 
 ### Prereleases
 
@@ -107,7 +108,8 @@ quality release version                   # 2.0.0
 
 Change files stay until the stable version, so its changelog covers everything.
 A prerelease is marked as one on GitHub, published to npm under its own tag such
-as `rc`, and never becomes the latest release.
+as `rc`, and never becomes the latest release. Packages that received a
+prerelease because they depend on another one become stable with it.
 
 ## Publish
 
@@ -119,7 +121,8 @@ quality release publish
 For each package whose version is not released yet, `publish`:
 
 1. Publishes its npm packages. npm versions cannot be replaced, so a tag never
-   announces a package that is missing.
+   announces a package that is missing. An older line, such as 1.0.1 after 1.1.0,
+   goes to an npm tag such as `release-1.0` instead of `latest`.
 2. Creates an annotated tag on the current commit.
 3. Creates a draft GitHub Release with the changelog section as its notes,
    uploads any `--assets`, then makes it public.
@@ -131,8 +134,13 @@ stops without writing when:
 
 - GitHub or npm cannot be read. Only an explicit "not found" counts as unreleased.
 - The tag exists on a commit that declares another version.
-- Versions, changelogs, or change files do not agree.
-- Tracked files have uncommitted changes.
+- Version files or changelogs do not agree.
+- Tracked files have uncommitted changes, or the commit is not on GitHub.
+- A package has a `workspace:` range and the repository does not use pnpm, which
+  is the only package manager Quality uses that replaces those ranges.
+
+A change file that lands after the version was prepared does not block it. It
+waits for the next release.
 
 The generated workflow asks for `id-token: write` when a package goes to npm, so
 you can use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers)
@@ -167,7 +175,9 @@ If one must react to a new tag, use `RELEASE_TOKEN` or call it directly.
 1. Install Quality 4 everywhere the repository runs it. Quality 3 rejects the
    `release` section.
 2. Run `quality release init`. It converts `fixed`, `linked`, ignored packages,
-   and the changelog repository.
+   and the changelog repository. If packages go to npm, it adds the root `build`
+   script to `before_publish`. Check that this covers everything your old release
+   script did before `changeset publish`.
 3. Run `quality release status` and compare it with `pnpm changeset status`.
 4. Run `quality release workflow --force` to replace the old release workflow, or
    edit it by hand if it also builds or deploys.
@@ -183,8 +193,9 @@ If one must react to a new tag, use `RELEASE_TOKEN` or call it directly.
 | `changeset publish`, `tag` | `quality release publish`                 |
 | `changesets/action`        | `quality release pr`                      |
 
-Quality differs in one case: it does not rewrite a range with alternatives, such
-as `^4 || ^5`, when a dependency moves past it. Edit that range yourself.
+Versions come out the same except in one known case: Quality does not rewrite a
+range with alternatives, such as `^4 || ^5`, when a dependency moves past it. Edit
+that range yourself.
 
 ## Command summary
 

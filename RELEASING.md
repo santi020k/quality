@@ -8,7 +8,9 @@ without exposing their values:
 - The Release PR workflow can create pull requests. Enable **Allow GitHub
   Actions to create and approve pull requests** in the repository's Actions
   settings. Add a fine-grained `RELEASE_TOKEN` Actions secret with Contents and
-  Pull requests read/write access so that checks run on the pull request it opens.
+  Pull requests read/write access. Without it, checks never start on the pull
+  request that the workflow opens, and the required checks on `main` block it until
+  a person closes and reopens it.
 - The repository's Infisical OIDC identity can read the `prod` environment at
   `/github/deploy-site`, where `CLOUDFLARE_ACCOUNT_ID` and
   `CLOUDFLARE_API_TOKEN` are shared secrets with only the permissions needed to

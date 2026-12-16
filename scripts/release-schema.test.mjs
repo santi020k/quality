@@ -98,7 +98,7 @@ test("the report schema describes a publish plan", () => {
         prerelease: false,
         tag: "v1.0.0",
         state: "absent",
-        npm: [{ name: "app", directory: "packages/app", published: false }],
+        npm: [{ name: "app", directory: "packages/app", published: false, tag: null }],
         publish: true,
       },
     ],
