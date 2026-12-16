@@ -204,26 +204,24 @@ impl ReleaseConfig {
         Ok(None)
     }
 
-    /// Whether this package creates its tag and release. Others that share it follow.
+    /// Whether this package comes first among those that share its tag.
     fn leads_tag(&self, name: &str) -> bool {
         self.sharing_tag(name)
             .first()
             .is_some_and(|(leader, _)| *leader == name)
     }
 
-    /// Release notes for a tag: one section per package when several share it.
-    fn release_notes(&self, files: &mut Files, name: &str, version: &str) -> Result<String> {
-        let sharing = self.sharing_tag(name);
-        if sharing.len() < 2 {
-            return self.package(name)?.notes(files, version);
+    /// Release notes for a tag: one section per announced package when several can
+    /// share it.
+    fn release_notes(&self, files: &mut Files, names: &[&str], version: &str) -> Result<String> {
+        let mut sections = Vec::new();
+        for name in names {
+            let notes = self.package(name)?.notes(files, version)?;
+            if self.sharing_tag(name).len() < 2 {
+                return Ok(notes);
+            }
+            sections.push(format!("## {name}@{version}\n\n{notes}"));
         }
-        let sections: Vec<String> = sharing
-            .into_iter()
-            .map(|(name, package)| {
-                let notes = package.notes(files, version)?;
-                Ok(format!("## {name}@{version}\n\n{notes}"))
-            })
-            .collect::<Result<_>>()?;
         Ok(sections.join("\n"))
     }
 
@@ -443,6 +441,36 @@ enum Rule {
     TagMismatch,
 }
 
+/// Reports packages that share a tag at different versions. `publish` decides by
+/// itself which of them can go out, so only `quality release check` asks for this.
+fn check_alignment(
+    root: &Path,
+    config: &ReleaseConfig,
+    only: &[String],
+    report: &mut CheckReport,
+) -> Result<()> {
+    let mut files = Files::new(root);
+    for (name, package) in &config.packages {
+        if !only.is_empty() && !only.contains(name) {
+            continue;
+        }
+        let Some((other, found)) = config.unaligned(&mut files, name)? else {
+            continue;
+        };
+        let version = package.version(&mut files)?;
+        report.findings.push(Finding {
+            rule: Rule::VersionMismatch,
+            package: Some(name.clone()),
+            file: package.version.file.clone(),
+            message: format!(
+                "`{name}` is {version} but shares its tag with `{other}` {found}; the next `quality release version` that releases one of them aligns both"
+            ),
+        });
+        report.passed = false;
+    }
+    Ok(())
+}
+
 /// Verifies that the checkout is ready to be released as it is.
 fn check(
     root: &Path,
@@ -475,15 +503,6 @@ fn check(
                 Rule::InvalidVersion,
                 &package.version.file,
                 format!("`{version}` is not a semantic version"),
-            );
-        }
-        if let Some((other, found)) = config.unaligned(&mut files, name)? {
-            report(
-                Rule::VersionMismatch,
-                &package.version.file,
-                format!(
-                    "`{name}` is {version} but shares its tag with `{other}` {found}; the next `quality release version` that releases one of them aligns both"
-                ),
             );
         }
         for location in &package.sync {
@@ -1183,7 +1202,12 @@ fn notes(root: &Path, config: &ReleaseConfig, package: Option<&str>) -> Result<S
         let (name, first) = config.packages.iter().next().expect("one package");
         if config.sharing_tag(name).len() == config.packages.len() {
             let version = first.version(&mut files)?;
-            return config.release_notes(&mut files, name, &version);
+            let names: Vec<&str> = config
+                .sharing_tag(name)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            return config.release_notes(&mut files, &names, &version);
         }
     }
     let (_, package) = config.select(package)?;
@@ -1246,7 +1270,8 @@ pub fn run(
             package,
             format,
         } => {
-            let report = check(root, config, tag.as_deref(), &package)?;
+            let mut report = check(root, config, tag.as_deref(), &package)?;
+            check_alignment(root, config, &package, &mut report)?;
             print_check(&report, format)?;
             Ok(report.passed)
         }

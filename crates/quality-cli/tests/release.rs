@@ -734,6 +734,35 @@ fn a_workspace_reads_patterns_like_pnpm() {
 }
 
 #[test]
+fn npm_workspaces_can_name_an_excluded_package_again() {
+    let directory = workspace();
+    let root = directory.path();
+    std::fs::remove_file(root.join("pnpm-workspace.yaml")).unwrap();
+    write(
+        root,
+        "quality.yml",
+        "version: 1\nrelease: { workspace: true }\n",
+    );
+    for (patterns, expected) in [
+        (r#""packages/*","!packages/core","packages/core""#, 2),
+        (r#""!packages/core","packages/*""#, 1),
+    ] {
+        write(
+            root,
+            "package.json",
+            &format!(r#"{{"private":true,"workspaces":[{patterns}]}}"#),
+        );
+        let output = release(root, &["check", "--format", "json"]);
+        let checked = report(&String::from_utf8(output.stdout).unwrap());
+        assert_eq!(
+            checked["packages"].as_array().unwrap().len(),
+            expected,
+            "{patterns}"
+        );
+    }
+}
+
+#[test]
 fn add_finds_the_changed_packages() {
     let directory = workspace();
     let root = directory.path();
@@ -1026,6 +1055,13 @@ esac
         remote.refused(&["publish", "--assets", "dist"]);
         assert_eq!(remote.state("releases/v1.0.0/draft").unwrap(), "true");
         assert_eq!(remote.state("latest"), None);
+        let commit = git(remote.root(), &["rev-parse", "HEAD"]);
+        change(remote.root(), "next", "app: patch", "Next.");
+        commit_all(remote.root(), "Later");
+        let later = remote.run(&["publish"]);
+        assert!(String::from_utf8_lossy(&later.stderr).contains("still a draft"));
+        git(remote.root(), &["checkout", "--quiet", commit.trim()]);
+        write(remote.root(), "dist/app.tar.gz", "binary");
         fs::remove_file(remote.fake.join("fail-upload")).unwrap();
         remote.writes();
         remote.ok(&["publish", "--assets", "dist"]);
@@ -1267,6 +1303,102 @@ esac
                 .unwrap()
                 .starts_with("## @x/a-first@1.2.0")
         );
+    }
+
+    #[test]
+    fn a_joining_package_does_not_hold_back_a_prepared_release() {
+        let remote = Remote::with(workspace());
+        let root = remote.root();
+        // npm accepted both packages, and then the tag failed.
+        remote.set("npm/@x/core@1.0.0", "");
+        remote.set("npm/@x/a-policy@1.0.0", "");
+        write(
+            root,
+            "packages/a-first/package.json",
+            r#"{"name":"@x/a-first","version":"0.0.0"}"#,
+        );
+        change(root, "first", "'@x/a-first': minor", "Start.");
+        commit_all(root, "Join");
+        assert!(
+            remote
+                .refused(&["publish", "--package", "@x/a-first"])
+                .contains("still at 0.0.0")
+        );
+        remote.ok(&["publish", "--package", "@x/core"]);
+        assert!(remote.state("refs/v1.0.0").is_some());
+        let notes = remote.state("notes").unwrap();
+        assert!(notes.contains("## @x/core@1.0.0"), "{notes}");
+        assert!(!notes.contains("a-first"), "{notes}");
+        let output = remote.run(&["publish", "--format", "json"]);
+        let published = report(&String::from_utf8(output.stdout).unwrap());
+        assert_eq!(published["waiting"][0]["name"], "@x/a-first");
+        assert_eq!(published["packages"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_major_tag_moves_past_a_commit_without_every_version() {
+        let remote = Remote::with(workspace());
+        let root = remote.root();
+        let config = read(root, "quality.yml");
+        write(
+            root,
+            "quality.yml",
+            &config.replace("workspace:\n", "workspace:\n    major_tag: true\n"),
+        );
+        assert!(read(root, "quality.yml").contains("major_tag"));
+        let late = "packages/late/package.json";
+        write(root, late, r#"{"name":"@x/late","private":true}"#);
+        commit_all(root, "First");
+        remote.ok(&["publish"]);
+        let first = remote.state("refs/v1").unwrap();
+        write(root, late, r#"{"name":"@x/late","version":"1.0.0"}"#);
+        change(root, "late", "'@x/late': minor", "Start.");
+        succeeds(root, &["version"]);
+        commit_all(root, "Second");
+        remote.ok(&["publish"]);
+        assert_ne!(remote.state("refs/v1").unwrap(), first);
+    }
+
+    #[test]
+    fn a_new_package_without_a_changelog_waits_for_its_release() {
+        let remote = Remote::with(workspace());
+        let root = remote.root();
+        write(
+            root,
+            "quality.yml",
+            "version: 1\nrelease:\n  workspace: { changelog: false, tag: false }\n",
+        );
+        remote.set("npm/@x/core@1.0.0", "");
+        remote.set("npm/@x/a-policy@1.0.0", "");
+        remote.set("npm/@x/core", "");
+        remote.set("npm/@x/a-policy", "");
+        write(
+            root,
+            "packages/new/package.json",
+            r#"{"name":"@x/new","version":"0.1.0"}"#,
+        );
+        change(root, "new", "'@x/new': minor", "Start.");
+        commit_all(root, "Add");
+        remote.ok(&["publish"]);
+        assert!(remote.state("npm/@x/new@0.1.0").is_none());
+        succeeds(root, &["version"]);
+        commit_all(root, "Prepare");
+        remote.ok(&["publish"]);
+        assert!(remote.state("npm/@x/new@0.2.0").is_some());
+    }
+
+    #[test]
+    fn publishing_one_package_ignores_missing_builds() {
+        let remote = Remote::with(workspace());
+        let root = remote.root();
+        write(
+            root,
+            "quality.yml",
+            "version: 1\nrelease:\n  packages:\n    site: { version: { file: packages/core/package.json }, changelog: packages/core/CHANGELOG.md, tag: \"site-v{version}\" }\n    cli: { version: { file: packages/a-policy/package.json }, changelog: packages/a-policy/CHANGELOG.md, tag: \"cli-v{version}\", npm: [packages/a-policy] }\n    api: { version: { file: packages/core/package.json }, changelog: packages/core/CHANGELOG.md, tag: \"api-v{version}\", npm: [api/dist] }\n",
+        );
+        commit_all(root, "Explicit");
+        remote.ok(&["publish", "--package", "site", "--dry-run"]);
+        remote.ok(&["publish", "--package", "cli", "--dry-run"]);
     }
 
     #[test]

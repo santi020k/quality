@@ -162,7 +162,7 @@
     "publish": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "repository", "commit", "dry_run", "published", "packages"],
+      "required": ["schema_version", "repository", "commit", "dry_run", "published", "packages", "waiting"],
       "properties": {
         "schema_version": {
           "const": 1
@@ -230,6 +230,26 @@
               },
               "publish": {
                 "type": "boolean"
+              }
+            }
+          }
+        },
+        "waiting": {
+          "type": "array",
+          "description": "Packages that the next release prepares, so this one leaves them out.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "version", "reason"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
               }
             }
           }

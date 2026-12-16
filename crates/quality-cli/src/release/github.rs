@@ -196,12 +196,13 @@ impl<'a> GitHub<'a> {
                 ),
                 "application/vnd.github.raw+json",
             )?;
-            if let Some(text) = text {
-                versions.push(package.version.read(&text)?);
+            // A package can join the tag later, or get its first version later.
+            if let Some(version) = text.and_then(|text| package.version.read(&text).ok()) {
+                versions.push(version);
             }
         }
         if versions.is_empty() {
-            anyhow::bail!("the version file of `{name}` does not exist at {commit}");
+            anyhow::bail!("could not read the version of `{name}` at {commit}");
         }
         Ok(versions)
     }
@@ -293,6 +294,15 @@ struct PublishReport {
     /// Whether this run published, or would publish, anything.
     published: bool,
     packages: Vec<PackageReport>,
+    /// Packages that the next release prepares, so this one leaves them out.
+    waiting: Vec<WaitingReport>,
+}
+
+#[derive(Clone, Serialize)]
+struct WaitingReport {
+    name: String,
+    version: String,
+    reason: String,
 }
 
 #[derive(Serialize)]
@@ -574,16 +584,19 @@ fn refuse_new_packages(root: &Path, packages: &[(&NpmReport, &Version)]) -> Resu
     let user = std::env::var_os("NPM_CONFIG_USERCONFIG")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".npmrc")));
-    let stored = user
+    let settings = [Some(root.join(".npmrc")), user]
         .into_iter()
-        .chain([root.join(".npmrc")])
-        .any(|path| std::fs::read_to_string(path).is_ok_and(|text| has_npm_token(&text)));
+        .flatten()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
     let new: Vec<&str> = packages
         .iter()
-        .filter(|(package, _)| package.new)
+        // Only npmjs.com has trusted publishing.
+        .filter(|(package, _)| package.new && uses_npmjs(package, &settings))
         .map(|(package, _)| package.name.as_str())
         .collect();
-    if !stored && !new.is_empty() {
+    if !new.is_empty() && !has_npm_token(&settings) {
         anyhow::bail!(
             "npm has no package named {} yet, and trusted publishing cannot create one; publish a first version by hand, add this workflow as its trusted publisher, then run this again",
             new.join(", ")
@@ -592,20 +605,59 @@ fn refuse_new_packages(root: &Path, packages: &[(&NpmReport, &Version)]) -> Resu
     Ok(())
 }
 
-/// Whether an `.npmrc` holds a token that can be used. `actions/setup-node` writes a
-/// reference to a variable that can be missing, or hold a placeholder.
-fn has_npm_token(npmrc: &str) -> bool {
+const NPMJS: &str = "//registry.npmjs.org";
+
+/// The keys and values of an `.npmrc`, without comments.
+fn npmrc_entries(npmrc: &str) -> impl Iterator<Item = (&str, &str)> {
     npmrc
         .lines()
-        .filter_map(|line| line.trim().split_once("_authToken"))
-        .filter_map(|(_, value)| value.trim_start().strip_prefix('='))
-        .map(|value| value.trim().trim_matches('"'))
-        .any(|value| {
+        .map(str::trim)
+        .filter(|line| !line.starts_with(['#', ';']))
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim().trim_matches('"')))
+}
+
+fn uses_npmjs(package: &NpmReport, npmrc: &str) -> bool {
+    let setting = |wanted: &str| {
+        npmrc_entries(npmrc)
+            .find(|(key, _)| *key == wanted)
+            .map(|(_, value)| value.to_owned())
+    };
+    package
+        .registry
+        .clone()
+        .or_else(|| setting(&format!("{}:registry", package.name.split_once('/')?.0)))
+        .or_else(|| std::env::var("NPM_CONFIG_REGISTRY").ok())
+        .or_else(|| setting("registry"))
+        .is_none_or(|registry| registry.contains(NPMJS))
+}
+
+/// Whether an `.npmrc` holds a token for npmjs.com that can be used.
+/// `actions/setup-node` writes a reference to a variable that can be missing, or
+/// hold a placeholder.
+fn has_npm_token(npmrc: &str) -> bool {
+    npmrc_entries(npmrc)
+        .filter(|(key, _)| {
+            key.strip_suffix("_authToken").is_some_and(|scope| {
+                scope.is_empty() || scope.trim_end_matches([':', '/']) == NPMJS
+            })
+        })
+        .any(|(_, value)| {
             let variable = value
                 .strip_prefix("${")
                 .and_then(|value| value.strip_suffix('}'));
             let value = match variable {
-                Some(name) => std::env::var(name.trim_end_matches('?')).unwrap_or_default(),
+                Some(expression) => {
+                    // `${NAME?}` and `${NAME:-default}` are also accepted.
+                    let (name, default) = expression
+                        .trim_end_matches('?')
+                        .split_once('-')
+                        .unwrap_or((expression.trim_end_matches('?'), ""));
+                    std::env::var(name.trim_end_matches(':'))
+                        .ok()
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or_else(|| default.to_owned())
+                }
                 None => value.to_owned(),
             };
             !value.is_empty() && !value.starts_with("XXXXX-")
@@ -619,14 +671,31 @@ fn refuse_missing_dependencies(
     config: &ReleaseConfig,
     files: &mut Files,
     publishing: &[&str],
+    waiting: &[WaitingReport],
     pending: &[(&NpmReport, &Version)],
 ) -> Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
     for (name, package) in &config.packages {
         if publishing.contains(&name.as_str()) {
             continue;
         }
         for directory in &package.npm {
-            let manifest = npm_manifest(root, directory)?;
+            // A generated directory is missing until its own job builds it.
+            let Ok(manifest) = npm_manifest(root, directory) else {
+                if let Some((dependent, _)) = pending
+                    .iter()
+                    .find(|(dependent, _)| dependent.dependencies.contains_key(name))
+                {
+                    anyhow::bail!(
+                        "{} needs `{name}`, but {}/package.json cannot be read to check it on npm; build it first",
+                        dependent.name,
+                        directory.display()
+                    );
+                }
+                continue;
+            };
             let npm_name = text_field(&manifest, "name", directory)?;
             let registry = publish_registry(&manifest, &npm_name);
             for (dependent, _) in pending {
@@ -642,8 +711,13 @@ fn refuse_missing_dependencies(
                 };
                 let wanted = format!("{npm_name}@{range}");
                 if npm_view(root, registry.as_deref(), &wanted, "version")?.is_none() {
+                    let advice = if waiting.iter().any(|package| package.name == *name) {
+                        format!("`{name}` waits for the next release, so prepare that release")
+                    } else {
+                        format!("release `{name}` first")
+                    };
                     anyhow::bail!(
-                        "{} needs {wanted}, which npm does not have; release `{name}` first",
+                        "{} needs {wanted}, which npm does not have; {advice}",
                         dependent.name
                     );
                 }
@@ -743,42 +817,115 @@ impl Target<'_> {
             Some(State::Absent | State::Tagged | State::Draft)
         ) || self.npm.iter().any(|package| !package.published)
     }
+
+    /// Whether it was never released, so it can join a shared tag later.
+    fn is_new(&self) -> bool {
+        self.version.to_string() == "0.0.0" || self.npm.iter().any(|package| package.new)
+    }
 }
 
-/// Why a package is not ready for its first release with Quality. It waits for the
-/// next release pull request, which prepares it.
-fn waiting(
-    config: &ReleaseConfig,
+/// Why the next release has to prepare this package first, judged on its own.
+fn unprepared(
     files: &mut Files,
     upcoming: &BTreeSet<String>,
-    name: &str,
+    target: &Target,
 ) -> Result<Option<String>> {
-    if let Some((other, found)) = config.unaligned(files, name)? {
-        return Ok(Some(format!(
-            "it shares a tag with `{other}`, which is at {found}"
-        )));
+    let version = target.version.to_string();
+    if version == "0.0.0" {
+        return Ok(Some("it is still at 0.0.0".to_owned()));
     }
-    let mut members = config.sharing_tag(name);
-    if members.is_empty() {
-        members.push((name, config.package(name)?));
+    if !upcoming.contains(target.name) {
+        return Ok(None);
     }
-    for (member, package) in members {
-        let version = package.version(files)?;
-        if version == "0.0.0" {
-            return Ok(Some(format!("`{member}` is still at 0.0.0")));
+    // Preparing a version writes its notes, so a package with changes and without
+    // notes was never prepared.
+    let Some(changelog) = &target.package.changelog else {
+        return Ok(target
+            .is_new()
+            .then(|| "it is new and has pending changes".to_owned()));
+    };
+    let text = files.read_optional(changelog)?.unwrap_or("");
+    Ok(super::changelog::sections_for(text, &version)
+        .is_empty()
+        .then(|| format!("{version} has pending changes and no notes")))
+}
+
+/// The packages that wait for the next release pull request, with the reason.
+///
+/// A package that joins others under one tag waits alone, so it never holds back a
+/// version that they already prepared. Packages that were released before and
+/// disagree wait together, because one tag cannot announce two versions.
+fn waiting(
+    files: &mut Files,
+    upcoming: &BTreeSet<String>,
+    targets: &[Target],
+) -> Result<Vec<WaitingReport>> {
+    let mut reasons: BTreeMap<&str, String> = BTreeMap::new();
+    for target in targets {
+        if let Some(reason) = unprepared(files, upcoming, target)? {
+            reasons.insert(target.name, reason);
         }
-        // Preparing a version writes its notes, so a package with changes and without
-        // notes was never prepared.
-        if let (Some(changelog), true) = (&package.changelog, upcoming.contains(member)) {
-            let text = files.read_optional(changelog)?.unwrap_or("");
-            if super::changelog::sections_for(text, &version).is_empty() {
-                return Ok(Some(format!(
-                    "`{member}` {version} has pending changes and no notes"
-                )));
+    }
+    let shared: BTreeSet<&String> = targets
+        .iter()
+        .filter_map(|target| target.package.tag.as_ref())
+        .collect();
+    for tag in shared {
+        let group: Vec<&Target> = targets
+            .iter()
+            .filter(|target| target.package.tag.as_ref() == Some(tag))
+            .collect();
+        let held = group
+            .iter()
+            .find(|target| !target.is_new() && reasons.contains_key(target.name));
+        if let Some(held) = held {
+            for target in &group {
+                reasons.entry(target.name).or_insert_with(|| {
+                    format!("it shares a tag with `{}`, which waits", held.name)
+                });
+            }
+            continue;
+        }
+        let ready: Vec<&Target> = group
+            .into_iter()
+            .filter(|target| !reasons.contains_key(target.name))
+            .collect();
+        let settled: Vec<&Target> = ready
+            .iter()
+            .copied()
+            .filter(|target| !target.is_new())
+            .collect();
+        let settled = if settled.is_empty() { &ready } else { &settled };
+        let agree = settled
+            .iter()
+            .all(|target| target.version == settled[0].version);
+        for target in &ready {
+            let other = settled
+                .iter()
+                .find(|other| other.version != target.version)
+                .filter(|_| !agree || target.is_new());
+            if let Some(other) = other {
+                reasons.insert(
+                    target.name,
+                    format!(
+                        "it shares a tag with `{}`, which is at {}",
+                        other.name, other.version
+                    ),
+                );
             }
         }
     }
-    Ok(None)
+    Ok(targets
+        .iter()
+        .filter(|target| target.needs_publishing())
+        .filter_map(|target| {
+            Some(WaitingReport {
+                name: target.name.to_owned(),
+                version: target.version.to_string(),
+                reason: reasons.remove(target.name)?,
+            })
+        })
+        .collect())
 }
 
 pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) -> Result<()> {
@@ -835,8 +982,7 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
             None => (None, None),
         };
         let npm = npm_packages(root, package, &version)?;
-        // npm is published before the tag, so this commit is not the one to repair it.
-        let target = Target {
+        targets.push(Target {
             name,
             package,
             version: parsed,
@@ -844,21 +990,30 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
             state,
             npm,
             release,
-        };
-        let reason = if target.needs_publishing() {
-            waiting(config, &mut files, &upcoming, name)?
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            let message = format!("`{name}` waits for the next release: {reason}");
-            if !options.only.is_empty() {
-                anyhow::bail!(message);
-            }
-            eprintln!("{message}");
-            continue;
+        });
+    }
+    let waiting = waiting(&mut files, &upcoming, &targets)?;
+    for package in &waiting {
+        let message = format!(
+            "`{}` waits for the next release: {}",
+            package.name, package.reason
+        );
+        if options.only.contains(&package.name) {
+            anyhow::bail!(message);
         }
+        eprintln!("{message}");
+    }
+    targets.retain(|target| !waiting.iter().any(|package| package.name == target.name));
+    for target in &targets {
+        let (name, version) = (target.name, &target.version);
+        // npm is published before the tag, so this commit is not the one to repair it.
         let earlier = target.state == Some(State::Earlier);
+        let draft = target.release.as_ref().and_then(|found| found.get("draft"));
+        if earlier && draft == Some(&Value::Bool(true)) {
+            eprintln!(
+                "The release of `{name}` {version} is still a draft from an interrupted run; rerun that run to finish it"
+            );
+        }
         if earlier && target.npm.iter().any(|package| package.new) {
             anyhow::bail!(
                 "`{name}` is new, but the tag for {version} already exists; describe it with `quality release add` so the next version includes it"
@@ -869,7 +1024,6 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
                 "`{name}` {version} is tagged on an earlier commit but missing from npm; rerun the release from its tag"
             );
         }
-        targets.push(target);
     }
 
     let unpublished: Vec<String> = targets
@@ -914,7 +1068,7 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
     let pending = publish_order(&pending);
     refuse_new_packages(root, &pending)?;
     let publishing: Vec<&str> = targets.iter().map(|target| target.name).collect();
-    refuse_missing_dependencies(root, config, &mut files, &publishing, &pending)?;
+    refuse_missing_dependencies(root, config, &mut files, &publishing, &waiting, &pending)?;
     for target in &targets {
         check_released_assets(target, &assets)?;
     }
@@ -937,6 +1091,7 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
                 publish: target.needs_publishing(),
             })
             .collect(),
+        waiting,
     };
     if !options.dry_run {
         if !unpublished.is_empty() {
@@ -950,13 +1105,24 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
             npm_publish(root, package, version)?;
         }
         confirm_published(root, &pending)?;
-        let leaders = || {
+        // The first package with a tag creates it, and its notes cover the others.
+        let announced = |tag: &Option<String>| -> Vec<&str> {
             targets
                 .iter()
-                .filter(|target| config.leads_tag(target.name))
+                .filter(|target| target.tag == *tag)
+                .map(|target| target.name)
+                .collect()
+        };
+        let leaders = || {
+            targets.iter().filter(|target| {
+                target.tag.is_some() && announced(&target.tag).first() == Some(&target.name)
+            })
         };
         for target in leaders() {
-            publish_release(&github, config, target, &commit, &assets, &mut files)?;
+            let names = announced(&target.tag);
+            publish_release(
+                &github, config, target, &names, &commit, &assets, &mut files,
+            )?;
         }
         if options.promote {
             for target in leaders() {
@@ -1000,6 +1166,7 @@ fn publish_release(
     github: &GitHub,
     config: &ReleaseConfig,
     target: &Target,
+    names: &[&str],
     commit: &str,
     assets: &BTreeMap<String, PathBuf>,
     files: &mut Files,
@@ -1039,11 +1206,7 @@ fn publish_release(
     if state != State::Draft {
         // A draft keeps an interrupted upload from being public.
         let mut notes = tempfile::NamedTempFile::new()?;
-        notes.write_all(
-            config
-                .release_notes(files, target.name, &version)?
-                .as_bytes(),
-        )?;
+        notes.write_all(config.release_notes(files, names, &version)?.as_bytes())?;
         notes.flush()?;
         eprintln!("Creating release {tag}");
         github.gh(&[
@@ -1106,10 +1269,18 @@ pub fn promote(root: &Path, config: &ReleaseConfig, only: &[String]) -> Result<(
                 .sharing_tag(name)
                 .iter()
                 .any(|(member, _)| only.iter().any(|name| name == member));
-        if !chosen || !config.leads_tag(name) {
+        // A package at 0.0.0 has not joined its tag yet.
+        let mut sharing = Vec::new();
+        for (member, package) in config.sharing_tag(name) {
+            let version = package.version(&mut files)?;
+            if version != "0.0.0" {
+                sharing.push((member, version));
+            }
+        }
+        if !chosen || sharing.first().is_none_or(|(leader, _)| leader != name) {
             continue;
         }
-        if let Some((other, found)) = config.unaligned(&mut files, name)? {
+        if let Some((other, found)) = sharing.iter().find(|(_, version)| *version != sharing[0].1) {
             anyhow::bail!(
                 "`{name}` shares a tag with `{other}`, which is at {found}; prepare a release that aligns them first"
             );
@@ -1271,7 +1442,13 @@ fn print_report(
             println!("  {}@{version} ({tag}{new})", package.name);
         }
     }
-    if report.packages.is_empty() {
+    for package in &report.waiting {
+        println!(
+            "{} {}: waits for the next release",
+            package.name, package.version
+        );
+    }
+    if report.packages.is_empty() && report.waiting.is_empty() {
         println!("No package has a `tag` or `npm` entry to publish.");
     }
     Ok(())
@@ -1490,6 +1667,28 @@ mod tests {
             repository_from_remote("https://github.company.com/a/b"),
             None
         );
+    }
+
+    #[test]
+    fn only_a_usable_npmjs_token_counts() {
+        for (npmrc, usable) in [
+            ("//registry.npmjs.org/:_authToken=abc", true),
+            ("_authToken = \"abc\"", true),
+            ("# //registry.npmjs.org/:_authToken=abc", false),
+            ("//npm.pkg.github.com/:_authToken=abc", false),
+            ("//registry.npmjs.org/:_authToken=${QUALITY_UNSET}", false),
+            (
+                "//registry.npmjs.org/:_authToken=${QUALITY_UNSET:-abc}",
+                true,
+            ),
+            ("//registry.npmjs.org/:_authToken=${PATH:-}", true),
+            (
+                "//registry.npmjs.org/:_authToken=XXXXX-XXXXX-XXXXX-XXXXX",
+                false,
+            ),
+        ] {
+            assert_eq!(has_npm_token(npmrc), usable, "{npmrc}");
+        }
     }
 
     #[test]

@@ -349,9 +349,9 @@ package keeps its own `changelog`.
 
 `workspace: true` finds every public package with a name and a version. It reads
 `pnpm-workspace.yaml` or the `workspaces` field, or uses the root `package.json` in
-a repository with a single package. A pattern that starts with `!` excludes a
-package wherever it is in the list. To change a default for all of them, use a
-mapping:
+a repository with a single package. A pattern that starts with `!` excludes
+packages. In `package.json`, a later entry can name an excluded package to include
+it again. To change a default for all of them, use a mapping:
 
 ```yaml
 release:

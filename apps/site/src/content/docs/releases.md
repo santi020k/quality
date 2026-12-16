@@ -202,7 +202,11 @@ stops without writing when:
   which cannot create one.
 - `--package` leaves out a package that the chosen one needs and npm does not have.
 
-Packages that share a tag wait until a release gives them the same version.
+A new package that joins a shared tag waits for the next release, and the others go
+out without it. Released packages that share a tag but differ in version wait
+together until a release aligns them. The output and the `waiting` list in the JSON
+report name each one.
+
 Quality reads npm without credentials under trusted publishing, so a package with
 restricted access also needs a token that can read it.
 

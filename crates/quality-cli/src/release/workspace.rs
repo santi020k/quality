@@ -76,13 +76,14 @@ pub fn discover(root: &Path) -> Result<Discovery> {
         let directory = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
         let at_root = directory.as_os_str().is_empty();
         let shown = path.replace('\\', "/");
-        // As in pnpm, an exclusion wins wherever it is in the list.
-        let matches = |wanted: bool| {
-            patterns
-                .iter()
-                .any(|(included, pattern)| *included == wanted && pattern.is_match(&shown))
-        };
-        let included = (matches(true) && !matches(false)) || (at_root && patterns.is_empty());
+        // An exclusion wins wherever it is in the list.
+        let decisions: Vec<bool> = patterns
+            .iter()
+            .filter(|(_, pattern)| pattern.is_match(&shown))
+            .map(|(included, _)| *included)
+            .collect();
+        let matched = !decisions.is_empty() && !decisions.contains(&false);
+        let included = matched || (at_root && patterns.is_empty());
         if !at_root && !included {
             continue;
         }
@@ -125,6 +126,7 @@ fn member_patterns(root: &Path) -> Result<Vec<(bool, Regex)>> {
         packages: Vec<String>,
     }
     let pnpm = root.join("pnpm-workspace.yaml");
+    let from_npm = !pnpm.is_file();
     let patterns = if pnpm.is_file() {
         let text = std::fs::read_to_string(&pnpm).context("could not read pnpm-workspace.yaml")?;
         yaml_serde::from_str::<Workspace>(&text)
@@ -145,23 +147,26 @@ fn member_patterns(root: &Path) -> Result<Vec<(bool, Regex)>> {
     } else {
         Vec::new()
     };
-    patterns
-        .iter()
-        .map(|pattern| {
-            let (included, pattern) = match pattern.strip_prefix('!') {
-                Some(pattern) => (false, pattern),
-                None => (true, pattern.as_str()),
-            };
-            let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
-            // Package managers match the manifest, so `!**/test/**` excludes `packages/test`.
-            let pattern = if matches!(pattern, "" | ".") {
-                "package.json".to_owned()
-            } else {
-                format!("{pattern}/package.json")
-            };
-            Ok((included, glob(&pattern)?))
-        })
-        .collect()
+    let mut found: Vec<(bool, Regex)> = Vec::new();
+    for pattern in &patterns {
+        let (included, pattern) = match pattern.strip_prefix('!') {
+            Some(pattern) => (false, pattern),
+            None => (true, pattern.as_str()),
+        };
+        let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
+        // Package managers match the manifest, so `!**/test/**` excludes `packages/test`.
+        let pattern = if matches!(pattern, "" | ".") {
+            "package.json".to_owned()
+        } else {
+            format!("{pattern}/package.json")
+        };
+        // npm drops an exclusion that a later pattern names, as in `!a/b`, `a/b`.
+        if included && from_npm {
+            found.retain(|(included, excluded)| *included || !excluded.is_match(&pattern));
+        }
+        found.push((included, glob(&pattern)?));
+    }
+    Ok(found)
 }
 
 pub fn globs(patterns: &[String]) -> Result<Vec<Regex>> {

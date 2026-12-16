@@ -116,6 +116,7 @@ test("the report schema describes a publish plan", () => {
         publish: true,
       },
     ],
+    waiting: [{ name: "next", version: "0.0.0", reason: "it is still at 0.0.0" }],
   };
   assert.equal(validateReport(report), true, JSON.stringify(validateReport.errors));
   report.packages[0].state = "unknown";
