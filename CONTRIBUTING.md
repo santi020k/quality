@@ -41,6 +41,11 @@ pnpm release add minor --package quality --message "What changed for the user."
 
 Run `pnpm release add --empty` when a change to those packages needs no release.
 
+When a santi020k tool has a new release, test it with the rest of the stack, then update
+its version in `crates/quality-cli/src/stack.json` and the table in
+`apps/site/src/content/docs/stack.md`. Pawl and Biome also have constants in `presets.rs`.
+Tests fail when these disagree.
+
 Pull requests should keep the CLI deterministic, resolve all diagnostics, and
 rebuild the committed GitHub Action bundle whenever `packages/action/src`
 changes.

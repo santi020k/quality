@@ -85,6 +85,12 @@
       "fingerprint": "6ac6a9f288b7716b0e52bb59102aabfb4c789aaf254fdfc532bdaa12e5d308aa",
       "output": "releases.webp"
     },
+    "stack.webp": {
+      "baseDirectory": "public/og/pages",
+      "digest": "484e38f5926545973be6c31929e39c38f86a78030986ec3a51085f2c2f9995a1",
+      "fingerprint": "c50ae6834aac36feb34358c0a89f92a0d2ea1a1dcf4107166977e091849f02cf",
+      "output": "stack.webp"
+    },
     "upgrading-to-quality-3.webp": {
       "baseDirectory": "public/og/pages",
       "digest": "ee0303a0eb93ce7015dfb03fd455497469c8a9fb834f6dad709c923f20291dec",

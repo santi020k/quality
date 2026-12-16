@@ -18,6 +18,10 @@ export const docsGroups: readonly DocsGroup[] = [
     ],
   },
   {
+    label: "The santi020k way",
+    items: [{ label: "Tools & versions", slug: "stack" }],
+  },
+  {
     label: "Use quality",
     items: [
       { label: "Commands", slug: "commands" },

@@ -133,6 +133,7 @@ quality preset apply recommended --dry-run # Preview language configs and depend
 quality preset apply recommended # Generate configs without overwriting existing files
 quality preset apply strict --install # Generate strict configs and install pinned JS tools
 quality doctor          # Explain what is enabled, installed, or missing
+quality stack check     # Compare santi020k tools and versions with the recommended stack
 quality check           # Run applicable linters concurrently
 quality check --format agent # Emit compact Markdown for an AI coding agent
 quality --root ~/Projects repositories audit # Audit a folder of repositories

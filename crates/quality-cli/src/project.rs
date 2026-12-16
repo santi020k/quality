@@ -73,6 +73,10 @@ impl Project {
             .any(|path| path.to_string_lossy().contains(fragment))
     }
 
+    pub fn relative_paths(&self) -> impl Iterator<Item = &Path> {
+        self.relative_paths.iter().map(PathBuf::as_path)
+    }
+
     pub fn paths_named(&self, name: &str) -> impl Iterator<Item = &Path> {
         self.relative_paths
             .iter()

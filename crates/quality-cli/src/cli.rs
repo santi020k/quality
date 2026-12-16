@@ -155,6 +155,11 @@ pub enum Command {
         #[command(subcommand)]
         command: RepositoriesCommand,
     },
+    /// Compare this repository with the recommended santi020k tools and versions.
+    Stack {
+        #[command(subcommand)]
+        command: StackCommand,
+    },
     /// Plan affected validation and verify complete, revision-bound results.
     Impact {
         #[command(subcommand)]
@@ -185,6 +190,20 @@ pub enum Command {
         /// Arguments for git pull, for example: -- --ff-only origin main.
         #[arg(last = true, value_name = "GIT_ARGS")]
         args: Vec<OsString>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StackCommand {
+    /// Print the recommended tools and versions.
+    List {
+        #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
+        format: AdoptionFormat,
+    },
+    /// Check tool versions and setup without changing files or using the network.
+    Check {
+        #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
+        format: AdoptionFormat,
     },
 }
 

@@ -10,6 +10,7 @@ description: Understand Quality's stable contracts, exit codes, supported platfo
 versions it cannot interpret instead of silently changing their meaning.
 
 The native JSON produced by `check`, `format`, `fix`, `doctor`, `repositories`,
+`stack check`, `stack list`,
 `ci plan`, `ci local`, `ci history`, `ci show`, `ci compare`, `impact plan`, and
 `impact verify`, and by `release check`, `release status`, and `release publish`,
 includes `schema_version: 1`. Consumers should require a schema
@@ -23,6 +24,7 @@ Published schemas describe the current contract:
 - [`check`, `format`, and `fix` reports](/quality-report.schema.json)
 - [`doctor` reports](/quality-doctor.schema.json)
 - [`repositories` reports](/quality-repositories.schema.json)
+- [`stack check` reports](/quality-stack.schema.json)
 - [`local CI plans`](/quality-ci-plan.schema.json)
 - [`local CI run reports`](/quality-local-ci.schema.json)
 - [`local CI history`](/quality-local-ci-history.schema.json)

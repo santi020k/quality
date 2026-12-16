@@ -281,6 +281,26 @@
       ],
       "title": "Releases"
     },
+    "/stack/": {
+      "alt": "The santi020k stack — Quality by santi020k",
+      "description": "See which santi020k tools fit a project, which versions are recommended, and whether a repository follows them.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "stack.webp",
+          "primary": true,
+          "url": "/og/pages/stack.webp?v=c50ae6834aac",
+          "version": "c50ae6834aac",
+          "width": 1200
+        }
+      ],
+      "pathname": "/stack/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "The santi020k stack"
+    },
     "/upgrading-to-quality-3/": {
       "alt": "Upgrade to Quality 3 — Quality by santi020k",
       "description": "Move a repository from Quality 2.x to 3.0, with what changed, what to edit, and how to roll back.",

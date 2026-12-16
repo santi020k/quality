@@ -10,9 +10,9 @@ use crate::cli::{GateProfile, PresetEcosystem, PresetProfile};
 use crate::config::project_package_manager as package_manager;
 use crate::project::Project;
 
-const PAWL_VERSION: &str = "1.0.0";
+pub const PAWL_VERSION: &str = "1.0.0";
 // Pawl accepts one exact Biome version, so these two move together.
-const BIOME_VERSION: &str = "2.6.10";
+pub const BIOME_VERSION: &str = "2.6.10";
 const CSPELL_VERSION: &str = "10.1.0";
 const CODESPELL_VERSION: &str = "2.4.3";
 const KNIP_VERSION: &str = "6.32.2";

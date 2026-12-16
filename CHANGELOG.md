@@ -23,6 +23,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Run the [Tilde](https://github.com/santi020k/tilde) spell checker. Quality detects `tilde.toml`, checks changed files, and refuses a report that was cut short. Presets keep an existing Tilde configuration, and generated workflows install it. ([b6ddf90](https://github.com/santi020k/quality/commit/b6ddf906808121d2b9b13f7c21fc9c96800bb007))
 
+- Compare a repository with the recommended santi020k tools using `quality stack check`. It reports outdated, incompatible, and deprecated versions, and tools that are installed but not set up in `quality.yml`. It works offline, changes no files, and also runs where `.quality-version` pins another release. `quality stack list` prints the recommended versions. See [the santi020k stack](https://quality.santi020k.com/stack/).
+
 ### Patch Changes
 
 - Bundle `semver` 7.8.6 in the Action to fix a [denial of service in version range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). ([8a9f274](https://github.com/santi020k/quality/commit/8a9f274887e86f80ad0e2c31d743e4df947cbd89))

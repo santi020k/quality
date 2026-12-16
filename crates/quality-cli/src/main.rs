@@ -16,6 +16,7 @@ mod project;
 mod release;
 mod repositories;
 mod runner;
+mod stack;
 mod task_import;
 mod term;
 mod tools;
@@ -109,6 +110,13 @@ fn run() -> Result<()> {
         .unwrap_or(env::current_dir().context("could not determine the current directory")?)
         .canonicalize()
         .context("project root does not exist")?;
+    // The stack check reports an old pin, so it must also run where another version is pinned.
+    if let Command::Stack { command } = cli.command {
+        if !stack::run(&root, command)? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     version_pin::enforce(&root)?;
     if let Command::Repositories { command } = cli.command {
         return repositories::run(&root, command);
@@ -500,6 +508,7 @@ fn run() -> Result<()> {
             unreachable!("repositories return before project discovery")
         }
         Command::Impact { .. } => unreachable!("impact returns before project discovery"),
+        Command::Stack { .. } => unreachable!("stack returns before project discovery"),
         Command::Release { .. } => unreachable!("release returns before project discovery"),
         Command::Cache { .. } => unreachable!("cache returns before project discovery"),
         Command::Tasks {

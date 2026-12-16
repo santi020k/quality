@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-stack.schema.json",
+  "title": "quality stack check report",
+  "description": "Versioned JSON output from quality stack check.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "quality_version", "root", "passed", "tools", "summary"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "quality_version": { "type": "string" },
+    "root": { "type": "string" },
+    "passed": { "type": "boolean" },
+    "tools": { "type": "array", "items": { "$ref": "#/$defs/tool" } },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ready", "missing", "unknown", "needs_attention"],
+      "properties": {
+        "ready": { "type": "integer", "minimum": 0 },
+        "missing": { "type": "integer", "minimum": 0 },
+        "unknown": { "type": "integer", "minimum": 0 },
+        "needs_attention": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "$defs": {
+    "status": {
+      "type": "string",
+      "enum": ["current", "newer", "unknown", "missing", "outdated", "incompatible", "deprecated"]
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "status", "found", "issues"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "status": { "$ref": "#/$defs/status" },
+        "recommended": { "type": "string" },
+        "replaced_by": { "type": "string" },
+        "found": { "type": "array", "items": { "$ref": "#/$defs/found" } },
+        "issues": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "found": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "source", "status"],
+      "properties": {
+        "package": { "type": "string" },
+        "version": { "type": "string" },
+        "source": { "type": "string" },
+        "status": { "$ref": "#/$defs/status" }
+      }
+    }
+  }
+}

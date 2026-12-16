@@ -502,6 +502,19 @@ tasks, the exact IDs of missing toolchains, invalid configurations, and created
 files for every repository. Pretty output prints missing IDs below the affected
 repository, while JSON exposes them through `missing_toolchains`.
 
+## `quality stack`
+
+Compare a repository with the recommended santi020k tools and versions:
+
+```bash
+quality stack check                # Versions and setup; exits 1 when something needs attention
+quality stack check --format json
+quality stack list                 # The recommended tools and versions
+```
+
+Both commands are offline and change no files. See [the santi020k stack](/stack/) for the
+tools, what the check reads, and what each status means.
+
 All commands accept `--root PATH` when the target repository is not the current directory.
 
 See [compatibility and support](/compatibility/) for stable-contract rules,
