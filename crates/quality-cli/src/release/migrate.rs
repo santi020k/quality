@@ -42,6 +42,7 @@ pub fn run(root: &Path, configured: bool, dry_run: bool) -> Result<()> {
     }
     let changesets = read_changesets(root)?;
     let (settings, notes) = propose(root, changesets.as_ref())?;
+    settings.validate()?;
     let config = settings.resolve(root)?;
     let section = yaml_serde::to_string(&Section { release: settings })?;
     if dry_run {
@@ -172,9 +173,10 @@ fn propose(root: &Path, changesets: Option<&Changesets>) -> Result<(ReleaseSetti
     }
 
     let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
-    let groups = |groups: &[Vec<String>]| -> Result<Vec<Vec<String>>> {
+    let mut groups = |groups: &[Vec<String>]| -> Result<Vec<Vec<String>>> {
         let mut found = Vec::new();
         for group in groups {
+            let group_patterns = group;
             let patterns = workspace::globs(group)?;
             let mut group: Vec<String> = names
                 .iter()
@@ -184,6 +186,10 @@ fn propose(root: &Path, changesets: Option<&Changesets>) -> Result<(ReleaseSetti
             if group.len() > 1 {
                 group.sort();
                 found.push(group);
+            } else {
+                notes.push(format!(
+                    "the Changesets group {group_patterns:?} matches fewer than two released packages, so it was left out"
+                ));
             }
         }
         Ok(found)

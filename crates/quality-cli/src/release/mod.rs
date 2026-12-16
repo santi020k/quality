@@ -135,6 +135,11 @@ impl ReleaseConfig {
                         package.tag.as_deref().unwrap_or_default()
                     );
                 }
+                if package.changelog.is_some() && package.changelog == shared.changelog {
+                    anyhow::bail!(
+                        "release packages `{name}` and `{other}` share a tag, so each one needs its own `changelog`"
+                    );
+                }
                 if (
                     &package.title,
                     package.github_release,
@@ -184,6 +189,19 @@ impl ReleaseConfig {
             .filter(|(_, package)| package.tag.as_ref() == Some(tag))
             .map(|(name, package)| (name.as_str(), package))
             .collect()
+    }
+
+    /// A package that shares this one's tag but not its version. Their release would
+    /// announce a version that one of them does not have.
+    fn unaligned(&self, files: &mut Files, name: &str) -> Result<Option<(&str, String)>> {
+        let version = self.package(name)?.version(files)?;
+        for (other, package) in self.sharing_tag(name) {
+            let found = package.version(files)?;
+            if found != version {
+                return Ok(Some((other, found)));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether this package creates its tag and release. Others that share it follow.
@@ -457,6 +475,15 @@ fn check(
                 Rule::InvalidVersion,
                 &package.version.file,
                 format!("`{version}` is not a semantic version"),
+            );
+        }
+        if let Some((other, found)) = config.unaligned(&mut files, name)? {
+            report(
+                Rule::VersionMismatch,
+                &package.version.file,
+                format!(
+                    "`{name}` is {version} but shares its tag with `{other}` {found}; the next `quality release version` that releases one of them aligns both"
+                ),
             );
         }
         for location in &package.sync {
@@ -847,7 +874,7 @@ fn prepared_versions(root: &Path, config: &ReleaseConfig, base: &str) -> Result<
     for (name, package) in &config.packages {
         let file = package.version.file.to_string_lossy().replace('\\', "/");
         let file = file.trim_start_matches("./");
-        let output = crate::changes::git(root, &["show", &format!("{start}:{file}")])?;
+        let output = crate::changes::git(root, &["show", &format!("{start}:./{file}")])?;
         // A package that is new here has no earlier version.
         if !output.status.success() {
             continue;

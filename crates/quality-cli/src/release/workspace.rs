@@ -75,13 +75,14 @@ pub fn discover(root: &Path) -> Result<Discovery> {
     {
         let directory = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
         let at_root = directory.as_os_str().is_empty();
-        let shown = directory.to_string_lossy().replace('\\', "/");
-        let included = patterns
-            .iter()
-            .filter(|(_, pattern)| pattern.is_match(&shown))
-            .next_back()
-            .is_some_and(|(included, _)| *included)
-            || (at_root && patterns.is_empty());
+        let shown = path.replace('\\', "/");
+        // As in pnpm, an exclusion wins wherever it is in the list.
+        let matches = |wanted: bool| {
+            patterns
+                .iter()
+                .any(|(included, pattern)| *included == wanted && pattern.is_match(&shown))
+        };
+        let included = (matches(true) && !matches(false)) || (at_root && patterns.is_empty());
         if !at_root && !included {
             continue;
         }
@@ -152,8 +153,13 @@ fn member_patterns(root: &Path) -> Result<Vec<(bool, Regex)>> {
                 None => (true, pattern.as_str()),
             };
             let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
-            let pattern = if pattern == "." { "" } else { pattern };
-            Ok((included, glob(pattern)?))
+            // Package managers match the manifest, so `!**/test/**` excludes `packages/test`.
+            let pattern = if matches!(pattern, "" | ".") {
+                "package.json".to_owned()
+            } else {
+                format!("{pattern}/package.json")
+            };
+            Ok((included, glob(&pattern)?))
         })
         .collect()
 }
@@ -162,12 +168,49 @@ pub fn globs(patterns: &[String]) -> Result<Vec<Regex>> {
     patterns.iter().map(|pattern| glob(pattern)).collect()
 }
 
-/// `*` stays inside one path segment and `**` crosses them.
+/// `*` and `?` stay inside one path segment and `**` crosses them. `[ab]` and
+/// `{a,b}` offer alternatives.
 fn glob(pattern: &str) -> Result<Regex> {
-    let expression = regex::escape(pattern)
-        .replace(r"\*\*/", "(?:.*/)?")
-        .replace(r"\*\*", ".*")
-        .replace(r"\*", "[^/]*");
+    let mut expression = String::new();
+    let mut rest = pattern;
+    let mut open = 0;
+    while let Some(next) = rest.chars().next() {
+        let (length, text) = if rest.starts_with("**/") {
+            (3, "(?:.*/)?".to_owned())
+        } else if rest.starts_with("**") {
+            (2, ".*".to_owned())
+        } else {
+            let class = rest.find(']').filter(|_| next == '[');
+            match (next, class) {
+                ('*', _) => (1, "[^/]*".to_owned()),
+                ('?', _) => (1, "[^/]".to_owned()),
+                ('[', Some(end)) if end > 1 => {
+                    let inside = &rest[1..end];
+                    let (negated, inside) = match inside.strip_prefix(['!', '^']) {
+                        Some(inside) => ("^", inside),
+                        None => ("", inside),
+                    };
+                    let inside = inside.replace('\\', r"\\").replace('[', r"\[");
+                    (end + 1, format!("[{negated}{inside}]"))
+                }
+                ('{', _) if rest.contains('}') => {
+                    open += 1;
+                    (1, "(?:".to_owned())
+                }
+                (',', _) if open > 0 => (1, "|".to_owned()),
+                ('}', _) if open > 0 => {
+                    open -= 1;
+                    (1, ")".to_owned())
+                }
+                _ => {
+                    let length = next.len_utf8();
+                    (length, regex::escape(&rest[..length]))
+                }
+            }
+        };
+        expression.push_str(&text);
+        rest = &rest[length..];
+    }
     Regex::new(&format!("^{expression}$")).with_context(|| format!("invalid pattern `{pattern}`"))
 }
 
@@ -223,6 +266,13 @@ mod tests {
             ("packages/**", "packages/a/b", true),
             ("**/fixtures/**", "a/fixtures/b", true),
             ("@playground/*", "@playground/web", true),
+            ("@x/{a,b}", "@x/b", true),
+            ("@x/{a,b}", "@x/c", false),
+            ("packages/c{l,x}i", "packages/cxi", true),
+            ("packages/?ore", "packages/core", true),
+            ("packages/cl[ij]", "packages/clj", true),
+            ("packages/cl[!ij]", "packages/clj", false),
+            ("a.b", "axb", false),
         ] {
             assert_eq!(glob(pattern).unwrap().is_match(path), matches, "{pattern}");
         }

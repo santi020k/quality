@@ -62,6 +62,7 @@ words = [
     "noprofile",
     "norc",
     "NOSYSTEM",
+    "npmjs",
     "nuxt",
     "nvmrc",
     "OPENCODE",

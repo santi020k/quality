@@ -48,8 +48,10 @@ release:
 
 Every public package then gets a changelog, a tag such as `@scope/name@1.2.0`, a
 GitHub Release, and an npm release. Quality updates the lockfile after it changes
-versions and runs the root `build` script before it publishes. A new package needs
-no configuration. See [workspace settings](/configuration/#workspace-packages) to
+versions and runs the root `build` script before it publishes.
+
+A new package needs no configuration. Give it a change file, and it is published
+with the next release, not when its pull request merges. See [workspace settings](/configuration/#workspace-packages) to
 change a default or leave a package out.
 
 [Pawl](https://github.com/santi020k/pawl), for example, has two packages that
@@ -198,6 +200,11 @@ stops without writing when:
   is the only package manager Quality uses that replaces those ranges.
 - npm does not have the package yet and the workflow has only trusted publishing,
   which cannot create one.
+- `--package` leaves out a package that the chosen one needs and npm does not have.
+
+Packages that share a tag wait until a release gives them the same version.
+Quality reads npm without credentials under trusted publishing, so a package with
+restricted access also needs a token that can read it.
 
 A change file that lands after the version was prepared does not block it. It
 waits for the next release.

@@ -703,6 +703,37 @@ fn a_workspace_needs_only_its_exceptions() {
 }
 
 #[test]
+fn a_workspace_reads_patterns_like_pnpm() {
+    let directory = workspace();
+    let root = directory.path();
+    write(
+        root,
+        "quality.yml",
+        "version: 1\nrelease: { workspace: true }\n",
+    );
+    for (patterns, expected) in [
+        ("['!packages/core', 'packages/*']", "@x/a-policy"),
+        ("['packages/*', '!**/core/**']", "@x/a-policy"),
+        ("['packages/{core,other}']", "@x/core"),
+        ("['packages/c?r[de]']", "@x/core"),
+    ] {
+        write(
+            root,
+            "pnpm-workspace.yaml",
+            &format!("packages: {patterns}\n"),
+        );
+        let output = release(root, &["check", "--format", "json"]);
+        let checked = report(&String::from_utf8(output.stdout).unwrap());
+        assert_eq!(
+            checked["packages"].as_array().unwrap().len(),
+            1,
+            "{patterns}"
+        );
+        assert_eq!(checked["packages"][0]["name"], expected, "{patterns}");
+    }
+}
+
+#[test]
 fn add_finds_the_changed_packages() {
     let directory = workspace();
     let root = directory.path();
@@ -789,7 +820,8 @@ if [ "$1 $2" = "api --include" ]; then
     git/tags/*) reply 200 "{\"object\":{\"sha\":\"$(cat "$FAKE/objects/${path#git/tags/}")\",\"type\":\"commit\"}}" ;;
     git/commits/*) [ -e "$FAKE/missing-commit" ] && reply 404 '{}'; reply 200 '{}' ;;
     contents/*) file=${path#contents/}; ref=${file#*ref=}; file=${file%%\?*}
-      reply 200 "$(git show "$ref:$file")" ;;
+      text=$(git show "$ref:$file" 2>/dev/null) || reply 404 '{}'
+      reply 200 "$text" ;;
     releases/tags/*) tag=${path#releases/tags/}
       if [ -d "$FAKE/releases/$tag" ] && [ "$(cat "$FAKE/releases/$tag/draft")" = false ]; then reply 200 "$(release_json "$tag")"; fi
       reply 404 '{}' ;;
@@ -1177,6 +1209,100 @@ esac
         assert!(remote.writes().is_empty());
     }
 
+    fn set_version(root: &Path, package: &str, from: &str, to: &str) {
+        let path = format!("packages/{package}/package.json");
+        let text = read(root, &path).replace(
+            &format!("\"version\":\"{from}\""),
+            &format!("\"version\":\"{to}\""),
+        );
+        write(root, &path, &text);
+    }
+
+    #[test]
+    fn a_shared_tag_waits_until_its_packages_agree() {
+        let remote = Remote::with(workspace());
+        let root = remote.root();
+        set_version(root, "core", "1.0.0", "1.1.0");
+        write(
+            root,
+            "packages/core/CHANGELOG.md",
+            "# @x/core\n\n## 1.1.0\n\n- More\n",
+        );
+        commit_all(root, "Differ");
+        let output = remote.run(&["publish"]);
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("waits for the next release"));
+        assert!(remote.writes().is_empty());
+        assert!(
+            remote
+                .refused(&["publish", "--package", "@x/core"])
+                .contains("shares a tag")
+        );
+        assert_eq!(release(root, &["check"]).status.code(), Some(1));
+
+        change(root, "fix", "'@x/a-policy': patch", "Fix.");
+        succeeds(root, &["version"]);
+        commit_all(root, "Align");
+        remote.ok(&["publish"]);
+        assert!(remote.state("refs/v1.1.1").is_some());
+
+        // A package that joins later, and sorts first, waits for the next version.
+        write(
+            root,
+            "packages/a-first/package.json",
+            r#"{"name":"@x/a-first","version":"1.1.1"}"#,
+        );
+        change(root, "first", "'@x/a-first': minor", "Start.");
+        commit_all(root, "Join");
+        remote.writes();
+        remote.ok(&["publish"]);
+        assert!(remote.writes().is_empty());
+        succeeds(root, &["version"]);
+        commit_all(root, "Next");
+        remote.ok(&["publish"]);
+        assert!(remote.state("refs/v1.2.0").is_some());
+        assert!(
+            remote
+                .state("notes")
+                .unwrap()
+                .starts_with("## @x/a-first@1.2.0")
+        );
+    }
+
+    #[test]
+    fn publishing_follows_registries_and_dependencies() {
+        let remote = Remote::with(workspace());
+        let root = remote.root();
+        write(
+            root,
+            "quality.yml",
+            "version: 1\nrelease:\n  workspace:\n    tag: \"{directory}-v{version}\"\n",
+        );
+        write(
+            root,
+            "packages/core/package.json",
+            r#"{"name":"@x/core","version":"1.0.0","publishConfig":{"registry":"https://npm.example"}}"#,
+        );
+        commit_all(root, "Registry");
+        assert!(
+            remote
+                .refused(&["publish", "--package", "@x/a-policy"])
+                .contains("needs @x/core@^1.0.0")
+        );
+        remote.set("calls", "");
+        remote.ok(&["publish"]);
+        let calls = remote.state("calls").unwrap();
+        let core: Vec<&str> = calls
+            .lines()
+            .filter(|call| call.starts_with("npm view @x/core"))
+            .collect();
+        assert!(core.len() > 2);
+        assert!(
+            core.iter()
+                .all(|call| call.ends_with("--registry https://npm.example"))
+        );
+    }
+
     #[test]
     fn a_tag_waits_for_npm_and_trusted_publishing_needs_a_package() {
         let remote = Remote::with(workspace());
@@ -1192,6 +1318,25 @@ esac
                 .contains("no package named @x/core, @x/a-policy yet")
         );
         assert!(remote.writes().is_empty());
+
+        // The reference that actions/setup-node writes is not a token by itself.
+        remote.set(
+            "npmrc",
+            "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n",
+        );
+        for (token, allowed) in [
+            ("", false),
+            ("XXXXX-XXXXX-XXXXX-XXXXX", false),
+            ("real", true),
+        ] {
+            let output = remote
+                .prepare(&["publish", "--dry-run"])
+                .env("ACTIONS_ID_TOKEN_REQUEST_URL", "https://example.invalid")
+                .env("NODE_AUTH_TOKEN", token)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), allowed, "{token}");
+        }
 
         remote.set("npm-slow", "");
         assert!(remote.refused(&["publish"]).contains("no tag was created"));

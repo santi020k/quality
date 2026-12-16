@@ -660,6 +660,7 @@ pub fn merge_preset_text_with_gate(
         let manager = project_package_manager(project);
         // A repository script that already checks everything runs Pawl itself.
         let covered = canonical_script_detected
+            || config.tasks.contains_key("pawl")
             || config
                 .tasks
                 .values()

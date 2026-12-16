@@ -59,8 +59,9 @@ quality preset update --install
 
 The update removes the generated `eslint.config.mjs` and `prettier.config.mjs`, adds
 `pawl.config.json` and a `pawl` task, and installs Pawl and Biome. It stops first if
-you edited a generated file. To keep those edits, run `pawl migrate` before you
-update, which carries ESLint rules and formatting over.
+you edited a generated file. To keep those edits, run `npx @santi020k/pawl migrate`
+first, which carries ESLint rules and formatting over, review the result, and then
+add `--force` to the update.
 
 Pawl formats with its own standard style, so expect one large formatting change. Run
 `pawl fix` and commit it separately. Then uninstall `eslint`, `prettier`, and the

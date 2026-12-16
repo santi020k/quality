@@ -342,13 +342,15 @@ Each package accepts:
 | `npm`            | Directories to publish to npm.                                                                |
 
 Packages in one `fixed` list can use the same `tag`. They then share one GitHub
-Release, so `title`, `github_release`, `major_tag`, and `latest` must match.
+Release, so `title`, `github_release`, `major_tag`, and `latest` must match. Each
+package keeps its own `changelog`.
 
 ### Workspace packages
 
 `workspace: true` finds every public package with a name and a version. It reads
 `pnpm-workspace.yaml` or the `workspaces` field, or uses the root `package.json` in
-a repository with a single package. To change a default for all of them, use a
+a repository with a single package. A pattern that starts with `!` excludes a
+package wherever it is in the list. To change a default for all of them, use a
 mapping:
 
 ```yaml
@@ -370,7 +372,7 @@ release:
 | `private`        | Set to `true` to version private packages too. They never go to npm.                                                  |
 | `tag`            | Tag for every package, or `false`. Accepts `{name}` and `{directory}`. Public packages default to `{name}@{version}`. |
 | `title`          | GitHub Release title. Accepts the same placeholders.                                                                  |
-| `changelog`      | Set to `false` to write no changelogs. The default is `CHANGELOG.md` in each package.                                 |
+| `changelog`      | Set to `false` to write no changelogs. GitHub Releases need them, so turn off `tag` or `github_release` too.          |
 | `github_release` | Set to `false` to create only tags.                                                                                   |
 | `major_tag`      | Set to `true` to keep a major tag for every package.                                                                  |
 

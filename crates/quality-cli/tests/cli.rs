@@ -3690,7 +3690,7 @@ fn presets_replace_the_eslint_files_they_generated_before() {
         ("eslint.config.mjs", "outdated\n"),
         (
             "quality.yml",
-            "version: 1\ntools:\n  eslint: { enabled: true, required: true }\n  biome: { enabled: false }\n",
+            "version: 1\ntools:\n  eslint: { enabled: true, required: true }\n  biome: { enabled: false }\ntasks:\n  pawl: { command: make, args: [pawl] }\n",
         ),
         (
             ".quality-preset.json",
@@ -3722,7 +3722,8 @@ fn presets_replace_the_eslint_files_they_generated_before() {
             .unwrap();
     assert!(config["tools"].get("eslint").is_none());
     assert_eq!(config["tools"]["biome"]["enabled"], false);
-    assert_eq!(config["tasks"]["pawl"]["command"], "npm");
+    // Its own task stays too.
+    assert_eq!(config["tasks"]["pawl"]["command"], "make");
 }
 
 #[test]

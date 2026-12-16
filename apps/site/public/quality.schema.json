@@ -385,7 +385,14 @@
       },
       "anyOf": [
         {
-          "required": ["workspace"]
+          "required": ["workspace"],
+          "properties": {
+            "workspace": {
+              "not": {
+                "const": false
+              }
+            }
+          }
         },
         {
           "required": ["packages"],
@@ -641,7 +648,28 @@
           "description": "Package directories to publish to npm. Use an empty list for none."
         }
       },
-      "description": "One package. Without workspace, version is required."
+      "description": "One package. Without workspace, version is required.",
+      "not": {
+        "required": ["tag"],
+        "properties": {
+          "tag": {
+            "const": false
+          }
+        },
+        "anyOf": [
+          {
+            "required": ["title"]
+          },
+          {
+            "required": ["major_tag"],
+            "properties": {
+              "major_tag": {
+                "const": true
+              }
+            }
+          }
+        ]
+      }
     },
     "releaseStep": {
       "type": "object",

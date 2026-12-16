@@ -1236,7 +1236,7 @@ pub(crate) fn has_pawl_module_config(project: &Project) -> bool {
     PAWL_CONFIG_FILES
         .iter()
         .filter(|name| !name.ends_with(".json"))
-        .any(|name| project.has_file(name))
+        .any(|name| project.root.join(name).is_file())
 }
 
 const PAWL_PACKAGE: &str = "@santi020k/pawl";
