@@ -1032,7 +1032,7 @@ fn known_independent(scripts: &Scripts, tokens: &[String], depth: usize) -> Opti
         }
         "tsc" | "vue-tsc" if no_emit(arguments) && !has(&["-b", "--build"]) => Some("type check"),
         "prettier" if has(&["--check", "-c", "--list-different", "-l"]) => Some("format check"),
-        "cspell" | "codespell" | "typos" => Some("spell check"),
+        "cspell" | "codespell" | "typos" | "tilde" => Some("spell check"),
         "knip" => Some("unused-code check"),
         _ => None,
     }

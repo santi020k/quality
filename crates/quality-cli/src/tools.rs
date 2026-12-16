@@ -231,6 +231,7 @@ impl Tool {
                 "ktlint" => DiagnosticParser::KtlintJson,
                 "santi-og" => DiagnosticParser::SantiOgJson,
                 "typos" => DiagnosticParser::TyposJson,
+                "tilde" => DiagnosticParser::TildeJson,
                 "biome" | "oxlint" => DiagnosticParser::GithubAnnotations,
                 _ => DiagnosticParser::Generic,
             },
@@ -347,7 +348,7 @@ impl Tool {
                     | "vue"
                     | "svelte"
             ),
-            "codespell" | "typos" => true,
+            "codespell" | "typos" | "tilde" => true,
             "cspell" => matches!(
                 extension,
                 "astro"
@@ -461,6 +462,7 @@ impl Tool {
                 name,
                 "typos.toml" | "_typos.toml" | ".typos.toml" | "Cargo.toml" | "pyproject.toml"
             ),
+            "tilde" => matches!(name, "tilde.toml" | ".tilde.toml"),
             "knip" => {
                 name == "package.json"
                     || name.starts_with("knip.json")
@@ -507,7 +509,7 @@ impl Tool {
                 }
             }
             "swiftformat" | "eslint" | "prettier" | "biome" | "oxlint" | "cspell" | "codespell"
-            | "typos" => {
+            | "typos" | "tilde" => {
                 args.retain(|arg| arg != ".");
                 args.extend(files.iter().map(|path| file_argument(path)));
             }
@@ -549,6 +551,7 @@ impl Tool {
                 | "cspell"
                 | "codespell"
                 | "typos"
+                | "tilde"
         )
     }
 }
@@ -1032,6 +1035,17 @@ pub fn catalog() -> Vec<Tool> {
             fix_args: Some(&["--write-changes"]),
         },
         Tool {
+            id: "tilde",
+            name: "Tilde",
+            executable: "tilde",
+            install_hint: "Install Tilde from its repository (`cargo install --path . --locked`).",
+            detector: detects_tilde,
+            check_args: &["check", "--format", "json"],
+            format_check_args: None,
+            format_args: None,
+            fix_args: None,
+        },
+        Tool {
             id: "knip",
             name: "Knip",
             executable: "knip",
@@ -1265,6 +1279,12 @@ fn detects_typos(project: &Project) -> bool {
         || project_file_contains(project, "Cargo.toml", "[workspace.metadata.typos]")
         || project_file_contains(project, "Cargo.toml", "[package.metadata.typos]")
         || project_file_contains(project, "pyproject.toml", "[tool.typos]")
+}
+
+fn detects_tilde(project: &Project) -> bool {
+    ["tilde.toml", ".tilde.toml"]
+        .iter()
+        .any(|name| project.has_file(name))
 }
 
 fn project_file_contains(project: &Project, name: &str, section: &str) -> bool {
@@ -1612,6 +1632,7 @@ mod tests {
         std::fs::write(temp.path().join("cspell.config.yaml"), "version: '0.2'\n").unwrap();
         std::fs::write(temp.path().join(".codespellrc"), "[codespell]\n").unwrap();
         std::fs::write(temp.path().join("_typos.toml"), "[default]\n").unwrap();
+        std::fs::write(temp.path().join("tilde.toml"), "words = []\n").unwrap();
         std::fs::write(temp.path().join("knip.json"), "{}\n").unwrap();
         std::fs::write(
             temp.path().join(".github/workflows/actionlint.yml"),
@@ -1628,6 +1649,7 @@ mod tests {
         assert!(detected.contains(&"cspell"));
         assert!(detected.contains(&"codespell"));
         assert!(detected.contains(&"typos"));
+        assert!(detected.contains(&"tilde"));
         assert!(detected.contains(&"knip"));
         assert!(detected.contains(&"actionlint"));
     }
@@ -1731,6 +1753,37 @@ mod tests {
             .unwrap();
 
         assert_eq!(invocation.args, vec!["--no-progress", "README.md"]);
+    }
+
+    #[test]
+    fn tilde_checks_changed_paths_and_rechecks_the_project_after_a_configuration_change() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("tilde.toml"), "words = []\n").unwrap();
+        std::fs::write(temp.path().join("README.md"), "words\n").unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let tools = catalog();
+        let tilde = tools.iter().find(|tool| tool.id == "tilde").unwrap();
+        let args = |file: &str, operation| {
+            let changes = ChangeSet {
+                base: "HEAD".to_owned(),
+                resolved_base: "HEAD".to_owned(),
+                files: vec![PathBuf::from(file)],
+                deleted: Default::default(),
+                linked_inputs: Default::default(),
+            };
+            tilde
+                .invocation(&project, &ToolConfig::default(), operation, Some(&changes))
+                .map(|invocation| invocation.args)
+        };
+        assert_eq!(
+            args("README.md", Operation::Check).unwrap(),
+            ["check", "--format", "json", "README.md"]
+        );
+        assert_eq!(
+            args("tilde.toml", Operation::Check).unwrap(),
+            ["check", "--format", "json"]
+        );
+        assert!(args("README.md", Operation::Fix).is_none());
     }
 
     #[test]

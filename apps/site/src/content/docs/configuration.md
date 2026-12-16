@@ -219,7 +219,7 @@ ask:
 - `--independent-known` frees only steps that resolve to a read-only check:
   ESLint, Oxlint, Biome, Stylelint, markdownlint, actionlint, or ShellCheck
   without a fix flag; `tsc`/`vue-tsc` with `--noEmit`; Prettier with `--check`;
-  CSpell, codespell, or typos without a write flag; and Knip without `--fix`.
+  CSpell, codespell, typos, or tilde without a write flag; and Knip without `--fix`.
   Steps with output flags such as `--output-file` or `--reporter-file` keep
   their order so later steps can read the report. Builds, tests, and anything
   unrecognized also keep their order. A type check that
@@ -278,7 +278,7 @@ GitHub Actions `run:` commands that a broader wrapper intentionally includes;
 it changes `quality ci plan` coverage only and never changes what is executed.
 `parser` normalizes failed output with the same `generic`, `codespell`,
 `eslint-json`, `github-annotations`, `swiftlint-json`, `ktlint-json`,
-`santi-og-json`, `pawl-json`, and `typos-json` parsers available to repository tasks. The
+`santi-og-json`, `pawl-json`, `typos-json`, and `tilde-json` parsers available to repository tasks. The
 command must emit the format selected by the parser. Commands under `covers` must be non-empty single lines. See
 [Local CI and PR gates](/local-ci/) for execution and reporting behavior.
 

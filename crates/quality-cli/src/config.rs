@@ -113,6 +113,7 @@ pub enum DiagnosticParser {
     SantiOgJson,
     PawlJson,
     TyposJson,
+    TildeJson,
     GithubAnnotations,
 }
 

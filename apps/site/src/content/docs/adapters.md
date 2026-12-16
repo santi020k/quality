@@ -23,6 +23,7 @@ description: Supported analyzers and the extension model for additional tools.
 | Content               | CSpell          |   ✓   |       —        |
 | Content               | Codespell       |   ✓   |      fix       |
 | Content               | Typos           |   ✓   |      fix       |
+| Content               | Tilde           |   ✓   |       —        |
 | JavaScript/TypeScript | Knip            |   ✓   |       —        |
 | GitHub Actions        | Actionlint      |   ✓   |       —        |
 | Web metadata          | `@santi020k/og` |   ✓   |       —        |
@@ -140,8 +141,8 @@ custom:
 Use `file_mode: append` to append changed source paths to configured arguments. Use `project` for analyzers that must inspect the whole repository.
 
 Supported parsers are `generic`, `codespell`, `eslint-json`,
-`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, `pawl-json`, and
-`typos-json`. The `github-annotations` parser reads GitHub workflow-command
+`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, `pawl-json`,
+`typos-json`, and `tilde-json`. The `github-annotations` parser reads GitHub workflow-command
 lines such as `::error file=src/app.ts,line=3,col=5,title=rule-id::Message`
 from standard output. Generic diagnostics use:
 

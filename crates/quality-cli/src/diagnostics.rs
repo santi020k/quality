@@ -280,6 +280,7 @@ fn parse_structured(
         DiagnosticParser::KtlintJson => parse_ktlint_json(tool, root, working_directory, stdout),
         DiagnosticParser::SantiOgJson => parse_santi_og_json(tool, root, working_directory, stdout),
         DiagnosticParser::TyposJson => parse_typos_json(tool, root, working_directory, stdout),
+        DiagnosticParser::TildeJson => parse_tilde_json(tool, root, working_directory, stdout),
         DiagnosticParser::GithubAnnotations => {
             parse_github_annotations(tool, root, working_directory, stdout)
         }
@@ -297,7 +298,8 @@ fn resembles_structured_output(parser: DiagnosticParser, stdout: &str) -> bool {
         | DiagnosticParser::SwiftlintJson
         | DiagnosticParser::KtlintJson
         | DiagnosticParser::SantiOgJson
-        | DiagnosticParser::TyposJson => stdout
+        | DiagnosticParser::TyposJson
+        | DiagnosticParser::TildeJson => stdout
             .lines()
             .any(|line| line.trim_start().starts_with(['[', '{'])),
         DiagnosticParser::Codespell
@@ -314,7 +316,9 @@ fn self_delimiting(parser: DiagnosticParser, stdout: &str) -> bool {
     match parser {
         DiagnosticParser::EslintJson
         | DiagnosticParser::SwiftlintJson
-        | DiagnosticParser::SantiOgJson => true,
+        | DiagnosticParser::SantiOgJson
+        // Its closing summary counts the findings before it.
+        | DiagnosticParser::TildeJson => true,
         DiagnosticParser::KtlintJson => stdout.trim_start().starts_with('['),
         DiagnosticParser::TyposJson
         | DiagnosticParser::Codespell
@@ -379,6 +383,7 @@ fn parser_name(parser: DiagnosticParser) -> &'static str {
         DiagnosticParser::KtlintJson => "ktlint-json",
         DiagnosticParser::SantiOgJson => "santi-og-json",
         DiagnosticParser::TyposJson => "typos-json",
+        DiagnosticParser::TildeJson => "tilde-json",
         DiagnosticParser::GithubAnnotations => "github-annotations",
     }
 }
@@ -508,6 +513,76 @@ fn parse_typos_json(
         });
     }
     Some(diagnostics)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum TildeRecord {
+    Finding {
+        path: String,
+        line: u64,
+        column: u64,
+        rule: String,
+        word: String,
+        suggestions: Vec<String>,
+    },
+    Summary {
+        version: u32,
+        findings: usize,
+    },
+}
+
+/// Reads Tilde's JSON lines. The closing summary must count the findings before it, so a report
+/// that was cut short is unreadable instead of clean.
+fn parse_tilde_json(
+    tool: &str,
+    root: &Path,
+    working_directory: &Path,
+    output: &str,
+) -> Option<Vec<Diagnostic>> {
+    let mut diagnostics = Vec::new();
+    let mut complete = false;
+    for line in output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if complete {
+            return None;
+        }
+        match serde_json::from_str(line).ok()? {
+            TildeRecord::Finding {
+                path,
+                line,
+                column,
+                rule,
+                word,
+                suggestions,
+            } => {
+                let suggestion = if suggestions.is_empty() {
+                    "fix it, or add it to `words` in tilde.toml".to_owned()
+                } else {
+                    format!("suggested: {}", suggestions.join(", "))
+                };
+                diagnostics.push(Diagnostic {
+                    tool: tool.to_owned(),
+                    path: Some(normalize_path(root, working_directory, &path)),
+                    line: Some(line),
+                    column: Some(column),
+                    severity: "warning".to_owned(),
+                    message: format!("Unknown word `{word}`; {suggestion}"),
+                    rule: Some(rule),
+                });
+            }
+            TildeRecord::Summary { version, findings } => {
+                if version != 1 || findings != diagnostics.len() {
+                    return None;
+                }
+                complete = true;
+            }
+        }
+    }
+    complete.then_some(diagnostics)
 }
 
 /// Reads GitHub workflow-command annotations (`::error file=…,line=…::message`),
@@ -1193,6 +1268,37 @@ mod tests {
         assert_eq!(found[0].rule.as_deref(), Some("spelling"));
         assert!(found[0].message.contains("suggested: the"));
         assert!(baseline_safe);
+    }
+
+    #[test]
+    fn parses_tilde_json_and_refuses_an_incomplete_report() {
+        let finding = r#"{"type":"finding","path":"docs/a.md","line":3,"column":5,"rule":"unknown-word","word":"recieve","suggestions":["receive"]}"#;
+        let parse = |output: &str| {
+            parse_diagnostics(
+                DiagnosticParser::TildeJson,
+                "tilde",
+                Path::new("/project"),
+                output,
+                false,
+            )
+        };
+        let (found, baseline_safe) = parse(&format!(
+            "{finding}\n{}\n",
+            r#"{"type":"summary","version":1,"files":2,"findings":1}"#
+        ));
+        assert!(baseline_safe);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path.as_deref(), Some("docs/a.md"));
+        assert_eq!(found[0].line, Some(3));
+        assert_eq!(found[0].column, Some(5));
+        assert_eq!(found[0].rule.as_deref(), Some("unknown-word"));
+        assert_eq!(
+            found[0].message,
+            "Unknown word `recieve`; suggested: receive"
+        );
+
+        let (_, baseline_safe) = parse(finding);
+        assert!(!baseline_safe);
     }
 
     #[test]

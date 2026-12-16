@@ -41,6 +41,7 @@
         "cspell": { "$ref": "#/$defs/builtInTool" },
         "codespell": { "$ref": "#/$defs/builtInTool" },
         "typos": { "$ref": "#/$defs/builtInTool" },
+        "tilde": { "$ref": "#/$defs/builtInTool" },
         "knip": { "$ref": "#/$defs/builtInTool" },
         "actionlint": { "$ref": "#/$defs/builtInTool" },
         "santi-og": { "$ref": "#/$defs/builtInTool" }
@@ -177,7 +178,8 @@
         "ktlint-json",
         "santi-og-json",
         "pawl-json",
-        "typos-json"
+        "typos-json",
+        "tilde-json"
       ],
       "default": "generic"
     },

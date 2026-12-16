@@ -260,6 +260,7 @@ for configuration, result contracts, adoption, and release boundaries.
 | Content               | CSpell          |   yes |          — |
 | Content               | Codespell       |   yes |        fix |
 | Content               | Typos           |   yes |        fix |
+| Content               | Tilde           |   yes |          — |
 | JavaScript/TypeScript | Knip            |   yes |          — |
 | GitHub Actions        | Actionlint      |   yes |          — |
 | Web metadata          | `@santi020k/og` |   yes |          — |
@@ -361,8 +362,8 @@ custom:
 With `file_mode: append`, changed source paths are appended to the configured
 arguments. Use `project` for analyzers that must always inspect the whole
 project. Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
-`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, and
-`typos-json`. Generic diagnostics use the familiar format:
+`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`,
+`typos-json`, and `tilde-json`. Generic diagnostics use the familiar format:
 
 ```text
 path/to/file:line:column: warning: Message (rule-id)
