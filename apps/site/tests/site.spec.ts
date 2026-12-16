@@ -45,6 +45,17 @@ test("the homepage links directly to the Quality 3 upgrade guide", async ({ page
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Upgrade to Quality 3");
 });
 
+test("the header names the product once and the headline carries the message", async ({ page }) => {
+  await page.goto("/");
+  const home = page.getByRole("banner").getByRole("link", { name: "Quality by santi020k home", exact: true });
+  await expect(home).toHaveText("Quality by santi020k");
+  await expect(home).toBeInViewport({ ratio: 1 });
+  await expect(home.locator("img")).toHaveJSProperty("complete", true);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^One command\. Every\stool\.$/);
+  await expect(page.locator('main img[src="/logo.svg"]')).toHaveCount(0);
+  await expect(page.locator(".hero-preview")).toContainText("7 tools passed.");
+});
+
 test("theme and interactive controls survive client navigation and history", async ({ page }, testInfo) => {
   await page.goto("/");
   const toolbar = page.locator('meta[name="theme-color"]');

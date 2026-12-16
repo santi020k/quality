@@ -1,0 +1,114 @@
+---
+/**
+ * The homepage's example run: `quality check --changed origin/main` as a person sees it in a
+ * terminal. The marks, names, times, and summary come from a real run of Quality 3.0.0 on a demo
+ * repository with a Cargo crate, a Swift file, a TypeScript module, and a GitHub Actions workflow.
+ * Record it again when the terminal report changes; never edit a number by hand.
+ *
+ * The bars draw each recorded time on one scale. They are decoration: the times are the text.
+ */
+import { CopyButton, Icon } from "@santi020k/lumen-astro";
+
+const command = "quality check --changed origin/main";
+const [program, ...options] = command.split(" --");
+const run = {
+  scope: "Changed files: 4 against origin/main",
+  tools: [
+    { name: "Actionlint", seconds: 0.06 },
+    { name: "Biome", seconds: 0.29 },
+    { name: "Clippy", seconds: 0.23 },
+    { name: "Cargo fmt", seconds: 0.29 },
+    { name: "CSpell", seconds: 1.95 },
+    { name: "SwiftFormat", seconds: 0.08 },
+    { name: "SwiftLint", seconds: 0.25 },
+  ],
+  timing: "Ran 7 tools in 1.95s wall, 3.15s of task time.",
+};
+const longest = Math.max(...run.tools.map((tool) => tool.seconds));
+---
+
+<figure class="hero-preview">
+	<figcaption>
+		<span class="caption"><Icon name="terminal" decorative /> Example run</span>
+		<div class="copy">
+			<CopyButton value={command} size="sm" label="Copy check command" copiedLabel="Command copied" errorLabel="Copy failed" recoveryLabel="Copy command manually">
+				Copy<Fragment slot="copied">Copied</Fragment>
+			</CopyButton>
+		</div>
+	</figcaption>
+	<div class="screen">
+		<code class="command"><span class="program"><span class="prompt" aria-hidden="true">$ </span><b>{program}</b></span>{options.map((option) => <>{" "}<span class="option">--{option}</span></>)}</code>
+		<p class="scope">{run.scope}</p>
+		<ul>
+			{run.tools.map((tool) => (
+				<li>
+					<span class="mark" aria-hidden="true">✔</span>
+					<span>{tool.name}</span>
+					<span class="track" aria-hidden="true"><span class="bar" style={`--share: ${(tool.seconds / longest).toFixed(3)}; --time: ${tool.seconds}s`}></span></span>
+					<span class="time">{tool.seconds.toFixed(2)}s</span>
+				</li>
+			))}
+		</ul>
+		<div class="result">
+			<p><span class="badge">PASS</span> <strong>{run.tools.length} tools passed.</strong></p>
+			<p class="timing">{run.timing}</p>
+		</div>
+	</div>
+</figure>
+
+<style>
+	/* The terminal stays plum in both themes, so its colors are its own. */
+	.hero-preview {
+		--plum: #291027;
+		--plum-raised: #371a35;
+		--plum-line: #5b3857;
+		--ivory: #faf3eb;
+		--mauve: #cdb3cb;
+		--lilac: #d9afff;
+		container: preview / inline-size;
+		min-width: 0;
+		margin: 0;
+		overflow: hidden;
+		border: 1px solid var(--plum-line);
+		border-radius: 1rem;
+		background: var(--plum);
+		box-shadow: 0 1rem 2rem -1rem #29102766;
+		color: var(--ivory);
+		font: .875rem/1.5 var(--ui-font-mono);
+	}
+	figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .7rem; padding: .5rem .5rem .5rem 1.5rem; border-bottom: 1px solid var(--plum-line); background: var(--plum-raised); color: var(--ivory); }
+	.caption { display: inline-flex; align-items: center; gap: .65rem; font: 500 .8125rem/1.4 var(--ui-font); }
+	.caption :global(svg) { width: 1rem; height: 1rem; color: var(--lilac); }
+	.copy { display: grid; justify-items: end; gap: .4rem; margin-left: auto; }
+	.copy :global(button) { min-height: 2.25rem; border-color: var(--plum-line); background: transparent; box-shadow: none; color: var(--ivory); font: 500 .8125rem/1 var(--ui-font); }
+	.copy :global(button:hover) { border-color: var(--lilac); background: var(--plum); color: var(--ivory); }
+	.hero-preview :global(:focus-visible) { outline-color: var(--lilac); outline-offset: 2px; }
+	.screen { padding: 1.5rem; }
+	.command { font: inherit; font-size: .9375rem; overflow-wrap: anywhere; }
+	.command b { font-weight: 600; }
+	.prompt, .option, .mark { color: var(--lilac); }
+	/* A narrow terminal breaks the command before an option, never inside one. */
+	.program, .option { white-space: nowrap; }
+	p { margin: 0; }
+	.scope, .time, .timing { color: var(--mauve); }
+	.scope { margin-top: .5rem; }
+	ul { display: grid; gap: .75rem; margin: 1.5rem 0; padding: 0; list-style: none; }
+	li { display: grid; grid-template-columns: 1rem 7rem minmax(0, 1fr) auto; align-items: center; gap: .75rem; }
+	.track { height: .3rem; overflow: hidden; border-radius: 1rem; background: var(--plum-raised); }
+	.bar { display: block; height: 100%; border-radius: inherit; background: var(--lilac); width: calc(var(--share) * 100%); transform-origin: left; animation: run var(--time) linear backwards; }
+	.result { display: grid; gap: .5rem; padding-top: 1.25rem; border-top: 1px solid var(--plum-line); }
+	.badge { display: inline-block; margin-right: .35rem; padding: .1rem .5rem; border-radius: .3rem; background: var(--lilac); color: var(--plum); font-weight: 700; }
+	strong { font-weight: 600; }
+	.timing { font-size: .8125rem; }
+	@keyframes run { from { transform: scaleX(0); } }
+	@container preview (max-width: 24rem) {
+		figcaption { padding-left: 1rem; }
+		.screen { padding: 1.1rem 1rem; }
+		/* The command and its scope line each fit one line on a phone. */
+		.command { font-size: .765rem; }
+		.scope, .timing { font-size: .75rem; }
+		ul { gap: .6rem; }
+		li { grid-template-columns: 1rem minmax(0, 6.25rem) minmax(0, 1fr) auto; gap: .5rem; }
+	}
+	@media (prefers-reduced-motion: reduce) { .bar { animation: none; } }
+</style>

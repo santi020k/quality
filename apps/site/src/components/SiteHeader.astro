@@ -25,7 +25,8 @@ const isCurrent = (href: string) =>
 <header class="site-header" data-site-header>
 	<div class="site-nav">
 		<a class="wordmark" href="/" aria-label="Quality by santi020k home">
-			<img class="brand-lettering" src="/logo.svg" alt="" width="164" height="43" />
+			<img class="brand-icon" src="/favicon.svg" alt="" width="36" height="36" />
+			<span class="brand-name">Quality <span class="brand-byline">by santi020k</span></span>
 		</a>
 		<NavigationMenu class="nav-links" variant="unstyled" aria-label="Primary navigation">
 			{links.map((link) => <a class="nav-link" href={link.href} aria-current={isCurrent(link.href) ? 'page' : undefined}>{link.label}</a>)}

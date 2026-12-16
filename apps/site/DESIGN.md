@@ -1,9 +1,11 @@
 # Quality documentation design
 
-The site pairs the lowercase Wildcard wordmark and serif headings with Lumen’s
-self-hosted Inter for interface text. Curved braces enclose the name. The
-asterisk above the `i` stands for every tool in one command. The braces close
-around that asterisk to form the `{*}` icon.
+The header names the product with the `{*}` icon tile, “Quality”, and a quieter
+“by santi020k”. The homepage opens with its message as the headline, so the
+lowercase Wildcard wordmark appears only in the footer. Serif headings pair with
+Lumen’s self-hosted Inter for interface text. In the wordmark, curved
+braces enclose the name. The asterisk above the `i` stands for every tool in one
+command. The braces close around that asterisk to form the `{*}` icon.
 
 The site sets `color-scheme` on the logo image so `public/logo.svg` follows the
 selected theme. Plum (`#291027`) and violet (`#773dc3`) switch to ivory
@@ -23,8 +25,11 @@ touch icon uses the full mark on an opaque lilac square (`#e0baf7`).
 - `src/lib/docs-navigation.ts` is the source of guide order for the sidebar,
   mobile menus, previous/next links, and language-model documentation endpoints.
 - `src/pages/index.astro` owns homepage composition and its scoped styles.
-  The example terminal uses Lumen CopyButton. CodeTabs provides keyboard navigation,
-  clipboard recovery, and a scroll cue when commands overflow.
+  CodeTabs provides keyboard navigation, clipboard recovery, and a scroll cue
+  when commands overflow.
+- `src/components/ExampleRun.astro` is the terminal in the homepage opening. Its
+  tools, times, and summary are the output of one real run; record it again
+  instead of editing a number. It uses Lumen CopyButton.
 - `src/pages/[slug].astro` applies one reading template to every guide.
   Tables of contents come from rendered headings; every guide exposes its
   Markdown source and neighboring pages. Article content is never hidden behind
