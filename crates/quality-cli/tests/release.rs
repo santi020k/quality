@@ -616,7 +616,7 @@ if [ "$1 $2" = "api --include" ]; then
       sha=$(cat "$FAKE/refs/$tag"); type=commit; [ -e "$FAKE/objects/$sha" ] && type=tag
       reply 200 "{\"object\":{\"sha\":\"$sha\",\"type\":\"$type\"}}" ;;
     git/tags/*) reply 200 "{\"object\":{\"sha\":\"$(cat "$FAKE/objects/${path#git/tags/}")\",\"type\":\"commit\"}}" ;;
-    git/commits/*) [ -e "$FAKE/unpushed" ] && reply 404 '{}'; reply 200 '{}' ;;
+    git/commits/*) [ -e "$FAKE/missing-commit" ] && reply 404 '{}'; reply 200 '{}' ;;
     contents/*) file=${path#contents/}; ref=${file#*ref=}; file=${file%%\?*}
       reply 200 "$(git show "$ref:$file")" ;;
     releases/tags/*) tag=${path#releases/tags/}
@@ -846,9 +846,9 @@ esac
         assert!(remote.refused(&["publish"]).contains("without its tag"));
         fs::remove_dir_all(remote.fake.join("releases/v1.0.1")).unwrap();
 
-        remote.set("unpushed", "");
+        remote.set("missing-commit", "");
         assert!(remote.refused(&["publish"]).contains("not on GitHub"));
-        fs::remove_file(remote.fake.join("unpushed")).unwrap();
+        fs::remove_file(remote.fake.join("missing-commit")).unwrap();
         write(root, "README.md", "Use app@v1.0.0.\n");
         commit_all(root, "Drift");
         assert!(remote.refused(&["publish"]).contains("not ready"));
