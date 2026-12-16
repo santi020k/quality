@@ -138,8 +138,7 @@ no persisted application-data migration.
 
 ## Release notes
 
-Reviewed Changesets remain the source of version intent and migration notes.
-The owned `scripts/changelog.mjs` renderer formats those notes deterministically
-without GitHub enrichment or network access. Changesets remains responsible for
-version propagation. Native manifest adapters remain repository-owned. A change
-fragment never substitutes for source-based impact analysis.
+Change files in `.changeset` remain the source of version intent and migration
+notes. [`quality release`](../apps/site/src/content/docs/releases.md) turns them
+into versions and changelogs without network access. A change file never
+substitutes for source-based impact analysis.

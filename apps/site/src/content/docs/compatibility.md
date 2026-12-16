@@ -11,7 +11,8 @@ versions it cannot interpret instead of silently changing their meaning.
 
 The native JSON produced by `check`, `format`, `fix`, `doctor`, `repositories`,
 `ci plan`, `ci local`, `ci history`, `ci show`, `ci compare`, `impact plan`, and
-`impact verify` includes `schema_version: 1`. Consumers should require a schema
+`impact verify`, and by `release check`, `release status`, and `release publish`,
+includes `schema_version: 1`. Consumers should require a schema
 version they understand. Published schemas validate the exact current producer
 contract. Forward-compatible report readers should validate the fields they
 consume and tolerate newly added report fields. Configuration and impact
@@ -30,7 +31,7 @@ Published schemas describe the current contract:
 - [`impact plans`](/quality-impact-plan.schema.json)
 - [`impact execution results`](/quality-impact-results.schema.json)
 - [`impact verification reports`](/quality-impact-verification.schema.json)
-- [`release check` reports](/quality-release.schema.json) (experimental)
+- [`release check`, `release status`, and `release publish` reports](/quality-release.schema.json)
 - [`quality.yml`](/quality.schema.json)
 
 Impact configuration and execution results also use `schema_version: 1`. Their
@@ -45,10 +46,6 @@ adapter IDs, GitHub Action input and output names, and fields required by the
 published report schemas remain compatible. New optional fields, adapters, and
 flags may be added. Removing or changing the meaning or type of an existing
 contract requires a new CLI major release or report schema version.
-
-`quality release`, its `release` configuration section, and its report are
-experimental. They can change in a minor release until this page lists them as
-stable.
 
 The `agent` format is a bounded human- and model-readable Markdown presentation,
 not a versioned machine contract. Its headings and limits may evolve within a
@@ -91,10 +88,10 @@ upstream analyzer requires a different invocation.
 
 ## Upgrade and rollback
 
-Pin exact release tags in CI for reproducibility. Review the changelog and
-Changesets, update the pinned version, then run `quality doctor` and the full
+Pin exact release tags in CI for reproducibility. Review the changelog, update the pinned version, then run `quality doctor` and the full
 repository gate. Keep the previous binary and configuration available. To
-[roll back](/upgrading-to-quality-3/#roll-back), restore the working
+[roll back](/upgrading-to-quality-4/#roll-back), restore the working
 `quality.yml`, scripts and version pins together, then rerun the full gate.
 
-To move from 2.x, follow [Upgrade to Quality 3](/upgrading-to-quality-3/).
+To move from 3.x, follow [Upgrade to Quality 4](/upgrading-to-quality-4/). From
+2.x, start with [Upgrade to Quality 3](/upgrading-to-quality-3/).

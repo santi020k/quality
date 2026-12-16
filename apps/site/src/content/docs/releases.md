@@ -1,0 +1,209 @@
+---
+
+title: Releases
+description: Version, tag, and publish packages from change files with quality release, locally and in GitHub Actions.
+---
+
+`quality release` turns small change files into versions, changelogs, Git tags,
+GitHub Releases, and npm packages. It replaces Changesets and the workflow
+scripts around it, and it reads the change files that Changesets wrote.
+
+Releases are optional. Nothing here runs during `quality check`, and a
+repository without a `release` section is unaffected.
+
+## How a release happens
+
+1. A pull request that users will notice adds a change file.
+2. When it merges, Quality opens a release pull request with the next versions
+   and changelogs, and updates it as more changes land.
+3. Merging that pull request publishes: npm packages first, then the tag and the
+   GitHub Release.
+
+Running the same step again is safe. Quality reads what already exists before it
+writes, so a finished release changes nothing and an interrupted one continues.
+
+## Set up a repository
+
+Run these from the repository root. They need a `quality.yml`, which
+`quality init` creates.
+
+```bash
+quality release init --dry-run   # Print the proposed section
+quality release init             # Add it to quality.yml
+quality release workflow         # Create .github/workflows/release.yml
+quality release status           # Show what would be released
+```
+
+`init` reads `package.json` workspaces or a root `Cargo.toml`, follows the tags
+the repository already uses, and converts `.changeset/config.json` when there is
+one. Review the section before you commit it. It lists every package that would be
+published to npm.
+
+In GitHub, open **Settings → Actions → General** and allow GitHub Actions to
+create pull requests. Checks do not run on a pull request opened with the
+default token. If your branch rules require them, add a fine-grained
+`RELEASE_TOKEN` secret with read and write access to contents and pull requests.
+
+## Describe a change
+
+```bash
+quality release add minor --message "Export reports as CSV."
+quality release add patch --package api --package web --message "Fix time zones."
+quality release add --empty
+```
+
+The command writes a Markdown file to `.changeset`. You can also write it by
+hand. A package takes the highest level among its pending changes.
+
+```md
+---
+
+api: patch
+web: minor
+---
+
+Export reports as CSV.
+```
+
+`--empty` records that the work needs no release. To require a change file in
+pull requests, add this to CI with the full Git history:
+
+```bash
+quality release status --since "origin/$GITHUB_BASE_REF"
+```
+
+It fails when a package's files changed without a new change file.
+
+## Prepare versions
+
+The workflow runs `quality release pr`, which prepares versions on the
+`release/next` branch and opens or updates its pull request. Quality owns that
+branch and force-pushes it, so do not commit there. If another `release/*` pull
+request is open, it does nothing.
+
+To prepare a release yourself, run the same step locally:
+
+```bash
+quality release version --dry-run
+quality release version
+quality release check
+```
+
+`version` updates each version file, the places listed in `sync`, and the
+changelogs. It removes the change files it used, then runs your `after_version`
+commands to refresh lockfiles and generated files.
+
+Packages that install a released package through `dependencies`,
+`optionalDependencies`, or `peerDependencies` get a patch release when the new
+version leaves their range. A range that combines alternatives, such as
+`^4 || ^5`, is left as you wrote it.
+
+### Prereleases
+
+```bash
+quality release version --prerelease rc   # 2.0.0-rc.0, then 2.0.0-rc.1
+quality release version                   # 2.0.0
+```
+
+Change files stay until the stable version, so its changelog covers everything.
+A prerelease is marked as one on GitHub, published to npm under its own tag such
+as `rc`, and never becomes the latest release.
+
+## Publish
+
+```bash
+quality release publish --dry-run   # Read the remote state only
+quality release publish
+```
+
+For each package whose version is not released yet, `publish`:
+
+1. Publishes its npm packages. npm versions cannot be replaced, so a tag never
+   announces a package that is missing.
+2. Creates an annotated tag on the current commit.
+3. Creates a draft GitHub Release with the changelog section as its notes,
+   uploads any `--assets`, then makes it public.
+4. Moves the major tag when `major_tag` is on, and marks the latest release.
+   Both only move forward.
+
+It uses your `gh`, `git`, and `npm` or `pnpm`, which hold the credentials. It
+stops without writing when:
+
+- GitHub or npm cannot be read. Only an explicit "not found" counts as unreleased.
+- The tag exists on a commit that declares another version.
+- Versions, changelogs, or change files do not agree.
+- Tracked files have uncommitted changes.
+
+The generated workflow asks for `id-token: write` when a package goes to npm, so
+you can use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers)
+instead of a stored token. Add the repository and `release.yml` as a trusted
+publisher for each package.
+
+### Attach binaries
+
+Build and test first, then publish the files together with the release:
+
+```bash
+quality release publish --package cli --assets dist --no-promote
+# Test the published files, then:
+quality release promote --package cli
+```
+
+`--no-promote` leaves the major tag and the latest release where they are until
+`promote`. Quality publishes itself this way. See its
+[release workflow](https://github.com/santi020k/quality/blob/main/.github/workflows/release.yml).
+
+### Recover
+
+Run the failed workflow again on the same commit. Quality finds the tag or draft
+and continues from there. Never move a version tag. If the code needs a fix,
+release a new version.
+
+Releases created with the default workflow token do not start other workflows.
+If one must react to a new tag, use `RELEASE_TOKEN` or call it directly.
+
+## Move from Changesets
+
+1. Install Quality 4 everywhere the repository runs it. Quality 3 rejects the
+   `release` section.
+2. Run `quality release init`. It converts `fixed`, `linked`, ignored packages,
+   and the changelog repository.
+3. Run `quality release status` and compare it with `pnpm changeset status`.
+4. Run `quality release workflow --force` to replace the old release workflow, or
+   edit it by hand if it also builds or deploys.
+5. Remove `@changesets/cli`, its changelog package, `.changeset/config.json`, and
+   the scripts that called them. Keep the pending change files.
+
+| Changesets                 | Quality                                   |
+| -------------------------- | ----------------------------------------- |
+| `changeset`                | `quality release add`                     |
+| `changeset status --since` | `quality release status --since`          |
+| `changeset version`        | `quality release version`                 |
+| `changeset pre enter rc`   | `quality release version --prerelease rc` |
+| `changeset publish`, `tag` | `quality release publish`                 |
+| `changesets/action`        | `quality release pr`                      |
+
+Quality differs in one case: it does not rewrite a range with alternatives, such
+as `^4 || ^5`, when a dependency moves past it. Edit that range yourself.
+
+## Command summary
+
+| Command    | Writes                                    | Network |
+| ---------- | ----------------------------------------- | ------- |
+| `init`     | `quality.yml`                             | No      |
+| `workflow` | `.github/workflows/release.yml`           | No      |
+| `add`      | One change file                           | No      |
+| `status`   | Nothing                                   | No      |
+| `version`  | Version files, changelogs, change files   | No      |
+| `check`    | Nothing                                   | No      |
+| `sync`     | Files listed in `sync`                    | No      |
+| `notes`    | Nothing, or the `--output` file           | No      |
+| `pr`       | A branch and its pull request             | Yes     |
+| `publish`  | npm packages, tags, and GitHub Releases   | Yes     |
+| `promote`  | The major tag and the latest release mark | Yes     |
+
+`version` can use the network through your `after_version` commands.
+
+See [release configuration](/configuration/#releases) for every setting and the
+[report schema](/quality-release.schema.json) for `--format json` with `check`,
+`status`, and `publish`.

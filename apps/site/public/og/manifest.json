@@ -261,6 +261,26 @@
       ],
       "title": "Language-aware presets"
     },
+    "/releases/": {
+      "alt": "Releases — Quality by santi020k",
+      "description": "Version, tag, and publish packages from change files with quality release, locally and in GitHub Actions.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "releases.webp",
+          "primary": true,
+          "url": "/og/pages/releases.webp?v=6ac6a9f288b7",
+          "version": "6ac6a9f288b7",
+          "width": 1200
+        }
+      ],
+      "pathname": "/releases/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Releases"
+    },
     "/upgrading-to-quality-3/": {
       "alt": "Upgrade to Quality 3 — Quality by santi020k",
       "description": "Move a repository from Quality 2.x to 3.0, with what changed, what to edit, and how to roll back.",
@@ -280,6 +300,26 @@
         "TechArticle"
       ],
       "title": "Upgrade to Quality 3"
+    },
+    "/upgrading-to-quality-4/": {
+      "alt": "Upgrade to Quality 4 — Quality by santi020k",
+      "description": "Move a repository from Quality 3 to 4, adopt releases and Tilde when you want them, and roll back.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "upgrading-to-quality-4.webp",
+          "primary": true,
+          "url": "/og/pages/upgrading-to-quality-4.webp?v=2352b44f80a0",
+          "version": "2352b44f80a0",
+          "width": 1200
+        }
+      ],
+      "pathname": "/upgrading-to-quality-4/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Upgrade to Quality 4"
     }
   },
   "version": 1

@@ -30,7 +30,7 @@ Website and documentation: <https://quality.santi020k.com>
 [Contributing](CONTRIBUTING.md)
 
 > Status: stable. The CLI, configuration, reports, and Action follow the documented
-> [compatibility policy](https://quality.santi020k.com/docs/compatibility/).
+> [compatibility policy](https://quality.santi020k.com/compatibility/).
 
 **Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install for development](#install-for-development) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 
@@ -329,7 +329,8 @@ supported commands.
 
 Presets select one spelling adapter: CSpell for JavaScript repositories,
 Codespell for Python repositories, and Typos for other recommended or strict
-native-language repositories. Explicit `quality.yml` configuration can enable
+native-language repositories. A repository with a `tilde.toml` keeps
+[Tilde](https://github.com/santi020k/tilde) instead. Explicit `quality.yml` configuration can enable
 a different combination.
 
 The adapters use repository-local executables where that is conventional:
@@ -462,6 +463,22 @@ tasks:
     extensions: [ts, tsx, astro]
     config_files: [package.json, tsconfig.json, pnpm-lock.yaml]
 ```
+
+## Release packages
+
+`quality release` replaces Changesets and the workflow scripts around it. It
+turns change files into versions, changelogs, tags, GitHub Releases, and npm
+packages, and reruns safely:
+
+```sh
+quality release init                    # Configure it, converting Changesets
+quality release workflow                # Create the GitHub workflow
+quality release add minor -m "Add CSV." # Describe a change
+quality release status                  # Preview the next versions
+```
+
+This repository releases itself the same way. See the
+[releases guide](https://quality.santi020k.com/releases/).
 
 ## Adopt incrementally with a baseline
 
@@ -626,7 +643,8 @@ playground workflow automatically.
 
 | Resource                                                                      | Use it for                                              |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------- |
-| [Upgrade to Quality 3](https://quality.santi020k.com/upgrading-to-quality-3/) | Moving a repository from Quality 2.x to 3.0.            |
+| [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/) | Moving a repository from Quality 3.x to 4.0.            |
+| [Releases](https://quality.santi020k.com/releases/)                           | Versioning, tagging, and publishing packages.           |
 | [Contributing](CONTRIBUTING.md)                                               | Contributor setup and validation workflow.              |
 | [Security policy](SECURITY.md)                                                | Private vulnerability reporting and support boundaries. |
 

@@ -1,0 +1,81 @@
+---
+
+title: Upgrade to Quality 4
+description: Move a repository from Quality 3 to 4, adopt releases and Tilde when you want them, and roll back.
+---
+
+Most repositories upgrade by changing the version pin. Quality 4 keeps the
+`quality.yml` format, commands, adapter IDs, exit codes, report schemas, and
+GitHub Action inputs from 3.x. It adds two things you can adopt when you are
+ready: [releases](/releases/) and the [Tilde spell checker](/adapters/#tilde).
+
+## Change the version
+
+Upgrade every place that runs Quality in one change:
+
+- `.quality-version` in the repository root. Quality refuses to run when this
+  file names another version, so tell contributors to upgrade too. On macOS or
+  Linux, run:
+
+  ```bash
+  curl --proto '=https' --tlsv1.2 -fsSL \
+    https://raw.githubusercontent.com/santi020k/quality/v4.0.0/install.sh \
+    | sh -s -- santi020k/quality v4.0.0
+  ```
+
+  On Windows, follow the [installation steps](/getting-started/#windows-x86-64).
+
+- The Action: `uses: santi020k/quality@v4.0.0` with `version: v4.0.0`.
+- The reusable pnpm workflow: its commit SHA and `quality-version: v4.0.0`.
+- Install commands in CI images, containers, and onboarding scripts.
+
+Then run the full gate:
+
+```bash
+quality doctor
+quality check
+```
+
+Regenerate stored `quality impact` plans, because a plan must be verified by the
+version that made it.
+
+If you still run 2.x, follow [Upgrade to Quality 3](/upgrading-to-quality-3/)
+first. Its changes to workflow generation, Pawl, and agent output still apply.
+
+## Release with Quality
+
+Quality can now version, tag, and publish packages. If the repository uses
+Changesets, your pending change files keep working:
+
+```bash
+quality release init
+quality release status
+```
+
+Follow [Move from Changesets](/releases/#move-from-changesets) for the complete
+change. Commit the `release` section only after every machine runs Quality 4,
+because Quality 3 rejects it as an unknown key.
+
+## Check spelling with Tilde
+
+[Tilde](https://github.com/santi020k/tilde) is a spell checker for code and
+documentation. Quality detects `tilde.toml` and reports its findings like any
+other adapter. To move from CSpell:
+
+```bash
+tilde import cspell.config.yaml
+tilde check
+```
+
+Then remove the CSpell configuration and dependency, and replace `cspell` with
+`tilde` in `quality.yml`. Tilde is an early release with binaries for macOS and
+Linux; on Windows, install it with Cargo. CSpell, Codespell, and Typos remain
+supported, and presets still choose them unless the repository has a
+`tilde.toml`.
+
+## Roll back
+
+Restore the previous `quality.yml`, `.quality-version`, Action pin, and workflow
+files from Git, then reinstall Quality 3. Quality 3 rejects the `release`
+section and the `tilde` adapter. Tags, GitHub Releases, and npm packages that
+Quality 4 created stay valid, and Changesets can read the remaining change files.

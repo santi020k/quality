@@ -400,27 +400,31 @@ for the configuration and result contracts, cache boundaries, and migration.
 
 ## `quality release`
 
-These commands verify and prepare one version. They work offline, need no
-credentials, and never change Git state. They are experimental and may change in
-a minor release. Configure them with the
-[`release` section](/configuration/#release-preparation).
+Version, tag, and publish packages from change files. The
+[releases guide](/releases/) walks through the whole flow, and the
+[`release` section](/configuration/#releases) configures it.
 
 ```bash
-quality release sync --dry-run       # Preview the files that would change
-quality release sync                 # Copy the source version into them
-quality release check --tag "$TAG"   # Verify the version and its tag
-quality release check --format json  # Print a versioned report
-quality release notes --output notes.md
+quality release init                      # Add the section, converting Changesets
+quality release workflow                  # Create the GitHub workflow
+quality release add minor -m "Add CSV."   # Describe a change
+quality release status --since main       # Preview versions and require change files
+quality release version --prerelease rc   # Apply the changes; omit the flag for a stable version
+quality release check --tag "$TAG"        # Verify versions, notes, changes, and the tag
+quality release sync --check              # Compare the files that repeat a version
+quality release notes --output notes.md   # Extract the current version's notes
+quality release pr                        # Open or update the release pull request
+quality release publish --dry-run         # Read the remote state, then omit the flag to publish
+quality release promote                   # Move the major tag and the latest release
 ```
 
-`quality release check` reports every problem it finds and exits `1` if there
-are any. It covers mismatched version files, missing, repeated, or empty
-changelog sections, pending Changesets, and an unexpected tag. Invalid
-configuration and unreadable files exit `2`.
+With several packages, `add`, `check`, `publish`, and `promote` accept a
+repeatable `--package`, and `notes` requires one. `check`, `status`, and `publish`
+support `--format json`.
 
-`quality check` does not run these rules, because pending Changesets are normal
-on feature branches. Run them on release branches and before publishing.
-Quality does not choose versions, create tags, or publish packages.
+`status --since`, `check`, and `sync --check` exit `1` when they find a problem.
+Invalid configuration, unreadable files, and failed requests exit `2`.
+`quality check` never runs any of these commands.
 
 ## `quality ci github`
 

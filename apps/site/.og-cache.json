@@ -79,11 +79,23 @@
       "fingerprint": "979a20f561a3595c6e3e2412d87aaecfe6e2ac1d1a8d45dd14e3645d35f9617f",
       "output": "presets.webp"
     },
+    "releases.webp": {
+      "baseDirectory": "public/og/pages",
+      "digest": "ed27ccab9852a92d01a670cf7b6bcfdfb626eb244cbe3d54a9d6b32137064d9e",
+      "fingerprint": "6ac6a9f288b7716b0e52bb59102aabfb4c789aaf254fdfc532bdaa12e5d308aa",
+      "output": "releases.webp"
+    },
     "upgrading-to-quality-3.webp": {
       "baseDirectory": "public/og/pages",
       "digest": "ee0303a0eb93ce7015dfb03fd455497469c8a9fb834f6dad709c923f20291dec",
       "fingerprint": "9dfd5c151b9e3dc0385a5c5b7df38fc08443bf028e77e371ac0756251b0e24b0",
       "output": "upgrading-to-quality-3.webp"
+    },
+    "upgrading-to-quality-4.webp": {
+      "baseDirectory": "public/og/pages",
+      "digest": "19f61e4b1978ce80b61a555a538cae8f4aec01da2931dc0554eb7e20b0b89761",
+      "fingerprint": "2352b44f80a0d57f21ca9512e471a8a74f6a1c9d4495583824e2597503375edb",
+      "output": "upgrading-to-quality-4.webp"
     }
   },
   "generatorVersion": "1.2.2",

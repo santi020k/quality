@@ -36,13 +36,13 @@ for (const theme of ["light", "dark"]) {
   }
 }
 
-test("the homepage links directly to the Quality 3 upgrade guide", async ({ page }) => {
+test("the homepage links directly to the Quality 4 upgrade guide", async ({ page }) => {
   await page.goto("/");
-  const upgrade = page.getByRole("main").getByRole("link", { name: "Upgrade to Quality 3", exact: true });
+  const upgrade = page.getByRole("main").getByRole("link", { name: "Upgrade to Quality 4", exact: true });
   await expect(upgrade).toBeInViewport({ ratio: 1 });
   await upgrade.click();
-  await expect(page).toHaveURL(/\/upgrading-to-quality-3\/$/);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Upgrade to Quality 3");
+  await expect(page).toHaveURL(/\/upgrading-to-quality-4\/$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Upgrade to Quality 4");
 });
 
 test("the header names the product once and the headline carries the message", async ({ page }) => {
@@ -226,7 +226,7 @@ test("site search opens from the keyboard and follows a section result", async (
   const field = dialog.getByRole("searchbox", { name: "Search guides" });
   await expect(field).toBeFocused();
   await field.fill("upgrade");
-  await expect(dialog.getByRole("link").first()).toHaveAttribute("href", /\/upgrading-to-quality-3\/$/);
+  await expect(dialog.getByRole("link").first()).toHaveAttribute("href", /\/upgrading-to-quality-4\/$/);
   await field.fill("pawl integration");
   const result = dialog.getByRole("link", { name: /^Pawl integration/ });
   await expect(result).toBeVisible();

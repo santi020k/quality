@@ -5,10 +5,10 @@
 Before relying on the automated release path, verify these external settings
 without exposing their values:
 
-- The Release PR workflow can create pull requests. Either enable **Allow
-  GitHub Actions to create and approve pull requests** in the repository's
-  Actions settings or provide a fine-grained `CHANGESETS_TOKEN` Actions secret
-  with Contents and Pull requests read/write access.
+- The Release PR workflow can create pull requests. Enable **Allow GitHub
+  Actions to create and approve pull requests** in the repository's Actions
+  settings. Add a fine-grained `RELEASE_TOKEN` Actions secret with Contents and
+  Pull requests read/write access so that checks run on the pull request it opens.
 - The repository's Infisical OIDC identity can read the `prod` environment at
   `/github/deploy-site`, where `CLOUDFLARE_ACCOUNT_ID` and
   `CLOUDFLARE_API_TOKEN` are shared secrets with only the permissions needed to
@@ -16,31 +16,38 @@ without exposing their values:
 
 ## Prepare a release
 
+This repository releases itself with [`quality release`](apps/site/src/content/docs/releases.md),
+configured in the `release` section of `quality.yml`. `pnpm release` runs the
+commands from the current source. The `quality` package covers the CLI and the
+Action, which share one version. The `site` package has its own version and no tag.
+
+For a routine release, add change files with each pull request
+(`pnpm release add minor --package quality --message "..."`). The Release PR
+workflow keeps a `release/next` pull request up to date. Review and merge it.
+
+For a planned release:
+
 1. Fetch refs, inspect worktree ownership, and select the intended version before
    branching from current `main`. Consolidate finished work into
    `release/v<semver>`; retain existing user changes and audit squash-merged
    branches for equivalent changes before retiring them.
-2. Add a Changeset for user-visible changes. The CLI and Action are a fixed
-   version group and must remain on the same version. For this candidate, the
-   target is `3.0.0`. The documentation package has its own version.
-3. Run `pnpm changeset status` and review the proposed versions. Run the documented
-   `pnpm version-packages` generator on the release branch to update Cargo,
-   the bundled Action, installation examples, and changelogs together.
-   Inspect every generated change; do not hand-edit generated version references.
-4. Run `pnpm validate`, then `pnpm test:site` against the production build.
-   Install the test browser with `pnpm --filter @quality/site exec playwright
-   install chromium` when needed. In CI use `--with-deps`; local Chrome may be
-   selected with `PW_CHROMIUM_CHANNEL=chrome`.
-5. Obtain a fresh independent review of the complete diff against `main` before
+2. Run `pnpm release status` and review the proposed versions, then
+   `pnpm release version`. It updates Cargo, the bundled Action, installation
+   examples, lockfiles, and changelogs together. Inspect every change; do not
+   hand-edit version references.
+3. Run `pnpm release check`, `pnpm validate`, then `pnpm test:site` against the
+   production build. Install the test browser with `pnpm --filter @quality/site
+   exec playwright install chromium` when needed. In CI use `--with-deps`; local
+   Chrome may be selected with `PW_CHROMIUM_CHANNEL=chrome`.
+4. Obtain a fresh independent review of the complete diff against `main` before
    the first push. Resolve findings and rerun affected checks. Pushing or opening
    the release pull request requires explicit authorization.
-6. Open the release pull request from `release/v<semver>` into `main`. Include
+5. Open the release pull request from `release/v<semver>` into `main`. Include
    release notes, migration requirements, validation evidence, and recovery steps.
    Merge only after required checks and all actionable reviews are satisfied.
 
-The Release PR workflow can still generate version proposals from pending
-Changesets on `main`. For a planned release, keep version preparation in the
-selected release branch rather than creating a competing version proposal.
+While a `release/v<semver>` pull request is open, the Release PR workflow does not
+open a competing one.
 
 ## Qualify the Pawl 1 integration for 3.0.0
 
@@ -93,10 +100,11 @@ the overrides once SVGO and its selector engine resolve a patched version.
 2. The workflow validates the repository, builds and exercises every native
    archive, verifies the bundled Action against staged assets, publishes
    checksums and provenance attestations, creates the GitHub release, and tests
-   the published Action. Standard GitHub-hosted macOS runners build Apple
+   the published Action. The binary being released runs `quality release publish`
+   and, after the smoke test, `quality release promote`. Standard GitHub-hosted macOS runners build Apple
    binaries for this public repository.
 3. Confirm `vX.Y.Z`, each distributed artifact, and the moving major Action tag
-   (for example `v3`) resolve to the intended merged commit.
+   (for example `v4`) resolve to the intended merged commit.
 4. Confirm the checksum-verifying installer, exact-version Action example, and
    deployed documentation against the published tag. Check homepage, docs,
    mobile navigation, theme changes, code tabs, and internal page transitions.
@@ -113,9 +121,8 @@ push evaluates a deployment candidate so a source-only commit cannot drop an
 older pending documentation update. This may rebuild the site for source-only
 changes until narrower selection is qualified.
 
-An unmerged or untagged deliberate `release/v*` branch suppresses automated
-version PR preparation. Consume every Changeset on that branch before merging.
-If publication succeeds but smoke fails, rerun the original release workflow at
+CI runs `quality release check` on `release/*` branches, which fails while a change
+file is still pending. If publication succeeds but smoke fails, rerun the original release workflow at
 its original SHA. Recovery checks preserve newer major aliases and the global
 latest release; a backport can advance its own major alias. Equal-precedence
 versions with different commits or build identities fail rather than choosing
@@ -198,7 +205,7 @@ dependency paths with `pnpm why -r <package>` and
   and `delayed-stream`. Newer releases of `humanize-ms`, `node-domexception`
   and `asynckit` fall outside their parents' declared ranges. Revisit those
   paths when updating Wrangler.
-- Changesets uses `human-id`. Wrangler and Vitest use `@jridgewell/resolve-uri`
+- Wrangler and Vitest use `@jridgewell/resolve-uri`
   through source map tooling. Astro and our heading links use `github-slugger`
   to keep fragments consistent. These packages are at their latest stable
   versions at review time.

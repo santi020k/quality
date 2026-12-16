@@ -93,6 +93,32 @@ for fast partial runs.
 
 <span id="pawl-integration-beta"></span>
 
+## Tilde
+
+[Tilde](https://github.com/santi020k/tilde) is a fast spell checker for source
+code and documentation. Quality runs it when the repository has a `tilde.toml` or
+`.tilde.toml`, checks only changed files with `--changed`, and rechecks
+everything when that configuration changes. A report that was cut short fails
+instead of passing.
+
+Install it on macOS or Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.1.0/install.sh \
+  | sh -s -- santi020k/tilde v0.1.0
+```
+
+On Windows, use Cargo:
+
+```bash
+cargo install --git https://github.com/santi020k/tilde --tag v0.1.0 --locked
+```
+
+`quality ci github` and `quality release workflow` add the installation step to
+the workflows they generate. To move from CSpell, run
+`tilde import cspell.config.yaml`, then remove the CSpell configuration so that
+only one spell checker runs. Existing `cspell:ignore` comments keep working.
+
 ## Pawl integration
 
 Quality 3 can run Pawl 1 as a required repository task and read its version 1 JSON report. Install Pawl and its engines in the project, then add this task to `quality.yml`:

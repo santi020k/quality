@@ -282,36 +282,71 @@ it changes `quality ci plan` coverage only and never changes what is executed.
 command must emit the format selected by the parser. Commands under `covers` must be non-empty single lines. See
 [Local CI and PR gates](/local-ci/) for execution and reporting behavior.
 
-## Release preparation
+## Releases
 
-The optional `release` section configures [`quality release`](/commands/#quality-release).
-It is experimental and may change in a minor release.
+The optional `release` section configures [`quality release`](/releases/).
+`quality release init` writes a first version of it.
 
 ```yaml
 release:
-  version:
-    file: packages/app/package.json
-  sync:
-    - file: package.json
-    - file: Cargo.toml
-      pattern: '^version = "([^"]+)"$'
-  tag: v{version}
-  changelog: CHANGELOG.md
-  require_consumed_changesets: true
+  repository: owner/name
+  packages:
+    cli:
+      version:
+        file: packages/cli/package.json
+      sync:
+        - file: Cargo.toml
+          pattern: '^version = "{version}"$'
+        - file: README.md
+          pattern: "cli@v{version}"
+          every: true
+      changelog: CHANGELOG.md
+      tag: v{version}
+      title: CLI {version}
+      major_tag: true
+      npm: [packages/cli]
+    site:
+      version:
+        file: apps/site/package.json
+      changelog: apps/site/CHANGELOG.md
+  after_version:
+    - command: pnpm
+      args: [install, --lockfile-only]
 ```
 
-- `version` is the only source. `sync` lists files that must match it.
-- Each entry reads a JSON `pointer`, `/version` by default, or a `pattern` for
-  other text files. A pattern needs one capture group and must match exactly
-  once. `^` and `$` match at line boundaries.
-- `tag` defaults to `v{version}`.
-- `changelog` needs one `## <version>` section. Text may follow the version after
-  a space, as in `## 1.2.0 - 2026-01-31`. Omit this key to skip the notes rules.
-- `require_consumed_changesets` fails the check while `.changeset` contains
-  change files that no version has consumed.
+| Setting          | Meaning                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------ |
+| `packages`       | Required. Names that change files use, each with the settings below.                                   |
+| `repository`     | GitHub `owner/name`. Links changelog entries to pull requests, and is the fallback publishing target.  |
+| `changes`        | Directory for change files. Defaults to `.changeset`.                                                  |
+| `fixed`          | Lists of packages that always release together with one version.                                       |
+| `linked`         | Lists of packages that share one version when they are released.                                       |
+| `after_version`  | Commands that refresh lockfiles and generated files after versions change.                             |
+| `before_publish` | Commands that run once before publishing, such as a build. Skipped when nothing needs to be published. |
 
-Quality versions without this section reject it as an unknown key. Update
-`.quality-version`, CI, and local installations before you add it.
+Each package accepts:
+
+| Setting          | Meaning                                                                                         |
+| ---------------- | ----------------------------------------------------------------------------------------------- |
+| `version`        | Required. The only source of the version.                                                       |
+| `sync`           | Other places that must carry the same version.                                                  |
+| `paths`          | Files and directories it owns for `status --since`. Defaults to the version file's directory.   |
+| `changelog`      | File that receives each version's notes. Required for a GitHub Release.                         |
+| `tag`            | Git tag, ending in `{version}`. Without it, the package only gets a version.                    |
+| `github_release` | Set to `false` to create only the tag.                                                          |
+| `title`          | GitHub Release title. Defaults to the tag.                                                      |
+| `major_tag`      | Set to `true` to keep a tag such as `v4` on the newest stable release.                          |
+| `latest`         | Whether its releases become GitHub's latest. On by default for the only package with a release. |
+| `npm`            | Directories to publish to npm.                                                                  |
+
+`version` and `sync` entries read a JSON `pointer`, `/version` by default, or a
+regular expression in `pattern` for other files. Write `{version}`, or one
+capture group, where the version is. A pattern must match once unless `every` is
+set, and `^` and `$` match at line boundaries. Only the version's own characters
+change, so formatting is kept.
+
+Quality 3 rejects this section as an unknown key. Update `.quality-version`, CI,
+and local installations before you add it.
 
 ## Validation
 

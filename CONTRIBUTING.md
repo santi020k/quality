@@ -32,11 +32,14 @@ install chromium`, or use local Chrome with `PW_CHROMIUM_CHANNEL=chrome pnpm
 test:site`. See [the site design guide](apps/site/DESIGN.md) for visual and
 accessibility contracts.
 
-Add tests for behavior changes and a Changeset for user-visible changes:
+Add tests for behavior changes and a change file for user-visible changes. Use
+`quality` for the CLI and Action, and `site` for the website:
 
 ```sh
-pnpm changeset
+pnpm release add minor --package quality --message "What changed for the user."
 ```
+
+Run `pnpm release add --empty` when a change to those packages needs no release.
 
 Pull requests should keep the CLI deterministic, resolve all diagnostics, and
 rebuild the committed GitHub Action bundle whenever `packages/action/src`

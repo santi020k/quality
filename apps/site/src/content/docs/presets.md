@@ -87,8 +87,9 @@ framework-specific rules.
 
 Presets enable only one spelling adapter to avoid duplicate findings. CSpell is
 selected for JavaScript repositories, Codespell for Python repositories, and
-Typos for other recommended or strict native-language repositories. Repositories
-can override that choice explicitly in `quality.yml`.
+Typos for other recommended or strict native-language repositories. A repository
+with a `tilde.toml` keeps [Tilde](/adapters/#tilde) instead. Repositories can
+override that choice explicitly in `quality.yml`.
 
 ## Native setup
 
@@ -100,7 +101,7 @@ quality preset setup
 
 The report includes pinned JavaScript dependencies, Rust toolchain components,
 SwiftLint/SwiftFormat, detekt/ktlint, Android's Gradle and Java requirements,
-Codespell or Typos when selected, and Actionlint. To run supported platform
+Codespell, Typos, or Tilde when selected, and Actionlint. To run supported platform
 commands explicitly:
 
 ```bash
