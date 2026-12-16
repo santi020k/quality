@@ -380,6 +380,41 @@ fn status_since_requires_a_change_file_for_changed_packages() {
     assert!(String::from_utf8(output.stderr).unwrap().contains("site"));
     succeeds(root, &["add", "--empty"]);
     succeeds(root, &["status", "--since", "main"]);
+    commit_all(root, "Site");
+
+    // A package can own several paths, and the most specific one wins.
+    write(root, "action/main.ts", "export {};\n");
+    succeeds(root, &["status", "--since", "HEAD"]);
+    write(
+        root,
+        "quality.yml",
+        &CONFIG.replace(
+            "      title: App",
+            "      paths: [., action]\n      title: App",
+        ),
+    );
+    let missing = fails(root, &["status", "--since", "HEAD"], 1);
+    assert!(missing.contains("in: app."), "{missing}");
+}
+
+#[test]
+fn init_reads_a_cargo_version() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "quality.yml", "version: 1\n");
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname=\"tool\"\nversion = \"0.2.0\"\n",
+    );
+    write(root, "Cargo.lock", "version = 4\n");
+    git(root, &["init", "--quiet"]);
+    succeeds(root, &["init"]);
+    let config = read(root, "quality.yml");
+    assert!(config.contains("\n    tool:\n"), "{config}");
+    assert!(config.contains("command: cargo"), "{config}");
+    succeeds(root, &["add", "minor", "--message", "Add."]);
+    assert!(succeeds(root, &["status"]).contains("tool 0.2.0 -> 0.3.0"));
 }
 
 #[test]

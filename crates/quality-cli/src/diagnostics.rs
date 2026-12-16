@@ -1272,6 +1272,7 @@ mod tests {
 
     #[test]
     fn parses_tilde_json_and_refuses_an_incomplete_report() {
+        // tilde: ignore recieve
         let finding = r#"{"type":"finding","path":"docs/a.md","line":3,"column":5,"rule":"unknown-word","word":"recieve","suggestions":["receive"]}"#;
         let parse = |output: &str| {
             parse_diagnostics(

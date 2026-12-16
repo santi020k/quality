@@ -1038,7 +1038,7 @@ pub fn catalog() -> Vec<Tool> {
             id: "tilde",
             name: "Tilde",
             executable: "tilde",
-            install_hint: "Install Tilde from its repository (`cargo install --path . --locked`).",
+            install_hint: "Install Tilde with its installer (https://github.com/santi020k/tilde#install) or Cargo (`cargo install --git https://github.com/santi020k/tilde --tag v0.1.0 --locked`).",
             detector: detects_tilde,
             check_args: &["check", "--format", "json"],
             format_check_args: None,

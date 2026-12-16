@@ -26,44 +26,96 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "cargo-fmt": { "$ref": "#/$defs/builtInTool" },
-        "cargo-clippy": { "$ref": "#/$defs/builtInTool" },
-        "swiftlint": { "$ref": "#/$defs/builtInTool" },
-        "swiftformat": { "$ref": "#/$defs/builtInTool" },
-        "android-lint": { "$ref": "#/$defs/builtInTool" },
-        "detekt": { "$ref": "#/$defs/builtInTool" },
-        "ktlint": { "$ref": "#/$defs/builtInTool" },
-        "eslint": { "$ref": "#/$defs/builtInTool" },
-        "biome": { "$ref": "#/$defs/builtInTool" },
-        "oxlint": { "$ref": "#/$defs/builtInTool" },
-        "astro-check": { "$ref": "#/$defs/builtInTool" },
-        "prettier": { "$ref": "#/$defs/builtInTool" },
-        "cspell": { "$ref": "#/$defs/builtInTool" },
-        "codespell": { "$ref": "#/$defs/builtInTool" },
-        "typos": { "$ref": "#/$defs/builtInTool" },
-        "tilde": { "$ref": "#/$defs/builtInTool" },
-        "knip": { "$ref": "#/$defs/builtInTool" },
-        "actionlint": { "$ref": "#/$defs/builtInTool" },
-        "santi-og": { "$ref": "#/$defs/builtInTool" }
+        "cargo-fmt": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "cargo-clippy": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "swiftlint": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "swiftformat": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "android-lint": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "detekt": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "ktlint": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "eslint": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "biome": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "oxlint": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "astro-check": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "prettier": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "cspell": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "codespell": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "typos": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "tilde": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "knip": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "actionlint": {
+          "$ref": "#/$defs/builtInTool"
+        },
+        "santi-og": {
+          "$ref": "#/$defs/builtInTool"
+        }
       },
       "default": {}
     },
     "tasks": {
       "description": "Repository-defined checks run by quality check.",
       "type": "object",
-      "propertyNames": { "$ref": "#/$defs/adapterId" },
-      "additionalProperties": { "$ref": "#/$defs/task" },
+      "propertyNames": {
+        "$ref": "#/$defs/adapterId"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/task"
+      },
       "default": {}
     },
     "hooks": {
       "description": "Version-controlled steps for package-manager-independent Git hooks.",
       "type": "object",
-      "propertyNames": { "$ref": "#/$defs/hookEvent" },
-      "properties": { "pre-push": { "$ref": "#/$defs/hook" } },
+      "propertyNames": {
+        "$ref": "#/$defs/hookEvent"
+      },
+      "properties": {
+        "pre-push": {
+          "$ref": "#/$defs/hook"
+        }
+      },
       "additionalProperties": {
         "$ref": "#/$defs/hook",
         "type": "object",
-        "properties": { "expose_push_range": { "const": false } }
+        "properties": {
+          "expose_push_range": {
+            "const": false
+          }
+        }
       },
       "default": {}
     },
@@ -72,7 +124,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean", "default": true },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
         "directory": {
           "description": "Repository-relative cache directory; QUALITY_CACHE_DIR overrides it.",
           "type": "string",
@@ -80,12 +135,18 @@
         }
       }
     },
-    "release": { "$ref": "#/$defs/release" },
+    "release": {
+      "$ref": "#/$defs/release"
+    },
     "custom": {
       "description": "Custom file-oriented or project-wide analyzer adapters.",
       "type": "object",
-      "propertyNames": { "$ref": "#/$defs/adapterId" },
-      "additionalProperties": { "$ref": "#/$defs/customTool" },
+      "propertyNames": {
+        "$ref": "#/$defs/adapterId"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/customTool"
+      },
       "default": {}
     }
   },
@@ -97,7 +158,9 @@
     },
     "stringArray": {
       "type": "array",
-      "items": { "type": "string" }
+      "items": {
+        "type": "string"
+      }
     },
     "extensions": {
       "type": "array",
@@ -147,7 +210,9 @@
         "steps": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/hookStep" }
+          "items": {
+            "$ref": "#/$defs/hookStep"
+          }
         }
       }
     },
@@ -156,12 +221,26 @@
       "additionalProperties": false,
       "required": ["command"],
       "properties": {
-        "name": { "type": "string" },
-        "command": { "type": "string", "minLength": 1 },
-        "args": { "$ref": "#/$defs/stringArray" },
-        "working_directory": { "type": "string" },
-        "pass_hook_args": { "type": "boolean", "default": false },
-        "parser": { "$ref": "#/$defs/parser" },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "working_directory": {
+          "type": "string"
+        },
+        "pass_hook_args": {
+          "type": "boolean",
+          "default": false
+        },
+        "parser": {
+          "$ref": "#/$defs/parser"
+        },
         "covers": {
           "description": "GitHub Actions run commands explicitly covered by this wrapper step.",
           "$ref": "#/$defs/stringArray"
@@ -187,15 +266,35 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean" },
-        "check": { "type": "boolean" },
-        "required": { "type": "boolean" },
-        "command": { "type": "string", "minLength": 1 },
-        "working_directory": { "type": "string" },
-        "check_args": { "$ref": "#/$defs/stringArray" },
-        "format_args": { "$ref": "#/$defs/stringArray" },
-        "fix_args": { "$ref": "#/$defs/stringArray" },
-        "timeout_seconds": { "type": "integer", "minimum": 1 },
+        "enabled": {
+          "type": "boolean"
+        },
+        "check": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "working_directory": {
+          "type": "string"
+        },
+        "check_args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "format_args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "fix_args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
         "cache": {
           "description": "Set to true to enable the adapter's own file cache (ESLint only). Off by default: ESLint caches each file by its own contents, so type-aware or cross-file rules can reuse a stale result.",
           "type": "boolean",
@@ -204,35 +303,67 @@
       }
     },
     "release": {
-      "description": "Experimental. Version files and notes verified by `quality release`.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["version"],
+      "required": ["packages"],
+      "description": "Versions, changelogs, tags, GitHub Releases, and npm packages managed by quality release.",
       "properties": {
-        "version": {
-          "description": "The only source of the released version.",
-          "$ref": "#/$defs/versionLocation"
+        "changes": {
+          "type": "string",
+          "minLength": 1,
+          "default": ".changeset",
+          "description": "Directory that holds pending change files."
         },
-        "sync": {
-          "description": "Files that must carry the source version.",
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$",
+          "description": "GitHub owner/name. Adds links to changelog entries and selects the repository to publish to."
+        },
+        "packages": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/releasePackage"
+          },
+          "description": "Independently versioned packages by the name that change files use."
+        },
+        "fixed": {
           "type": "array",
-          "items": { "$ref": "#/$defs/versionLocation" }
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1
+          },
+          "description": "Groups that always release together with one version."
         },
-        "tag": {
-          "description": "Tag name. Must contain {version} exactly once.",
-          "type": "string",
-          "pattern": "^[^\\s{]*\\{version\\}[^\\s{]*$",
-          "default": "v{version}"
+        "linked": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1
+          },
+          "description": "Groups whose released members share one version."
         },
-        "changelog": {
-          "description": "Repository-relative changelog with one `## <version>` section per release.",
-          "type": "string",
-          "minLength": 1
+        "after_version": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/releaseStep"
+          },
+          "description": "Commands that refresh generated files after versions change."
         },
-        "require_consumed_changesets": {
-          "description": "Fail the release check while .changeset contains change files that no version consumed.",
-          "type": "boolean",
-          "default": false
+        "before_publish": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/releaseStep"
+          },
+          "description": "Commands that run once, only when something is about to be published."
         }
       }
     },
@@ -241,7 +372,11 @@
       "additionalProperties": false,
       "required": ["file"],
       "properties": {
-        "file": { "description": "Repository-relative path.", "type": "string", "minLength": 1 },
+        "file": {
+          "description": "Repository-relative path.",
+          "type": "string",
+          "minLength": 1
+        },
         "pointer": {
           "description": "JSON Pointer to the version string.",
           "type": "string",
@@ -249,31 +384,64 @@
           "default": "/version"
         },
         "pattern": {
-          "description": "Regular expression with one capture group for the version. It must match exactly once; ^ and $ match at line boundaries.",
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Regular expression with {version}, or one capture group, for the version."
+        },
+        "every": {
+          "type": "boolean",
+          "default": false,
+          "description": "Update every match of pattern instead of requiring exactly one."
         }
       },
-      "not": { "required": ["pointer", "pattern"] }
+      "not": {
+        "required": ["pointer", "pattern"]
+      },
+      "dependentRequired": {
+        "every": ["pattern"]
+      }
     },
     "task": {
       "type": "object",
       "additionalProperties": false,
       "required": ["command"],
       "properties": {
-        "name": { "type": "string" },
-        "command": { "type": "string", "minLength": 1 },
-        "args": { "$ref": "#/$defs/stringArray" },
-        "working_directory": { "type": "string" },
-        "required": { "type": "boolean", "default": true },
-        "extensions": { "$ref": "#/$defs/extensions" },
-        "config_files": { "$ref": "#/$defs/stringArray" },
-        "parser": { "$ref": "#/$defs/parser" },
-        "timeout_seconds": { "type": "integer", "minimum": 1 },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "working_directory": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean",
+          "default": true
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        },
+        "config_files": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "parser": {
+          "$ref": "#/$defs/parser"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
         "depends_on": {
           "description": "Tasks that must pass before this one starts. A failed or skipped dependency skips this task and fails the run.",
           "type": "array",
-          "items": { "$ref": "#/$defs/adapterId" }
+          "items": {
+            "$ref": "#/$defs/adapterId"
+          }
         },
         "inputs": {
           "description": "Repository-relative files, directories, or glob patterns whose contents decide the result. A task without inputs is never cached.",
@@ -286,11 +454,20 @@
       },
       "if": {
         "required": ["cache"],
-        "properties": { "cache": { "const": true } }
+        "properties": {
+          "cache": {
+            "const": true
+          }
+        }
       },
       "then": {
         "required": ["inputs"],
-        "properties": { "inputs": { "type": "array", "minItems": 1 } }
+        "properties": {
+          "inputs": {
+            "type": "array",
+            "minItems": 1
+          }
+        }
       }
     },
     "customTool": {
@@ -298,24 +475,139 @@
       "additionalProperties": false,
       "required": ["command"],
       "properties": {
-        "name": { "type": "string" },
-        "command": { "type": "string", "minLength": 1 },
-        "working_directory": { "type": "string" },
-        "enabled": { "type": "boolean", "default": true },
-        "required": { "type": "boolean", "default": true },
-        "extensions": { "$ref": "#/$defs/extensions" },
-        "config_files": { "$ref": "#/$defs/stringArray" },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "working_directory": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "required": {
+          "type": "boolean",
+          "default": true
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        },
+        "config_files": {
+          "$ref": "#/$defs/stringArray"
+        },
         "file_mode": {
           "enum": ["append", "project"],
           "default": "append"
         },
-        "parser": { "$ref": "#/$defs/parser" },
-        "check_args": { "$ref": "#/$defs/stringArray" },
-        "format_check_args": { "$ref": "#/$defs/stringArray" },
-        "format_args": { "$ref": "#/$defs/stringArray" },
-        "fix_args": { "$ref": "#/$defs/stringArray" },
-        "install_hint": { "type": "string" },
-        "timeout_seconds": { "type": "integer", "minimum": 1 }
+        "parser": {
+          "$ref": "#/$defs/parser"
+        },
+        "check_args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "format_check_args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "format_args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "fix_args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "install_hint": {
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "releasePackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/versionLocation",
+          "description": "The only source of the released version."
+        },
+        "sync": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/versionLocation"
+          },
+          "description": "Other places that must carry the same version."
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Files and directories the package owns. Defaults to the version file's directory."
+        },
+        "changelog": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Changelog that receives each version's notes."
+        },
+        "tag": {
+          "type": "string",
+          "pattern": "^(?!-)(?!.*\\.\\.)[^\\s~^:?*\\[\\]{}\\\\]*\\{version\\}$",
+          "description": "Git tag and GitHub Release. Ends with {version}."
+        },
+        "github_release": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set to false to create only the tag."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "GitHub Release title. Accepts {version} and defaults to the tag."
+        },
+        "major_tag": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also move the major tag, such as v4, to the newest stable release."
+        },
+        "latest": {
+          "type": "boolean",
+          "description": "Whether releases become GitHub's latest. Defaults to true for the only package with a GitHub Release."
+        },
+        "npm": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Package directories to publish to npm."
+        }
+      },
+      "dependentRequired": {
+        "title": ["tag"],
+        "major_tag": ["tag"],
+        "latest": ["tag"],
+        "github_release": ["tag"]
+      }
+    },
+    "releaseStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command"],
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "$ref": "#/$defs/stringArray"
+        }
       }
     }
   }

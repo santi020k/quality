@@ -71,9 +71,9 @@ struct Package {
     /// Other places that must carry the same version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sync: Vec<VersionLocation>,
-    /// Directory the package owns. Defaults to the version file's directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    path: Option<PathBuf>,
+    /// Files and directories the package owns. Defaults to the version file's directory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paths: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     changelog: Option<PathBuf>,
     /// Git tag and GitHub Release. Without it the package only gets a version.
@@ -225,7 +225,7 @@ impl Package {
         for location in &self.sync {
             location.validate()?;
         }
-        for path in self.changelog.iter().chain(&self.path).chain(&self.npm) {
+        for path in self.changelog.iter().chain(&self.paths).chain(&self.npm) {
             validate_path(path)?;
         }
         if let Some(tag) = &self.tag {
@@ -276,11 +276,21 @@ impl Package {
         Version::parse(tag.strip_prefix(prefix)?).ok()
     }
 
-    fn directory(&self) -> &Path {
-        self.path
-            .as_deref()
-            .or_else(|| self.version.file.parent())
-            .unwrap_or_else(|| Path::new(""))
+    /// How specifically this package owns a file, or `None` when it does not.
+    fn owns(&self, file: &Path) -> Option<usize> {
+        let default = self.version.file.parent().unwrap_or_else(|| Path::new(""));
+        let paths = if self.paths.is_empty() {
+            vec![default]
+        } else {
+            self.paths.iter().map(PathBuf::as_path).collect()
+        };
+        paths
+            .into_iter()
+            // `.` is the repository root, which every relative path is inside.
+            .map(|path| path.strip_prefix(".").unwrap_or(path))
+            .filter(|path| file.starts_with(path))
+            .map(|path| path.components().count())
+            .max()
     }
 
     fn version(&self, files: &mut Files) -> Result<String> {
@@ -650,13 +660,13 @@ fn missing_changes(root: &Path, config: &ReleaseConfig, base: &str) -> Result<Ve
         if path.starts_with(&config.changes) {
             continue;
         }
-        // The most specific directory owns the file.
+        // The most specific path owns the file.
         let owner = config
             .packages
             .iter()
-            .filter(|(_, package)| path.starts_with(package.directory()))
-            .max_by_key(|(_, package)| package.directory().components().count());
-        if let Some((name, _)) = owner {
+            .filter_map(|(name, package)| Some((package.owns(path)?, name)))
+            .max_by_key(|(depth, _)| *depth);
+        if let Some((_, name)) = owner {
             touched.insert(name.clone());
         }
     }

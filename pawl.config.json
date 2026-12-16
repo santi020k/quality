@@ -14,7 +14,8 @@
     "apps/site/public/og/manifest.json",
     "playground/fixture/**",
     "templates/github-actions.yml",
-    "templates/github-actions-shared.yml"
+    "templates/github-actions-shared.yml",
+    "templates/github-release.yml"
   ],
   "overrides": [
     {
@@ -46,7 +47,6 @@
         "scripts/deployment-eligibility.mjs",
         "scripts/deployment-eligibility.test.mjs",
         "scripts/setup-pnpm-action.test.mjs",
-        "scripts/sync-release-version.mjs",
         "packages/action/src/main.test.ts"
       ],
       "rules": {
@@ -57,7 +57,6 @@
       "files": [
         "scripts/affected-ci.mjs",
         "scripts/affected-ci.test.mjs",
-        "scripts/check-release-preparation.mjs",
         "scripts/deployment-eligibility.mjs",
         "packages/action/src/main.ts",
         "scripts/run-check.mjs"

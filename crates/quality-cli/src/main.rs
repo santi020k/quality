@@ -842,6 +842,11 @@ fn github_project_setup(project: &Project, install_command: &str) -> String {
             "      - name: Install actionlint\n        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12",
         );
     }
+    if detected_tool(project, "tilde") {
+        steps.push(
+            "      - name: Install tilde\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.1.0/install.sh | sh -s -- santi020k/tilde v0.1.0\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"",
+        );
+    }
     if detected_tool(project, "swiftlint") {
         steps.push("      - name: Install SwiftLint\n        run: brew install swiftlint");
     }

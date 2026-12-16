@@ -13,7 +13,7 @@ use super::{
 };
 use crate::project::Project;
 
-const CARGO_VERSION: &str = r#"^version = "{version}"$"#;
+const CARGO_VERSION: &str = r#"^version *= *"{version}"$"#;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -134,7 +134,7 @@ fn propose(root: &Path, changesets: Option<&Changesets>) -> Result<(ReleaseConfi
             Package {
                 version: candidate.location,
                 sync: Vec::new(),
-                path: None,
+                paths: Vec::new(),
                 changelog: (writes_changelogs || tag.is_some())
                     .then(|| candidate.directory.join("CHANGELOG.md")),
                 tag,
@@ -355,7 +355,10 @@ fn cargo_candidate(root: &Path) -> Result<Option<Candidate>> {
     // A workspace manifest can hold the shared version without a name of its own.
     let name = text
         .lines()
-        .find_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
+        .find_map(|line| {
+            let value = line.strip_prefix("name")?.trim_start().strip_prefix('=')?;
+            value.trim().strip_prefix('"')?.strip_suffix('"')
+        })
         .map(str::to_owned)
         .or_else(|| Some(root.file_name()?.to_string_lossy().into_owned()))
         .context("Cargo.toml has a version but no package name")?;

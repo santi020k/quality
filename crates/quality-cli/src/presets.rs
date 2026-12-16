@@ -469,7 +469,7 @@ pub fn setup(project: &Project, install: bool) -> Result<()> {
             install,
         )?;
     }
-    match selected_spelling_adapter(profile, &ecosystems) {
+    match selected_spelling_adapter(project, profile, &ecosystems) {
         Some("codespell") if which::which("codespell").is_err() => setup_step(
             project,
             "Codespell",
@@ -481,6 +481,21 @@ pub fn setup(project: &Project, install: bool) -> Result<()> {
                 "--user".to_owned(),
                 format!("codespell=={CODESPELL_VERSION}"),
             ],
+            install,
+        )?,
+        Some("tilde") if which::which("tilde").is_err() => setup_step(
+            project,
+            "Tilde",
+            &[
+                "cargo",
+                "install",
+                "--git",
+                "https://github.com/santi020k/tilde",
+                "--tag",
+                "v0.1.0",
+                "--locked",
+            ]
+            .map(str::to_owned),
             install,
         )?,
         Some("typos") if which::which("typos").is_err() => {
@@ -643,7 +658,7 @@ fn build_plan(
         tools.insert("actionlint".to_owned());
     }
 
-    match selected_spelling_adapter(profile, &ecosystems) {
+    match selected_spelling_adapter(project, profile, &ecosystems) {
         Some("cspell") => {
             files.push(cspell_config());
             dependencies.insert("cspell", CSPELL_VERSION);
@@ -656,6 +671,9 @@ fn build_plan(
         Some("typos") => {
             files.push(typos_config());
             tools.insert("typos".to_owned());
+        }
+        Some("tilde") => {
+            tools.insert("tilde".to_owned());
         }
         _ => {}
     }
@@ -906,9 +924,17 @@ fn javascript_support_files(profile: PresetProfile) -> Vec<PresetFile> {
 }
 
 fn selected_spelling_adapter(
+    project: &Project,
     profile: PresetProfile,
     ecosystems: &BTreeSet<PresetEcosystem>,
 ) -> Option<&'static str> {
+    // A repository that already configured Tilde keeps it as its only spell checker.
+    if ["tilde.toml", ".tilde.toml"]
+        .iter()
+        .any(|name| project.has_file(name))
+    {
+        return Some("tilde");
+    }
     if ecosystems.contains(&PresetEcosystem::JavaScript) {
         return (profile != PresetProfile::Minimal).then_some("cspell");
     }

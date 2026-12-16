@@ -21,68 +21,27 @@ jobs:
     name: Prepare release
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
       release: ${{ steps.release.outputs.release }}
+      state: ${{ steps.release.outputs.state }}
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
       prerelease: ${{ steps.release.outputs.prerelease }}
-      title: ${{ steps.notes.outputs.title }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      - run: cargo build --locked --package quality-cli
       - id: release
         name: Resolve version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "quality-cli") | .version')
-          tag="v${version}"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          version_without_build=${version%%+*}
-          case "$version_without_build" in
-            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
-            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
-          esac
-
-          if git show-ref --verify --quiet "refs/tags/${tag}"; then
-            tag_sha=$(git rev-parse "refs/tags/${tag}^{commit}")
-            if [ "$tag_sha" != "$GITHUB_SHA" ]; then
-              echo "::error::Existing tag ${tag} does not point to the release commit ${GITHUB_SHA}."
-              exit 1
-            fi
-          fi
-
-          # Only an explicit HTTP 404 establishes that the release is absent.
-          if [ "$version" = "0.0.0" ] || response=$(gh api --include "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" 2>/dev/null); then
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          elif [[ "$response" =~ ^HTTP/[^[:space:]]+[[:space:]]+404([[:space:]]|$) ]]; then
-            echo "release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::Could not check whether release ${tag} exists."
-            exit 1
-          fi
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        if: steps.release.outputs.release == 'true'
-        with:
-          node-version: 24
-      - id: notes
-        name: Prepare versioned release notes
-        if: steps.release.outputs.release == 'true'
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
-        run: |
-          title=$(node scripts/prepare-release-notes.mjs "$VERSION" "$RUNNER_TEMP/release-notes.md")
-          echo "title=$title" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.release.outputs.release == 'true'
-        with:
-          name: quality-release-notes
-          path: ${{ runner.temp }}/release-notes.md
-          if-no-files-found: error
-          retention-days: 7
+          target/debug/quality release publish --package quality --dry-run --format json > "$RUNNER_TEMP/plan.json"
+          jq -r '.packages[0] | "release=\(.publish)", "state=\(.state)", "tag=\(.tag)", "version=\(.version)", "prerelease=\(.prerelease)"' \
+            "$RUNNER_TEMP/plan.json" >> "$GITHUB_OUTPUT"
 
   validate:
     name: Validate release candidate
@@ -106,6 +65,10 @@ jobs:
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Install tilde
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.1.0/install.sh | sh -s -- santi020k/tilde v0.1.0
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: pnpm validate
         env:
@@ -390,15 +353,14 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: release
           merge-multiple: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: quality-release-notes
-          path: release-notes
       - name: Verify release assets
         run: |
           test "$(find release -maxdepth 1 -type f | wc -l)" -eq 10
@@ -410,42 +372,12 @@ jobs:
           subject-path: |
             release/*.tar.gz
             release/*.zip
-      - name: Ensure version tag matches release commit
+      - name: Create tag and release with the released binary
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          if ! response=$(gh api --include "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>/dev/null); then
-            if [[ ! "$response" =~ ^HTTP/[^[:space:]]+[[:space:]]+404([[:space:]]|$) ]]; then
-              echo "::error::Could not check whether tag ${TAG} exists."
-              exit 1
-            fi
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-              -f ref="refs/tags/${TAG}" -f sha="$GITHUB_SHA" >/dev/null
-          fi
-          encoded_tag=$(jq --null-input --raw-output --arg tag "refs/tags/${TAG}" '$tag | @uri')
-          tag_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${encoded_tag}" --jq '.sha')
-          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
-            echo "::error::Tag ${TAG} does not point to the release commit ${GITHUB_SHA}."
-            exit 1
-          fi
-      - name: Create release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          TITLE: ${{ needs.prepare.outputs.title }}
-        run: |
-          test -s release-notes/release-notes.md
-          gh release create "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --verify-tag \
-            --title "$TITLE" \
-            --notes-file release-notes/release-notes.md \
-            --prerelease="$PRERELEASE" \
-            --latest=false \
-            release/*
+          tar -xzf release/quality-x86_64-unknown-linux-gnu.tar.gz -C "$RUNNER_TEMP" quality
+          "$RUNNER_TEMP/quality" release publish --package quality --assets release --no-promote
 
   action-smoke:
     name: Verify published Action
@@ -455,7 +387,7 @@ jobs:
       needs.prepare.result == 'success' &&
       (
         needs.publish.result == 'success' ||
-        (needs.prepare.outputs.release == 'false' && needs.prepare.outputs.version != '0.0.0')
+        needs.prepare.outputs.state == 'released'
       )
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -511,115 +443,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Update stable major tag and latest release
         env:
           GH_TOKEN: ${{ github.token }}
+          QUALITY_INSTALL_DIR: ${{ runner.temp }}/bin
           TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          node <<'NODE'
-          const { spawnSync } = require('node:child_process');
-          const { GITHUB_REPOSITORY: repository, GITHUB_SHA: target, TAG: tag, VERSION: version } = process.env;
-
-          function request(endpoint, optional = false) {
-            const response = spawnSync('gh', ['api', '--include', endpoint], { encoding: 'utf8' });
-            const status = response.stdout?.match(/^HTTP\/\S+ (\d{3})\b/)?.[1];
-            if (optional && status === '404' && response.status !== 0) return null;
-            if (response.status !== 0) {
-              throw new Error(`Could not read ${endpoint}: ${response.error?.message || response.stderr.trim()}`);
-            }
-            const boundary = response.stdout.match(/\r?\n\r?\n/);
-            if (!boundary || boundary.index === undefined) throw new Error(`Missing API response headers for ${endpoint}`);
-            const data = JSON.parse(response.stdout.slice(boundary.index + boundary[0].length));
-            if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(`Invalid API response for ${endpoint}`);
-            return data;
-          }
-
-          function stringField(data, field, description) {
-            if (!data || typeof data[field] !== 'string' || !data[field]) throw new Error(`Missing ${description}`);
-            return data[field];
-          }
-
-          function stableVersion(value) {
-            const parsed = /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
-            if (!parsed) throw new Error(`Cannot compare non-stable version ${value}`);
-            return { full: value.replace(/^v/, ''), core: parsed.slice(1, 4).map(BigInt) };
-          }
-
-          function compare(left, right) {
-            for (let index = 0; index < 3; index += 1) {
-              if (left.core[index] > right.core[index]) return 1;
-              if (left.core[index] < right.core[index]) return -1;
-            }
-            return 0;
-          }
-
-          function tagCommit(name) {
-            const ref = encodeURIComponent(`refs/tags/${name}`);
-            // Full commit patches can exceed the child process output buffer on a release merge.
-            const response = spawnSync('gh', ['api', `repos/${repository}/commits/${ref}`, '--jq', '.sha'], { encoding: 'utf8' });
-            const sha = response.stdout?.trim();
-            if (response.status !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
-              throw new Error(`Could not resolve commit for ${name}: ${response.error?.message || response.stderr?.trim() || 'invalid SHA'}`);
-            }
-            return sha;
-          }
-
-          function mutate(args) {
-            const result = spawnSync('gh', args, { encoding: 'utf8' });
-            if (result.status !== 0) throw new Error(result.error?.message || result.stderr.trim() || 'Release promotion failed');
-          }
-
-          const candidate = stableVersion(version);
-          if (tagCommit(tag) !== target) throw new Error(`Tag ${tag} changed after publication; refusing release promotion.`);
-          const majorTag = `v${candidate.core[0]}`;
-          let majorExists = false;
-          let promoteMajor = false;
-          if (candidate.core[0] > 0n) {
-            const current = request(`repos/${repository}/git/ref/tags/${majorTag}`, true);
-            majorExists = current !== null;
-            promoteMajor = !majorExists;
-            if (majorExists) {
-              const currentSha = tagCommit(majorTag);
-              const metadata = request(`repos/${repository}/contents/crates/quality-cli/package.json?ref=${encodeURIComponent(currentSha)}`);
-              if (metadata.encoding !== 'base64') throw new Error(`Invalid package metadata encoding for ${majorTag}`);
-              const content = stringField(metadata, 'content', `package metadata for ${majorTag}`);
-              const currentVersion = stableVersion(stringField(JSON.parse(Buffer.from(content, 'base64').toString('utf8')), 'version', `package version for ${majorTag}`));
-              if (currentVersion.core[0] !== candidate.core[0]) throw new Error(`Version behind ${majorTag} has the wrong major`);
-              const order = compare(candidate, currentVersion);
-              if (order === 0 && (currentSha !== target || currentVersion.full !== candidate.full)) {
-                throw new Error(`Ambiguous equal-precedence version behind ${majorTag}; refusing release promotion.`);
-              }
-              promoteMajor = order > 0;
-            }
-          }
-
-          const latest = request(`repos/${repository}/releases/latest`, true);
-          let promoteLatest = latest === null;
-          if (latest !== null) {
-            const latestTag = stringField(latest, 'tag_name', 'latest release tag');
-            const latestVersion = stableVersion(latestTag);
-            const latestSha = tagCommit(latestTag);
-            const order = compare(candidate, latestVersion);
-            if (order === 0 && (latestSha !== target || latestTag !== tag)) {
-              throw new Error('Ambiguous equal-precedence latest release; refusing release promotion.');
-            }
-            promoteLatest = order > 0;
-          }
-
-          // Resolve both pointers before changing either; a failed read must never authorize a write.
-          if (promoteMajor) {
-            if (majorExists) {
-              mutate(['api', '--method', 'PATCH', `repos/${repository}/git/refs/tags/${majorTag}`, '-f', `sha=${target}`, '-F', 'force=true']);
-            } else {
-              mutate(['api', '--method', 'POST', `repos/${repository}/git/refs`, '-f', `ref=refs/tags/${majorTag}`, '-f', `sha=${target}`]);
-            }
-          } else {
-            console.log(`Keeping the existing ${majorTag} alias.`);
-          }
-          if (promoteLatest) {
-            mutate(['release', 'edit', tag, '--repo', repository, '--latest']);
-          } else {
-            console.log('Keeping the existing latest release.');
-          }
-          NODE
+          sh install.sh "$GITHUB_REPOSITORY" "$TAG"
+          "$QUALITY_INSTALL_DIR/quality" release promote --package quality

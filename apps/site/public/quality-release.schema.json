@@ -1,42 +1,203 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://quality.santi020k.com/quality-release.schema.json",
-  "title": "quality release check report",
-  "description": "Experimental JSON output from quality release check.",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["schema_version", "version", "tag", "prerelease", "passed", "findings"],
-  "properties": {
-    "schema_version": { "const": 1 },
-    "version": { "type": "string" },
-    "tag": { "type": "string" },
-    "prerelease": { "type": "boolean" },
-    "passed": { "type": "boolean" },
-    "findings": {
-      "type": "array",
-      "items": { "$ref": "#/$defs/finding" }
+  "title": "quality release reports",
+  "description": "JSON output from quality release check, status, and publish.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/check"
+    },
+    {
+      "$ref": "#/$defs/status"
+    },
+    {
+      "$ref": "#/$defs/publish"
     }
-  },
+  ],
   "$defs": {
-    "finding": {
+    "check": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["rule", "file", "message"],
+      "required": ["schema_version", "passed", "packages", "findings"],
       "properties": {
-        "rule": {
-          "enum": [
-            "invalid-version",
-            "version-mismatch",
-            "missing-notes",
-            "duplicate-notes",
-            "empty-notes",
-            "pending-changeset",
-            "tag-mismatch"
-          ]
+        "schema_version": {
+          "const": 1
         },
-        "file": { "type": "string" },
-        "message": { "type": "string" }
-      }
+        "passed": {
+          "type": "boolean"
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "version", "tag", "prerelease"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "tag": {
+                "type": ["string", "null"]
+              },
+              "prerelease": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rule", "package", "file", "message"],
+            "properties": {
+              "rule": {
+                "enum": [
+                  "invalid-version",
+                  "version-mismatch",
+                  "missing-notes",
+                  "duplicate-notes",
+                  "empty-notes",
+                  "pending-change",
+                  "tag-mismatch"
+                ]
+              },
+              "package": {
+                "type": ["string", "null"]
+              },
+              "file": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "description": "quality release check --format json"
+    },
+    "status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "changes", "releases"],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "releases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "bump", "current", "next", "tag", "changes"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "bump": {
+                "enum": ["none", "patch", "minor", "major"]
+              },
+              "current": {
+                "type": "string"
+              },
+              "next": {
+                "type": "string"
+              },
+              "tag": {
+                "type": ["string", "null"]
+              },
+              "changes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "description": "quality release status --format json"
+    },
+    "publish": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "repository", "commit", "dry_run", "published", "packages"],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "repository": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "version", "prerelease", "tag", "state", "npm", "publish"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "prerelease": {
+                "type": "boolean"
+              },
+              "tag": {
+                "type": ["string", "null"]
+              },
+              "state": {
+                "enum": ["absent", "tagged", "draft", "released", "earlier", null]
+              },
+              "npm": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "directory", "published"],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "directory": {
+                      "type": "string"
+                    },
+                    "published": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "publish": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "description": "quality release publish --format json"
     }
   }
 }

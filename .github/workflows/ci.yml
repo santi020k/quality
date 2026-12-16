@@ -15,7 +15,7 @@ concurrency:
 
 env:
   QUALITY_CI_BASE: ${{ github.event.pull_request.base.sha }}
-  QUALITY_CI_FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'changeset-release/') }}
+  QUALITY_CI_FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') }}
   QUALITY_REVIEW_ENABLED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.QUALITY_REVIEW_PROVIDER != '' && vars.QUALITY_REVIEW_MODEL != '' }}
 
 jobs:
@@ -33,19 +33,6 @@ jobs:
       - uses: ./actions/setup-pnpm
         with:
           node-version: 24
-      - name: Check user-visible release note
-        if: github.event_name == 'pull_request' && github.head_ref != 'changeset-release/main' && github.actor != 'dependabot[bot]'
-        env:
-          HEAD_BRANCH: ${{ github.head_ref }}
-        run: |
-          if [[ "$HEAD_BRANCH" == release/v* ]]; then
-            node scripts/check-release-preparation.mjs consumed
-            expected_version="${HEAD_BRANCH#release/v}"
-            test "$(node -p "require('./crates/quality-cli/package.json').version")" = "$expected_version"
-            test "$(node -p "require('./packages/action/package.json').version")" = "$expected_version"
-          else
-            pnpm changeset status --since="$QUALITY_CI_BASE"
-          fi
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
@@ -53,6 +40,10 @@ jobs:
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Install tilde
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.1.0/install.sh | sh -s -- santi020k/tilde v0.1.0
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Restore Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -62,6 +53,15 @@ jobs:
             target
           key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
+      - name: Check release notes
+        if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: |
+          case "$HEAD_BRANCH" in
+            release/*) cargo run --locked --quiet --package quality-cli -- release check ;;
+            *) cargo run --locked --quiet --package quality-cli -- release status --since "$QUALITY_CI_BASE" ;;
+          esac
       - name: Restore Turborepo cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:

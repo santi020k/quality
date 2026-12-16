@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import Ajv2020 from "ajv/dist/2020.js";
 
-const ajv = new Ajv2020();
+const ajv = new Ajv2020({ allowUnionTypes: true });
 for (const name of ["quality.schema.json", "quality-release.schema.json"]) {
   ajv.addSchema(JSON.parse(readFileSync(new URL(`../apps/site/public/${name}`, import.meta.url), "utf8")), name);
 }
@@ -13,15 +14,36 @@ const validateReport = ajv.getSchema("quality-release.schema.json");
 assert.ok(validateConfig);
 assert.ok(validateReport);
 
+const version = { file: "package.json" };
+
 test("the configuration schema accepts documented release sections", () => {
   for (const release of [
-    { version: { file: "package.json" } },
+    { packages: { app: { version } } },
     {
-      version: { file: "apps/web/package.json", pointer: "/version" },
-      sync: [{ file: "Cargo.toml", pattern: '^version = "([^"]+)"$' }],
-      tag: "app@{version}",
-      changelog: "CHANGELOG.md",
-      require_consumed_changesets: true,
+      changes: ".changes",
+      repository: "owner/name",
+      packages: {
+        app: {
+          version: { file: "apps/web/package.json", pointer: "/version" },
+          sync: [
+            { file: "Cargo.toml", pattern: '^version = "{version}"$' },
+            { file: "README.md", pattern: "v{version}", every: true },
+          ],
+          paths: ["apps/web", "packages/app"],
+          changelog: "CHANGELOG.md",
+          tag: "app@{version}",
+          title: "App {version}",
+          github_release: true,
+          major_tag: true,
+          latest: true,
+          npm: ["packages/app"],
+        },
+        "@scope/lib": { version: { file: "packages/lib/package.json" } },
+      },
+      fixed: [["app", "@scope/lib"]],
+      linked: [],
+      after_version: [{ command: "pnpm", args: ["install", "--lockfile-only"] }],
+      before_publish: [{ command: "make" }],
     },
   ]) {
     assert.equal(validateConfig({ version: 1, release }), true, JSON.stringify(validateConfig.errors));
@@ -29,29 +51,59 @@ test("the configuration schema accepts documented release sections", () => {
 });
 
 test("the configuration schema rejects invalid release sections", () => {
-  const version = { file: "package.json" };
   for (const release of [
     {},
-    { version, tag: "release" },
-    { version, tag: "v {version}" },
-    { version, tag: "{version}-{version}" },
-    { version, unknown: true },
-    { version: { file: "a.json", pointer: "version" } },
-    { version: { file: "a.json", pointer: "/version", pattern: "(a)" } },
+    { packages: {} },
+    { packages: { app: {} } },
+    { packages: { app: { version, tag: "release" } } },
+    { packages: { app: { version, tag: "v {version}" } } },
+    { packages: { app: { version, tag: "{version}-{version}" } } },
+    { packages: { app: { version, title: "App" } } },
+    { packages: { app: { version, unknown: true } } },
+    { packages: { app: { version: { file: "a.json", pointer: "version" } } } },
+    { packages: { app: { version: { file: "a.json", pointer: "/version", pattern: "(a)" } } } },
+    { packages: { app: { version: { file: "a.json", every: true } } } },
+    { packages: { app: { version } }, after_version: ["pnpm install"] },
+    { packages: { app: { version } }, repository: "name" },
   ]) {
     assert.equal(validateConfig({ version: 1, release }), false, JSON.stringify(release));
   }
 });
 
-test("the report schema covers each finding", () => {
+// The reports come from the CLI, so the schema cannot drift from its output.
+for (const command of ["check", "status"]) {
+  test(`the report schema describes release ${command}`, () => {
+    const result = spawnSync(
+      "cargo",
+      ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "release", command, "--format", "json"],
+      { encoding: "utf8" },
+    );
+    const report = JSON.parse(result.stdout);
+    assert.equal(validateReport(report), true, JSON.stringify(validateReport.errors));
+    assert.equal(validateReport({ ...report, unknown: true }), false);
+  });
+}
+
+test("the report schema describes a publish plan", () => {
   const report = {
     schema_version: 1,
-    version: "1.0.0",
-    tag: "v1.0.0",
-    prerelease: false,
-    passed: false,
-    findings: [{ rule: "version-mismatch", file: "Cargo.toml", message: "version is `0.9.0`" }],
+    repository: "owner/name",
+    commit: "a".repeat(40),
+    dry_run: true,
+    published: true,
+    packages: [
+      {
+        name: "app",
+        version: "1.0.0",
+        prerelease: false,
+        tag: "v1.0.0",
+        state: "absent",
+        npm: [{ name: "app", directory: "packages/app", published: false }],
+        publish: true,
+      },
+    ],
   };
   assert.equal(validateReport(report), true, JSON.stringify(validateReport.errors));
-  assert.equal(validateReport({ ...report, findings: [{ rule: "unknown", file: "a", message: "b" }] }), false);
+  report.packages[0].state = "unknown";
+  assert.equal(validateReport(report), false);
 });

@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json
-# cspell:ignore actionlint clippy detekt knip ktlint swiftformat swiftlint
+# tilde: ignore actionlint clippy detekt knip ktlint swiftformat swiftlint
 # quality.yml — one code-quality workflow for this repository
 # Preset-managed tools are merged with repository-owned tasks, hooks, and custom adapters.
 # Generated from the `recommended` preset; rerun `quality preset update` to refresh it.
@@ -19,14 +19,14 @@ tools:
   cargo-fmt:
     enabled: true
     required: true
-  cspell:
-    enabled: true
-    required: true
   eslint:
     enabled: false
   prettier:
     enabled: false
   santi-og:
+    enabled: true
+    required: true
+  tilde:
     enabled: true
     required: true
 tasks:
@@ -51,6 +51,56 @@ tasks:
       - tsconfig.json
       - pnpm-lock.yaml
     parser: generic
+release:
+  repository: santi020k/quality
+  packages:
+    quality:
+      version:
+        file: crates/quality-cli/package.json
+      sync:
+        - file: packages/action/package.json
+        - file: crates/quality-cli/Cargo.toml
+          pattern: '^version = "{version}"$'
+        - file: README.md
+          pattern: "v{version}"
+          every: true
+        - file: install.sh
+          pattern: "your-org/quality v{version}"
+        - file: apps/site/src/content/docs/commands.md
+          pattern: "--tag v{version}"
+          every: true
+        - file: apps/site/src/content/docs/getting-started.md
+          pattern: "v{version}"
+          every: true
+        - file: apps/site/src/content/docs/github-actions.md
+          pattern: "(?:quality@|version: |example `|--tag )v{version}"
+          every: true
+        - file: apps/site/src/content/docs/migrating-to-faster-gates.md
+          pattern: "v{version}"
+          every: true
+      paths:
+        - crates/quality-cli
+        - packages/action
+        - actions
+        - action.yml
+        - install.sh
+        - templates
+        - .github/workflows/reusable-pnpm-ci.yml
+      changelog: CHANGELOG.md
+      tag: "v{version}"
+      title: "Quality {version}"
+      major_tag: true
+    site:
+      version:
+        file: apps/site/package.json
+      changelog: apps/site/CHANGELOG.md
+  after_version:
+    - command: cargo
+      args: [update, --workspace, --quiet]
+    - command: pnpm
+      args: [install, --lockfile-only]
+    - command: pnpm
+      args: [--filter, "@quality/action", run, build]
 hooks:
   pre-commit:
     steps:

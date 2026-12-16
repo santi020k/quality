@@ -29,8 +29,8 @@ Website and documentation: <https://quality.santi020k.com>
 [Issues](https://github.com/santi020k/quality/issues) ·
 [Contributing](CONTRIBUTING.md)
 
-> Status: `3.x` stable. Public CLI, configuration, report, and Action contracts follow the
-> documented compatibility policy for this major release.
+> Status: stable. The CLI, configuration, reports, and Action follow the documented
+> [compatibility policy](https://quality.santi020k.com/docs/compatibility/).
 
 **Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install for development](#install-for-development) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 

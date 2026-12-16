@@ -3706,6 +3706,18 @@ fn presets_select_one_spelling_adapter_for_each_repository() {
     assert!(stdout.contains("\n  typos:"));
     assert!(!stdout.contains("\n  cspell:"));
     assert!(!stdout.contains("\n  codespell:"));
+
+    fs::write(rust.path().join("tilde.toml"), "words = []\n").unwrap();
+    let output = quality(
+        rust.path(),
+        &["preset", "apply", "recommended", "--dry-run"],
+    );
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\n  tilde:"));
+    assert!(!stdout.contains("tilde.toml"));
+    assert!(!stdout.contains("_typos.toml"));
+    assert!(!stdout.contains("\n  typos:"));
 }
 
 #[test]

@@ -88,8 +88,8 @@ test("ordinary PRs use their actual base while release and manual CI stay full",
     workflow,
     /QUALITY_CI_FULL:.*github\.event_name == 'workflow_dispatch'.*startsWith\(github\.head_ref, 'release\/'\)/,
   );
-  assert.match(workflow, /pnpm changeset status --since="\$QUALITY_CI_BASE"/);
-  assert.match(workflow, /if: github\.event_name == 'pull_request' && github\.head_ref/);
+  assert.match(workflow, /release\/\*\) cargo run .* -- release check ;;/);
+  assert.match(workflow, /\*\) cargo run .* -- release status --since "\$QUALITY_CI_BASE" ;;/);
 });
 
 test("CodeQL refreshes the default branch baseline after merges", async () => {

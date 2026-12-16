@@ -19,12 +19,11 @@
   "scripts": {
     "benchmark:ci": "node scripts/benchmark-ci.mjs",
     "build": "turbo run build",
-    "changeset": "changeset",
     "check": "node scripts/run-check.mjs",
     "check:action-dist": "pnpm --filter @quality/action run build && git diff --exit-code -- packages/action/dist && test -z \"$(git ls-files --others --exclude-standard packages/action/dist)\"",
     "check:packages": "turbo run check",
     "check:security": "pnpm audit --audit-level low",
-    "check:versions": "node --test scripts/*.test.mjs && node scripts/sync-release-version.mjs --check",
+    "check:versions": "node --test scripts/*.test.mjs && pnpm release sync --check",
     "ci": "node scripts/affected-ci.mjs",
     "ci:plan": "node scripts/affected-ci.mjs --plan",
     "commit": "commitprompt",
@@ -36,19 +35,17 @@
     "playground:setup": "sh playground/setup.sh",
     "playground:verify": "sh playground/verify.sh",
     "pre-push": "pnpm run validate",
+    "release": "cargo run --locked --quiet --package quality-cli -- release",
     "test": "turbo run test && pnpm playground:verify",
     "test:site": "pnpm --filter @quality/site test:browser",
-    "validate": "pnpm run check && pnpm run test && pnpm run build && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist",
-    "version-packages": "changeset version && node scripts/sync-release-version.mjs && cargo check --quiet --package quality-cli && pnpm install --lockfile-only && pnpm --filter @quality/action run build"
+    "validate": "pnpm run check && pnpm run test && pnpm run build && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "@changesets/cli": "3.2.0",
     "@santi020k/commitprompt": "1.1.0",
     "@santi020k/pawl": "1.0.0",
     "@santi020k/pawl-policy": "1.0.0",
     "ajv": "8.20.0",
-    "cspell": "10.7.0",
     "turbo": "2.11.14",
     "wrangler": "4.173.1"
   },
