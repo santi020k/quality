@@ -30,6 +30,7 @@ Published schemas describe the current contract:
 - [`impact plans`](/quality-impact-plan.schema.json)
 - [`impact execution results`](/quality-impact-results.schema.json)
 - [`impact verification reports`](/quality-impact-verification.schema.json)
+- [`release check` reports](/quality-release.schema.json) (experimental)
 - [`quality.yml`](/quality.schema.json)
 
 Impact configuration and execution results also use `schema_version: 1`. Their
@@ -44,6 +45,10 @@ adapter IDs, GitHub Action input and output names, and fields required by the
 published report schemas remain compatible. New optional fields, adapters, and
 flags may be added. Removing or changing the meaning or type of an existing
 contract requires a new CLI major release or report schema version.
+
+`quality release`, its `release` configuration section, and its report are
+experimental. They can change in a minor release until this page lists them as
+stable.
 
 The `agent` format is a bounded human- and model-readable Markdown presentation,
 not a versioned machine contract. Its headings and limits may evolve within a

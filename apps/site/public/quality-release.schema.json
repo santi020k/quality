@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-release.schema.json",
+  "title": "quality release check report",
+  "description": "Experimental JSON output from quality release check.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "version", "tag", "prerelease", "passed", "findings"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "version": { "type": "string" },
+    "tag": { "type": "string" },
+    "prerelease": { "type": "boolean" },
+    "passed": { "type": "boolean" },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "file", "message"],
+      "properties": {
+        "rule": {
+          "enum": [
+            "invalid-version",
+            "version-mismatch",
+            "missing-notes",
+            "duplicate-notes",
+            "empty-notes",
+            "pending-changeset",
+            "tag-mismatch"
+          ]
+        },
+        "file": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

@@ -158,6 +158,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ImpactCommand,
     },
+    /// Verify and prepare one version without publishing it (experimental).
+    Release {
+        #[command(subcommand)]
+        command: ReleaseCommand,
+    },
     /// Manage the repository-defined tasks in quality.yml.
     Tasks {
         #[command(subcommand)]
@@ -199,6 +204,30 @@ pub enum CacheCommand {
     },
     /// Remove every cached result and adapter cache.
     Clear,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReleaseCommand {
+    /// Verify that version files, changelog, Changesets, and tag agree.
+    Check {
+        /// Tag that the prepared version must produce.
+        #[arg(long, value_name = "TAG")]
+        tag: Option<String>,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Copy the source version into the configured files.
+    Sync {
+        /// Report the files that would change without writing them.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Print the changelog section of the prepared version.
+    Notes {
+        /// Write the notes to this path instead of printing them.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

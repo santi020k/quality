@@ -282,6 +282,37 @@ it changes `quality ci plan` coverage only and never changes what is executed.
 command must emit the format selected by the parser. Commands under `covers` must be non-empty single lines. See
 [Local CI and PR gates](/local-ci/) for execution and reporting behavior.
 
+## Release preparation
+
+The optional `release` section configures [`quality release`](/commands/#quality-release).
+It is experimental and may change in a minor release.
+
+```yaml
+release:
+  version:
+    file: packages/app/package.json
+  sync:
+    - file: package.json
+    - file: Cargo.toml
+      pattern: '^version = "([^"]+)"$'
+  tag: v{version}
+  changelog: CHANGELOG.md
+  require_consumed_changesets: true
+```
+
+- `version` is the only source. `sync` lists files that must match it.
+- Each entry reads a JSON `pointer`, `/version` by default, or a `pattern` for
+  other text files. A pattern needs one capture group and must match exactly
+  once. `^` and `$` match at line boundaries.
+- `tag` defaults to `v{version}`.
+- `changelog` needs one `## <version>` section. Text may follow the version after
+  a space, as in `## 1.2.0 - 2026-01-31`. Omit this key to skip the notes rules.
+- `require_consumed_changesets` fails the check while `.changeset` contains
+  change files that no version has consumed.
+
+Quality versions without this section reject it as an unknown key. Update
+`.quality-version`, CI, and local installations before you add it.
+
 ## Validation
 
 Unknown keys are rejected instead of silently ignored. Common typos include a suggestion so configuration mistakes fail early and clearly.

@@ -79,6 +79,7 @@
         }
       }
     },
+    "release": { "$ref": "#/$defs/release" },
     "custom": {
       "description": "Custom file-oriented or project-wide analyzer adapters.",
       "type": "object",
@@ -199,6 +200,59 @@
           "default": false
         }
       }
+    },
+    "release": {
+      "description": "Experimental. Version files and notes verified by `quality release`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": {
+          "description": "The only source of the released version.",
+          "$ref": "#/$defs/versionLocation"
+        },
+        "sync": {
+          "description": "Files that must carry the source version.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/versionLocation" }
+        },
+        "tag": {
+          "description": "Tag name. Must contain {version} exactly once.",
+          "type": "string",
+          "pattern": "^[^\\s{]*\\{version\\}[^\\s{]*$",
+          "default": "v{version}"
+        },
+        "changelog": {
+          "description": "Repository-relative changelog with one `## <version>` section per release.",
+          "type": "string",
+          "minLength": 1
+        },
+        "require_consumed_changesets": {
+          "description": "Fail the release check while .changeset contains change files that no version consumed.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "versionLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file"],
+      "properties": {
+        "file": { "description": "Repository-relative path.", "type": "string", "minLength": 1 },
+        "pointer": {
+          "description": "JSON Pointer to the version string.",
+          "type": "string",
+          "pattern": "^/",
+          "default": "/version"
+        },
+        "pattern": {
+          "description": "Regular expression with one capture group for the version. It must match exactly once; ^ and $ match at line boundaries.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "not": { "required": ["pointer", "pattern"] }
     },
     "task": {
       "type": "object",

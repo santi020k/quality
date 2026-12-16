@@ -398,6 +398,30 @@ result files. Keep full release gates while qualifying affected selection.
 See the [impact pipeline guide](https://github.com/santi020k/quality/blob/main/docs/impact-pipelines.md)
 for the configuration and result contracts, cache boundaries, and migration.
 
+## `quality release`
+
+These commands verify and prepare one version. They work offline, need no
+credentials, and never change Git state. They are experimental and may change in
+a minor release. Configure them with the
+[`release` section](/configuration/#release-preparation).
+
+```bash
+quality release sync --dry-run       # Preview the files that would change
+quality release sync                 # Copy the source version into them
+quality release check --tag "$TAG"   # Verify the version and its tag
+quality release check --format json  # Print a versioned report
+quality release notes --output notes.md
+```
+
+`quality release check` reports every problem it finds and exits `1` if there
+are any. It covers mismatched version files, missing, repeated, or empty
+changelog sections, pending Changesets, and an unexpected tag. Invalid
+configuration and unreadable files exit `2`.
+
+`quality check` does not run these rules, because pending Changesets are normal
+on feature branches. Run them on release branches and before publishing.
+Quality does not choose versions, create tags, or publish packages.
+
 ## `quality ci github`
 
 Quality 3 requires the `github` subcommand. If a script uses `quality ci --install`

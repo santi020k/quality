@@ -2,7 +2,8 @@
 
 Quality separates validation planning from execution and delivery. Turborepo
 continues to schedule and cache workspace tasks; native tools keep their own
-build caches. Quality does not publish packages or deploy applications.
+build caches. `quality release` verifies and prepares a version. Quality does not
+publish packages or deploy applications.
 
 ## Plan a committed revision
 

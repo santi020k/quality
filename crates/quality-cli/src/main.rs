@@ -13,6 +13,7 @@ mod presets;
 mod process;
 mod progress;
 mod project;
+mod release;
 mod repositories;
 mod runner;
 mod task_import;
@@ -118,6 +119,13 @@ fn run() -> Result<()> {
     if let Command::Cache { command } = cli.command {
         let config = Config::load_or_default(&root)?;
         return cache::run(&root, &config.cache, command);
+    }
+    if let Command::Release { command } = cli.command {
+        let config = Config::load_or_default(&root)?;
+        if !release::run(&root, config.release.as_ref(), command)? {
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     let discover_project = || Project::discover(&root);
 
@@ -492,6 +500,7 @@ fn run() -> Result<()> {
             unreachable!("repositories return before project discovery")
         }
         Command::Impact { .. } => unreachable!("impact returns before project discovery"),
+        Command::Release { .. } => unreachable!("release returns before project discovery"),
         Command::Cache { .. } => unreachable!("cache returns before project discovery"),
         Command::Tasks {
             command:

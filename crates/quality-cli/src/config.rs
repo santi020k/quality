@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{GateProfile, OutputFormat};
 use crate::project::Project;
+use crate::release::ReleaseConfig;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -24,6 +25,9 @@ pub struct Config {
     /// Result-cache policy for tasks that declare `inputs`.
     #[serde(skip_serializing_if = "CacheConfig::is_default")]
     pub cache: CacheConfig,
+    /// Version files and notes verified by `quality release`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<ReleaseConfig>,
 }
 
 /// Where and whether `quality check` reuses successful task results.
@@ -62,6 +66,7 @@ impl Default for Config {
             hooks: BTreeMap::new(),
             custom_tools: BTreeMap::new(),
             cache: CacheConfig::default(),
+            release: None,
         }
     }
 }
@@ -354,6 +359,9 @@ impl Config {
             if directory.as_os_str().is_empty() {
                 anyhow::bail!("cache.directory must not be empty");
             }
+        }
+        if let Some(release) = &self.release {
+            release.validate()?;
         }
         for (id, tool) in &self.custom_tools {
             if supported.contains(&id.as_str()) {
