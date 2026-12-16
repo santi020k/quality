@@ -208,6 +208,14 @@ pub enum CacheCommand {
     Clear,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum StatusFormat {
+    Pretty,
+    Json,
+    /// A preview for a pull request summary.
+    Markdown,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ReleaseCommand {
     /// Add a `release` section to quality.yml, converting Changesets when present.
@@ -218,13 +226,13 @@ pub enum ReleaseCommand {
     },
     /// Describe one user-visible change for the next release.
     Add {
-        /// How much the change moves the version.
-        #[arg(value_enum, required_unless_present = "empty")]
+        /// How much the change moves the version. A terminal asks for what is missing.
+        #[arg(value_enum)]
         level: Option<Level>,
         /// Record that the work needs no release.
         #[arg(long, conflicts_with_all = ["level", "package"])]
         empty: bool,
-        /// Affected package. Repeat it for several; optional with one package.
+        /// Affected package. Repeat it for several. Defaults to the packages changed on this branch.
         #[arg(short, long, value_name = "NAME")]
         package: Vec<String>,
         /// Text for the changelog, in Markdown.
@@ -236,8 +244,8 @@ pub enum ReleaseCommand {
         /// Fail when a package changed since this revision without a change file.
         #[arg(long, value_name = "REF")]
         since: Option<String>,
-        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
-        format: CiOutputFormat,
+        #[arg(long, value_enum, default_value_t = StatusFormat::Pretty)]
+        format: StatusFormat,
     },
     /// Apply the pending changes: versions, changelogs, and generated files.
     Version {

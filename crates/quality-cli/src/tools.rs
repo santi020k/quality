@@ -1231,6 +1231,14 @@ pub(crate) fn detects_pawl(project: &Project) -> bool {
         || PAWL_CONFIG_FILES.iter().any(|name| project.has_file(name))
 }
 
+/// A policy written as code, which Quality never generates or replaces.
+pub(crate) fn has_pawl_module_config(project: &Project) -> bool {
+    PAWL_CONFIG_FILES
+        .iter()
+        .filter(|name| !name.ends_with(".json"))
+        .any(|name| project.has_file(name))
+}
+
 const PAWL_PACKAGE: &str = "@santi020k/pawl";
 
 const PAWL_CONFIG_FILES: [&str; 5] = [

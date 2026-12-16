@@ -33,8 +33,8 @@ Quality coordinates the checks; each tool keeps its own rules and behavior. Use
 test, and build scripts. These commands must be configured; Quality does not
 invent a test suite or build pipeline for your project.
 
-[Pawl](https://pawl.santi020k.com) is an optional companion for linting and
-formatting, with a baseline that accepts existing findings and blocks new ones.
+[Pawl](https://pawl.santi020k.com) is the companion for linting and formatting
+that the [JavaScript presets](/presets/) set up, with a baseline that accepts existing findings and blocks new ones.
 Its role is the linting policy, even when it runs tools for several languages.
 Quality's role is the broader repository gate.
 

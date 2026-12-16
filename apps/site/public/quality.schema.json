@@ -305,7 +305,6 @@
     "release": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["packages"],
       "description": "Versions, changelogs, tags, GitHub Releases, and npm packages managed by quality release.",
       "properties": {
         "changes": {
@@ -319,13 +318,23 @@
           "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$",
           "description": "GitHub owner/name. Adds links to changelog entries and selects the repository to publish to."
         },
+        "workspace": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/releaseWorkspace"
+            }
+          ],
+          "description": "Finds the packages of the npm or pnpm workspace and gives them defaults."
+        },
         "packages": {
           "type": "object",
-          "minProperties": 1,
           "additionalProperties": {
             "$ref": "#/$defs/releasePackage"
           },
-          "description": "Independently versioned packages by the name that change files use."
+          "description": "Packages to add, or what differs for the ones that workspace finds. Change files use these names."
         },
         "fixed": {
           "type": "array",
@@ -337,7 +346,7 @@
             },
             "minItems": 1
           },
-          "description": "Groups that always release together with one version."
+          "description": "Groups that always release together with one version. Accepts globs such as @scope/*."
         },
         "linked": {
           "type": "array",
@@ -349,23 +358,53 @@
             },
             "minItems": 1
           },
-          "description": "Groups whose released members share one version."
+          "description": "Groups whose released members share one version. Accepts globs such as @scope/*."
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*\\.ya?ml$"
+          },
+          "description": "Workflows to start on the release pull request's branch. Each needs a workflow_dispatch trigger."
         },
         "after_version": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/releaseStep"
           },
-          "description": "Commands that refresh generated files after versions change."
+          "description": "Commands that refresh generated files after versions change. With workspace, defaults to updating the lockfile."
         },
         "before_publish": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/releaseStep"
           },
-          "description": "Commands that run once, only when something is about to be published."
+          "description": "Commands that run once, only when something is about to be published. With workspace, defaults to the root build script."
         }
-      }
+      },
+      "anyOf": [
+        {
+          "required": ["workspace"]
+        },
+        {
+          "required": ["packages"],
+          "properties": {
+            "packages": {
+              "minProperties": 1,
+              "additionalProperties": {
+                "required": ["version"],
+                "dependentRequired": {
+                  "title": ["tag"],
+                  "major_tag": ["tag"],
+                  "latest": ["tag"],
+                  "github_release": ["tag"]
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "versionLocation": {
       "type": "object",
@@ -530,11 +569,10 @@
     "releasePackage": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["version"],
       "properties": {
         "version": {
           "$ref": "#/$defs/versionLocation",
-          "description": "The only source of the released version."
+          "description": "The only source of the released version. Required unless workspace finds the package."
         },
         "sync": {
           "type": "array",
@@ -552,14 +590,28 @@
           "description": "Files and directories the package owns. Defaults to the version file's directory."
         },
         "changelog": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Changelog that receives each version's notes."
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "const": false
+            }
+          ],
+          "description": "Changelog that receives each version's notes. Use false for none."
         },
         "tag": {
-          "type": "string",
-          "pattern": "^(?!-)(?!.*\\.\\.)[^\\s~^:?*\\[\\]{}\\\\]*\\{version\\}$",
-          "description": "Git tag and GitHub Release. Ends with {version}."
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(?!-)(?!.*\\.\\.)[^\\s~^:?*\\[\\]{}\\\\]*\\{version\\}$"
+            },
+            {
+              "const": false
+            }
+          ],
+          "description": "Git tag and GitHub Release, ending with {version}. Use false for none."
         },
         "github_release": {
           "type": "boolean",
@@ -586,15 +638,10 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "Package directories to publish to npm."
+          "description": "Package directories to publish to npm. Use an empty list for none."
         }
       },
-      "dependentRequired": {
-        "title": ["tag"],
-        "major_tag": ["tag"],
-        "latest": ["tag"],
-        "github_release": ["tag"]
-      }
+      "description": "One package. Without workspace, version is required."
     },
     "releaseStep": {
       "type": "object",
@@ -607,6 +654,58 @@
         },
         "args": {
           "$ref": "#/$defs/stringArray"
+        }
+      }
+    },
+    "releaseWorkspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Defaults for every package that the workspace holds.",
+      "properties": {
+        "ignore": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Names or globs of packages to leave alone."
+        },
+        "private": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also version private packages. They never go to npm."
+        },
+        "changelog": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set to false to write no changelogs."
+        },
+        "tag": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(?!-)(?!.*\\.\\.)(?:[^\\s~^:?*\\[\\]{}\\\\]|\\{name\\}|\\{directory\\})*\\{version\\}$"
+            },
+            {
+              "const": false
+            }
+          ],
+          "description": "Tag for every package, with {name} or {directory}, ending with {version}. Defaults to {name}@{version} for public packages."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "GitHub Release title. Accepts {name}, {directory}, and {version}."
+        },
+        "github_release": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set to false to create only tags."
+        },
+        "major_tag": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also move the major tag, such as v4, to the newest stable release."
         }
       }
     }

@@ -146,7 +146,7 @@ fn add_status_and_version_prepare_a_release_that_check_accepts() {
                 "Add `--watch` to the runner."
             ]
         ),
-        "Created .changeset/add-watch-to-the-runner.md\n"
+        "Created .changeset/add-watch-to-the-runner.md for app\n"
     );
     change(
         root,
@@ -573,11 +573,10 @@ fn init_converts_changesets_and_detects_tags() {
     let config = read(root, "quality.yml");
     assert!(config.starts_with("# Keep this comment\nversion: 1\nrelease:\n"));
     assert!(config.contains("repository: x/repo"));
-    assert!(config.contains("tag: '@x/a@{version}'"));
-    assert!(
-        config.contains("before_publish:\n  - command: npm\n    args:\n    - run\n    - build")
-    );
-    assert!(!config.contains("ignored"));
+    // The workspace finds the packages, so only what differs from its defaults is written.
+    assert!(config.ends_with(
+        "  workspace:\n    ignore:\n    - '@x/ignored'\n    private: true\n  fixed:\n  - - '@x/a'\n    - '@x/b'\n"
+    ));
     change(root, "a", "'@x/a': minor", "Add.");
     let status = report(&succeeds(root, &["status", "--format", "json"]));
     assert_eq!(status["releases"][1]["name"], "@x/b");
@@ -590,6 +589,178 @@ fn init_converts_changesets_and_detects_tags() {
     assert!(workflow.contains("id-token: write"));
     assert!(workflow.contains(concat!("santi020k/quality v", env!("CARGO_PKG_VERSION"))));
     assert!(fails(root, &["workflow"], 2).contains("--force"));
+}
+
+/// Two public packages that release together, like `@santi020k/pawl` and its policy.
+const WORKSPACE: &str =
+    "version: 1\nrelease:\n  workspace:\n    tag: v{version}\n  fixed: [['@x/*']]\n";
+
+fn workspace() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    for (path, contents) in [
+        ("quality.yml", WORKSPACE),
+        ("package.json", r#"{"name":"root","version":"0.0.0"}"#),
+        (
+            "pnpm-workspace.yaml",
+            "packages: ['packages/*', 'apps/*']\n",
+        ),
+        (
+            "packages/a-policy/package.json",
+            r#"{"name":"@x/a-policy","version":"1.0.0","peerDependencies":{"@x/core":"^1.0.0"}}"#,
+        ),
+        (
+            "packages/core/package.json",
+            r#"{"name":"@x/core","version":"1.0.0"}"#,
+        ),
+        (
+            "apps/docs/package.json",
+            r#"{"name":"docs","version":"1.0.0","private":true,"dependencies":{"@x/core":"workspace:*"}}"#,
+        ),
+    ] {
+        write(directory.path(), path, contents);
+    }
+    for name in ["a-policy", "core"] {
+        write(
+            directory.path(),
+            &format!("packages/{name}/CHANGELOG.md"),
+            &format!("# @x/{name}\n\n## 1.0.0\n\n- First {name}\n"),
+        );
+    }
+    git(
+        directory.path(),
+        &["init", "--quiet", "--initial-branch", "main"],
+    );
+    directory
+}
+
+#[test]
+fn a_workspace_needs_only_its_exceptions() {
+    let directory = workspace();
+    let root = directory.path();
+    let packages = |root: &Path| -> Vec<(String, Value)> {
+        report(&succeeds(root, &["check", "--format", "json"]))["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|package| {
+                (
+                    package["name"].as_str().unwrap().to_owned(),
+                    package["tag"].clone(),
+                )
+            })
+            .collect()
+    };
+    let expected = |pairs: &[(&str, Value)]| -> Vec<(String, Value)> {
+        pairs
+            .iter()
+            .map(|(name, tag)| ((*name).to_owned(), tag.clone()))
+            .collect()
+    };
+    assert_eq!(
+        packages(root),
+        expected(&[
+            ("@x/a-policy", "v1.0.0".into()),
+            ("@x/core", "v1.0.0".into())
+        ])
+    );
+    assert!(succeeds(root, &["notes"]).starts_with("## @x/a-policy@1.0.0\n\n- First a-policy\n"));
+
+    // Naming a private package adds it, and its settings replace the defaults.
+    write(
+        root,
+        "quality.yml",
+        "version: 1\nrelease:\n  workspace: true\n  packages:\n    docs: { changelog: false }\n    '@x/core': { tag: false, npm: [] }\n",
+    );
+    assert_eq!(
+        packages(root),
+        expected(&[
+            ("@x/a-policy", "@x/a-policy@1.0.0".into()),
+            ("@x/core", Value::Null),
+            ("docs", Value::Null),
+        ])
+    );
+
+    for (release, reason) in [
+        ("{ workspace: true, fixed: [['@y/*']] }", "`@y/*`"),
+        (
+            "{ workspace: true, packages: { other: {} } }",
+            "needs a `version`",
+        ),
+        ("{ workspace: { tag: 'v{version}' } }", "one `fixed` group"),
+        ("{ workspace: { tag: true } }", "false to turn it off"),
+        ("{ workspace: { tags: x } }", "tags"),
+        ("{ workspace: false }", "workspace: true"),
+        ("{ workspace: true, checks: [ci] }", "ci.yml"),
+    ] {
+        write(
+            root,
+            "quality.yml",
+            &format!("version: 1\nrelease: {release}\n"),
+        );
+        let error = fails(root, &["check"], 2);
+        assert!(error.contains(reason), "{release}: {error}");
+    }
+}
+
+#[test]
+fn add_finds_the_changed_packages() {
+    let directory = workspace();
+    let root = directory.path();
+    commit_all(root, "Start");
+    assert!(fails(root, &["add", "patch", "-m", "Fix."], 2).contains("--package"));
+    assert!(fails(root, &["add"], 2).contains("choose patch, minor, or major"));
+    assert!(fails(root, &["add", "patch"], 2).contains("--message"));
+    git(root, &["checkout", "--quiet", "-b", "work"]);
+    write(root, "packages/core/index.js", "export {}\n");
+    assert_eq!(
+        succeeds(root, &["add", "patch", "-m", "Fix."]),
+        "Created .changeset/fix.md for @x/core\n"
+    );
+    assert_eq!(
+        read(root, ".changeset/fix.md"),
+        "---\n\"@x/core\": patch\n---\n\nFix.\n"
+    );
+}
+
+#[test]
+fn previews_what_a_pull_request_releases() {
+    let directory = workspace();
+    let root = directory.path();
+    commit_all(root, "Start");
+    git(root, &["checkout", "--quiet", "-b", "work"]);
+    write(root, "packages/core/index.js", "export {}\n");
+    let preview = ["status", "--since", "main", "--format", "markdown"];
+    let output = release(root, &preview);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("**Missing change file.** This changes `@x/core`."));
+
+    change(root, "add", "'@x/core': minor", "Add.");
+    let text = succeeds(root, &preview);
+    assert!(text.contains("After this merges"));
+    assert!(text.contains("| `@x/core` | 1.0.0 → **1.1.0** | minor | npm, `v1.1.0` |"));
+    commit_all(root, "Add");
+    git(root, &["checkout", "--quiet", "main"]);
+    git(root, &["merge", "--quiet", "work"]);
+
+    // A release pull request removes the change files, and that is not a mistake.
+    git(root, &["checkout", "--quiet", "-b", "release/next"]);
+    write(
+        root,
+        "quality.yml",
+        &format!("{WORKSPACE}  after_version: []\n"),
+    );
+    succeeds(root, &["version"]);
+    commit_all(root, "Prepare");
+    let text = succeeds(root, &preview);
+    assert!(text.contains("Merging this pull request publishes:"));
+    assert!(text.contains("| `@x/a-policy` | 1.0.0 → **1.1.0** | prepared |"));
+    let status = report(&succeeds(
+        root,
+        &["status", "--since", "main", "--format", "json"],
+    ));
+    assert_eq!(status["prepared"][1]["next"], "1.1.0");
+    assert_eq!(status["missing"], serde_json::json!([]));
 }
 
 /// GitHub and npm as small stateful programs, so a test can interrupt and rerun a release.
@@ -647,6 +818,7 @@ case "$1 $2" in
   "pr list") cat "$FAKE/prs" ;;
   "pr create"|"pr edit") echo "https://github.com/owner/app/pull/7"
     while [ $# -gt 1 ]; do [ "$1" = --body-file ] && cp "$2" "$FAKE/body"; shift; done ;;
+  "workflow run") [ ! -e "$FAKE/no-dispatch" ] ;;
   *) exit 1 ;;
 esac
 "#;
@@ -657,7 +829,9 @@ case "$1" in
   view) [ -e "$FAKE/npm-down" ] && { echo "ETIMEDOUT" >&2; exit 1; }
     if [ "$3" = dist-tags.latest ]; then [ -e "$FAKE/npm-latest" ] && { echo "\"$(cat "$FAKE/npm-latest")\""; exit 0; }; fi
     [ -e "$FAKE/npm/$2" ] && { echo "\"${2##*@}\""; exit 0; }; echo "npm error code E404" >&2; exit 1 ;;
-  publish) touch "$FAKE/npm/app@$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' package.json)" ;;
+  publish) [ -e "$FAKE/npm-slow" ] && exit 0
+    package="$(sed -n 's/.*"name":"\([^"]*\)".*/\1/p' package.json)@$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' package.json)"
+    mkdir -p "$(dirname "$FAKE/npm/$package")"; touch "$FAKE/npm/$package"; echo "published $package" >> "$FAKE/calls" ;;
 esac
 "#;
 
@@ -669,6 +843,16 @@ esac
 
     impl Remote {
         fn new(config: &str) -> Self {
+            let repository = fixture();
+            write(repository.path(), "quality.yml", config);
+            git(
+                repository.path(),
+                &["init", "--quiet", "--initial-branch", "main"],
+            );
+            Self::with(repository)
+        }
+
+        fn with(repository: tempfile::TempDir) -> Self {
             let directory = tempfile::tempdir().unwrap();
             let fake = directory.path().join("state");
             for path in ["refs", "objects", "releases", "npm"] {
@@ -681,11 +865,7 @@ esac
                 fs::write(&path, script).unwrap();
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
             }
-            let repository = fixture();
-            let root = repository.path();
-            write(root, "quality.yml", config);
-            git(root, &["init", "--quiet", "--initial-branch", "main"]);
-            commit_all(root, "Start");
+            commit_all(repository.path(), "Start");
             Self {
                 _directory: directory,
                 repository,
@@ -698,17 +878,26 @@ esac
         }
 
         fn run(&self, args: &[&str]) -> Output {
+            self.prepare(args).output().unwrap()
+        }
+
+        fn prepare(&self, args: &[&str]) -> Command {
             let path = format!(
                 "{}:{}",
                 self._directory.path().display(),
                 std::env::var("PATH").unwrap()
             );
-            command(self.root(), args)
+            let mut command = command(self.root(), args);
+            command
                 .env("PATH", path)
                 .env("FAKE", &self.fake)
                 .env("GITHUB_REPOSITORY", "owner/app")
-                .output()
-                .unwrap()
+                .env("QUALITY_NPM_WAIT_SECONDS", "0")
+                .env_remove("ACTIONS_ID_TOKEN_REQUEST_URL")
+                .env_remove("NODE_AUTH_TOKEN")
+                .env_remove("NPM_TOKEN")
+                .env("NPM_CONFIG_USERCONFIG", self.fake.join("npmrc"));
+            command
         }
 
         fn ok(&self, args: &[&str]) -> String {
@@ -916,7 +1105,8 @@ esac
         remote.ok(&["publish"]);
         let writes = remote.writes();
         assert_eq!(writes[0], "npm publish --access public");
-        assert!(writes[1].contains("git/tags"));
+        assert_eq!(writes[1], "published app@1.0.0");
+        assert!(writes[2].contains("git/tags"));
         assert!(root.join("built").exists());
         fs::remove_file(root.join("built")).unwrap();
         remote.ok(&["publish"]);
@@ -954,6 +1144,61 @@ esac
         commit_all(remote.root(), "Depend");
         assert!(remote.refused(&["publish"]).contains("only pnpm replaces"));
         assert!(remote.writes().is_empty());
+    }
+
+    #[test]
+    fn packages_that_share_a_tag_publish_as_one_release() {
+        let remote = Remote::with(workspace());
+        let planned = remote.ok(&["publish", "--dry-run"]);
+        assert!(planned.ends_with(
+            "npm, in this order:\n  @x/core@1.0.0 (latest, a new package)\n  @x/a-policy@1.0.0 (latest, a new package)\n"
+        ));
+        remote.writes();
+
+        // Choosing one publishes both, because the release announces both.
+        remote.ok(&["publish", "--package", "@x/a-policy"]);
+        let writes = remote.writes();
+        let position = |text: &str| writes.iter().position(|call| call.starts_with(text));
+        // The policy needs the core package, so the core package goes first.
+        let core = position("published @x/core@1.0.0").unwrap();
+        let policy = position("published @x/a-policy@1.0.0").unwrap();
+        let announced = position("release create v1.0.0").unwrap();
+        assert!(core < policy && policy < announced);
+        let releases = writes
+            .iter()
+            .filter(|call| call.starts_with("release create"));
+        assert_eq!(releases.count(), 1);
+        assert_eq!(
+            remote.state("notes").unwrap(),
+            "## @x/a-policy@1.0.0\n\n- First a-policy\n\n## @x/core@1.0.0\n\n- First core"
+        );
+        assert_eq!(remote.state("latest").unwrap(), "v1.0.0");
+        remote.ok(&["publish"]);
+        assert!(remote.writes().is_empty());
+    }
+
+    #[test]
+    fn a_tag_waits_for_npm_and_trusted_publishing_needs_a_package() {
+        let remote = Remote::with(workspace());
+        let output = remote
+            .prepare(&["publish"])
+            .env("ACTIONS_ID_TOKEN_REQUEST_URL", "https://example.invalid")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("no package named @x/core, @x/a-policy yet")
+        );
+        assert!(remote.writes().is_empty());
+
+        remote.set("npm-slow", "");
+        assert!(remote.refused(&["publish"]).contains("no tag was created"));
+        assert_eq!(remote.state("refs/v1.0.0"), None);
+        fs::remove_file(remote.fake.join("npm-slow")).unwrap();
+        remote.ok(&["publish"]);
+        assert!(remote.state("refs/v1.0.0").is_some());
     }
 
     #[test]
@@ -1011,6 +1256,27 @@ esac
         remote.set("prs", r#"[{"number":7,"headRefName":"release/next"}]"#);
         remote.writes();
         assert!(remote.ok(&["pr"]).contains("Updated pull request #7"));
-        assert!(remote.writes()[0].starts_with("pr edit 7"));
+        let writes = remote.writes();
+        assert!(writes[0].starts_with("pr edit 7"));
+        assert_eq!(writes.len(), 1);
+
+        // The default token does not start checks, so Quality does.
+        write(
+            root,
+            "quality.yml",
+            &format!("{CONFIG}  checks: [ci.yml]\n"),
+        );
+        commit_all(root, "Checks");
+        assert!(
+            remote
+                .ok(&["pr"])
+                .contains("Started ci.yml on release/next")
+        );
+        assert_eq!(
+            remote.writes()[1],
+            "workflow run ci.yml --repo owner/app --ref release/next"
+        );
+        remote.set("no-dispatch", "");
+        assert!(remote.refused(&["pr"]).contains("ci.yml did not start"));
     }
 }

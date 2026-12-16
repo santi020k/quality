@@ -8,6 +8,8 @@
 
   It turns change files into versions, changelogs, annotated tags, GitHub Releases, and npm packages, keeps a release pull request up to date, and can be rerun safely. `quality release init` converts a Changesets configuration and keeps its pending change files. See the [releases guide](https://quality.santi020k.com/releases/).
 
+  In an npm or pnpm workspace, `release: { workspace: true }` can be the whole configuration. npm packages are published in dependency order and confirmed on npm before any tag is created. Quality starts the required checks on its own pull request without an extra token, `quality release add` asks for what you leave out, and each pull request shows what merging it releases.
+
   Migration: existing configuration, commands, and reports work unchanged. Update `.quality-version`, the Action, and CI together before adding a `release` section, because Quality 3 rejects it. Follow [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/).
 
 - Name the product in the header with the `{*}` icon, "Quality", and "by santi020k", and open the homepage with "One command. Every tool." as the headline. The example terminal now shows a recorded run of seven tools with their times. ([f381a23](https://github.com/santi020k/quality/commit/f381a23575280948e8810d95ce0a971676424de7))

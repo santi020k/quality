@@ -3,25 +3,45 @@ name: Release
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: release
-  cancel-in-progress: false
+  # A pull request preview never waits for, or cancels, a release.
+  group: release-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  preview:
+    name: Preview the release
+    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install quality
+        run: |
+          __QUALITY_INSTALL_COMMAND__
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Show what merging releases
+        run: quality release status --since "origin/$GITHUB_BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
+
   release:
     name: Prepare or publish
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write__QUALITY_NPM_PERMISSION__
+      pull-requests: write__QUALITY_RELEASE_PERMISSIONS__
     env:
-      # A fine-grained token lets checks run on the pull request that Quality opens.
+      # Optional. A fine-grained token starts checks on the release pull request by itself.
       GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

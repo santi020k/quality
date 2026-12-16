@@ -3,11 +3,12 @@
 //! Every remote state is read before the first write, and only an explicit 404
 //! means that something does not exist. Rerunning a finished release changes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -19,6 +20,9 @@ use super::{Package, REPORT_SCHEMA_VERSION, ReleaseConfig, VERSION_PLACEHOLDER};
 use crate::cli::CiOutputFormat;
 
 const RELEASE_PAGE: usize = 100;
+/// How long npm may take to serve a version that it has accepted.
+const NPM_WAIT: Duration = Duration::from_secs(300);
+const NPM_WAIT_VARIABLE: &str = "QUALITY_NPM_WAIT_SECONDS";
 
 pub struct PublishOptions {
     pub only: Vec<String>,
@@ -68,7 +72,7 @@ impl<'a> GitHub<'a> {
             .ok()
             .filter(|repository| !repository.is_empty())
             .or_else(|| config.repository.clone())
-            .or_else(|| repository_from_remote(&git(root, &["remote", "get-url", "origin"]).ok()?))
+            .or_else(|| origin_repository(root))
             .context("set release.repository in quality.yml to the GitHub `owner/name`")?;
         super::validate_repository(&repository)?;
         Ok(Self { root, repository })
@@ -217,6 +221,10 @@ impl<'a> GitHub<'a> {
     }
 }
 
+pub fn origin_repository(root: &Path) -> Option<String> {
+    repository_from_remote(&git(root, &["remote", "get-url", "origin"]).ok()?)
+}
+
 /// `owner/name` from an HTTPS or SSH GitHub remote.
 fn repository_from_remote(remote: &str) -> Option<String> {
     let (_, path) = remote.split_once("github.com")?;
@@ -290,6 +298,11 @@ struct NpmReport {
     published: bool,
     /// The npm tag to publish under, or `None` for `latest`.
     tag: Option<String>,
+    /// Whether npm has no version of this package yet.
+    new: bool,
+    /// Every package its users install with it.
+    #[serde(skip)]
+    dependencies: BTreeSet<String>,
 }
 
 /// Reads what already exists for one tagged version, and refuses anything unexpected.
@@ -391,16 +404,16 @@ fn npm_view(root: &Path, package: &str, field: &str) -> Result<Option<String>> {
 }
 
 /// The npm tag for a version that must not become `latest`.
-fn npm_tag(root: &Path, name: &str, version: &Version) -> Result<Option<String>> {
+fn npm_tag(name: &str, version: &Version, latest: Option<&str>) -> Result<Option<String>> {
     if let Some(channel) = version.pre.as_deref().and_then(|pre| pre.split('.').next()) {
         // npm tags cannot look like versions.
         let numeric = channel.chars().all(|character| character.is_ascii_digit());
         return Ok(Some(if numeric { "next" } else { channel }.to_owned()));
     }
-    let Some(latest) = npm_view(root, name, "dist-tags.latest")? else {
+    let Some(latest) = latest else {
         return Ok(None);
     };
-    let latest = Version::parse(&latest)
+    let latest = Version::parse(latest)
         .with_context(|| format!("could not read the latest version of {name}"))?;
     Ok((latest > *version).then(|| format!("release-{}.{}", version.major, version.minor)))
 }
@@ -451,22 +464,117 @@ fn npm_packages(root: &Path, package: &Package, version: &str) -> Result<Vec<Npm
                 anyhow::bail!("{} is private and cannot be published", directory.display());
             }
             let published = npm_view(root, &format!("{name}@{version}"), "version")?.is_some();
-            let tag = if published {
-                None
-            } else {
+            let mut tag = None;
+            let mut new = false;
+            if !published {
                 if !uses_pnpm(root) {
                     refuse_workspace_ranges(&manifest, directory)?;
                 }
-                npm_tag(root, &name, &Version::parse(version)?)?
-            };
+                let latest = npm_view(root, &name, "dist-tags.latest")?;
+                tag = npm_tag(&name, &Version::parse(version)?, latest.as_deref())?;
+                new = latest.is_none();
+            }
+            let dependencies = ["dependencies", "optionalDependencies", "peerDependencies"]
+                .iter()
+                .filter_map(|field| manifest.get(field)?.as_object())
+                .flat_map(|entries| entries.keys().cloned())
+                .collect();
             Ok(NpmReport {
                 published,
                 tag,
+                new,
                 name,
                 directory: directory.clone(),
+                dependencies,
             })
         })
         .collect()
+}
+
+/// Dependencies first, so nobody can install a package before what it needs.
+/// Packages that depend on each other keep their order.
+fn publish_order<'a>(
+    packages: &[(&'a NpmReport, &'a Version)],
+) -> Vec<(&'a NpmReport, &'a Version)> {
+    fn visit<'a>(
+        index: usize,
+        packages: &[(&'a NpmReport, &'a Version)],
+        visited: &mut BTreeSet<usize>,
+        order: &mut Vec<(&'a NpmReport, &'a Version)>,
+    ) {
+        if !visited.insert(index) {
+            return;
+        }
+        for (other, (package, _)) in packages.iter().enumerate() {
+            if packages[index].0.dependencies.contains(&package.name) {
+                visit(other, packages, visited, order);
+            }
+        }
+        order.push(packages[index]);
+    }
+    let mut visited = BTreeSet::new();
+    let mut order = Vec::new();
+    for index in 0..packages.len() {
+        visit(index, packages, &mut visited, &mut order);
+    }
+    order
+}
+
+/// Trusted publishing cannot create a package, and npm says so only after the
+/// other packages are out.
+fn refuse_new_packages(root: &Path, packages: &[(&NpmReport, &Version)]) -> Result<()> {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if !set("ACTIONS_ID_TOKEN_REQUEST_URL") || set("NODE_AUTH_TOKEN") || set("NPM_TOKEN") {
+        return Ok(());
+    }
+    let user = std::env::var_os("NPM_CONFIG_USERCONFIG")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".npmrc")));
+    let stored = user
+        .into_iter()
+        .chain([root.join(".npmrc")])
+        .any(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("_authToken")));
+    let new: Vec<&str> = packages
+        .iter()
+        .filter(|(package, _)| package.new)
+        .map(|(package, _)| package.name.as_str())
+        .collect();
+    if !stored && !new.is_empty() {
+        anyhow::bail!(
+            "npm has no package named {} yet, and trusted publishing cannot create one; publish a first version by hand, add this workflow as its trusted publisher, then run this again",
+            new.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Waits until npm serves what it accepted, so a tag never announces a missing version.
+fn confirm_published(root: &Path, packages: &[(&NpmReport, &Version)]) -> Result<()> {
+    let limit = match std::env::var(NPM_WAIT_VARIABLE) {
+        Ok(seconds) => Duration::from_secs(
+            seconds
+                .parse()
+                .with_context(|| format!("{NPM_WAIT_VARIABLE} must be a number of seconds"))?,
+        ),
+        Err(_) => NPM_WAIT,
+    };
+    let started = Instant::now();
+    for (package, version) in packages {
+        let mut pause = Duration::from_secs(1);
+        while npm_view(root, &format!("{}@{version}", package.name), "version")?.is_none() {
+            let left = limit.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                anyhow::bail!(
+                    "npm accepted {}@{version} but does not serve it yet, so no tag was created; run this again in a few minutes",
+                    package.name
+                );
+            }
+            std::thread::sleep(pause.min(left));
+            pause = (pause * 2).min(Duration::from_secs(15));
+        }
+        eprintln!("npm serves {}@{version}", package.name);
+    }
+    Ok(())
 }
 
 fn npm_manifest(root: &Path, directory: &Path) -> Result<Value> {
@@ -536,17 +644,25 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
     for name in &options.only {
         config.package(name)?;
     }
+    // One tag announces every package that shares it, so they publish together.
     let selected: Vec<(&str, &Package)> = config
         .packages
         .iter()
-        .filter(|(name, _)| options.only.is_empty() || options.only.contains(name))
+        .filter(|(name, _)| {
+            options.only.is_empty()
+                || options.only.contains(name)
+                || config
+                    .sharing_tag(name)
+                    .iter()
+                    .any(|(other, _)| options.only.iter().any(|only| only == other))
+        })
         .map(|(name, package)| (name.as_str(), package))
         .filter(|(_, package)| package.tag.is_some() || !package.npm.is_empty())
         .collect();
     let assets = collect_assets(root, &options.assets)?;
     let tagged = selected
         .iter()
-        .filter(|(_, package)| package.has_release())
+        .filter(|(name, package)| package.has_release() && config.leads_tag(name))
         .count();
     if !assets.is_empty() && tagged != 1 {
         anyhow::bail!("choose the package that receives the assets with --package");
@@ -555,6 +671,7 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
     let github = GitHub::new(root, config)?;
     let commit = git(root, &["rev-parse", "HEAD"])?;
     let mut targets = Vec::new();
+    let mut inspected: HashMap<String, (State, Option<Value>)> = HashMap::new();
     for (name, package) in selected {
         let version = package.version(&mut files)?;
         let parsed =
@@ -562,7 +679,11 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
         let tag = package.tag_for(&version);
         let (state, release) = match &tag {
             Some(tag) => {
-                let (state, release) = inspect(&github, package, &version, tag, &commit)?;
+                if !inspected.contains_key(tag) {
+                    let found = inspect(&github, package, &version, tag, &commit)?;
+                    inspected.insert(tag.clone(), found);
+                }
+                let (state, release) = inspected[tag].clone();
                 (Some(state), release)
             }
             None => (None, None),
@@ -619,6 +740,13 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
             anyhow::bail!("commit {commit} is not on GitHub; push it before publishing");
         }
     }
+    let pending: Vec<(&NpmReport, &Version)> = targets
+        .iter()
+        .flat_map(|target| target.npm.iter().map(|package| (package, &target.version)))
+        .filter(|(package, _)| !package.published)
+        .collect();
+    let pending = publish_order(&pending);
+    refuse_new_packages(root, &pending)?;
     for target in &targets {
         check_released_assets(target, &assets)?;
     }
@@ -649,24 +777,28 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
             }
         }
         // npm cannot be undone or replaced, so a tag never announces a package it lacks.
-        for target in &targets {
-            for package in target.npm.iter().filter(|package| !package.published) {
-                eprintln!("Publishing {}@{} to npm", package.name, target.version);
-                npm_publish(root, package, &target.version)?;
-            }
+        for (package, version) in &pending {
+            eprintln!("Publishing {}@{version} to npm", package.name);
+            npm_publish(root, package, version)?;
         }
-        for target in &targets {
-            publish_release(&github, target, &commit, &assets, &mut files)?;
+        confirm_published(root, &pending)?;
+        let leaders = || {
+            targets
+                .iter()
+                .filter(|target| config.leads_tag(target.name))
+        };
+        for target in leaders() {
+            publish_release(&github, config, target, &commit, &assets, &mut files)?;
         }
         if options.promote {
-            for target in &targets {
+            for target in leaders() {
                 if target.state != Some(State::Earlier) {
                     promote_target(&github, config, target, &commit)?;
                 }
             }
         }
     }
-    print_report(&report, options.format)
+    print_report(&report, &pending, options.format)
 }
 
 /// A published release is immutable: it already has these files, or the run fails.
@@ -698,6 +830,7 @@ fn check_released_assets(target: &Target, assets: &BTreeMap<String, PathBuf>) ->
 
 fn publish_release(
     github: &GitHub,
+    config: &ReleaseConfig,
     target: &Target,
     commit: &str,
     assets: &BTreeMap<String, PathBuf>,
@@ -738,7 +871,11 @@ fn publish_release(
     if state != State::Draft {
         // A draft keeps an interrupted upload from being public.
         let mut notes = tempfile::NamedTempFile::new()?;
-        notes.write_all(target.package.notes(files, &version)?.as_bytes())?;
+        notes.write_all(
+            config
+                .release_notes(files, target.name, &version)?
+                .as_bytes(),
+        )?;
         notes.flush()?;
         eprintln!("Creating release {tag}");
         github.gh(&[
@@ -796,7 +933,12 @@ pub fn promote(root: &Path, config: &ReleaseConfig, only: &[String]) -> Result<(
     let github = GitHub::new(root, config)?;
     let commit = git(root, &["rev-parse", "HEAD"])?;
     for (name, package) in &config.packages {
-        if package.tag.is_none() || (!only.is_empty() && !only.contains(name)) {
+        let chosen = only.is_empty()
+            || config
+                .sharing_tag(name)
+                .iter()
+                .any(|(member, _)| only.iter().any(|name| name == member));
+        if !chosen || !config.leads_tag(name) {
             continue;
         }
         let version = package.version(&mut files)?;
@@ -918,7 +1060,11 @@ fn newer(candidate: &Version, current: &Version, same: bool, pointer: &str) -> R
     Ok(candidate > current && !same)
 }
 
-fn print_report(report: &PublishReport, format: CiOutputFormat) -> Result<()> {
+fn print_report(
+    report: &PublishReport,
+    pending: &[(&NpmReport, &Version)],
+    format: CiOutputFormat,
+) -> Result<()> {
     if matches!(format, CiOutputFormat::Json) {
         println!("{}", serde_json::to_string_pretty(report)?);
         return Ok(());
@@ -934,6 +1080,14 @@ fn print_report(report: &PublishReport, format: CiOutputFormat) -> Result<()> {
                 (true, false) => "published",
             }
         );
+    }
+    if report.dry_run && !pending.is_empty() {
+        println!("npm, in this order:");
+        for (package, version) in pending {
+            let tag = package.tag.as_deref().unwrap_or("latest");
+            let new = if package.new { ", a new package" } else { "" };
+            println!("  {}@{version} ({tag}{new})", package.name);
+        }
     }
     if report.packages.is_empty() {
         println!("No package has a `tag` or `npm` entry to publish.");
@@ -960,6 +1114,9 @@ pub fn pull_request(
     if dry_run {
         super::version(root, config, None, true)?;
         println!("Would push {branch} and open a pull request into {base}.");
+        for workflow in &config.checks {
+            println!("Would start {workflow} on {branch}.");
+        }
         return Ok(());
     }
     if !git(root, &["status", "--porcelain"])?.is_empty() {
@@ -1022,8 +1179,14 @@ fn push_release(
     open: &[(&str, u64)],
 ) -> Result<()> {
     let releases = super::version(root, config, None, false)?;
-    let title = match releases.as_slice() {
-        [release] => format!("chore(release): prepare {} {}", release.name, release.next),
+    // One tag for everything names the release better than a list of packages.
+    let tags: BTreeSet<Option<String>> = releases
+        .iter()
+        .map(|release| config.packages[&release.name].tag_for(&release.next.to_string()))
+        .collect();
+    let title = match (releases.as_slice(), tags.first()) {
+        ([release], _) => format!("chore(release): prepare {} {}", release.name, release.next),
+        (_, Some(Some(tag))) if tags.len() == 1 => format!("chore(release): prepare {tag}"),
         _ => "chore(release): prepare package versions".to_owned(),
     };
     let mut body = "Merging this pull request releases these versions. Quality updates it when more changes land.\n".to_owned();
@@ -1095,6 +1258,26 @@ fn push_release(
         .concat())?;
         println!("Opened {url}: {title}");
     }
+    // Pull requests from the default workflow token wait for someone to approve
+    // their checks. Started by name, the same workflows run at once.
+    for workflow in &config.checks {
+        github
+            .gh(&[
+                "workflow",
+                "run",
+                workflow,
+                "--repo",
+                &github.repository,
+                "--ref",
+                branch,
+            ])
+            .with_context(|| {
+                format!(
+                    "the pull request is ready, but {workflow} did not start; it needs a `workflow_dispatch` trigger, and the token needs write access to actions"
+                )
+            })?;
+        println!("Started {workflow} on {branch}.");
+    }
     Ok(())
 }
 
@@ -1117,6 +1300,32 @@ mod tests {
             );
         }
         assert_eq!(repository_from_remote("https://example.com/a/b"), None);
+    }
+
+    #[test]
+    fn dependencies_are_published_first() {
+        let package = |name: &str, dependencies: &[&str]| NpmReport {
+            name: name.to_owned(),
+            directory: PathBuf::new(),
+            published: false,
+            tag: None,
+            new: false,
+            dependencies: dependencies.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let packages = [
+            package("a", &["c", "react"]),
+            package("b", &["a"]),
+            package("c", &["d"]),
+            package("d", &["c"]),
+        ];
+        let version = Version::parse("1.0.0").unwrap();
+        let entries: Vec<_> = packages.iter().map(|package| (package, &version)).collect();
+        let order: Vec<&str> = publish_order(&entries)
+            .iter()
+            .map(|(package, _)| package.name.as_str())
+            .collect();
+        // `c` and `d` need each other, so their order is free but stable.
+        assert_eq!(order, ["d", "c", "a", "b"]);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{GateProfile, OutputFormat};
 use crate::project::Project;
-use crate::release::ReleaseConfig;
+use crate::release::ReleaseSettings;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -27,7 +27,7 @@ pub struct Config {
     pub cache: CacheConfig,
     /// Version files and notes verified by `quality release`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub release: Option<ReleaseConfig>,
+    pub release: Option<ReleaseSettings>,
 }
 
 /// Where and whether `quality check` reuses successful task results.
@@ -614,16 +614,28 @@ pub fn initial_text_with_gate(project: &Project, gate: GateProfile) -> Result<St
     policy_text_with_tools(project, gate, &detected, None)
 }
 
+/// What a preset wants to run.
+pub struct PresetTools<'a> {
+    pub enabled: &'a BTreeSet<String>,
+    /// Adapters that an earlier preset enabled and this one replaces.
+    pub retired: &'a [&'a str],
+    /// Whether Pawl checks the JavaScript.
+    pub pawl: bool,
+}
+
 pub fn merge_preset_text_with_gate(
     project: &Project,
     gate: GateProfile,
-    selected_tools: &BTreeSet<String>,
+    selected: &PresetTools,
     profile: crate::cli::PresetProfile,
 ) -> Result<String> {
     let mut config = Config::load_or_default(&project.root)?;
     let gate_tasks = detect_gate_tasks(project, gate, &config);
     let canonical_script_detected = gate_tasks.is_some();
-    for id in selected_tools {
+    for id in selected.retired {
+        config.tools.remove(*id);
+    }
+    for id in selected.enabled {
         let mut tool = config.tools.get(id).cloned().unwrap_or_default();
         tool.enabled = Some(true);
         tool.required = Some(true);
@@ -643,6 +655,22 @@ pub fn merge_preset_text_with_gate(
     }
     for (event, hook) in detect_repository_hooks(project) {
         config.hooks.entry(event).or_insert(hook);
+    }
+    if selected.pawl {
+        let manager = project_package_manager(project);
+        // A repository script that already checks everything runs Pawl itself.
+        let covered = canonical_script_detected
+            || config
+                .tasks
+                .values()
+                .any(|task| task.parser == DiagnosticParser::PawlJson);
+        if !covered {
+            config.tasks.insert("pawl".to_owned(), pawl_task(manager));
+        }
+        config
+            .hooks
+            .entry("pre-commit".to_owned())
+            .or_insert_with(|| pawl_hook(manager));
     }
     let mut text = String::from(
         "# yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json\n\
@@ -856,17 +884,58 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
     })
 }
 
+fn pawl_task(manager: &str) -> TaskConfig {
+    let quiet: &[&str] = if manager == "pnpm" {
+        &["--silent"]
+    } else {
+        &[]
+    };
+    TaskConfig {
+        name: Some("Pawl".to_owned()),
+        command: PathBuf::from(manager),
+        args: quiet
+            .iter()
+            .chain(local_binary_prefix(manager))
+            .chain(&["pawl", "check", "--ci", "--format", "json"])
+            .map(|arg| (*arg).to_owned())
+            .collect(),
+        working_directory: None,
+        required: true,
+        extensions: Vec::new(),
+        config_files: Vec::new(),
+        parser: DiagnosticParser::PawlJson,
+        timeout_seconds: None,
+        depends_on: Vec::new(),
+        inputs: Vec::new(),
+        cache: None,
+    }
+}
+
+fn pawl_hook(manager: &str) -> HookConfig {
+    local_binary_hook(
+        manager,
+        "Check changed files with Pawl",
+        &["pawl", "check", "--changed"],
+        false,
+    )
+}
+
+/// Arguments that run a binary of the project without downloading anything.
+pub(crate) fn local_binary_prefix(manager: &str) -> &'static [&'static str] {
+    match manager {
+        "npm" => &["exec", "--no", "--"],
+        "bun" => &["x", "--no-install"],
+        _ => &["exec"],
+    }
+}
+
 fn local_binary_hook(
     manager: &str,
     name: &str,
     arguments: &[&str],
     pass_hook_args: bool,
 ) -> HookConfig {
-    let prefix: &[&str] = match manager {
-        "npm" => &["exec", "--no", "--"],
-        "bun" => &["x", "--no-install"],
-        _ => &["exec"],
-    };
+    let prefix = local_binary_prefix(manager);
     HookConfig {
         expose_push_range: false,
         steps: vec![HookStepConfig {
@@ -907,15 +976,7 @@ fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
         );
     }
     if declares_dependency(&manifest, "@santi020k/pawl") {
-        hooks.insert(
-            "pre-commit".to_owned(),
-            local_binary_hook(
-                manager,
-                "Check changed files with Pawl",
-                &["pawl", "check", "--changed"],
-                false,
-            ),
-        );
+        hooks.insert("pre-commit".to_owned(), pawl_hook(manager));
     }
     let Some(scripts) = manifest
         .get("scripts")
@@ -972,6 +1033,19 @@ pub(crate) fn declares_dependency(manifest: &serde_json::Value, name: &str) -> b
             .and_then(serde_json::Value::as_object)
             .is_some_and(|deps| deps.contains_key(name))
     })
+}
+
+pub(crate) fn project_package_manager(project: &Project) -> &'static str {
+    let manifest = fs::read_to_string(project.root.join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .unwrap_or_default();
+    match package_manager(project, &manifest) {
+        "pnpm" => "pnpm",
+        "yarn" => "yarn",
+        "bun" => "bun",
+        _ => "npm",
+    }
 }
 
 pub(crate) fn package_manager<'a>(project: &Project, manifest: &'a serde_json::Value) -> &'a str {

@@ -11,7 +11,13 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
   It turns change files into versions, changelogs, annotated tags, GitHub Releases, and npm packages, keeps a release pull request up to date, and can be rerun safely. `quality release init` converts a Changesets configuration and keeps its pending change files. See the [releases guide](https://quality.santi020k.com/releases/).
 
+  In an npm or pnpm workspace, `release: { workspace: true }` can be the whole configuration. npm packages are published in dependency order and confirmed on npm before any tag is created. Quality starts the required checks on its own pull request without an extra token, `quality release add` asks for what you leave out, and each pull request shows what merging it releases.
+
   Migration: existing configuration, commands, and reports work unchanged. Update `.quality-version`, the Action, and CI together before adding a `release` section, because Quality 3 rejects it. Follow [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/).
+
+- Set up [Pawl](https://pawl.santi020k.com) from the JavaScript presets. It replaces the generated ESLint and Prettier configuration and `@santi020k/eslint-config-basic`.
+
+  Migration: nothing changes until you run `quality preset update`. It removes the files it generated only if you have not edited them. See [Move JavaScript presets to Pawl](https://quality.santi020k.com/upgrading-to-quality-4/#move-javascript-presets-to-pawl).
 
 ### Minor Changes
 

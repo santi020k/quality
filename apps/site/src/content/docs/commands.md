@@ -407,7 +407,8 @@ Version, tag, and publish packages from change files. The
 ```bash
 quality release init                      # Add the section, converting Changesets
 quality release workflow                  # Create the GitHub workflow
-quality release add minor -m "Add CSV."   # Describe a change
+quality release add                       # Describe a change, with questions in a terminal
+quality release add minor -m "Add CSV."   # Describe a change in one line
 quality release status --since main       # Preview versions and require change files
 quality release version --prerelease rc   # Apply the changes; omit the flag for a stable version
 quality release check --tag "$TAG"        # Verify versions, notes, changes, and the tag
@@ -420,7 +421,8 @@ quality release promote                   # Move the major tag and the latest re
 
 With several packages, `add`, `check`, `publish`, and `promote` accept a
 repeatable `--package`, and `notes` requires one. `check`, `status`, and `publish`
-support `--format json`.
+support `--format json`, and `status` also supports `--format markdown` for a pull
+request summary.
 
 `status --since`, `check`, and `sync --check` exit `1` when they find a problem.
 Invalid configuration, unreadable files, and failed requests exit `2`.

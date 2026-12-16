@@ -21,8 +21,11 @@ tags. It left two tools, two configurations, and the glue between them.
 
 ## Principles
 
-- **One source.** `quality.yml` declares each package's version file, the places
-  that repeat it, its tag, its changelog, and its npm directories.
+- **Write only the exceptions.** The workspace already lists the packages, so
+  `quality.yml` holds what differs from the defaults. For 14 repositories with
+  Changesets, `init` writes under 20 lines each.
+- **One source.** Each package has one version file, and Quality keeps the places
+  that repeat it in step.
 - **The same change files.** The `.changeset` format is unchanged, so a
   repository can move in either direction without rewriting pending changes.
 - **Plan offline, publish online.** Everything up to the release pull request
@@ -32,10 +35,13 @@ tags. It left two tools, two configurations, and the glue between them.
   when all of them are in a known state. Only an explicit 404 means "absent".
 - **Safe to rerun.** A finished release changes nothing. An interrupted one
   continues from its tag or draft.
-- **Irreversible steps first.** npm comes before the tag, so a tag never announces
-  a package that is missing. `publish` first confirms that GitHub has the commit.
-  Releases start as drafts, so nobody sees one without
-  its files.
+- **Irreversible steps first.** npm comes before the tag, dependencies before the
+  packages that need them, and Quality waits until npm serves each version. A tag
+  never announces a package that is missing. `publish` first confirms that GitHub
+  has the commit. Releases start as drafts, so nobody sees one without its files.
+- **No stored tokens.** npm uses trusted publishing. GitHub holds checks on a pull
+  request that a workflow opened, so `pr` starts them by name with the workflow's own
+  token.
 - **Pointers move forward.** The major tag and GitHub's latest release never go
   back to an older version, and equal versions on different commits fail.
 - **Separate from checks.** `quality check` never runs any of this.

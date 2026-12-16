@@ -34,23 +34,74 @@ quality release workflow         # Create .github/workflows/release.yml
 quality release status           # Show what would be released
 ```
 
-`init` reads `package.json` workspaces or a root `Cargo.toml`, follows the tags
-the repository already uses, and converts `.changeset/config.json` when there is
-one. Review the section before you commit it. It lists every package that would be
-published to npm.
+`init` follows the tags the repository already uses and converts
+`.changeset/config.json` when there is one. It prints every package it found and
+where each one is published, so review that list before you commit the section.
+
+In an npm or pnpm workspace, the section holds only what differs from the
+defaults. Often that is one line:
+
+```yaml
+release:
+  workspace: true
+```
+
+Every public package then gets a changelog, a tag such as `@scope/name@1.2.0`, a
+GitHub Release, and an npm release. Quality updates the lockfile after it changes
+versions and runs the root `build` script before it publishes. A new package needs
+no configuration. See [workspace settings](/configuration/#workspace-packages) to
+change a default or leave a package out.
+
+[Pawl](https://github.com/santi020k/pawl), for example, has two packages that
+always release together under one tag:
+
+```yaml
+release:
+  repository: santi020k/pawl
+  workspace:
+    tag: v{version}
+  fixed:
+    - ["@santi020k/pawl", "@santi020k/pawl-policy"]
+```
+
+They share one GitHub Release, with a section of notes for each package.
 
 In GitHub, open **Settings → Actions → General** and allow GitHub Actions to
-create pull requests. Checks do not run on a pull request opened with the
-default token. If your branch rules require them, add a fine-grained
-`RELEASE_TOKEN` secret with read and write access to contents and pull requests.
+create pull requests.
+
+### Run checks on the release pull request
+
+GitHub holds the checks of a pull request that a workflow opened until a person
+approves them. List the workflows that your branch rules require, and Quality
+starts them on the release branch itself, without an extra token:
+
+```yaml
+release:
+  checks: [ci.yml]
+```
+
+Each workflow needs a `workflow_dispatch` trigger, and its jobs must keep the names
+that the rules require. Jobs that read `github.event.pull_request` need another
+source for that value in a run started this way. Run
+`quality release workflow --force` after you add `checks`, because the workflow then
+needs the `actions: write` permission.
+
+If a check did not start, select **Approve workflows to run** on the pull request.
+With a `RELEASE_TOKEN` secret instead, checks start by themselves, so leave `checks`
+out.
 
 ## Describe a change
 
 ```bash
+quality release add
 quality release add minor --message "Export reports as CSV."
 quality release add patch --package api --package web --message "Fix time zones."
 quality release add --empty
 ```
+
+In a terminal, `add` asks for anything you leave out and suggests the packages
+that changed on your branch. In a script, give the level and the message. Without
+`--package`, it uses the packages that changed on the branch and prints them.
 
 The command writes a Markdown file to `.changeset`. You can also write it by
 hand. A package takes the highest level among its pending changes.
@@ -65,14 +116,18 @@ web: minor
 Export reports as CSV.
 ```
 
-`--empty` records that the work needs no release. To require a change file in
-pull requests, add this to CI with the full Git history:
+`--empty` records that the work needs no release.
+
+### Preview a pull request
+
+On each pull request, the generated workflow writes a summary of what merging it
+releases: the packages, their versions, and where they are published. It fails when
+a package's files changed and no change file was added or updated. To do the same
+in your own workflow, use the full Git history:
 
 ```bash
-quality release status --since "origin/$GITHUB_BASE_REF"
+quality release status --since "origin/$GITHUB_BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
-
-It fails when a package's files changed and no change file was added or updated.
 
 ## Prepare versions
 
@@ -120,13 +175,16 @@ quality release publish
 
 For each package whose version is not released yet, `publish`:
 
-1. Publishes its npm packages. npm versions cannot be replaced, so a tag never
-   announces a package that is missing. An older line, such as 1.0.1 after 1.1.0,
-   goes to an npm tag such as `release-1.0` instead of `latest`.
-2. Creates an annotated tag on the current commit.
-3. Creates a draft GitHub Release with the changelog section as its notes,
+1. Publishes its npm packages, each one after the packages it depends on. An older
+   line, such as 1.0.1 after 1.1.0, goes to an npm tag such as `release-1.0`
+   instead of `latest`.
+2. Waits until npm serves every new version, for up to five minutes. npm versions
+   cannot be replaced, so a tag never announces a package that is missing. Set
+   `QUALITY_NPM_WAIT_SECONDS` to change the limit.
+3. Creates an annotated tag on the current commit.
+4. Creates a draft GitHub Release with the changelog section as its notes,
    uploads any `--assets`, then makes it public.
-4. Moves the major tag when `major_tag` is on, and marks the latest release.
+5. Moves the major tag when `major_tag` is on, and marks the latest release.
    Both only move forward.
 
 It uses your `gh`, `git`, and `npm` or `pnpm`, which hold the credentials. It
@@ -138,6 +196,8 @@ stops without writing when:
 - Tracked files have uncommitted changes, or the commit is not on GitHub.
 - A package has a `workspace:` range and the repository does not use pnpm, which
   is the only package manager Quality uses that replaces those ranges.
+- npm does not have the package yet and the workflow has only trusted publishing,
+  which cannot create one.
 
 A change file that lands after the version was prepared does not block it. It
 waits for the next release.
@@ -145,7 +205,7 @@ waits for the next release.
 The generated workflow asks for `id-token: write` when a package goes to npm, so
 you can use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers)
 instead of a stored token. Add the repository and `release.yml` as a trusted
-publisher for each package.
+publisher for each package. Publish the first version of a new package by hand.
 
 ### Attach binaries
 
@@ -175,9 +235,9 @@ If one must react to a new tag, use `RELEASE_TOKEN` or call it directly.
 1. Install Quality 4 everywhere the repository runs it. Quality 3 rejects the
    `release` section.
 2. Run `quality release init`. It converts `fixed`, `linked`, ignored packages,
-   and the changelog repository. If packages go to npm, it adds the root `build`
-   script to `before_publish`. Check that this covers everything your old release
-   script did before `changeset publish`.
+   and the changelog repository. The root `build` script runs before npm packages
+   are published. Check that this covers everything your old release script did
+   before `changeset publish`, and set `before_publish` if it does not.
 3. Run `quality release status` and compare it with `pnpm changeset status`.
 4. Run `quality release workflow --force` to replace the old release workflow, or
    edit it by hand if it also builds or deploys.

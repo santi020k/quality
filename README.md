@@ -16,8 +16,9 @@
 contain Rust, Swift, Android/Kotlin, Python, JavaScript, and Astro projects. It does not replace the
 ecosystem's best analyzers. It detects, runs, and explains them through one CLI.
 Add your type-check, test, and build scripts as repository tasks to bring the
-full validation gate together. [Pawl](https://pawl.santi020k.com) is an optional
-linting and formatting companion; Quality also works with your existing tools.
+full validation gate together. [Pawl](https://pawl.santi020k.com) is the linting and
+formatting companion that the JavaScript presets set up; Quality also works with
+your existing tools.
 
 Website and documentation: <https://quality.santi020k.com>
 
@@ -288,11 +289,10 @@ quality preset setup
 ```
 
 `minimal` installs the essential ecosystem checks, `recommended` adds balanced
-formatting, spelling, and unused-code policy, and `strict` tightens thresholds
+spelling, and unused-code policy, and `strict` tightens thresholds
 and promotes warnings where the underlying analyzer supports it. JavaScript
-presets use `@santi020k/eslint-config-basic`: minimal selects its `basic`
-preset, recommended uses its recommended severity mode, and strict selects
-`pedantic` mode.
+presets use [Pawl](https://pawl.santi020k.com), which lints and formats with one
+standard. Strict extends `@santi020k/pawl-policy`.
 
 Generation supports JavaScript/TypeScript/Astro, Python, Rust, Swift,
 Kotlin/Android, and GitHub Actions. Limit an application with `--only`, preview
@@ -306,9 +306,7 @@ quality preset apply minimal --only javascript
 
 JavaScript dependencies are pinned in the displayed install command. Pass
 `--install` to run that command with the package manager declared by the root
-project. Explicit framework packs are selected for detected Angular, Astro,
-Expo, Hono, Lit, Nest, Next, Nuxt, Preact, Qwik, React, React Router, Slidev,
-Solid, Svelte, TanStack Start, Vite, and Vue projects.
+project and let Pawl write the configuration for the frameworks it finds.
 
 Each application records its catalog version, profile, ecosystems, managed
 file fingerprints, and dependency pins in `.quality-preset.json`. Use
@@ -473,9 +471,11 @@ packages, and reruns safely:
 ```sh
 quality release init                    # Configure it, converting Changesets
 quality release workflow                # Create the GitHub workflow
-quality release add minor -m "Add CSV." # Describe a change
+quality release add                     # Describe a change
 quality release status                  # Preview the next versions
 ```
+
+In a workspace, `release: { workspace: true }` can be the whole configuration.
 
 This repository releases itself the same way. See the
 [releases guide](https://quality.santi020k.com/releases/).

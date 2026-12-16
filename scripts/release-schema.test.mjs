@@ -19,6 +19,13 @@ const version = { file: "package.json" };
 test("the configuration schema accepts documented release sections", () => {
   for (const release of [
     { packages: { app: { version } } },
+    { workspace: true },
+    {
+      workspace: { ignore: ["@x/*"], private: true, changelog: false, tag: "{directory}-v{version}" },
+      packages: { "@x/a": { tag: false, changelog: "CHANGELOG.md", npm: [] } },
+      fixed: [["@x/*"]],
+      checks: ["ci.yml"],
+    },
     {
       changes: ".changes",
       repository: "owner/name",
@@ -65,6 +72,10 @@ test("the configuration schema rejects invalid release sections", () => {
     { packages: { app: { version: { file: "a.json", every: true } } } },
     { packages: { app: { version } }, after_version: ["pnpm install"] },
     { packages: { app: { version } }, repository: "name" },
+    { workspace: { unknown: true } },
+    { workspace: { tag: "{other}@{version}" } },
+    { workspace: true, packages: { app: { tag: true } } },
+    { workspace: true, checks: ["../ci.yml"] },
   ]) {
     assert.equal(validateConfig({ version: 1, release }), false, JSON.stringify(release));
   }
@@ -98,7 +109,7 @@ test("the report schema describes a publish plan", () => {
         prerelease: false,
         tag: "v1.0.0",
         state: "absent",
-        npm: [{ name: "app", directory: "packages/app", published: false, tag: null }],
+        npm: [{ name: "app", directory: "packages/app", published: false, tag: null, new: true }],
         publish: true,
       },
     ],

@@ -185,8 +185,7 @@ file's own contents. A rule that reads other files can therefore report a stale
 pass: change a type in `a.ts`, and an unchanged `b.ts` that now misuses it is
 served from cache as clean. This applies to typescript-eslint's typed rules
 (`projectService` or `parserOptions.project`, `strictTypeChecked`,
-`recommendedTypeChecked`), which `@santi020k/eslint-config-basic` enables by
-default, and to cross-file rules such as `import/no-cycle` or
+`recommendedTypeChecked`) and to cross-file rules such as `import/no-cycle` or
 `import/no-unresolved`.
 
 It is safe to enable only when every rule decides a file from that file alone,
@@ -290,6 +289,7 @@ The optional `release` section configures [`quality release`](/releases/).
 ```yaml
 release:
   repository: owner/name
+  checks: [ci.yml]
   packages:
     cli:
       version:
@@ -316,28 +316,71 @@ release:
 
 | Setting          | Meaning                                                                                                |
 | ---------------- | ------------------------------------------------------------------------------------------------------ |
-| `packages`       | Required. Names that change files use, each with the settings below.                                   |
+| `workspace`      | Finds the packages of an npm or pnpm workspace. See [workspace packages](#workspace-packages).         |
+| `packages`       | Names that change files use, each with the settings below. Required without `workspace`.               |
 | `repository`     | GitHub `owner/name`. Links changelog entries to pull requests, and is the fallback publishing target.  |
 | `changes`        | Directory for change files. Defaults to `.changeset`.                                                  |
-| `fixed`          | Lists of packages that always release together with one version.                                       |
-| `linked`         | Lists of packages that share one version when they are released.                                       |
+| `fixed`          | Lists of packages that always release together with one version. Accepts globs such as `@scope/*`.     |
+| `linked`         | Lists of packages that share one version when they are released. Accepts globs.                        |
+| `checks`         | Workflow files to [start on the release branch](/releases/#run-checks-on-the-release-pull-request).    |
 | `after_version`  | Commands that refresh lockfiles and generated files after versions change.                             |
 | `before_publish` | Commands that run once before publishing, such as a build. Skipped when nothing needs to be published. |
 
 Each package accepts:
 
-| Setting          | Meaning                                                                                         |
-| ---------------- | ----------------------------------------------------------------------------------------------- |
-| `version`        | Required. The only source of the version.                                                       |
-| `sync`           | Other places that must carry the same version.                                                  |
-| `paths`          | Files and directories it owns for `status --since`. Defaults to the version file's directory.   |
-| `changelog`      | File that receives each version's notes. Required for a GitHub Release.                         |
-| `tag`            | Git tag, ending in `{version}`. Without it, the package only gets a version.                    |
-| `github_release` | Set to `false` to create only the tag.                                                          |
-| `title`          | GitHub Release title. Defaults to the tag.                                                      |
-| `major_tag`      | Set to `true` to keep a tag such as `v4` on the newest stable release.                          |
-| `latest`         | Whether its releases become GitHub's latest. On by default for the only package with a release. |
-| `npm`            | Directories to publish to npm.                                                                  |
+| Setting          | Meaning                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| `version`        | The only source of the version. Required unless `workspace` finds the package.                |
+| `sync`           | Other places that must carry the same version.                                                |
+| `paths`          | Files and directories it owns for `status --since`. Defaults to the version file's directory. |
+| `changelog`      | File that receives each version's notes. Required for a GitHub Release.                       |
+| `tag`            | Git tag, ending in `{version}`. Without it, the package only gets a version.                  |
+| `github_release` | Set to `false` to create only the tag.                                                        |
+| `title`          | GitHub Release title. Defaults to the tag.                                                    |
+| `major_tag`      | Set to `true` to keep a tag such as `v4` on the newest stable release.                        |
+| `latest`         | Whether its releases become GitHub's latest. On by default when there is only one tag.        |
+| `npm`            | Directories to publish to npm.                                                                |
+
+Packages in one `fixed` list can use the same `tag`. They then share one GitHub
+Release, so `title`, `github_release`, `major_tag`, and `latest` must match.
+
+### Workspace packages
+
+`workspace: true` finds every public package with a name and a version. It reads
+`pnpm-workspace.yaml` or the `workspaces` field, or uses the root `package.json` in
+a repository with a single package. To change a default for all of them, use a
+mapping:
+
+```yaml
+release:
+  workspace:
+    ignore: ["@scope/playground"]
+    tag: "{directory}-v{version}"
+  packages:
+    "@scope/cli":
+      major_tag: true
+    "@scope/internal":
+      tag: false
+      npm: []
+```
+
+| Setting          | Meaning                                                                                                               |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `ignore`         | Names or globs of packages to leave alone.                                                                            |
+| `private`        | Set to `true` to version private packages too. They never go to npm.                                                  |
+| `tag`            | Tag for every package, or `false`. Accepts `{name}` and `{directory}`. Public packages default to `{name}@{version}`. |
+| `title`          | GitHub Release title. Accepts the same placeholders.                                                                  |
+| `changelog`      | Set to `false` to write no changelogs. The default is `CHANGELOG.md` in each package.                                 |
+| `github_release` | Set to `false` to create only tags.                                                                                   |
+| `major_tag`      | Set to `true` to keep a major tag for every package.                                                                  |
+
+An entry in `packages` changes one package. Use `tag: false`, `changelog: false`, or
+`npm: []` to turn a default off. Naming a private package includes it, and an entry
+with its own `version` adds something that is not a workspace package.
+
+With `workspace`, `after_version` defaults to updating the lockfile and
+`before_publish` to the root `build` script. Set either one to replace its default,
+or to `[]` for none.
 
 `version` and `sync` entries read a JSON `pointer`, `/version` by default, or a
 regular expression in `pattern` for other files. Write `{version}`, or one

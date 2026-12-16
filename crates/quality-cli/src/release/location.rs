@@ -17,7 +17,7 @@ const DEFAULT_POINTER: &str = "/version";
 const VERSION_GROUP: &str = r"([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)";
 
 /// One version string inside a JSON or text file.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionLocation {
     pub file: PathBuf,

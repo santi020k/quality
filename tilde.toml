@@ -124,6 +124,7 @@ words = [
     "wraparguments",
     "wrapcollections",
     "xcodeproj",
+    "userconfig",
 ]
 
 [files]

@@ -88,8 +88,19 @@ test("ordinary PRs use their actual base while release and manual CI stay full",
     workflow,
     /QUALITY_CI_FULL:.*github\.event_name == 'workflow_dispatch'.*startsWith\(github\.head_ref, 'release\/'\)/,
   );
-  assert.match(workflow, /release\/\*\) cargo run .* -- release check ;;/);
-  assert.match(workflow, /\*\) cargo run .* -- release status --since "\$QUALITY_CI_BASE" ;;/);
+  assert.match(workflow, /"\$HEAD_BRANCH" == release\/\* \]\]; then\n\s+cargo run .* -- release check\n/);
+  assert.match(workflow, /release status --since "\$QUALITY_CI_BASE" --format markdown >> "\$GITHUB_STEP_SUMMARY"/);
+});
+
+test("the workflows that Quality starts on its release pull request accept it", async () => {
+  const config = await readFile("quality.yml", "utf8");
+  const checks = config.match(/^ {2}checks: \[(.+)\]$/m)?.[1].split(", ") ?? [];
+  assert.deepEqual(checks, ["ci.yml", "codeql.yml", "pr-title.yml"]);
+  const workflows = await Promise.all(checks.map((name) => readFile(`.github/workflows/${name}`, "utf8")));
+  for (const workflow of workflows) {
+    assert.match(workflow, /^ {2}workflow_dispatch:/m);
+  }
+  assert.match(await readFile(".github/workflows/release-pr.yml", "utf8"), /^ {6}actions: write$/m);
 });
 
 test("CodeQL refreshes the default branch baseline after merges", async () => {

@@ -12,111 +12,90 @@ mod github;
 mod location;
 mod migrate;
 mod plan;
+mod prompt;
 mod semver;
+mod settings;
+mod workspace;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{CiOutputFormat, ReleaseCommand};
+use crate::cli::{CiOutputFormat, ReleaseCommand, StatusFormat};
 use files::Files;
 use fragments::Change;
 use location::{VersionLocation, replace_pointer, validate_path};
 use plan::Release;
 pub use semver::Level;
 use semver::Version;
+pub use settings::ReleaseSettings;
 
 const REPORT_SCHEMA_VERSION: u8 = 1;
 const VERSION_PLACEHOLDER: &str = "{version}";
-pub const DEFAULT_CHANGES: &str = ".changeset";
+const DEFAULT_CHANGES: &str = ".changeset";
 
-/// The `release` section of quality.yml.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// Everything `quality release` needs, with workspace packages and defaults applied.
+#[derive(Clone, Debug)]
 pub struct ReleaseConfig {
-    /// Directory that holds pending change files.
-    #[serde(
-        default = "default_changes",
-        skip_serializing_if = "is_default_changes"
-    )]
     changes: PathBuf,
-    /// GitHub `owner/name`. Adds links to changelog entries and selects the
-    /// repository to publish to when the environment does not name one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     repository: Option<String>,
     packages: BTreeMap<String, Package>,
     /// Groups that always release together with one version.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fixed: Vec<Vec<String>>,
     /// Groups whose released members share one version.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     linked: Vec<Vec<String>>,
+    /// Workflows to start on the release pull request's branch.
+    checks: Vec<String>,
     /// Commands that refresh generated files after versions change.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     after_version: Vec<Step>,
     /// Commands that run once, only when something is about to be published.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     before_publish: Vec<Step>,
 }
 
 /// One independently versioned unit.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 struct Package {
     /// The only source of the released version.
     version: VersionLocation,
     /// Other places that must carry the same version.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sync: Vec<VersionLocation>,
     /// Files and directories the package owns. Defaults to the version file's directory.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     paths: Vec<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     changelog: Option<PathBuf>,
     /// Git tag and GitHub Release. Without it the package only gets a version.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     tag: Option<String>,
-    /// Set to false to create only the tag, without a GitHub Release.
-    #[serde(default = "enabled", skip_serializing_if = "Clone::clone")]
+    /// False creates only the tag, without a GitHub Release.
     github_release: bool,
     /// GitHub Release title. Defaults to the tag.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     /// Also move the major tag, such as `v4`, to the newest stable release.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     major_tag: bool,
-    /// Whether releases become GitHub's "latest". Defaults to the only tagged package.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Whether releases become GitHub's "latest". Defaults to the only release.
     latest: Option<bool>,
     /// Package directories to publish to npm.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     npm: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Step {
+pub struct Step {
     command: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     args: Vec<String>,
 }
 
-fn default_changes() -> PathBuf {
-    PathBuf::from(DEFAULT_CHANGES)
-}
-
-fn enabled() -> bool {
-    true
-}
-
-fn is_default_changes(path: &Path) -> bool {
-    path == Path::new(DEFAULT_CHANGES)
-}
-
 impl Step {
+    fn new(command: &str, args: &[&str]) -> Self {
+        Self {
+            command: command.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+
     fn run(&self, root: &Path) -> Result<()> {
         let shown = format!("{} {}", self.command, self.args.join(" "));
         eprintln!("Running {}", shown.trim());
@@ -138,29 +117,45 @@ impl Step {
 }
 
 impl ReleaseConfig {
-    pub fn validate(&self) -> Result<()> {
-        validate_path(&self.changes)?;
-        if self.packages.is_empty() {
-            anyhow::bail!("release.packages must name at least one package");
-        }
-        if let Some(repository) = &self.repository {
-            validate_repository(repository)?;
-        }
-        let mut tags = BTreeMap::new();
+    fn validate(&self) -> Result<()> {
         for (name, package) in &self.packages {
             package
                 .validate()
                 .with_context(|| format!("invalid release package `{name}`"))?;
-            if let Some(tag) = &package.tag {
-                if let Some(other) = tags.insert(tag, name) {
-                    anyhow::bail!("release packages `{other}` and `{name}` both use tag `{tag}`");
+            for (other, shared) in self.sharing_tag(name) {
+                if other == name {
+                    continue;
+                }
+                let together = self.fixed.iter().any(|group| {
+                    group.contains(name) && group.iter().any(|member| member == other)
+                });
+                if !together {
+                    anyhow::bail!(
+                        "release packages `{name}` and `{other}` both use tag `{}`; put them in one `fixed` group to release them together",
+                        package.tag.as_deref().unwrap_or_default()
+                    );
+                }
+                if (
+                    &package.title,
+                    package.github_release,
+                    package.major_tag,
+                    package.latest,
+                ) != (
+                    &shared.title,
+                    shared.github_release,
+                    shared.major_tag,
+                    shared.latest,
+                ) {
+                    anyhow::bail!(
+                        "release packages `{name}` and `{other}` share a tag, so they need the same `title`, `github_release`, `major_tag`, and `latest`"
+                    );
                 }
             }
         }
         let mut grouped = BTreeSet::new();
         for name in self.fixed.iter().chain(&self.linked).flatten() {
             if !self.packages.contains_key(name) {
-                anyhow::bail!("release group names `{name}`, which is not in release.packages");
+                anyhow::bail!("release group names `{name}`, which is not a release package");
             }
             if !grouped.insert(name) {
                 anyhow::bail!("release package `{name}` is in more than one group");
@@ -174,6 +169,46 @@ impl ReleaseConfig {
         Ok(())
     }
 
+    /// The packages that one Git tag and GitHub Release announce, including this
+    /// one, in name order. Empty without a tag.
+    fn sharing_tag(&self, name: &str) -> Vec<(&str, &Package)> {
+        let Some(tag) = self
+            .packages
+            .get(name)
+            .and_then(|package| package.tag.as_ref())
+        else {
+            return Vec::new();
+        };
+        self.packages
+            .iter()
+            .filter(|(_, package)| package.tag.as_ref() == Some(tag))
+            .map(|(name, package)| (name.as_str(), package))
+            .collect()
+    }
+
+    /// Whether this package creates its tag and release. Others that share it follow.
+    fn leads_tag(&self, name: &str) -> bool {
+        self.sharing_tag(name)
+            .first()
+            .is_some_and(|(leader, _)| *leader == name)
+    }
+
+    /// Release notes for a tag: one section per package when several share it.
+    fn release_notes(&self, files: &mut Files, name: &str, version: &str) -> Result<String> {
+        let sharing = self.sharing_tag(name);
+        if sharing.len() < 2 {
+            return self.package(name)?.notes(files, version);
+        }
+        let sections: Vec<String> = sharing
+            .into_iter()
+            .map(|(name, package)| {
+                let notes = package.notes(files, version)?;
+                Ok(format!("## {name}@{version}\n\n{notes}"))
+            })
+            .collect::<Result<_>>()?;
+        Ok(sections.join("\n"))
+    }
+
     fn group_of(&self, name: &str) -> Option<&[String]> {
         self.fixed
             .iter()
@@ -185,7 +220,7 @@ impl ReleaseConfig {
     fn package(&self, name: &str) -> Result<&Package> {
         self.packages.get(name).with_context(|| {
             format!(
-                "`{name}` is not in release.packages; use one of: {}",
+                "`{name}` is not a release package; use one of: {}",
                 self.packages.keys().cloned().collect::<Vec<_>>().join(", ")
             )
         })
@@ -206,20 +241,43 @@ impl ReleaseConfig {
         Ok((name, package))
     }
 
-    /// Only one package can own GitHub's "latest" marker by default.
+    /// Only one release can own GitHub's "latest" marker by default.
     fn owns_latest(&self, package: &Package) -> bool {
         package.has_release()
             && package.latest.unwrap_or_else(|| {
-                self.packages
+                let tags: BTreeSet<_> = self
+                    .packages
                     .values()
                     .filter(|package| package.has_release())
-                    .count()
-                    == 1
+                    .map(|package| &package.tag)
+                    .collect();
+                tags.len() == 1
             })
     }
 }
 
 impl Package {
+    fn new(version: VersionLocation) -> Self {
+        Self {
+            version,
+            sync: Vec::new(),
+            paths: Vec::new(),
+            changelog: None,
+            tag: None,
+            github_release: true,
+            title: None,
+            major_tag: false,
+            latest: None,
+            npm: Vec::new(),
+        }
+    }
+
+    fn uses_cargo(&self) -> bool {
+        std::iter::once(&self.version)
+            .chain(&self.sync)
+            .any(|location| location.file.ends_with("Cargo.toml"))
+    }
+
     fn validate(&self) -> Result<()> {
         self.version.validate()?;
         for location in &self.sync {
@@ -577,6 +635,26 @@ struct StatusReport<'a> {
     schema_version: u8,
     changes: Vec<&'a Path>,
     releases: Vec<PlannedRelease<'a>>,
+    /// Versions that the work since `--since` already prepared.
+    prepared: &'a [Prepared],
+    /// Packages that changed since `--since` without a change file.
+    missing: &'a [String],
+}
+
+/// A version that differs from the one at the base revision.
+#[derive(Debug, Serialize)]
+struct Prepared {
+    name: String,
+    current: String,
+    next: String,
+    tag: Option<String>,
+}
+
+/// What the work since a base revision means for releases.
+#[derive(Debug, Default)]
+struct Since {
+    prepared: Vec<Prepared>,
+    missing: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -593,29 +671,48 @@ fn print_status(
     config: &ReleaseConfig,
     changes: &[Change],
     releases: &[Release],
-    format: CiOutputFormat,
+    since: &Since,
+    format: StatusFormat,
 ) -> Result<()> {
-    if matches!(format, CiOutputFormat::Json) {
-        let report = StatusReport {
-            schema_version: REPORT_SCHEMA_VERSION,
-            changes: changes.iter().map(|change| change.file.as_path()).collect(),
-            releases: releases
-                .iter()
-                .map(|release| PlannedRelease {
-                    name: &release.name,
-                    bump: release.level,
-                    current: release.current.to_string(),
-                    next: release.next.to_string(),
-                    tag: config.packages[&release.name].tag_for(&release.next.to_string()),
-                    changes: release
-                        .changes
-                        .iter()
-                        .map(|index| changes[*index].file.as_path())
-                        .collect(),
-                })
-                .collect(),
-        };
-        println!("{}", serde_json::to_string_pretty(&report)?);
+    match format {
+        StatusFormat::Pretty => {}
+        StatusFormat::Markdown => {
+            print!("{}", render_preview(config, releases, since));
+            return Ok(());
+        }
+        StatusFormat::Json => {
+            let report = StatusReport {
+                schema_version: REPORT_SCHEMA_VERSION,
+                changes: changes.iter().map(|change| change.file.as_path()).collect(),
+                releases: releases
+                    .iter()
+                    .map(|release| PlannedRelease {
+                        name: &release.name,
+                        bump: release.level,
+                        current: release.current.to_string(),
+                        next: release.next.to_string(),
+                        tag: config.packages[&release.name].tag_for(&release.next.to_string()),
+                        changes: release
+                            .changes
+                            .iter()
+                            .map(|index| changes[*index].file.as_path())
+                            .collect(),
+                    })
+                    .collect(),
+                prepared: &since.prepared,
+                missing: &since.missing,
+            };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
+    }
+    for prepared in &since.prepared {
+        println!(
+            "{} {} -> {} (prepared)",
+            prepared.name, prepared.current, prepared.next
+        );
+    }
+    if !since.prepared.is_empty() && releases.is_empty() {
         return Ok(());
     }
     if releases.is_empty() {
@@ -642,9 +739,75 @@ fn print_status(
     Ok(())
 }
 
-/// Packages that changed since a revision without any new change file.
-fn missing_changes(root: &Path, config: &ReleaseConfig, base: &str) -> Result<Vec<String>> {
+/// A pull request summary: what merging releases, or what the next release holds.
+fn render_preview(config: &ReleaseConfig, releases: &[Release], since: &Since) -> String {
+    let row = |name: &str, current: &str, next: &str, reason: &str| {
+        let package = &config.packages[name];
+        let mut targets = Vec::new();
+        if !package.npm.is_empty() {
+            targets.push("npm".to_owned());
+        }
+        if let Some(tag) = package.tag_for(next) {
+            targets.push(format!("`{tag}`"));
+        }
+        format!(
+            "| `{name}` | {current} → **{next}** | {reason} | {} |\n",
+            targets.join(", ")
+        )
+    };
+    let mut text = "### Release preview\n\n".to_owned();
+    let header = "| Package | Version | Change | Publishes |\n| --- | --- | --- | --- |\n";
+    if !since.prepared.is_empty() {
+        text.push_str("Merging this pull request publishes:\n\n");
+        text.push_str(header);
+        for prepared in &since.prepared {
+            text.push_str(&row(
+                &prepared.name,
+                &prepared.current,
+                &prepared.next,
+                "prepared",
+            ));
+        }
+        text.push('\n');
+    }
+    if !releases.is_empty() {
+        text.push_str("After this merges, the next release contains:\n\n");
+        text.push_str(header);
+        for release in releases {
+            let reason = if release.changes.is_empty() {
+                "follows another package".to_owned()
+            } else {
+                format!("{:?}", release.level).to_lowercase()
+            };
+            text.push_str(&row(
+                &release.name,
+                &release.current.to_string(),
+                &release.next.to_string(),
+                &reason,
+            ));
+        }
+        text.push('\n');
+    }
+    if !since.missing.is_empty() {
+        let names: Vec<String> = since
+            .missing
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect();
+        text.push_str(&format!(
+            "**Missing change file.** This changes {}. Run `quality release add`, or `quality release add --empty` when nothing needs a release.\n",
+            names.join(", ")
+        ));
+    } else if since.prepared.is_empty() && releases.is_empty() {
+        text.push_str("Nothing to release.\n");
+    }
+    text
+}
+
+/// Finds prepared versions, and packages that changed without any new change file.
+fn since(root: &Path, config: &ReleaseConfig, base: &str) -> Result<Since> {
     let changes = crate::changes::discover(root, base)?;
+    let prepared = prepared_versions(root, config, &changes.resolved_base)?;
     let is_change_file = |path: &Path| {
         path.parent() == Some(config.changes.as_path())
             && path.extension().is_some_and(|extension| extension == "md")
@@ -657,8 +820,62 @@ fn missing_changes(root: &Path, config: &ReleaseConfig, base: &str) -> Result<Ve
         .iter()
         .any(|path| is_change_file(path) && !changes.deleted.contains(path))
     {
-        return Ok(Vec::new());
+        return Ok(Since {
+            prepared,
+            missing: Vec::new(),
+        });
     }
+    // Preparing a release consumes the change files that described the work.
+    let missing = if prepared.is_empty() {
+        touched_packages(config, &changes).into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Since { prepared, missing })
+}
+
+/// Packages whose version differs from the one where this work started.
+fn prepared_versions(root: &Path, config: &ReleaseConfig, base: &str) -> Result<Vec<Prepared>> {
+    let output = crate::changes::git(root, &["merge-base", base, "HEAD"])?;
+    let start = if output.status.success() {
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    } else {
+        base.to_owned()
+    };
+    let mut files = Files::new(root);
+    let mut prepared = Vec::new();
+    for (name, package) in &config.packages {
+        let file = package.version.file.to_string_lossy().replace('\\', "/");
+        let file = file.trim_start_matches("./");
+        let output = crate::changes::git(root, &["show", &format!("{start}:{file}")])?;
+        // A package that is new here has no earlier version.
+        if !output.status.success() {
+            continue;
+        }
+        let Ok(current) = package
+            .version
+            .read(&String::from_utf8_lossy(&output.stdout))
+        else {
+            continue;
+        };
+        let next = package.version(&mut files)?;
+        if current != next {
+            prepared.push(Prepared {
+                name: name.clone(),
+                tag: package.tag_for(&next),
+                current,
+                next,
+            });
+        }
+    }
+    Ok(prepared)
+}
+
+/// Packages that own a changed file other than a change file.
+fn touched_packages(
+    config: &ReleaseConfig,
+    changes: &crate::changes::ChangeSet,
+) -> BTreeSet<String> {
     let mut touched = BTreeSet::new();
     for path in changes.selection_paths() {
         if path.starts_with(&config.changes) {
@@ -674,36 +891,84 @@ fn missing_changes(root: &Path, config: &ReleaseConfig, base: &str) -> Result<Ve
             touched.insert(name.clone());
         }
     }
-    Ok(touched.into_iter().collect())
+    touched
+}
+
+/// Packages changed on this branch, as a suggestion. Without a base there is none.
+fn changed_here(root: &Path, config: &ReleaseConfig) -> BTreeSet<String> {
+    ["origin/HEAD", "origin/main", "main"]
+        .iter()
+        .find(|base| {
+            let commit = format!("{base}^{{commit}}");
+            crate::changes::git(root, &["rev-parse", "--verify", "--quiet", &commit])
+                .is_ok_and(|output| output.status.success())
+        })
+        .and_then(|base| crate::changes::discover(root, base).ok())
+        .map(|changes| touched_packages(config, &changes))
+        .unwrap_or_default()
 }
 
 fn add(
     root: &Path,
     config: &ReleaseConfig,
     level: Option<Level>,
+    empty: bool,
     packages: Vec<String>,
     message: Option<String>,
 ) -> Result<()> {
-    let summary = message.unwrap_or_default().trim().to_owned();
-    let mut named = BTreeMap::new();
-    if let Some(level) = level {
-        if summary.is_empty() {
-            anyhow::bail!("describe the change with --message");
-        }
-        if packages.is_empty() {
-            named.insert(config.select(None)?.0.to_owned(), level);
-        }
-        for name in packages {
-            config.package(&name)?;
-            named.insert(name, level);
+    for name in &packages {
+        config.package(name)?;
+    }
+    let mut answers = prompt::Answers {
+        level,
+        packages,
+        message: message.unwrap_or_default().trim().to_owned(),
+    };
+    let complete =
+        answers.level.is_some() && !answers.packages.is_empty() && !answers.message.is_empty();
+    if !empty && !complete {
+        let names: Vec<&str> = config.packages.keys().map(String::as_str).collect();
+        let changed = changed_here(root, config);
+        if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+            answers = prompt::Prompt {
+                input: std::io::stdin().lock(),
+                output: std::io::stderr(),
+            }
+            .complete(answers, &names, &changed)?;
+        } else {
+            if answers.level.is_none() {
+                anyhow::bail!("choose patch, minor, or major, or use --empty");
+            }
+            if answers.message.is_empty() {
+                anyhow::bail!("describe the change with --message");
+            }
+            if answers.packages.is_empty() {
+                answers.packages = match names.as_slice() {
+                    [only] => vec![(*only).to_owned()],
+                    _ => changed.into_iter().collect(),
+                };
+            }
+            if answers.packages.is_empty() {
+                anyhow::bail!("choose a package with --package: {}", names.join(", "));
+            }
         }
     }
-    let file = fragments::file_name(root, &config.changes, &summary);
+    let mut named = BTreeMap::new();
+    if let Some(level) = answers.level.filter(|level| *level > Level::None) {
+        named.extend(answers.packages.into_iter().map(|name| (name, level)));
+    }
+    let file = fragments::file_name(root, &config.changes, &answers.message);
     crate::atomic::write(
         &root.join(&file),
-        Change::render(&named, &summary)?.as_bytes(),
+        Change::render(&named, &answers.message)?.as_bytes(),
     )?;
-    println!("Created {}", file.display().to_string().replace('\\', "/"));
+    let file = file.display().to_string().replace('\\', "/");
+    if named.is_empty() {
+        println!("Created {file}");
+    } else {
+        let names: Vec<String> = named.into_keys().collect();
+        println!("Created {file} for {}", names.join(", "));
+    }
     Ok(())
 }
 
@@ -853,7 +1118,13 @@ fn version(
         }
     }
 
-    print_status(config, &changes, &releases, CiOutputFormat::Pretty)?;
+    print_status(
+        config,
+        &changes,
+        &releases,
+        &Since::default(),
+        StatusFormat::Pretty,
+    )?;
     if dry_run {
         for path in files.changed() {
             println!("Would update {}", path.display());
@@ -879,46 +1150,62 @@ fn version(
 }
 
 fn notes(root: &Path, config: &ReleaseConfig, package: Option<&str>) -> Result<String> {
-    let (_, package) = config.select(package)?;
     let mut files = Files::new(root);
+    if package.is_none() {
+        // One tag for every package is one release, with one text.
+        let (name, first) = config.packages.iter().next().expect("one package");
+        if config.sharing_tag(name).len() == config.packages.len() {
+            let version = first.version(&mut files)?;
+            return config.release_notes(&mut files, name, &version);
+        }
+    }
+    let (_, package) = config.select(package)?;
     let version = package.version(&mut files)?;
     package.notes(&mut files, &version)
 }
 
 /// Returns whether the command succeeded; a failed check is not an error.
-pub fn run(root: &Path, config: Option<&ReleaseConfig>, command: ReleaseCommand) -> Result<bool> {
+pub fn run(
+    root: &Path,
+    settings: Option<&ReleaseSettings>,
+    command: ReleaseCommand,
+) -> Result<bool> {
     if let ReleaseCommand::Init { dry_run } = command {
-        migrate::run(root, config.is_some(), dry_run)?;
+        migrate::run(root, settings.is_some(), dry_run)?;
         return Ok(true);
     }
-    let config = config
-        .context("no `release` section in quality.yml; run `quality release init` to add one")?;
+    let config = &settings
+        .context("no `release` section in quality.yml; run `quality release init` to add one")?
+        .resolve(root)?;
     match command {
         ReleaseCommand::Init { .. } => unreachable!("init returns before the configuration"),
         ReleaseCommand::Add {
             level,
-            empty: _,
+            empty,
             package,
             message,
         } => {
-            add(root, config, level, package, message)?;
+            add(root, config, level, empty, package, message)?;
             Ok(true)
         }
-        ReleaseCommand::Status { since, format } => {
+        ReleaseCommand::Status {
+            since: base,
+            format,
+        } => {
             let mut files = Files::new(root);
             let (changes, _, releases) = pending(root, config, &mut files, None)?;
-            print_status(config, &changes, &releases, format)?;
-            let Some(base) = since else {
-                return Ok(true);
+            let since = match base.as_deref() {
+                Some(base) => since(root, config, base)?,
+                None => Since::default(),
             };
-            let missing = missing_changes(root, config, &base)?;
-            if !missing.is_empty() {
+            print_status(config, &changes, &releases, &since, format)?;
+            if let (Some(base), false) = (base, since.missing.is_empty()) {
                 eprintln!(
                     "No change file describes the work since {base} in: {}.\nRun `quality release add`, or `quality release add --empty` when nothing needs a release.",
-                    missing.join(", ")
+                    since.missing.join(", ")
                 );
             }
-            Ok(missing.is_empty())
+            Ok(since.missing.is_empty())
         }
         ReleaseCommand::Version {
             prerelease,

@@ -9,6 +9,10 @@ Most repositories upgrade by changing the version pin. Quality 4 keeps the
 GitHub Action inputs from 3.x. It adds two things you can adopt when you are
 ready: [releases](/releases/) and the [Tilde spell checker](/adapters/#tilde).
 
+One thing changes: [JavaScript presets now use Pawl](#move-javascript-presets-to-pawl).
+It matters only if the repository has a `.quality-preset.json` that covers
+JavaScript.
+
 ## Change the version
 
 Upgrade every place that runs Quality in one change:
@@ -41,6 +45,26 @@ version that made it.
 
 If you still run 2.x, follow [Upgrade to Quality 3](/upgrading-to-quality-3/)
 first. Its changes to workflow generation, Pawl, and agent output still apply.
+
+## Move JavaScript presets to Pawl
+
+Presets generated an ESLint configuration from `@santi020k/eslint-config-basic`
+and a Prettier configuration. Both are replaced by [Pawl](https://pawl.santi020k.com),
+and that package is no longer used. Nothing changes until you update the preset:
+
+```bash
+quality preset update --dry-run
+quality preset update --install
+```
+
+The update removes the generated `eslint.config.mjs` and `prettier.config.mjs`, adds
+`pawl.config.json` and a `pawl` task, and installs Pawl and Biome. It stops first if
+you edited a generated file. To keep those edits, run `pawl migrate` before you
+update, which carries ESLint rules and formatting over.
+
+Pawl formats with its own standard style, so expect one large formatting change. Run
+`pawl fix` and commit it separately. Then uninstall `eslint`, `prettier`, and the
+`@santi020k/eslint-config-*` packages if nothing else uses them.
 
 ## Release with Quality
 

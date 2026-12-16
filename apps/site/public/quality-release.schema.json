@@ -84,7 +84,7 @@
     "status": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "changes", "releases"],
+      "required": ["schema_version", "changes", "releases", "prepared", "missing"],
       "properties": {
         "schema_version": {
           "const": 1
@@ -124,6 +124,36 @@
                 }
               }
             }
+          }
+        },
+        "prepared": {
+          "type": "array",
+          "description": "Versions that the work since --since already prepared.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "current", "next", "tag"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "current": {
+                "type": "string"
+              },
+              "next": {
+                "type": "string"
+              },
+              "tag": {
+                "type": ["string", "null"]
+              }
+            }
+          }
+        },
+        "missing": {
+          "type": "array",
+          "description": "Packages that changed since --since without a change file.",
+          "items": {
+            "type": "string"
           }
         }
       },
@@ -176,7 +206,7 @@
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["name", "directory", "published", "tag"],
+                  "required": ["name", "directory", "published", "tag", "new"],
                   "properties": {
                     "name": {
                       "type": "string"
@@ -190,6 +220,10 @@
                     "tag": {
                       "type": ["string", "null"],
                       "description": "npm tag to publish under, or null for latest."
+                    },
+                    "new": {
+                      "type": "boolean",
+                      "description": "Whether npm has no version of this package yet."
                     }
                   }
                 }

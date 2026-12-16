@@ -53,6 +53,7 @@ tasks:
     parser: generic
 release:
   repository: santi020k/quality
+  checks: [ci.yml, codeql.yml, pr-title.yml]
   packages:
     quality:
       version:

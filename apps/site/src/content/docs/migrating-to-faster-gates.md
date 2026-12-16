@@ -104,7 +104,7 @@ and task dependencies. Tasks outside the [selected set](/configuration/#order-in
 appear as `unchanged`, even when `cache: false` disables reuse.
 
 Leave ESLint's own file cache off (`tools.eslint.cache`) when the configuration
-uses type-aware rules, as `@santi020k/eslint-config-basic` does by default.
+uses type-aware rules.
 
 ## 6. Enable the caches in CI
 

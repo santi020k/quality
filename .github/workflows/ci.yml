@@ -54,14 +54,18 @@ jobs:
           key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
       - name: Check release notes
-        if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
+        if: github.actor != 'dependabot[bot]'
         env:
-          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          case "$HEAD_BRANCH" in
-            release/*) cargo run --locked --quiet --package quality-cli -- release check ;;
-            *) cargo run --locked --quiet --package quality-cli -- release status --since "$QUALITY_CI_BASE" ;;
-          esac
+          if [[ "$HEAD_BRANCH" == release/* ]]; then
+            cargo run --locked --quiet --package quality-cli -- release check
+          fi
+          # Quality starts this workflow on its release branch, which has no base.
+          if [[ -n "$QUALITY_CI_BASE" ]]; then
+            cargo run --locked --quiet --package quality-cli -- \
+              release status --since "$QUALITY_CI_BASE" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Restore Turborepo cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:

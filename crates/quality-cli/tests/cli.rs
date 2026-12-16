@@ -3567,7 +3567,7 @@ fn preset_list_and_show_describe_all_profiles() {
     let strict = quality(temp.path(), &["preset", "show", "strict"]);
     assert!(strict.status.success());
     let stdout = String::from_utf8_lossy(&strict.stdout);
-    assert!(stdout.contains("strict=pedantic"));
+    assert!(stdout.contains("JavaScript: Pawl with @santi020k/pawl-policy"));
     assert!(stdout.contains("github-actions"));
 }
 
@@ -3593,16 +3593,16 @@ fn preset_dry_run_detects_every_supported_ecosystem_without_writing() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Ecosystems: javascript, python, rust, swift, kotlin, github-actions"));
-    assert!(stdout.contains("strict: 'pedantic'"));
+    assert!(stdout.contains("--- pawl.config.json"));
     assert!(stdout.contains("--- .clippy.toml"));
     assert!(stdout.contains("--- .swiftlint.yml"));
     assert!(stdout.contains("--- detekt.yml"));
     assert!(stdout.contains("--- .github/actionlint.yaml"));
     assert!(stdout.contains("android-lint:"));
     assert!(stdout.contains("pnpm add --save-dev --save-exact"));
-    assert!(stdout.contains("@santi020k/eslint-config-extensions@3.1.1"));
+    assert!(stdout.contains("@santi020k/pawl-policy@1.0.0"));
     assert!(!temp.path().join("quality.yml").exists());
-    assert!(!temp.path().join("eslint.config.mjs").exists());
+    assert!(!temp.path().join("pawl.config.json").exists());
 }
 
 #[test]
@@ -3622,54 +3622,107 @@ fn preset_dry_run_reports_an_invalid_root_manifest() {
 }
 
 #[test]
-fn preset_profiles_map_to_eslint_config_modes() {
-    let cases = [
-        ("minimal", "preset: 'basic'", "strict: false"),
-        (
-            "recommended",
-            "strict: 'recommended'",
-            "root: import.meta.dirname",
-        ),
-        ("strict", "strict: 'pedantic'", "printWidth: 90"),
-    ];
-    for (profile, expected, secondary) in cases {
+fn javascript_presets_run_pawl() {
+    for profile in ["minimal", "recommended", "strict"] {
         let temp = tempfile::tempdir().unwrap();
-        fs::write(temp.path().join("app.ts"), "export const value = 1\n").unwrap();
+        fs::write(
+            temp.path().join("package.json"),
+            r#"{"packageManager":"pnpm@11.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(temp.path().join("app.ts"), "export const value = 1;\n").unwrap();
+        let apply = ["preset", "apply", profile, "--only", "javascript"];
+        let output = quality(temp.path(), &apply);
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("@biomejs/biome@2.6.10 @santi020k/pawl@1.0.0"));
+        assert!(stdout.contains("engine configuration: pnpm exec pawl sync"));
 
-        let output = quality(
-            temp.path(),
-            &["preset", "apply", profile, "--only", "javascript"],
+        let policy: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(temp.path().join("pawl.config.json")).unwrap(),
+        )
+        .unwrap();
+        let shared = serde_json::json!(["@santi020k/pawl-policy"]);
+        assert_eq!(
+            policy.get("extends"),
+            (profile == "strict").then_some(&shared)
         );
 
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let eslint = fs::read_to_string(temp.path().join("eslint.config.mjs")).unwrap();
-        let generated = format!(
-            "{eslint}\n{}",
-            fs::read_to_string(temp.path().join("prettier.config.mjs")).unwrap_or_default()
-        );
-        assert!(generated.contains(expected), "{profile}: {generated}");
-        assert!(generated.contains(secondary), "{profile}: {generated}");
         let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
         assert!(config.contains(&format!("Generated from the `{profile}` preset")));
-        if profile == "minimal" {
-            assert!(!config.contains("prettier:"));
-            assert!(!temp.path().join("knip.json").exists());
-        } else {
-            assert!(config.contains("prettier:"));
-            assert!(temp.path().join("knip.json").exists());
-            let prettier = fs::read_to_string(temp.path().join("prettier.config.mjs")).unwrap();
-            assert!(prettier.contains("semi: false"));
-            assert!(prettier.contains("trailingComma: 'none'"));
-            let knip = fs::read_to_string(temp.path().join("knip.json")).unwrap();
-            assert!(knip.contains("\"ignoreDependencies\": [\"cspell\", \"prettier\"]"));
-            let cspell = fs::read_to_string(temp.path().join("cspell.config.yaml")).unwrap();
-            assert!(cspell.contains("  - pnpm-lock.yaml"));
+        let config: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+        assert_eq!(config["tasks"]["pawl"]["parser"], "pawl-json");
+        assert_eq!(
+            config["tasks"]["pawl"]["args"],
+            serde_json::json!([
+                "--silent", "exec", "pawl", "check", "--ci", "--format", "json"
+            ])
+        );
+        assert_eq!(
+            config["hooks"]["pre-commit"]["steps"][0]["name"],
+            "Check changed files with Pawl"
+        );
+        for tool in ["eslint", "prettier"] {
+            assert!(config["tools"].get(tool).is_none());
         }
+        let extras = profile != "minimal";
+        for file in ["knip.json", "cspell.config.yaml"] {
+            assert_eq!(temp.path().join(file).exists(), extras, "{profile}: {file}");
+        }
+
+        // Installing Pawl must not make the applied preset look outdated.
+        fs::write(
+            temp.path().join("package.json"),
+            r#"{"packageManager":"pnpm@11.0.0","devDependencies":{"@santi020k/pawl":"1.0.0"}}"#,
+        )
+        .unwrap();
+        let repeated = quality(temp.path(), &apply);
+        assert!(String::from_utf8_lossy(&repeated.stdout).contains("(0 written"));
     }
+}
+
+#[test]
+fn presets_replace_the_eslint_files_they_generated_before() {
+    let temp = tempfile::tempdir().unwrap();
+    let files = [
+        ("package.json", "{}\n"),
+        ("pawl.config.ts", "export default {}\n"),
+        ("eslint.config.mjs", "outdated\n"),
+        (
+            "quality.yml",
+            "version: 1\ntools:\n  eslint: { enabled: true, required: true }\n  biome: { enabled: false }\n",
+        ),
+        (
+            ".quality-preset.json",
+            // The fingerprint of "outdated\n".
+            r#"{"schema_version":1,"catalog_version":2,"profile":"minimal","ecosystems":["java-script"],"gate":"auto","managed_files":{"eslint.config.mjs":"fnv1a64:__HASH__"},"dependencies":{}}"#,
+        ),
+    ];
+    let hash = b"outdated\n"
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |value, byte| {
+            (value ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    for (path, contents) in files {
+        let contents = contents.replace("__HASH__", &format!("{hash:016x}"));
+        fs::write(temp.path().join(path), contents).unwrap();
+    }
+    let diff = quality(temp.path(), &["preset", "diff"]);
+    assert!(
+        String::from_utf8_lossy(&diff.stdout).contains("D eslint.config.mjs"),
+        "{diff:?}"
+    );
+    let output = quality(temp.path(), &["preset", "update"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!temp.path().join("eslint.config.mjs").exists());
+    // The repository wrote its own policy as code, so no second one appears.
+    assert!(!temp.path().join("pawl.config.json").exists());
+    let config: serde_json::Value =
+        yaml_serde::from_str(&fs::read_to_string(temp.path().join("quality.yml")).unwrap())
+            .unwrap();
+    assert!(config["tools"].get("eslint").is_none());
+    assert_eq!(config["tools"]["biome"]["enabled"], false);
+    assert_eq!(config["tasks"]["pawl"]["command"], "npm");
 }
 
 #[test]
@@ -3789,7 +3842,7 @@ fn preset_preserves_an_existing_commit_message_hook() {
     let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
     assert!(config.contains("name: Custom policy"));
     assert!(config.contains("command: ./custom-commit-check"));
-    assert!(!config.contains("command: npm\n"));
+    assert!(!config.contains("commitprompt"));
 }
 
 #[cfg(unix)]
@@ -3801,14 +3854,14 @@ fn preset_install_uses_the_detected_package_manager_and_only_missing_dependencie
     let tools = tempfile::tempdir().unwrap();
     fs::write(
         temp.path().join("package.json"),
-        r#"{"packageManager":"pnpm@11.0.0","devDependencies":{"eslint":"10.9.0"}}"#,
+        r#"{"packageManager":"pnpm@11.0.0","devDependencies":{"@biomejs/biome":"2.6.10"}}"#,
     )
     .unwrap();
     fs::write(temp.path().join("app.js"), "export const value = 1\n").unwrap();
     let pnpm = tools.path().join("pnpm");
     fs::write(
         &pnpm,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > preset-install-arguments.txt\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> preset-install-arguments.txt\n",
     )
     .unwrap();
     fs::set_permissions(&pnpm, fs::Permissions::from_mode(0o755)).unwrap();
@@ -3833,8 +3886,9 @@ fn preset_install_uses_the_detected_package_manager_and_only_missing_dependencie
     );
     let arguments = fs::read_to_string(temp.path().join("preset-install-arguments.txt")).unwrap();
     assert!(arguments.contains("add\n--save-dev\n--save-exact\n"));
-    assert!(arguments.contains("@santi020k/eslint-config-basic@3.5.1"));
-    assert!(!arguments.contains("eslint@10.9.0"));
+    assert!(arguments.contains("@santi020k/pawl@1.0.0"));
+    assert!(!arguments.contains("@biomejs/biome@"));
+    assert!(arguments.ends_with("exec\npawl\nsync\n"));
 }
 
 #[test]
@@ -3852,7 +3906,7 @@ fn preset_metadata_enables_diff_and_safe_updates() {
     )
     .unwrap();
     assert_eq!(metadata["schema_version"], 1);
-    assert_eq!(metadata["catalog_version"], 2);
+    assert_eq!(metadata["catalog_version"], 3);
     assert_eq!(
         metadata["$schema"],
         "https://quality.santi020k.com/quality-preset.schema.json"
@@ -3927,36 +3981,6 @@ fn preset_merges_editorconfig_and_quality_configuration() {
 }
 
 #[test]
-fn javascript_presets_install_explicit_detected_framework_packs() {
-    let temp = tempfile::tempdir().unwrap();
-    fs::write(
-        temp.path().join("package.json"),
-        r#"{"dependencies":{"react":"19.0.0","vite":"7.0.0","vue":"4.0.0"}}"#,
-    )
-    .unwrap();
-    fs::write(temp.path().join("app.ts"), "export const value = 1\n").unwrap();
-
-    let output = quality(
-        temp.path(),
-        &[
-            "preset",
-            "apply",
-            "recommended",
-            "--only",
-            "javascript",
-            "--dry-run",
-        ],
-    );
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("frameworks: { 'react': true, 'vite': true, 'vue': true }"));
-    assert!(stdout.contains("@santi020k/eslint-config-react@3.1.0"));
-    assert!(stdout.contains("@santi020k/eslint-config-vite@3.1.0"));
-    assert!(stdout.contains("@santi020k/eslint-config-vue@3.1.0"));
-}
-
-#[test]
 fn doctor_reports_preset_compatibility_and_setup_guidance() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("lib.rs"), "pub fn value() {}\n").unwrap();
@@ -4021,7 +4045,6 @@ fn changing_profiles_removes_only_untouched_stale_generated_files() {
     );
     assert!(minimal.status.success());
     assert!(!temp.path().join("knip.json").exists());
-    assert!(!temp.path().join("prettier.config.mjs").exists());
 }
 
 #[test]
@@ -4039,7 +4062,7 @@ fn doctor_and_update_reject_a_newer_preset_catalog() {
     let metadata_path = temp.path().join(".quality-preset.json");
     let mut metadata: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&metadata_path).unwrap()).unwrap();
-    metadata["catalog_version"] = serde_json::json!(3);
+    metadata["catalog_version"] = serde_json::json!(4);
     fs::write(
         &metadata_path,
         format!("{}\n", serde_json::to_string_pretty(&metadata).unwrap()),

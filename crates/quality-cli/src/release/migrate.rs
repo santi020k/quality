@@ -4,12 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::settings::{Off, PackageSettings, TextOrOff, Workspace, WorkspaceSettings};
+use super::workspace::{self, Member};
 use super::{
-    DEFAULT_CHANGES, Package, ReleaseConfig, Step, VERSION_PLACEHOLDER, VersionLocation, semver,
+    DEFAULT_CHANGES, Package, ReleaseConfig, ReleaseSettings, VERSION_PLACEHOLDER, VersionLocation,
+    semver,
 };
 use crate::project::Project;
 
@@ -27,15 +29,7 @@ struct Changesets {
 
 #[derive(Deserialize, Serialize)]
 struct Section {
-    release: ReleaseConfig,
-}
-
-struct Candidate {
-    name: String,
-    directory: PathBuf,
-    location: VersionLocation,
-    version: String,
-    public: bool,
+    release: ReleaseSettings,
 }
 
 pub fn run(root: &Path, configured: bool, dry_run: bool) -> Result<()> {
@@ -47,9 +41,9 @@ pub fn run(root: &Path, configured: bool, dry_run: bool) -> Result<()> {
         anyhow::bail!("create quality.yml first with `quality init`");
     }
     let changesets = read_changesets(root)?;
-    let (config, notes) = propose(root, changesets.as_ref())?;
-    config.validate()?;
-    let section = yaml_serde::to_string(&Section { release: config })?;
+    let (settings, notes) = propose(root, changesets.as_ref())?;
+    let config = settings.resolve(root)?;
+    let section = yaml_serde::to_string(&Section { release: settings })?;
     if dry_run {
         print!("{section}");
     } else {
@@ -62,6 +56,7 @@ pub fn run(root: &Path, configured: bool, dry_run: bool) -> Result<()> {
         crate::atomic::write(&config_path, updated.as_bytes())?;
         println!("Added `release` to quality.yml. Review it, then run `quality release status`.");
     }
+    describe(&config);
     for note in notes {
         eprintln!("note: {note}");
     }
@@ -88,304 +83,253 @@ fn read_changesets(root: &Path) -> Result<Option<Changesets>> {
         .with_context(|| format!("could not parse {DEFAULT_CHANGES}/config.json"))
 }
 
-fn propose(root: &Path, changesets: Option<&Changesets>) -> Result<(ReleaseConfig, Vec<String>)> {
+/// Says what the short section stands for, so it can be reviewed.
+fn describe(config: &ReleaseConfig) {
+    eprintln!("Packages that Quality will release:");
+    for (name, package) in &config.packages {
+        let mut targets = Vec::new();
+        if !package.npm.is_empty() {
+            targets.push("npm".to_owned());
+        }
+        if let Some(tag) = &package.tag {
+            targets.push(format!("tag {tag}"));
+        }
+        if targets.is_empty() {
+            targets.push("version only".to_owned());
+        }
+        eprintln!("  {name}: {}", targets.join(", "));
+    }
+    for (moment, steps) in [
+        ("After updating versions", &config.after_version),
+        ("Before publishing", &config.before_publish),
+    ] {
+        for step in steps {
+            eprintln!("{moment}: {} {}", step.command, step.args.join(" "));
+        }
+    }
+}
+
+fn propose(root: &Path, changesets: Option<&Changesets>) -> Result<(ReleaseSettings, Vec<String>)> {
     let mut notes = Vec::new();
-    let mut candidates = npm_candidates(root, &mut notes)?;
+    let discovery = workspace::discover(root)?;
+    let mut members = discovery.members.clone();
+    let mut ignore = Vec::new();
     if let Some(changesets) = changesets {
         // Changesets 3 leaves private packages alone unless the configuration asks for them.
         let private = changesets.private_packages.get("version") == Some(&Value::Bool(true));
-        let ignored = globs(&changesets.ignore)?;
-        candidates.retain(|candidate| {
-            (candidate.public || private)
-                && !ignored.iter().any(|glob| glob.is_match(&candidate.name))
+        let ignored = workspace::globs(&changesets.ignore)?;
+        members.retain(|member| {
+            (member.public || private) && !ignored.iter().any(|glob| glob.is_match(&member.name))
         });
+        ignore.clone_from(&changesets.ignore);
     }
-    if candidates.is_empty() {
-        candidates.extend(cargo_candidate(root)?);
+    if let Some(version) = &discovery.root_version {
+        notes.push(format!(
+            "the root package.json also declares version {version}; add it to a package's `sync` if it should follow one"
+        ));
     }
-    if candidates.is_empty() {
-        anyhow::bail!(
-            "no package.json or Cargo.toml version was found; add `release.packages` to quality.yml by hand"
-        );
-    }
-
     let tags = crate::changes::git(root, &["tag", "--list"])
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
         .unwrap_or_default();
-    let tags = choose_tags(&candidates, &tags.lines().collect());
-    let names: BTreeSet<String> = candidates
-        .iter()
-        .map(|candidate| candidate.name.clone())
-        .collect();
-    let writes_changelogs = changesets.is_none_or(|config| config.changelog != Value::Bool(false));
-    let mut packages = BTreeMap::new();
-    for candidate in candidates {
-        let tag = tags.get(&candidate.name).cloned();
-        if tag.is_none() && candidate.public {
-            notes.push(format!(
-                "`{}` has no Git tag yet, so none was configured. Add `tag` to create tags and GitHub Releases.",
-                candidate.name
-            ));
-        }
-        packages.insert(
-            candidate.name,
-            Package {
-                version: candidate.location,
-                sync: Vec::new(),
-                paths: Vec::new(),
-                changelog: (writes_changelogs || tag.is_some()).then(|| {
-                    // The configuration is shared, so it never holds a Windows separator.
-                    let path = candidate.directory.join("CHANGELOG.md");
-                    PathBuf::from(path.to_string_lossy().replace('\\', "/"))
-                }),
-                tag,
-                github_release: true,
-                title: None,
-                major_tag: false,
-                latest: None,
-                npm: if candidate.public {
-                    vec![if candidate.directory.as_os_str().is_empty() {
-                        PathBuf::from(".")
-                    } else {
-                        candidate.directory
-                    }]
-                } else {
-                    Vec::new()
-                },
-            },
-        );
-    }
+    let tags: BTreeSet<&str> = tags.lines().collect();
 
-    let published: Vec<&str> = packages
-        .iter()
-        .filter(|(_, package): &(&String, &Package)| !package.npm.is_empty())
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if !published.is_empty() {
+    let workflows = pull_request_workflows(root);
+    if !workflows.is_empty() {
         notes.push(format!(
-            "`quality release publish` will publish these packages to npm: {}. Remove `npm` from any that should not be.",
-            published.join(", ")
+            "to run required checks on the release pull request without an extra token, list their workflows in `release.checks`. These run on pull requests: {}",
+            workflows.join(", ")
         ));
     }
-
-    let before_publish: Vec<Step> = if published.is_empty() {
-        Vec::new()
-    } else {
-        build_step(root).into_iter().collect()
+    let mut settings = ReleaseSettings {
+        repository: changesets
+            .and_then(|config| config.changelog.pointer("/1/repo")?.as_str())
+            .map(str::to_owned)
+            .or_else(|| super::github::origin_repository(root)),
+        ..ReleaseSettings::default()
     };
-    if !published.is_empty() && before_publish.is_empty() {
+
+    if members.is_empty() {
+        let (name, location) = cargo_package(root)?.context(
+            "no package.json or Cargo.toml version was found; add `release.packages` to quality.yml by hand",
+        )?;
+        let member = Member {
+            name: name.clone(),
+            directory: PathBuf::new(),
+            version: String::new(),
+            public: false,
+        };
+        let package = Package {
+            changelog: Some(PathBuf::from("CHANGELOG.md")),
+            tag: choose_tags(&[member], &[], &tags).remove(&name),
+            ..Package::new(location)
+        };
+        settings.after_version = Some(workspace::lockfile_steps(root, true));
+        settings.packages = PackageSettings::difference(None, &package)
+            .map_or_else(BTreeMap::new, |package| BTreeMap::from([(name, package)]));
+        return Ok((settings, notes));
+    }
+
+    let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
+    let groups = |groups: &[Vec<String>]| -> Result<Vec<Vec<String>>> {
+        let mut found = Vec::new();
+        for group in groups {
+            let patterns = workspace::globs(group)?;
+            let mut group: Vec<String> = names
+                .iter()
+                .filter(|name| patterns.iter().any(|pattern| pattern.is_match(name)))
+                .map(|name| (*name).to_owned())
+                .collect();
+            if group.len() > 1 {
+                group.sort();
+                found.push(group);
+            }
+        }
+        Ok(found)
+    };
+    settings.fixed = groups(changesets.map_or(&[], |config| config.fixed.as_slice()))?;
+    settings.linked = groups(changesets.map_or(&[], |config| config.linked.as_slice()))?;
+
+    let writes_changelogs = changesets.is_none_or(|config| config.changelog != Value::Bool(false));
+    let mut chosen = choose_tags(&members, &settings.fixed, &tags);
+    let defaults = WorkspaceSettings::default();
+    let wanted: BTreeMap<String, Package> = members
+        .iter()
+        .map(|member| {
+            let mut package = defaults.package(member);
+            if let Some(tag) = chosen.remove(&member.name) {
+                package.tag = Some(tag);
+            }
+            if !writes_changelogs && package.tag.is_none() {
+                package.changelog = None;
+            }
+            (member.name.clone(), package)
+        })
+        .collect();
+    let private = members.iter().any(|member| !member.public);
+    settings = shortest(
+        root,
+        &settings,
+        &wanted,
+        &discovery.members,
+        &WorkspaceSettings {
+            ignore,
+            private,
+            ..defaults
+        },
+    )?;
+
+    let npm = wanted.values().any(|package| !package.npm.is_empty());
+    if npm && workspace::build_step(root).is_none() {
         notes.push(
             "the root package.json has no `build` script; if a package must be built before npm publishes it, add the command to `before_publish`".to_owned(),
         );
     }
-
-    let groups = |groups: &[Vec<String>]| -> Result<Vec<Vec<String>>> {
-        groups
-            .iter()
-            .map(|group| {
-                let patterns = globs(group)?;
-                Ok(names
-                    .iter()
-                    .filter(|name| patterns.iter().any(|pattern| pattern.is_match(name)))
-                    .cloned()
-                    .collect())
-            })
-            .filter(|group: &Result<Vec<String>>| {
-                group.as_ref().map_or(true, |group| group.len() > 1)
-            })
-            .collect()
-    };
-    let config = ReleaseConfig {
-        changes: PathBuf::from(DEFAULT_CHANGES),
-        repository: changesets.and_then(|config| {
-            config
-                .changelog
-                .pointer("/1/repo")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        }),
-        fixed: groups(changesets.map_or(&[], |config| config.fixed.as_slice()))?,
-        linked: groups(changesets.map_or(&[], |config| config.linked.as_slice()))?,
-        packages,
-        after_version: lockfile_steps(root),
-        before_publish,
-    };
-    Ok((config, notes))
+    Ok((settings, notes))
 }
 
-/// The root build script, so npm never receives a package without its built files.
-fn build_step(root: &Path) -> Option<Step> {
-    let manifest: Value =
-        serde_json::from_str(&std::fs::read_to_string(root.join("package.json")).ok()?).ok()?;
-    manifest.pointer("/scripts/build")?;
-    let command = [
-        ("pnpm-lock.yaml", "pnpm"),
-        ("yarn.lock", "yarn"),
-        ("bun.lock", "bun"),
-        ("bun.lockb", "bun"),
-    ]
-    .into_iter()
-    .find(|(lockfile, _)| root.join(lockfile).is_file())
-    .map_or("npm", |(_, command)| command);
-    Some(Step {
-        command: command.to_owned(),
-        args: ["run", "build"].map(str::to_owned).to_vec(),
-    })
-}
-
-/// Commands that keep lockfiles in step with the new versions.
-fn lockfile_steps(root: &Path) -> Vec<Step> {
-    [
-        ("pnpm-lock.yaml", "pnpm", ["install", "--lockfile-only"]),
-        (
-            "package-lock.json",
-            "npm",
-            ["install", "--package-lock-only"],
-        ),
-        ("Cargo.lock", "cargo", ["update", "--workspace"]),
-    ]
-    .into_iter()
-    .filter(|(lockfile, _, _)| root.join(lockfile).is_file())
-    .map(|(_, command, args)| Step {
-        command: command.to_owned(),
-        args: args.map(str::to_owned).to_vec(),
-    })
-    .collect()
-}
-
-/// Versioned workspace packages. The root is one when the workspace lists it, or
-/// when there is no workspace.
-fn npm_candidates(root: &Path, notes: &mut Vec<String>) -> Result<Vec<Candidate>> {
-    let output = crate::changes::git(
-        root,
-        &[
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            "package.json",
-            "*/package.json",
-        ],
-    )?;
-    if !output.status.success() {
-        anyhow::bail!("run this command inside a Git repository");
-    }
-    let members = workspace_members(root)?;
-    let mut candidates = Vec::new();
-    for path in String::from_utf8_lossy(&output.stdout)
-        .split('\0')
-        .filter(|path| !path.is_empty())
-    {
-        let directory = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
-        let at_root = directory.as_os_str().is_empty();
-        let shown = directory.to_string_lossy().replace('\\', "/");
-        let included = members
-            .iter()
-            .filter(|(_, pattern)| pattern.is_match(&shown))
-            .next_back()
-            .is_some_and(|(included, _)| *included);
-        let included = included || (at_root && members.is_empty());
-        if !at_root && !included {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(root.join(path)) else {
-            continue;
-        };
-        let manifest: Value =
-            serde_json::from_str(&text).with_context(|| format!("could not parse {path}"))?;
-        let field = |name: &str| manifest.get(name).and_then(Value::as_str);
-        let (Some(name), Some(version)) = (field("name"), field("version")) else {
-            continue;
-        };
-        if at_root && version == "0.0.0" {
-            continue;
-        }
-        if !included {
-            notes.push(format!(
-                "the root package.json also declares version {version}; add it to a package's `sync` if it should follow one"
-            ));
-            continue;
-        }
-        candidates.push(Candidate {
-            name: name.to_owned(),
-            directory: directory.to_owned(),
-            location: VersionLocation::json(PathBuf::from(path)),
-            version: version.to_owned(),
-            // Editor extensions are published to a marketplace, not to npm.
-            public: manifest.get("private") != Some(&Value::Bool(true))
-                && manifest.pointer("/engines/vscode").is_none(),
-        });
-    }
-    Ok(candidates)
-}
-
-/// Workspace globs from pnpm or package.json, in order, with their inclusion.
-fn workspace_members(root: &Path) -> Result<Vec<(bool, Regex)>> {
-    #[derive(Default, Deserialize)]
-    #[serde(default)]
-    struct Workspace {
-        packages: Vec<String>,
-    }
-    let pnpm = root.join("pnpm-workspace.yaml");
-    let patterns = if pnpm.is_file() {
-        let text = std::fs::read_to_string(&pnpm).context("could not read pnpm-workspace.yaml")?;
-        yaml_serde::from_str::<Workspace>(&text)
-            .context("could not parse pnpm-workspace.yaml")?
-            .packages
-    } else if let Ok(text) = std::fs::read_to_string(root.join("package.json")) {
-        let manifest: Value =
-            serde_json::from_str(&text).context("could not parse package.json")?;
-        let workspaces = manifest.get("workspaces");
-        workspaces
-            .and_then(Value::as_array)
-            .or_else(|| workspaces?.get("packages")?.as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    patterns
-        .iter()
-        .map(|pattern| {
-            let (included, pattern) = match pattern.strip_prefix('!') {
-                Some(pattern) => (false, pattern),
-                None => (true, pattern.as_str()),
+/// The shortest section that gives exactly the wanted packages.
+fn shortest(
+    root: &Path,
+    settings: &ReleaseSettings,
+    wanted: &BTreeMap<String, Package>,
+    members: &[Member],
+    workspace: &WorkspaceSettings,
+) -> Result<ReleaseSettings> {
+    let mut best: Option<(usize, ReleaseSettings)> = None;
+    let tags = [
+        None,
+        Some(TextOrOff::Off(Off)),
+        Some(TextOrOff::Text(format!("v{VERSION_PLACEHOLDER}"))),
+        Some(TextOrOff::Text(format!("{{name}}@{VERSION_PLACEHOLDER}"))),
+        Some(TextOrOff::Text(format!(
+            "{{directory}}-v{VERSION_PLACEHOLDER}"
+        ))),
+    ];
+    for tag in tags {
+        for changelog in [None, Some(false)] {
+            let workspace = WorkspaceSettings {
+                tag: tag.clone(),
+                changelog,
+                ..workspace.clone()
             };
-            let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
-            let pattern = if pattern == "." { "" } else { pattern };
-            Ok((included, glob(pattern)?))
+            let packages = members
+                .iter()
+                .filter_map(|member| {
+                    let package = wanted.get(&member.name)?;
+                    let found = workspace.package(member);
+                    let difference = PackageSettings::difference(Some(&found), package)?;
+                    Some((member.name.clone(), difference))
+                })
+                .collect();
+            let candidate = ReleaseSettings {
+                workspace: Some(Workspace(Some(workspace))),
+                packages,
+                ..settings.clone()
+            };
+            let Ok(resolved) = candidate.resolve_members(root, members) else {
+                continue;
+            };
+            if resolved.packages != *wanted {
+                continue;
+            }
+            let length = yaml_serde::to_string(&candidate)?.len();
+            if best.as_ref().is_none_or(|(shortest, _)| length < *shortest) {
+                best = Some((length, candidate));
+            }
+        }
+    }
+    best.map(|(_, settings)| settings)
+        .context("could not describe these packages; add `release` to quality.yml by hand")
+}
+
+/// Workflows that check pull requests. They are only suggested, because starting
+/// one by hand can mean something else, such as a deployment.
+fn pull_request_workflows(root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root.join(".github/workflows")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| {
+            let Ok(text) = std::fs::read_to_string(entry.path()) else {
+                return false;
+            };
+            let Ok(workflow) = yaml_serde::from_str::<Value>(&text) else {
+                return false;
+            };
+            match workflow.get("on") {
+                Some(Value::String(only)) => only == "pull_request",
+                Some(Value::Array(events)) => events.iter().any(|event| event == "pull_request"),
+                Some(Value::Object(events)) => events.contains_key("pull_request"),
+                _ => false,
+            }
         })
-        .collect()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".yml") || name.ends_with(".yaml"))
+        .map(|name| {
+            let text = std::fs::read_to_string(root.join(".github/workflows").join(&name));
+            if text.is_ok_and(|text| text.contains("workflow_dispatch")) {
+                name
+            } else {
+                format!("{name} (add a `workflow_dispatch` trigger first)")
+            }
+        })
+        .collect();
+    names.sort();
+    names
 }
 
-fn globs(patterns: &[String]) -> Result<Vec<Regex>> {
-    patterns.iter().map(|pattern| glob(pattern)).collect()
-}
-
-/// `*` stays inside one path segment and `**` crosses them.
-fn glob(pattern: &str) -> Result<Regex> {
-    let expression = regex::escape(pattern)
-        .replace(r"\*\*/", "(?:.*/)?")
-        .replace(r"\*\*", ".*")
-        .replace(r"\*", "[^/]*");
-    Regex::new(&format!("^{expression}$")).with_context(|| format!("invalid pattern `{pattern}`"))
-}
-
-fn cargo_candidate(root: &Path) -> Result<Option<Candidate>> {
+/// The name and version location of a root Cargo.toml.
+fn cargo_package(root: &Path) -> Result<Option<(String, VersionLocation)>> {
     let Ok(text) = std::fs::read_to_string(root.join("Cargo.toml")) else {
         return Ok(None);
     };
     let location = VersionLocation::pattern(PathBuf::from("Cargo.toml"), CARGO_VERSION);
-    let Ok(version) = location.read(&text) else {
+    if location.read(&text).is_err() {
         return Ok(None);
-    };
+    }
     // A workspace manifest can hold the shared version without a name of its own.
     let name = text
         .lines()
@@ -396,18 +340,16 @@ fn cargo_candidate(root: &Path) -> Result<Option<Candidate>> {
         .map(str::to_owned)
         .or_else(|| Some(root.file_name()?.to_string_lossy().into_owned()))
         .context("Cargo.toml has a version but no package name")?;
-    Ok(Some(Candidate {
-        name,
-        directory: PathBuf::new(),
-        location,
-        version,
-        public: false,
-    }))
+    Ok(Some((name, location)))
 }
 
 /// Follows the tags a repository already has. One package may own plain `v1.2.3`
-/// tags; others need a tag that names them.
-fn choose_tags(candidates: &[Candidate], tags: &BTreeSet<&str>) -> BTreeMap<String, String> {
+/// tags, or one group that always releases together; others need a tag that names them.
+fn choose_tags(
+    candidates: &[Member],
+    fixed: &[Vec<String>],
+    tags: &BTreeSet<&str>,
+) -> BTreeMap<String, String> {
     let has = |pattern: &str, version: &str| {
         tags.contains(pattern.replace(VERSION_PLACEHOLDER, version).as_str())
     };
@@ -418,7 +360,7 @@ fn choose_tags(candidates: &[Candidate], tags: &BTreeSet<&str>) -> BTreeMap<Stri
             .any(|version| semver::Version::parse(version).is_ok())
     };
     let plain = format!("v{VERSION_PLACEHOLDER}");
-    let named = |candidate: &Candidate| {
+    let named = |candidate: &Member| {
         let directory = candidate.directory.file_name();
         let short = candidate.name.rsplit('/').next().unwrap_or_default();
         [
@@ -439,7 +381,17 @@ fn choose_tags(candidates: &[Candidate], tags: &BTreeSet<&str>) -> BTreeMap<Stri
         };
         return BTreeMap::from([(only.name.clone(), tag)]);
     }
-    let owners: Vec<&Candidate> = candidates
+    let shared = fixed.iter().find(|group| {
+        used(&plain)
+            && candidates.iter().all(|candidate| {
+                if group.contains(&candidate.name) {
+                    named(candidate).is_none()
+                } else {
+                    !has(&plain, &candidate.version)
+                }
+            })
+    });
+    let owners: Vec<&Member> = candidates
         .iter()
         .filter(|candidate| has(&plain, &candidate.version))
         .collect();
@@ -457,6 +409,9 @@ fn choose_tags(candidates: &[Candidate], tags: &BTreeSet<&str>) -> BTreeMap<Stri
         .iter()
         .filter_map(|candidate| {
             let tag = match owner {
+                _ if shared.is_some_and(|group| group.contains(&candidate.name)) => {
+                    Some(plain.clone())
+                }
                 Some(owner) if owner.name == candidate.name => Some(plain.clone()),
                 _ => named(candidate),
             };
@@ -489,16 +444,20 @@ pub fn workflow(
         .packages
         .values()
         .any(|package| !package.npm.is_empty());
+    let mut permissions = String::new();
+    if !config.checks.is_empty() {
+        permissions.push_str(
+            "\n      # Starts the workflows in `release.checks` on the release pull request.\n      actions: write",
+        );
+    }
+    if npm {
+        permissions.push_str(
+            "\n      # npm trusted publishing exchanges this for a short-lived token.\n      id-token: write",
+        );
+    }
     let project = Project::discover(root)?;
     let workflow = include_str!("../../../../templates/github-release.yml")
-        .replace(
-            "__QUALITY_NPM_PERMISSION__",
-            if npm {
-                "\n      # npm trusted publishing exchanges this for a short-lived token.\n      id-token: write"
-            } else {
-                ""
-            },
-        )
+        .replace("__QUALITY_RELEASE_PERMISSIONS__", &permissions)
         .replace(
             "__QUALITY_PROJECT_SETUP__",
             &crate::github_project_setup(&project, install),
@@ -513,18 +472,18 @@ pub fn workflow(
 mod tests {
     use super::*;
 
-    fn candidate(name: &str, directory: &str, version: &str) -> Candidate {
-        Candidate {
+    fn candidate(name: &str, directory: &str, version: &str) -> Member {
+        Member {
             name: name.to_owned(),
             directory: PathBuf::from(directory),
-            location: VersionLocation::json(PathBuf::from("package.json")),
             version: version.to_owned(),
             public: true,
         }
     }
 
-    fn chosen(candidates: &[Candidate], tags: &[&str]) -> Vec<(String, String)> {
-        choose_tags(candidates, &tags.iter().copied().collect())
+    fn chosen(candidates: &[Member], fixed: &[&str], tags: &[&str]) -> Vec<(String, String)> {
+        let fixed: Vec<String> = fixed.iter().map(|name| (*name).to_owned()).collect();
+        choose_tags(candidates, &[fixed], &tags.iter().copied().collect())
             .into_iter()
             .collect()
     }
@@ -536,7 +495,7 @@ mod tests {
     #[test]
     fn keeps_the_tags_a_repository_already_uses() {
         assert_eq!(
-            chosen(&[candidate("app", "", "1.0.0")], &[]),
+            chosen(&[candidate("app", "", "1.0.0")], &[], &[]),
             [pair("app", "v{version}")]
         );
         assert_eq!(
@@ -546,6 +505,7 @@ mod tests {
                     candidate("@x/cards", "apps/cartera", "1.5.1"),
                     candidate("@x/new", "apps/new", "0.1.0"),
                 ],
+                &[],
                 &["web-v2.1.1", "cartera-v1.5.1"],
             ),
             [
@@ -559,6 +519,7 @@ mod tests {
                     candidate("@x/core", "core", "5.0.1"),
                     candidate("editor", "editor", "5.0.1"),
                 ],
+                &[],
                 &["v5.0.1", "@x/core@5.0.1"],
             ),
             [
@@ -566,18 +527,18 @@ mod tests {
                 pair("editor", "v{version}")
             ]
         );
-    }
-
-    #[test]
-    fn matches_workspace_globs() {
-        for (pattern, path, matches) in [
-            ("packages/*", "packages/a", true),
-            ("packages/*", "packages/a/b", false),
-            ("packages/**", "packages/a/b", true),
-            ("**/fixtures/**", "a/fixtures/b", true),
-            ("@playground/*", "@playground/web", true),
-        ] {
-            assert_eq!(glob(pattern).unwrap().is_match(path), matches, "{pattern}");
-        }
+        // Two packages that always release together, with one tag for both.
+        let pair_of = [
+            candidate("@x/core", "packages/core", "1.1.0"),
+            candidate("@x/policy", "packages/policy", "1.1.0"),
+        ];
+        assert_eq!(
+            chosen(&pair_of, &["@x/core", "@x/policy"], &["v1.0.0"]),
+            [
+                pair("@x/core", "v{version}"),
+                pair("@x/policy", "v{version}")
+            ]
+        );
+        assert!(chosen(&pair_of, &[], &["v1.0.0"]).is_empty());
     }
 }
