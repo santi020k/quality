@@ -73,7 +73,7 @@ function rule(line: string): Rule | undefined {
       index += 1;
     } else if (char === "*") source += "[^/]*";
     else if (char === "?") source += "[^/]";
-    else source += char.replace(/[.+^${}()|[\]\\]/u, "\\$&");
+    else source += char.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
   }
   return { exclude, basename: !glob.includes("/"), pattern: new RegExp(`^${source}$`, "u") };
 }

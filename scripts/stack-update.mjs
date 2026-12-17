@@ -93,7 +93,7 @@ async function fetchJson(url) {
 /** The latest published version, from npm or else from GitHub Releases. */
 async function latest(tool) {
   const name = tool.packages?.[0];
-  const published = name && (await fetchJson(`https://registry.npmjs.org/${name.replace("/", "%2f")}/latest`));
+  const published = name && (await fetchJson(`https://registry.npmjs.org/${name.replaceAll("/", "%2f")}/latest`));
   if (published) {
     const needs = Object.keys(tool.requires ?? {}).map((other) => [other, published.peerDependencies?.[other]]);
     return { to: published.version, requires: Object.fromEntries(needs) };
