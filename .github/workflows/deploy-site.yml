@@ -163,6 +163,8 @@ jobs:
       contents: read
       deployments: write
       id-token: write
+    outputs:
+      deployed: ${{ steps.current.outputs.ready }}
     steps:
       # Only the files that Quality and Wrangler read. No source code runs next to the
       # secrets, and the plan job already compared with the last deployment.
@@ -234,3 +236,25 @@ jobs:
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           test -n "$CLOUDFLARE_API_TOKEN"
           quality deploy run --target site --skip-build --force
+
+  inspect:
+    name: Inspect live metadata
+    needs: [plan, deploy]
+    if: needs.deploy.outputs.deployed == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: /actions/inspect-metadata/
+          sparse-checkout-cone-mode: false
+      # The deploy job waited until the site served this commit. Every page in the sitemap
+      # is checked, and a warning fails the job like an error.
+      - uses: ./actions/inspect-metadata
+        with:
+          urls: https://quality.santi020k.com/
+          sitemap: true
