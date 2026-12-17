@@ -170,7 +170,7 @@ fn selected(plan: &DeployPlan) -> BTreeSet<String> {
 }
 
 fn uncommitted(root: &Path) -> Result<bool> {
-    let output = crate::changes::git(root, &["status", "--porcelain", "--untracked-files=no"])?;
+    let output = crate::git::output(root, &["status", "--porcelain", "--untracked-files=no"])?;
     ensure!(
         output.status.success(),
         "run this command inside a Git repository"

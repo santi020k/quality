@@ -895,7 +895,7 @@ fn since(root: &Path, config: &ReleaseConfig, base: &str) -> Result<Since> {
 
 /// Packages whose version differs from the one where this work started.
 fn prepared_versions(root: &Path, config: &ReleaseConfig, base: &str) -> Result<Vec<Prepared>> {
-    let output = crate::changes::git(root, &["merge-base", base, "HEAD"])?;
+    let output = crate::git::output(root, &["merge-base", base, "HEAD"])?;
     let start = if output.status.success() {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     } else {
@@ -906,7 +906,7 @@ fn prepared_versions(root: &Path, config: &ReleaseConfig, base: &str) -> Result<
     for (name, package) in &config.packages {
         let file = package.version.file.to_string_lossy().replace('\\', "/");
         let file = file.trim_start_matches("./");
-        let output = crate::changes::git(root, &["show", &format!("{start}:./{file}")])?;
+        let output = crate::git::output(root, &["show", &format!("{start}:./{file}")])?;
         // A package that is new here has no earlier version.
         if !output.status.success() {
             continue;
@@ -959,7 +959,7 @@ fn changed_here(root: &Path, config: &ReleaseConfig) -> BTreeSet<String> {
         .iter()
         .find(|base| {
             let commit = format!("{base}^{{commit}}");
-            crate::changes::git(root, &["rev-parse", "--verify", "--quiet", &commit])
+            crate::git::output(root, &["rev-parse", "--verify", "--quiet", &commit])
                 .is_ok_and(|output| output.status.success())
         })
         .and_then(|base| crate::changes::discover(root, base).ok())
@@ -1034,7 +1034,7 @@ fn add(
 /// A link to the pull request or commit that introduced a change file.
 fn change_link(root: &Path, repository: &str, file: &Path) -> Option<String> {
     let file = &file.to_str()?.replace('\\', "/");
-    let output = crate::changes::git(
+    let output = crate::git::output(
         root,
         &[
             "log",
@@ -1129,7 +1129,7 @@ fn version(
     let (changes, packages, releases) = pending(root, config, &mut files, prerelease)?;
     // A shallow clone attributes every file to its oldest commit.
     let repository = config.repository.as_deref().filter(|_| {
-        crate::changes::git(root, &["rev-parse", "--is-shallow-repository"])
+        crate::git::output(root, &["rev-parse", "--is-shallow-repository"])
             .is_ok_and(|output| output.stdout.starts_with(b"false"))
     });
     let links: Vec<Option<String>> = changes

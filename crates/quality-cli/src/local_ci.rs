@@ -1,16 +1,15 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::{Child, Command, Stdio};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::capture::{OutputReader, Retain};
 use crate::cli::CiOutputFormat;
 use crate::config::{Config, HookStepConfig};
 use crate::diagnostics::{self, Diagnostic, StreamCapture, ToolOutput};
@@ -548,23 +547,9 @@ struct StoredRun {
 }
 
 fn history_directory(root: &Path) -> Result<Option<PathBuf>> {
-    let mut command = Command::new("git");
-    command
+    // Hooks can export another repository's paths, so resolve history from the given root.
+    let output = crate::git::command(root)
         .args(["rev-parse", "--git-path", "quality/local-ci"])
-        .current_dir(root);
-    // Hooks can export another repository's paths. Resolve history from the
-    // requested root while preserving the user's intentional Git configuration.
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    ] {
-        command.env_remove(variable);
-    }
-    let output = command
         .output()
         .context("could not inspect the Git directory for local CI history")?;
     if !output.status.success() {
@@ -991,16 +976,9 @@ fn execute_step(
     match input
         .configure(root, &mut command)
         .and_then(|()| command.spawn())
+        .and_then(|child| read_output(child, max_output_bytes))
     {
-        Ok(mut child) => {
-            let stdout = child
-                .stdout
-                .take()
-                .map(|reader| spawn_output_reader(reader, max_output_bytes));
-            let stderr = child
-                .stderr
-                .take()
-                .map(|reader| spawn_output_reader(reader, max_output_bytes));
+        Ok((mut child, stdout, stderr)) => {
             let status = child.wait();
             let stdout = collect_output(stdout);
             let stderr = collect_output(stderr);
@@ -1201,7 +1179,7 @@ struct TailCapture {
     unfinished: bool,
 }
 
-impl TailCapture {
+impl Retain for TailCapture {
     fn push(&mut self, bytes: &[u8], limit: usize) {
         let retained = &bytes[bytes.len().saturating_sub(limit)..];
         let excess = (self.tail.len() + retained.len()).saturating_sub(limit);
@@ -1218,6 +1196,10 @@ impl TailCapture {
         }
         self.tail.drain(..excess);
         self.tail.extend(retained);
+    }
+
+    fn mark_unfinished(&mut self) {
+        self.unfinished = true;
     }
 }
 
@@ -1249,67 +1231,42 @@ impl CapturedOutput {
     }
 }
 
-struct OutputReader {
-    state: Arc<Mutex<TailCapture>>,
-    completed: mpsc::Receiver<()>,
-}
+type Reader = OutputReader<TailCapture>;
 
-fn spawn_output_reader(mut reader: impl Read + Send + 'static, limit: usize) -> OutputReader {
-    let state = Arc::new(Mutex::new(TailCapture::default()));
-    let thread_state = Arc::clone(&state);
-    let (completed_tx, completed) = mpsc::channel();
-    thread::spawn(move || {
-        read_limited(&mut reader, limit, &thread_state);
-        let _ = completed_tx.send(());
-    });
-    OutputReader { state, completed }
-}
-
-fn read_limited(reader: &mut impl Read, limit: usize, state: &Mutex<TailCapture>) {
-    let mut buffer = [0_u8; 8192];
-    loop {
-        let read = match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => {
-                if let Ok(mut captured) = state.lock() {
-                    captured.unfinished = true;
-                }
-                break;
-            }
-        };
-        if let Ok(mut captured) = state.lock() {
-            captured.push(&buffer[..read], limit);
+/// Starts reading both streams. An unread pipe can block the child, so it is stopped when
+/// that fails.
+fn read_output(
+    mut child: Child,
+    limit: usize,
+) -> io::Result<(Child, Option<Reader>, Option<Reader>)> {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let readers = stdout
+        .map(|stream| Reader::spawn(stream, limit))
+        .transpose()
+        .and_then(|stdout| {
+            let stderr = stderr
+                .map(|stream| Reader::spawn(stream, limit))
+                .transpose()?;
+            Ok((stdout, stderr))
+        });
+    match readers {
+        Ok((stdout, stderr)) => Ok((child, stdout, stderr)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
         }
     }
 }
 
-fn collect_output(reader: Option<OutputReader>) -> CapturedOutput {
-    let Some(reader) = reader else {
-        return CapturedOutput::default();
-    };
-    let completed = reader
-        .completed
-        .recv_timeout(Duration::from_millis(250))
-        .is_ok();
-    let Ok(mut state) = reader.state.lock() else {
-        return CapturedOutput {
-            unfinished: true,
-            ..CapturedOutput::default()
-        };
-    };
-    // A finished reader no longer touches its state; an unfinished one may.
-    let captured = if completed {
-        std::mem::take(&mut *state)
-    } else {
-        state.clone()
-    };
+fn collect_output(reader: Option<Reader>) -> CapturedOutput {
+    let captured = reader.map(Reader::collect).unwrap_or_default();
     CapturedOutput {
         bytes: Vec::from(captured.tail),
         dropped: captured.dropped,
         starts_mid_line: captured.starts_mid_line,
-        unfinished: captured.unfinished || !completed,
+        unfinished: captured.unfinished,
     }
 }
 
@@ -1815,6 +1772,9 @@ fn normalize_command(command: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+    use std::thread;
+
     use super::*;
 
     #[test]
@@ -2257,16 +2217,16 @@ jobs:
     fn output_capture_retains_the_exact_tail_across_many_small_reads() {
         let total = 300_007;
         let limit = 4_096;
-        let state = Mutex::new(TailCapture::default());
-        let mut reader = ChunkedReader {
-            remaining: total,
-            chunk: 7,
-            next: 0,
+        let read = |remaining, chunk| {
+            let reader = ChunkedReader {
+                remaining,
+                chunk,
+                next: 0,
+            };
+            Reader::spawn(reader, limit).unwrap().collect()
         };
 
-        read_limited(&mut reader, limit, &state);
-
-        let captured = state.into_inner().unwrap();
+        let captured: TailCapture = read(total, 7);
         assert!(captured.dropped);
         assert!(!captured.unfinished);
         let expected = (total - limit..total)
@@ -2274,17 +2234,7 @@ jobs:
             .collect::<Vec<_>>();
         assert_eq!(Vec::from(captured.tail), expected);
 
-        let state = Mutex::new(TailCapture::default());
-        read_limited(
-            &mut ChunkedReader {
-                remaining: limit,
-                chunk: 9_000,
-                next: 0,
-            },
-            limit,
-            &state,
-        );
-        let captured = state.into_inner().unwrap();
+        let captured = read(limit, 9_000);
         assert!(!captured.dropped, "output exactly at the limit is complete");
         assert_eq!(captured.tail.len(), limit);
     }

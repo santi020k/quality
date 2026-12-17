@@ -51,7 +51,7 @@ fn failure(name: &str, output: &Output) -> anyhow::Error {
 
 /// Runs Git and returns its trimmed output.
 fn git(root: &Path, args: &[&str]) -> Result<String> {
-    let output = crate::changes::git(root, args)?;
+    let output = crate::git::output(root, args)?;
     if !output.status.success() {
         return Err(failure(
             &format!("git {}", args.first().unwrap_or(&"")),
@@ -1636,7 +1636,7 @@ fn push_release(
 
     git(root, &["add", "--all"])?;
     let mut commit = Vec::new();
-    if crate::changes::git(root, &["config", "user.email"])?
+    if crate::git::output(root, &["config", "user.email"])?
         .stdout
         .is_empty()
     {

@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result};
 
@@ -121,9 +120,8 @@ pub fn uninstall(root: &Path, config: &Config) -> Result<()> {
 }
 
 fn configured_hooks_path(root: &Path) -> Result<Option<String>> {
-    let output = Command::new("git")
+    let output = crate::git::command(root)
         .args(["config", "--get", "core.hooksPath"])
-        .current_dir(root)
         .output()
         .context("could not inspect Git hook configuration")?;
     if output.status.success() {
@@ -135,9 +133,8 @@ fn configured_hooks_path(root: &Path) -> Result<Option<String>> {
 }
 
 fn hooks_directory(root: &Path) -> Result<PathBuf> {
-    let output = Command::new("git")
+    let output = crate::git::command(root)
         .args(["rev-parse", "--git-path", "hooks"])
-        .current_dir(root)
         .output()
         .context("could not locate the Git hooks directory")?;
     if !output.status.success() {

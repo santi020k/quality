@@ -3,7 +3,6 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result};
 use commit_rules::{Comments, Policy, PolicyError, Report, strip_git_comments};
@@ -194,17 +193,11 @@ fn read_messages(
 }
 
 fn read_commits(root: &Path, since: &str) -> Result<Vec<Message>> {
-    let revision = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{since}^{{commit}}"),
-        ],
-    )
-    .with_context(|| format!("could not find the revision `{since}`; CI may need a full clone"))?;
-    let range = format!("{}..HEAD", revision.trim());
+    let revision =
+        crate::git::resolve_revision(crate::git::command(root), since).with_context(|| {
+            format!("could not find the revision `{since}`; CI may need a full clone")
+        })?;
+    let range = format!("{}..HEAD", revision);
     let log = git(
         root,
         &[
@@ -227,11 +220,7 @@ fn read_commits(root: &Path, since: &str) -> Result<Vec<Message>> {
 }
 
 fn git(root: &Path, arguments: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(root)
-        .output()
-        .context("could not start git")?;
+    let output = crate::git::output(root, arguments)?;
     if !output.status.success() {
         anyhow::bail!(
             "git {} failed: {}",
@@ -244,11 +233,10 @@ fn git(root: &Path, arguments: &[&str]) -> Result<String> {
 
 /// The prefix of the comment lines that Git adds to a message file.
 fn comment_prefix(root: &Path) -> Result<String> {
-    let output = Command::new("git")
-        .args(["config", "--get-regexp", "^core\\.comment(char|string)$"])
-        .current_dir(root)
-        .output()
-        .context("could not read the Git configuration")?;
+    let output = crate::git::output(
+        root,
+        &["config", "--get-regexp", "^core\\.comment(char|string)$"],
+    )?;
     let settings = String::from_utf8_lossy(&output.stdout);
     // The two settings are aliases, so the last one wins.
     let prefix = settings
@@ -262,11 +250,7 @@ fn comment_prefix(root: &Path) -> Result<String> {
 
 /// Whether Git will drop the comment lines of the message file that a hook receives.
 fn comment_cleanup(root: &Path, message: &str, prefix: &str) -> Result<Comments> {
-    let output = Command::new("git")
-        .args(["config", "--get", "commit.cleanup"])
-        .current_dir(root)
-        .output()
-        .context("could not read the Git configuration")?;
+    let output = crate::git::output(root, &["config", "--get", "commit.cleanup"])?;
     match String::from_utf8_lossy(&output.stdout).trim() {
         "strip" => return Ok(Comments::Drop),
         "scissors" | "verbatim" | "whitespace" => return Ok(Comments::Keep),

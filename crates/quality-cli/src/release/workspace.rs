@@ -60,7 +60,7 @@ pub struct Manifest {
 /// The root package.json and those of the workspace packages. The root is a package when
 /// the workspace lists it, or when there is no workspace.
 pub fn manifests(root: &Path) -> Result<Vec<Manifest>> {
-    let output = crate::changes::git(
+    let output = crate::git::output(
         root,
         &[
             "ls-files",

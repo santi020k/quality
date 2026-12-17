@@ -425,7 +425,7 @@ impl TaskCache {
 
     /// Tracked and untracked-but-not-ignored files selected by the pathspecs.
     fn listed_inputs(&self, inputs: &[String]) -> Result<BTreeSet<String>> {
-        let mut command = crate::impact::git_command(&self.root);
+        let mut command = crate::git::isolated_command(&self.root);
         command.args([
             "ls-files",
             "-z",
@@ -496,7 +496,7 @@ impl TaskCache {
     }
 
     fn git_with_input(&self, args: &[&str], input: Vec<u8>) -> Result<String> {
-        let mut child = crate::impact::git_command(&self.root)
+        let mut child = crate::git::isolated_command(&self.root)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -961,7 +961,7 @@ mod tests {
     #[test]
     fn failed_hash_writer_start_reaps_git_and_returns_a_key_error() {
         let directory = repository();
-        let mut child = crate::impact::git_command(directory.path())
+        let mut child = crate::git::isolated_command(directory.path())
             .args(["hash-object", "--stdin"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -1289,7 +1289,7 @@ mod tests {
         let root = directory.path();
         write(root, "project/README.md", "fixture");
         let run_git = |args: &[&str]| {
-            let output = crate::changes::git(root, args).unwrap();
+            let output = crate::git::output(root, args).unwrap();
             assert!(
                 output.status.success(),
                 "{}",

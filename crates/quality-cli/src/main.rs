@@ -1,12 +1,14 @@
 mod atomic;
 mod baseline;
 mod cache;
+mod capture;
 mod changes;
 mod cli;
 mod commit;
 mod config;
 mod deploy;
 mod diagnostics;
+mod git;
 mod hooks;
 mod impact;
 mod local_ci;

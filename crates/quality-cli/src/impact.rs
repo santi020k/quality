@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{CacheSpec, TaskCache};
 use crate::cli::{CiOutputFormat, ImpactCommand, ImpactComparison};
+use crate::git::isolated_command;
 use crate::runner::{ExecutionSettings, RunReport};
 use crate::tools::Invocation;
 
@@ -843,51 +844,11 @@ pub(crate) fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<S
 }
 
 pub(crate) fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
-    let revision = format!("{revision}^{{commit}}");
-    let value = git_text(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &revision,
-        ],
-    )?;
-    ensure!(
-        (value.len() == 40 || value.len() == 64)
-            && value.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "Git returned an invalid commit identifier"
-    );
-    Ok(value)
-}
-
-pub(crate) fn git_command(root: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root);
-    for key in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS",
-        // Quality supplies pathspecs explicitly, including glob magic for cache inputs.
-        "GIT_LITERAL_PATHSPECS",
-        "GIT_GLOB_PATHSPECS",
-        "GIT_NOGLOB_PATHSPECS",
-        "GIT_ICASE_PATHSPECS",
-    ] {
-        command.env_remove(key);
-    }
-    command.env("GIT_OPTIONAL_LOCKS", "0");
-    command
+    crate::git::resolve_revision(isolated_command(root), revision)
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Output> {
-    git_command(root)
+    isolated_command(root)
         .args(args)
         .output()
         .context("could not run Git")
@@ -906,7 +867,7 @@ fn plan_identity(root: &Path, plan: &ImpactPlan) -> Result<String> {
     let mut canonical = plan.clone();
     canonical.plan_id.clear();
     let bytes = serde_json::to_vec(&canonical)?;
-    let mut child = git_command(root)
+    let mut child = isolated_command(root)
         .args(["hash-object", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1831,24 +1792,6 @@ mod tests {
             "untracked dependency source\n",
         );
         assert!(ensure_clean_source(repo.path(), &[]).is_err());
-    }
-
-    #[test]
-    fn git_command_clears_repository_config_and_pathspec_overrides() {
-        let command = git_command(Path::new("."));
-        let removed: BTreeSet<_> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_str().unwrap())
-            .collect();
-        assert!(removed.contains("GIT_DIR"));
-        assert!(removed.contains("GIT_WORK_TREE"));
-        assert!(removed.contains("GIT_INDEX_FILE"));
-        assert!(removed.contains("GIT_CONFIG_COUNT"));
-        assert!(removed.contains("GIT_LITERAL_PATHSPECS"));
-        assert!(removed.contains("GIT_GLOB_PATHSPECS"));
-        assert!(removed.contains("GIT_NOGLOB_PATHSPECS"));
-        assert!(removed.contains("GIT_ICASE_PATHSPECS"));
     }
 
     #[test]

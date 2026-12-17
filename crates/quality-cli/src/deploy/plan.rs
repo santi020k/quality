@@ -470,7 +470,7 @@ fn without(text: Option<String>, fields: &[&str]) -> Option<Value> {
 
 /// A file at a commit, or `None` when that commit does not have it.
 fn show(root: &Path, revision: &str, path: &str) -> Result<Option<String>> {
-    let output = crate::changes::git(root, &["show", &format!("{revision}:./{path}")])?;
+    let output = crate::git::output(root, &["show", &format!("{revision}:./{path}")])?;
     Ok(output
         .status
         .success()
@@ -478,13 +478,13 @@ fn show(root: &Path, revision: &str, path: &str) -> Result<Option<String>> {
 }
 
 fn git_says(root: &Path, args: &[&str]) -> Result<bool> {
-    let output = crate::changes::git(root, args)?;
+    let output = crate::git::output(root, args)?;
     ensure!(output.status.success(), "git {} failed", args.join(" "));
     Ok(output.stdout.trim_ascii() == b"true")
 }
 
 fn is_ancestor(root: &Path, ancestor: &str, commit: &str) -> Result<bool> {
-    let output = crate::changes::git(root, &["merge-base", "--is-ancestor", ancestor, commit])?;
+    let output = crate::git::output(root, &["merge-base", "--is-ancestor", ancestor, commit])?;
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),

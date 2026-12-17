@@ -255,3 +255,29 @@ fn init_uses_the_native_check_for_plain_commitlint_rules() {
     .unwrap();
     assert!(hook().is_null());
 }
+
+#[test]
+fn a_hook_of_another_repository_does_not_change_which_commits_are_checked() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, message) in [("checked", "feat: good"), ("hook", "bad one")] {
+        let root = temp.path().join(name);
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "--quiet"]);
+        for message in ["feat: first", message] {
+            git(
+                &root,
+                &["commit", "--quiet", "--allow-empty", "--message", message],
+            );
+        }
+    }
+    let output = quality(
+        &temp.path().join("checked"),
+        &["commit", "check", "--since", "HEAD~1", "--format", "json"],
+    )
+    .env("GIT_DIR", temp.path().join("hook/.git"))
+    .output()
+    .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stdout));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["messages"][0]["header"], "feat: good");
+}

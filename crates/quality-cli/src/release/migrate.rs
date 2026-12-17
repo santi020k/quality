@@ -129,7 +129,7 @@ fn propose(root: &Path, changesets: Option<&Changesets>) -> Result<(ReleaseSetti
             "the root package.json also declares version {version}; add it to a package's `sync` if it should follow one"
         ));
     }
-    let tags = crate::changes::git(root, &["tag", "--list"])
+    let tags = crate::git::output(root, &["tag", "--list"])
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
