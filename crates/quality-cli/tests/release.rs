@@ -597,6 +597,22 @@ fn init_converts_changesets_and_detects_tags() {
     assert!(!workflow.contains("__QUALITY"));
     assert!(workflow.contains("id-token: write"));
     assert!(workflow.contains(concat!("santi020k/quality v", env!("CARGO_PKG_VERSION"))));
+    // Installing and building the project runs its dependencies' scripts, so no step before the
+    // release steps can push: the checkout keeps no token, and only those two steps get GH_TOKEN.
+    let release = &workflow[workflow.find("  release:\n").expect("release job")..];
+    let setup = &release[..release
+        .find("- name: Maintain the release pull request")
+        .expect("pr step")];
+    assert!(setup.contains("persist-credentials: false"));
+    // `id-token: write` is a permission, not a token; the checkout takes none.
+    assert!(!setup.contains("GH_TOKEN") && !setup.contains(" token:"));
+    assert_eq!(
+        release
+            .matches("GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}")
+            .count(),
+        2
+    );
+    assert!(release.contains("gh auth setup-git\n          quality release pr\n"));
     assert!(fails(root, &["workflow"], 2).contains("--force"));
 }
 
