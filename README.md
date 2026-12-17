@@ -57,7 +57,9 @@ Reusable pnpm projects can also call
 `.github/workflows/reusable-pnpm-ci.yml` for frozen installs, build or test commands,
 optional task-output and Playwright browser caching, and failure artifacts. Individual jobs can use
 `santi020k/quality/actions/setup-pnpm@<full-commit-sha>` to share setup while keeping deployment
-credentials, migrations and smoke checks project-owned. Pin shared automation to a
+credentials and migrations project-owned. `actions/deploy-cloudflare` then
+[deploys a built site or Worker](https://quality.santi020k.com/github-actions/#deploy-to-cloudflare)
+and checks that it responds. Pin shared automation to a
 reviewed full commit SHA. For a monorepo job that only builds one package, set
 `install-filter: "@scope/site..."` on the reusable workflow or setup action.
 The frozen install includes the selected package and its workspace dependencies.

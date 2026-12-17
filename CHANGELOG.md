@@ -25,6 +25,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Compare a repository with the recommended santi020k tools using `quality stack check`. It reports outdated, incompatible, and deprecated versions, and tools that are installed but not set up in `quality.yml`. It works offline, changes no files, and also runs where `.quality-version` pins another release. `quality stack list` prints the recommended versions. See [the santi020k stack](https://quality.santi020k.com/stack/).
 
+- Deploy to Cloudflare Pages or Workers with the shared `actions/deploy-cloudflare` Action. It accepts only the production branch, uses the Wrangler version your repository installs, and checks that your URLs respond. It can also confirm that the new commit is live and skip a commit that a newer deployment replaces. Credentials, migrations, and rollback stay in your workflow. See [deploy to Cloudflare](https://quality.santi020k.com/github-actions/#deploy-to-cloudflare).
+
 ### Patch Changes
 
 - Bundle `semver` 7.8.6 in the Action to fix a [denial of service in version range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). ([8a9f274](https://github.com/santi020k/quality/commit/8a9f274887e86f80ad0e2c31d743e4df947cbd89))

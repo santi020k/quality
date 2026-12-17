@@ -162,11 +162,11 @@ on the reusable workflow or `setup-pnpm`. The frozen install includes that
 package and its workspace dependencies. Leave the filter empty when the job
 also needs tools installed at the repository root.
 
-Deployment credentials, database migrations, environment approvals, tagging and
-production smoke tests stay in the consuming repository. Deployment jobs can use
-`santi020k/quality/actions/setup-pnpm` to remove repeated setup steps without moving
-those safeguards into shared code. Package-release jobs can pass `registry-url`;
-authentication tokens remain scoped to the consuming workflow's environment.
+Credentials, database migrations, environment approvals and rollback stay in the
+consuming repository. Deployment jobs can use `santi020k/quality/actions/setup-pnpm`
+to remove repeated setup steps, and [deploy to Cloudflare](#deploy-to-cloudflare) with
+a shared action. Package-release jobs can pass `registry-url`; authentication tokens
+remain scoped to the consuming workflow's environment.
 
 ### Migrate an existing pnpm job
 
@@ -321,6 +321,99 @@ It exposes `task-cache-hit`, `quality-cache-hit`, `playwright-version`, and
 `playwright-cache-hit`. Split a serial gate first with `quality tasks import`
 and declare task `inputs`; a single opaque `pnpm run verify` task has nothing
 for these caches to reuse.
+
+## Deploy to Cloudflare
+
+`actions/deploy-cloudflare` deploys a built site or Worker to production with the
+Wrangler version your repository installs. Build first, then add it as the last step.
+Replace the placeholder with a reviewed release commit that contains the action:
+
+```yaml
+name: Deploy site
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/deploy-site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: santi020k/quality/actions/setup-pnpm@<reviewed-release-commit-sha>
+
+      - run: pnpm run build
+
+      - name: Record the commit for revision-url
+        run: printf '{"revision":"%s"}\n' "$(git rev-parse HEAD)" > site/dist/release.json
+
+      - uses: santi020k/quality/actions/deploy-cloudflare@<reviewed-release-commit-sha>
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        with:
+          pages-project: my-site
+          directory: site/dist
+          smoke-urls: |
+            https://example.com/
+            https://example.com/docs/
+          revision-url: https://example.com/release.json
+          skip-superseded: true
+          superseded-paths: |
+            site/**
+            .github/workflows/deploy-site.yml
+```
+
+For a Worker, leave out `pages-project` and `directory`. Wrangler then runs `deploy`
+with the configuration in `working-directory`.
+
+| Input               | Default | Use                                                                        |
+| ------------------- | ------- | -------------------------------------------------------------------------- |
+| `branch`            | `main`  | Production branch. A run on any other branch, tag, or pull request fails.  |
+| `pages-project`     |         | Cloudflare Pages project. Empty deploys a Worker.                          |
+| `directory`         |         | Built files for Pages, relative to `working-directory`.                    |
+| `arguments`         |         | Extra Wrangler arguments, one per line, such as `--env=production`.        |
+| `working-directory` | `.`     | Where Wrangler runs.                                                       |
+| `smoke-urls`        |         | HTTPS URLs that must respond after the deployment, one per line.           |
+| `revision-url`      |         | HTTPS URL of a JSON file whose `revision` must become the deployed commit. |
+| `skip-superseded`   | `false` | Skip when the production branch has moved past the checked-out commit.     |
+| `superseded-paths`  |         | Skip only when newer commits changed these files.                          |
+| `github-token`      | Job's   | Reads the production branch for `skip-superseded`. Wrangler never gets it. |
+
+The `deployed` output is `true` once Wrangler finishes, and `false` when the run was
+skipped.
+
+- **Credentials** come from the step's environment, so any secret manager that exports
+  `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` works. The action stops before it
+  deploys when one is missing.
+- **Checks after the deployment** try each URL up to six times, ten seconds apart. A
+  redirect to another host counts as a failure. A failed check fails the job and leaves
+  the deployment live.
+- **The live version** is checked only with `revision-url`. `smoke-urls` show that the
+  site responds, which an old version also does. Write the file after the build, as in
+  the example, and do not let a cache rule keep it.
+- **Superseded commits** matter when you rerun an old workflow, which would put old
+  files back in production. `skip-superseded: true` prevents that.
+- **With a `paths` filter**, repeat its patterns in `superseded-paths`. A newer commit
+  outside those paths starts no deployment, so it must not cancel this one. For
+  `paths-ignore`, put `!` before each pattern. `*`, `**`, and `!` are supported.
+- **Runners** must be Linux or macOS.
+
+Migrations, staged releases, rollback, and application health checks need steps of
+your own around this one.
 
 ## Cost-aware CI
 

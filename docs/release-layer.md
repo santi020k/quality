@@ -69,7 +69,8 @@ for a person to decide.
 
 ## Out of scope
 
-- Building, signing, and deploying.
+- Building, signing, and deploying. The separate `actions/deploy-cloudflare` Action covers
+  the steps that Cloudflare deployments repeat.
 - Registries other than npm, app stores, and extension marketplaces. Use
   `before_publish` or a workflow step.
 - Storing credentials or deployment state.

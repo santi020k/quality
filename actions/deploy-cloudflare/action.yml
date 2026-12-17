@@ -1,0 +1,43 @@
+name: Deploy to Cloudflare
+description: Deploy a built site or Worker to production with the repository's own Wrangler, then check that it responds.
+author: quality contributors
+
+inputs:
+  branch:
+    description: Production branch. The action fails when the workflow runs on any other ref.
+    default: main
+  pages-project:
+    description: Cloudflare Pages project to deploy to. Leave empty to deploy a Worker from its Wrangler configuration.
+    default: ""
+  directory:
+    description: Built files for Cloudflare Pages, relative to working-directory. Required with pages-project.
+    default: ""
+  arguments:
+    description: Extra Wrangler arguments, one per line. Lines are passed as they are, without a shell.
+    default: ""
+  working-directory:
+    description: Directory in which Wrangler runs. Wrangler must be installed there or in a parent directory of the checkout.
+    default: .
+  smoke-urls:
+    description: HTTPS URLs to request after the deployment, one per line. Each must answer with a success status.
+    default: ""
+  revision-url:
+    description: HTTPS URL of a JSON file on the deployed site. Its revision field must become the checked-out commit.
+    default: ""
+  skip-superseded:
+    description: Skip the deployment when the production branch has moved past the checked-out commit. Set superseded-paths too when the workflow has a paths filter.
+    default: "false"
+  superseded-paths:
+    description: Skip only when newer commits changed these files. Repeat the workflow's paths filter, one pattern per line, or its paths-ignore filter with ! before each pattern.
+    default: ""
+  github-token:
+    description: Token that reads the production branch when skip-superseded is true. It is not passed to Wrangler.
+    default: ${{ github.token }}
+
+outputs:
+  deployed:
+    description: Whether Wrangler finished the deployment. It stays true when a later smoke check fails.
+
+runs:
+  using: node24
+  main: index.mjs
