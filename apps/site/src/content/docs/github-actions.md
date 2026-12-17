@@ -322,6 +322,57 @@ It exposes `task-cache-hit`, `quality-cache-hit`, `playwright-version`, and
 and declare task `inputs`; a single opaque `pnpm run verify` task has nothing
 for these caches to reuse.
 
+## Inspect production metadata
+
+`actions/inspect-metadata` checks the metadata of live pages with the
+[`@santi020k/og`](https://og.santi020k.com/docs/) inspector: titles and
+descriptions, canonical URLs, Open Graph and Twitter tags, JSON-LD, the social
+image, icons and the web manifest. Run it right after the deploy step, so a
+problem fails the deployment that caused it:
+
+```yaml
+- name: Deploy
+  run: pnpm run deploy
+
+- uses: santi020k/quality/actions/inspect-metadata@<reviewed-release-commit-sha>
+  with:
+    urls: https://example.com/
+```
+
+- **`urls`** are the pages to inspect, separated by spaces or new lines.
+- **`sitemap: "true"`** also inspects the pages listed in each site's sitemap,
+  and runs the checks that compare pages. `limit` caps how many pages are fetched.
+- **`fail-on-warnings`** is `"true"` by default, so warnings fail the job as well
+  as errors. Set it to `"false"` to fail on errors only.
+- **`og-version`** is the `@santi020k/og` version or range to run, `2` by default.
+  The action runs it with `npx`, so the repository does not need it as a dependency.
+- **`node-version`** sets up Node.js 24 by default. Leave it empty when an earlier
+  step, such as `setup-pnpm`, has already set up Node.js.
+
+A problem that does not come from a deploy, such as a changed CDN or an expired
+image, shows up on a schedule. The job needs no checkout:
+
+```yaml
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: santi020k/quality/actions/inspect-metadata@<reviewed-release-commit-sha>
+        with:
+          urls: https://example.com/
+          sitemap: "true"
+          limit: "25"
+```
+
 ## Cost-aware CI
 
 Run JavaScript, Android, Kotlin, and Rust jobs on Linux whenever platform requirements permit. Reserve macOS runners for Swift and Xcode work.

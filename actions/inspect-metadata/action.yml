@@ -1,0 +1,65 @@
+name: Inspect production metadata
+description: Inspect the social and search metadata of live pages with @santi020k/og, and fail the job on problems.
+author: quality contributors
+
+inputs:
+  urls:
+    description: Pages to inspect, separated by spaces or new lines.
+    required: true
+  sitemap:
+    description: Also inspect the pages listed in each site's sitemap.
+    default: "false"
+  limit:
+    description: Most pages to inspect when sitemap is true or several URLs are given. Leave empty for the inspector's default.
+    default: ""
+  fail-on-warnings:
+    description: Fail on warnings as well as errors.
+    default: "true"
+  og-version:
+    description: Version or range of @santi020k/og to run. Several URLs, sitemap, limit and fail-on-warnings need 2 or later.
+    default: "2"
+  node-version:
+    description: Node.js version to set up. Leave empty to use the Node.js already on the runner.
+    default: "24"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      if: inputs.node-version != ''
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Inspect metadata
+      shell: bash
+      env:
+        INSPECT_URLS: ${{ inputs.urls }}
+        INSPECT_SITEMAP: ${{ inputs.sitemap }}
+        INSPECT_LIMIT: ${{ inputs.limit }}
+        INSPECT_FAIL_ON_WARNINGS: ${{ inputs.fail-on-warnings }}
+        OG_VERSION: ${{ inputs.og-version }}
+      run: |
+        # read splits on spaces, tabs and new lines without expanding globs such as ? or * in a URL.
+        read -r -d '' -a urls <<< "$INSPECT_URLS" || true
+        if [ "${#urls[@]}" -eq 0 ]; then
+          echo "::error::Set urls to at least one page to inspect."
+          exit 1
+        fi
+
+        args=(inspect)
+        case "$INSPECT_SITEMAP" in
+          true) args+=(--sitemap) ;;
+          false) ;;
+          *) echo "::error::sitemap must be true or false, not '$INSPECT_SITEMAP'."; exit 1 ;;
+        esac
+        if [ -n "$INSPECT_LIMIT" ]; then
+          args+=(--limit "$INSPECT_LIMIT")
+        fi
+        case "$INSPECT_FAIL_ON_WARNINGS" in
+          true) args+=(--fail-on-warnings) ;;
+          false) ;;
+          *) echo "::error::fail-on-warnings must be true or false, not '$INSPECT_FAIL_ON_WARNINGS'."; exit 1 ;;
+        esac
+
+        npx --yes --package="@santi020k/og@$OG_VERSION" -- santi-og "${args[@]}" "${urls[@]}"

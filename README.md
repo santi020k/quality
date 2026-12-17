@@ -62,6 +62,9 @@ reviewed full commit SHA. For a monorepo job that only builds one package, set
 `install-filter: "@scope/site..."` on the reusable workflow or setup action.
 The frozen install includes the selected package and its workspace dependencies.
 Use the full install for jobs that also need tools from the workspace root.
+After a deploy, `santi020k/quality/actions/inspect-metadata@<full-commit-sha>` checks
+the live pages' social and search metadata with `@santi020k/og` and fails the job on
+problems. See [Inspect production metadata](apps/site/src/content/docs/github-actions.md#inspect-production-metadata).
 
 ## The developer experience
 

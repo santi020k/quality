@@ -172,7 +172,9 @@ deploy:
 Quality tries for up to one minute. Set `QUALITY_DEPLOY_WAIT_SECONDS` to change that. If
 a check fails, the new version stays live, the job fails, and the target stays pending.
 Checks need `curl`, and run only for the `production` environment. For anything more,
-such as a login or a database check, add a step with your own script.
+such as a login or a database check, add a step with your own script. To check the
+pages' social and search metadata, add the
+[metadata inspection action](/github-actions/#inspect-production-metadata) after the deploy.
 
 ## Preview a deployment
 
