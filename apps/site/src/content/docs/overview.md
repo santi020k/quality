@@ -6,7 +6,7 @@ description: Understand what Quality does and where it fits in your development 
 
 `quality` coordinates repository validation: linting, type checks, tests, builds, and other checks you configure. It combines native analyzers with your existing scripts across languages and toolchains.
 
-It keeps each ecosystem's native analyzer as the source of truth. Instead of replacing Cargo, Clippy, SwiftLint, Android Lint, detekt, ktlint, ESLint, Astro Check, Prettier, CSpell, Codespell, Typos, Tilde, Knip, Actionlint, or `@santi020k/og`, it gives them a shared workflow:
+It keeps each ecosystem's native analyzer as the source of truth. Instead of replacing Cargo, Clippy, SwiftLint, Android Lint, detekt, ktlint, ESLint, Astro Check, Prettier, Tilde, CSpell, Codespell, Typos, Knip, Actionlint, or `@santi020k/og`, it gives them a shared workflow:
 
 1. Detect the ecosystems present in a repository.
 2. Resolve repository-local tools before global installations.

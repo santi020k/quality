@@ -32,8 +32,41 @@ pub const DEFAULT_DIRECTORY: &str = ".quality/cache";
 const ENTRY_SCHEMA_VERSION: u8 = 1;
 // Older keys may have hashed a different file for a nested project root.
 const KEY_VERSION: u8 = 3;
-const ESLINT_OWNER: &str = ".quality-eslint-owner";
-const ESLINT_OWNER_CONTENT: &str = "quality-eslint-cache-v1\n";
+/// Where ESLint keeps its own cache, under the Quality cache directory.
+pub const ESLINT_DIRECTORY: &str = "eslint";
+/// Where Tilde keeps its own cache, under the Quality cache directory.
+pub const TILDE_DIRECTORY: &str = "tilde";
+
+/// A directory that Quality creates for one adapter to keep its own cache in. A marker file proves
+/// that Quality created it, and only the files the adapter writes there are ever removed.
+struct AdapterDirectory {
+    name: &'static str,
+    owner: &'static str,
+    owner_content: &'static str,
+    /// Whether a file of the directory, by name, is one the adapter writes.
+    writes: fn(&str) -> bool,
+}
+
+const ADAPTER_DIRECTORIES: [AdapterDirectory; 2] = [
+    AdapterDirectory {
+        name: ESLINT_DIRECTORY,
+        owner: ".quality-eslint-owner",
+        owner_content: "quality-eslint-cache-v1\n",
+        writes: |name| name.starts_with(".cache_"),
+    },
+    // Tilde 1.1 names each file for a root and its configuration, and writes it through a
+    // `.partial` file that it renames.
+    AdapterDirectory {
+        name: TILDE_DIRECTORY,
+        owner: ".quality-tilde-owner",
+        owner_content: "quality-tilde-cache-v1\n",
+        writes: |name| {
+            std::path::Path::new(name)
+                .extension()
+                .is_some_and(|extension| extension == "json" || extension == "partial")
+        },
+    },
+];
 /// Files that pin dependency resolution or the toolchain. Each one that
 /// exists at the repository root or in the task's directory joins the key.
 const PINNED_FILES: &[&str] = &[
@@ -120,17 +153,22 @@ pub fn prepare_directory(directory: &Path) -> Result<()> {
             return Err(error).with_context(|| format!("could not create {}", directory.display()));
         }
     }
-    let eslint = directory.join("eslint");
-    match fs::create_dir(&eslint) {
-        Ok(()) => fs::write(eslint.join(ESLINT_OWNER), ESLINT_OWNER_CONTENT)?,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error).context("could not prepare the ESLint cache"),
+    for adapter in &ADAPTER_DIRECTORIES {
+        let path = directory.join(adapter.name);
+        match fs::create_dir(&path) {
+            Ok(()) => fs::write(path.join(adapter.owner), adapter.owner_content)?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("could not prepare the {} cache", adapter.name));
+            }
+        }
     }
     Ok(())
 }
 
 /// Whether every entry is a task-result directory of recognized records or an
-/// ESLint cache directory Quality marked as its own.
+/// adapter cache directory Quality marked as its own.
 fn holds_only_cache_entries(directory: &Path) -> bool {
     let Ok(listing) = fs::read_dir(directory) else {
         return false;
@@ -150,15 +188,23 @@ fn holds_only_cache_entries(directory: &Path) -> bool {
                     .into_iter()
                     .all(|record| record.is_ok_and(|record| recognized_task_entry(&record.path())))
             }),
-            Some("eslint") => owns_eslint_directory(&path) && holds_only_eslint_cache(&path),
-            _ => false,
+            Some(name) => adapter_directory(name).is_some_and(|adapter| {
+                owns(adapter, &path) && holds_only_adapter_cache(adapter, &path)
+            }),
+            None => false,
         }
     })
 }
 
-/// ESLint writes only `.cache_*` files beside Quality's ownership marker; any
+fn adapter_directory(name: &str) -> Option<&'static AdapterDirectory> {
+    ADAPTER_DIRECTORIES
+        .iter()
+        .find(|adapter| adapter.name == name)
+}
+
+/// An adapter writes only its own files beside Quality's ownership marker; any
 /// other entry may be a source file that an ignore rule would hide.
-fn holds_only_eslint_cache(path: &Path) -> bool {
+fn holds_only_adapter_cache(adapter: &AdapterDirectory, path: &Path) -> bool {
     fs::read_dir(path).is_ok_and(|listing| {
         listing.into_iter().all(|entry| {
             entry.is_ok_and(|entry| {
@@ -166,16 +212,16 @@ fn holds_only_eslint_cache(path: &Path) -> bool {
                     && entry
                         .file_name()
                         .to_str()
-                        .is_some_and(|name| name == ESLINT_OWNER || name.starts_with(".cache_"))
+                        .is_some_and(|name| name == adapter.owner || (adapter.writes)(name))
             })
         })
     })
 }
 
-fn owns_eslint_directory(path: &Path) -> bool {
-    let marker = path.join(ESLINT_OWNER);
+fn owns(adapter: &AdapterDirectory, path: &Path) -> bool {
+    let marker = path.join(adapter.owner);
     fs::symlink_metadata(&marker).is_ok_and(|metadata| metadata.is_file())
-        && fs::read_to_string(&marker).is_ok_and(|value| value == ESLINT_OWNER_CONTENT)
+        && fs::read_to_string(&marker).is_ok_and(|value| value == adapter.owner_content)
 }
 
 impl TaskCache {
@@ -620,7 +666,9 @@ fn recognized_task_entry(path: &Path) -> bool {
 
 pub fn clear(directory: &Path) -> Result<Vec<PathBuf>> {
     let mut removed = Vec::new();
-    for name in ["tasks", "eslint"] {
+    let names =
+        std::iter::once("tasks").chain(ADAPTER_DIRECTORIES.iter().map(|adapter| adapter.name));
+    for name in names {
         let path = directory.join(name);
         if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             bail!("refusing to clear symlinked cache {}", path.display());
@@ -630,19 +678,20 @@ pub fn clear(directory: &Path) -> Result<Vec<PathBuf>> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error).context("could not inspect the cache directory"),
         };
-        let owned_eslint = name == "eslint" && owns_eslint_directory(&path);
+        let adapter = adapter_directory(name).filter(|adapter| owns(adapter, &path));
         for entry in listing {
             let entry = entry?;
             let file = entry.path();
             let owned = if name == "tasks" {
                 recognized_task_entry(&file)
             } else {
-                owned_eslint
-                    && entry.file_type()?.is_file()
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| name.starts_with(".cache_"))
+                adapter.is_some_and(|adapter| {
+                    entry.file_type().is_ok_and(|kind| kind.is_file())
+                        && entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name != adapter.owner && (adapter.writes)(name))
+                })
             };
             if owned {
                 fs::remove_file(&file)
@@ -1028,6 +1077,17 @@ mod tests {
         prepare_directory(&cache_directory).unwrap();
         assert!(!ignore.exists());
         fs::remove_file(cache_directory.join("eslint/keep.txt")).unwrap();
+        prepare_directory(&cache_directory).unwrap();
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n");
+
+        // So does the marked Tilde directory, while it holds Tilde's results.
+        fs::remove_file(&ignore).unwrap();
+        write(&cache_directory, "tilde/0123abcd.json", "{}");
+        write(&cache_directory, "tilde/0123abcd.42.partial", "{}");
+        write(&cache_directory, "tilde/keep.txt", "mine");
+        prepare_directory(&cache_directory).unwrap();
+        assert!(!ignore.exists());
+        fs::remove_file(cache_directory.join("tilde/keep.txt")).unwrap();
         prepare_directory(&cache_directory).unwrap();
         assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n");
     }
@@ -1558,18 +1618,38 @@ mod tests {
         let cache_directory = root.join(DEFAULT_DIRECTORY);
         write(&cache_directory, "eslint/.cache_1", "{}");
         write(&cache_directory, "eslint/keep.txt", "mine");
+        write(&cache_directory, "tilde/0123abcd.json", "{}");
+        write(&cache_directory, "tilde/0123abcd.42.partial", "{}");
+        write(&cache_directory, "tilde/keep.txt", "mine");
         write(&cache_directory, "tasks/readme.json", "{}");
         write(&cache_directory, "unrelated/keep.txt", "mine");
 
         let removed = clear(&cache_directory).unwrap();
-        assert_eq!(removed.len(), 2);
+        assert_eq!(removed.len(), 4);
         assert!(!cache.entry_path(&"a".repeat(40)).exists());
         assert!(!cache_directory.join("eslint/.cache_1").exists());
         assert!(cache_directory.join("eslint/keep.txt").exists());
+        assert!(!cache_directory.join("tilde/0123abcd.json").exists());
+        assert!(!cache_directory.join("tilde/0123abcd.42.partial").exists());
+        assert!(cache_directory.join("tilde/keep.txt").exists());
+        assert!(cache_directory.join("tilde/.quality-tilde-owner").exists());
         assert!(cache_directory.join("tasks/readme.json").exists());
         assert!(cache_directory.join("unrelated/keep.txt").exists());
         assert!(cache_directory.join(".gitignore").exists());
         assert!(clear(&cache_directory).unwrap().is_empty());
+    }
+
+    #[test]
+    fn clearing_leaves_adapter_directories_that_quality_did_not_create() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache_directory = directory.path();
+        // A configured cache directory may point at files of the project's own.
+        write(cache_directory, "tilde/results.json", "{}");
+        write(cache_directory, "eslint/.cache_1", "{}");
+
+        assert!(clear(cache_directory).unwrap().is_empty());
+        assert!(cache_directory.join("tilde/results.json").exists());
+        assert!(cache_directory.join("eslint/.cache_1").exists());
     }
 
     #[test]

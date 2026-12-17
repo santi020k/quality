@@ -38,9 +38,21 @@ test("an update reaches every copy of a version", () => {
     [to, to, biome],
   );
   assert.equal(JSON.parse(updated.get("apps/site/package.json")).devDependencies["@santi020k/og"], to);
+  assert.equal(JSON.parse(updated.get("package.json")).devDependencies["@santi020k/tilde"], to);
+  // The release-age exemptions follow the package and the binary of each platform.
+  const workspace = updated.get("pnpm-workspace.yaml");
+  for (const name of ["@santi020k/tilde", "@santi020k/tilde-linux-x64-gnu", "@santi020k/tilde-darwin-arm64"]) {
+    assert.ok(workspace.includes(`"${name}@${to}"`), name);
+  }
+  const stale = workspace.split("\n").filter((line) => line.includes(`@santi020k/tilde`) && !line.includes(to));
+  assert.deepEqual(stale, []);
 
   const presets = updated.get("crates/quality-cli/src/presets.rs");
-  for (const line of [`PAWL_VERSION: &str = "${to}"`, `BIOME_VERSION: &str = "${biome}"`]) {
+  for (const line of [
+    `PAWL_VERSION: &str = "${to}"`,
+    `BIOME_VERSION: &str = "${biome}"`,
+    `TILDE_VERSION: &str = "${to}"`,
+  ]) {
     assert.ok(presets.includes(line), line);
   }
   const rows = updated.get("apps/site/src/content/docs/stack.md").split("\n");
@@ -55,4 +67,16 @@ test("an update reaches every copy of a version", () => {
     const left = text.split("\n").filter((line) => line.includes("santi020k/tilde") && line.includes(old));
     assert.deepEqual(left, [], path);
   }
+});
+
+test("a Tilde update reaches its npm package and its release tag", () => {
+  const tool = find("tilde");
+  const from = tool.recommended;
+  const text = [
+    `{"devDependencies": {"@santi020k/tilde": "${from}", "@santi020k/tilde-darwin-arm64": "${from}"}}`,
+    `curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v${from}/install.sh | sh -s -- santi020k/tilde v${from}`,
+  ].join("\n");
+  const [manifest, installer] = updateText("package.json", text, { tool, to: "98.76.54" }).split("\n");
+  assert.deepEqual(Object.values(JSON.parse(manifest).devDependencies), ["98.76.54", from]);
+  assert.equal(installer.match(/98\.76\.54/g)?.length, 2, installer);
 });

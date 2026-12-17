@@ -133,7 +133,9 @@ does not have the command.
 
 [Tilde](https://github.com/santi020k/tilde) is a spell checker for code and
 documentation. Quality detects `tilde.toml` and reports its findings like any
-other adapter. To move from CSpell:
+other adapter. It checks the 9,310 files of the Lumen repository in 0.34 seconds,
+where CSpell takes 15.2 seconds; see [Tilde](/adapters/#tilde) for how that was
+measured. To move from CSpell:
 
 ```bash
 tilde import cspell.config.yaml

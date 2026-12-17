@@ -216,3 +216,42 @@ fn stack_check_skips_a_tool_in_its_own_repository() {
     assert!(stack_tool(&report, "tilde").is_null());
     assert_eq!(stack_tool(&report, "pawl")["status"], "missing");
 }
+
+#[test]
+fn stack_check_reads_tilde_from_its_npm_package() {
+    let repo = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(repo.path().join(name), text).unwrap();
+    let stack: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/stack.json")).unwrap();
+    let recommended = stack_tool(&stack, "tilde")["recommended"].as_str().unwrap();
+    write("tilde.toml", "words = []\n");
+    write(
+        "package.json",
+        r#"{"name":"demo","devDependencies":{"@santi020k/tilde":"^0.6.0"}}"#,
+    );
+    // The lockfile's installed version wins over the declared range.
+    let lock = |version: &str| {
+        format!(
+            "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    devDependencies:\n      '@santi020k/tilde':\n        specifier: ^0.6.0\n        version: {version}\n\npackages: {{}}\n"
+        )
+    };
+    write("pnpm-lock.yaml", &lock("0.6.2"));
+
+    let (code, report) = stack_report(repo.path());
+    assert_eq!(code, Some(1), "{report:#}");
+    let tilde = stack_tool(&report, "tilde");
+    assert_eq!(tilde["status"], "outdated");
+    assert_eq!(
+        tilde["found"],
+        serde_json::json!([{
+            "package": "@santi020k/tilde",
+            "version": "0.6.2",
+            "source": "package.json",
+            "status": "outdated"
+        }])
+    );
+
+    write("pnpm-lock.yaml", &lock(recommended));
+    let (_, report) = stack_report(repo.path());
+    assert_eq!(stack_tool(&report, "tilde")["status"], "current");
+}

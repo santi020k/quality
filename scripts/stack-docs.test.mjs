@@ -29,18 +29,20 @@ test("the stack guide lists the tools and versions that the check uses", () => {
   assert.deepEqual(rows, expected);
 });
 
-test("the guides and workflows install the Tilde version that the stack recommends", () => {
+test("the guide installs, and the repository pins, the Tilde version that the stack recommends", () => {
   const { tools } = JSON.parse(read("crates/quality-cli/src/stack.json"));
-  const expected = `v${tools.find((tool) => tool.id === "tilde").recommended}`;
-  const files = [
-    "apps/site/src/content/docs/adapters.md",
+  const { recommended } = tools.find((tool) => tool.id === "tilde");
+  const guide = read("apps/site/src/content/docs/adapters.md");
+  const versions = [...guide.matchAll(/santi020k\/tilde(?:\/| | --tag )(v\d[^\s/]*)/g)].map((match) => match[1]);
+  assert.ok(versions.length >= 2, "the adapters guide does not install Tilde");
+  assert.deepEqual([...new Set(versions)], [`v${recommended}`]);
+  // Quality runs the Tilde of the lockfile from node_modules/.bin, so no workflow installs another.
+  assert.equal(JSON.parse(read("package.json")).devDependencies["@santi020k/tilde"], recommended);
+  for (const workflow of [
     ".github/workflows/adapter-compatibility.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/release.yml",
-  ];
-  for (const file of files) {
-    const versions = [...read(file).matchAll(/santi020k\/tilde(?:\/| | --tag )(v\d[^\s/]*)/g)].map((match) => match[1]);
-    assert.ok(versions.length >= 2, `${file} does not install Tilde`);
-    assert.deepEqual([...new Set(versions)], [expected], file);
+  ]) {
+    assert.ok(!read(workflow).includes("santi020k/tilde"), `${workflow} installs its own Tilde`);
   }
 });

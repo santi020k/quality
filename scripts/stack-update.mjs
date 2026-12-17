@@ -8,7 +8,7 @@ const guide = "apps/site/src/content/docs/stack.md";
 const constants = new Map([
   ["@santi020k/pawl", "PAWL_VERSION"],
   ["@biomejs/biome", "BIOME_VERSION"],
-  ["tilde", "TILDE_VERSION"],
+  ["@santi020k/tilde", "TILDE_VERSION"],
 ]);
 /** Every file that repeats a version from the stack list. Tests compare most of them. */
 export const files = [
@@ -20,9 +20,6 @@ export const files = [
   "crates/quality-cli/tests/cli/presets.rs",
   "crates/quality-cli/tests/cli/stack.rs",
   "apps/site/src/content/docs/adapters.md",
-  ".github/workflows/adapter-compatibility.yml",
-  ".github/workflows/ci.yml",
-  ".github/workflows/release.yml",
   "package.json",
   "apps/site/package.json",
   "pnpm-workspace.yaml",
@@ -67,17 +64,23 @@ export function updateText(path, text, { tool, to, requires = {} }) {
       })
       .join("\n");
   }
-  for (const name of tool.packages ?? []) updated = replaceVersion(updated, name, from, to);
+  for (const name of tool.packages ?? [tool.id]) updated = replaceVersion(updated, name, from, to);
+  // pnpm-workspace.yaml also exempts the binary of each platform, like `@santi020k/tilde-darwin-arm64`,
+  // from the minimum release age.
+  if (path === "pnpm-workspace.yaml") {
+    for (const name of tool.packages ?? []) {
+      const platform = new RegExp(`(${literal(name)}-[\\w-]+@)${literal(from)}(?![\\w-]|\\.\\d)`, "g");
+      updated = updated.replace(platform, `$1${to}`);
+    }
+  }
   for (const [name, version] of Object.entries(requires)) {
     updated = replaceVersion(updated, name, tool.requires[name], version);
   }
-  if (!tool.packages) {
-    updated = replaceVersion(updated, tool.id, from, to).replace(
-      new RegExp(`(${literal(tool.repository)}(?:/| | --tag )v)${literal(from)}(?!\\d|\\.\\d)`, "g"),
-      `$1${to}`,
-    );
-  }
-  return updated;
+  // Installers and Cargo name the GitHub release, as in `santi020k/tilde/v1.0.0/install.sh`.
+  return updated.replace(
+    new RegExp(`(${literal(tool.repository)}(?:/| | --tag )v)${literal(from)}(?!\\d|\\.\\d)`, "g"),
+    `$1${to}`,
+  );
 }
 
 async function fetchJson(url) {

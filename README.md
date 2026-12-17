@@ -297,10 +297,10 @@ for configuration, result contracts, adoption, and release boundaries.
 | JavaScript/TypeScript | Oxlint          |   yes |        fix |
 | Astro                 | Astro Check     |   yes |          — |
 | JavaScript/TypeScript | Prettier        |   yes |        yes |
+| Content               | Tilde           |   yes |          — |
 | Content               | CSpell          |   yes |          — |
 | Content               | Codespell       |   yes |        fix |
 | Content               | Typos           |   yes |        fix |
-| Content               | Tilde           |   yes |          — |
 | JavaScript/TypeScript | Knip            |   yes |          — |
 | GitHub Actions        | Actionlint      |   yes |          — |
 | Web metadata          | `@santi020k/og` |   yes |          — |
@@ -368,10 +368,11 @@ Presets select one spelling adapter: CSpell for JavaScript repositories,
 Codespell for Python repositories, and Typos for other recommended or strict
 native-language repositories. A repository with a `tilde.toml` keeps
 [Tilde](https://github.com/santi020k/tilde) instead. Explicit `quality.yml` configuration can enable
-a different combination.
+a different combination. Tilde is the recommended spell checker: it checks a large
+repository in under a second. Run `tilde import cspell.config.yaml` to move from CSpell.
 
 The adapters use repository-local executables where that is conventional:
-`./gradlew` for Android and `node_modules/.bin` for JavaScript. Other tools are
+`./gradlew` for Android and `node_modules/.bin` for JavaScript and Tilde. Other tools are
 resolved from `PATH` or can be overridden in `quality.yml`.
 
 ## External adapters

@@ -314,9 +314,8 @@
           "minimum": 1
         },
         "cache": {
-          "description": "Set to true to enable the adapter's own file cache (ESLint only). Off by default: ESLint caches each file by its own contents, so type-aware or cross-file rules can reuse a stale result.",
-          "type": "boolean",
-          "default": false
+          "description": "The adapter's own file cache, kept under the Quality cache directory. ESLint's is off unless true: ESLint caches each file by its own contents, so type-aware or cross-file rules can reuse a stale result. Tilde's is on unless false: Tilde 1.1 reports the same findings with or without it.",
+          "type": "boolean"
         }
       }
     },

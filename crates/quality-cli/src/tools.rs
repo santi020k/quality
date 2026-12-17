@@ -187,6 +187,7 @@ impl Tool {
                     | "oxlint"
                     | "astro-check"
                     | "cspell"
+                    | "tilde"
                     | "knip"
                     | "santi-og"
             ) {
@@ -556,13 +557,19 @@ impl Tool {
     }
 }
 
-/// Turns on ESLint's own cache under the Quality cache directory when the
-/// repository sets `tools.eslint.cache: true`. It is opt-in because ESLint
+/// Turns on an adapter's own file cache in its directory under the Quality
+/// cache directory. Customized arguments are left alone: they may already
+/// configure a cache, or wrap the tool in a command that would not understand
+/// the flags.
+///
+/// ESLint's cache is opt-in, with `tools.eslint.cache: true`, because ESLint
 /// caches each file by its own contents: a type-aware or cross-file rule can
 /// reuse a stale pass after another file changes. Content hashing keeps the
 /// cache valid on fresh CI checkouts, where modification times differ.
-/// Customized arguments are left alone: they may already configure a cache,
-/// or wrap ESLint in a command that would not understand the flags.
+///
+/// Tilde's cache is on unless `tools.tilde.cache: false`. Tilde 1.1 keys it by
+/// each file's text, `tilde.toml` with its word lists, and its own release, and
+/// reports the same findings with or without it.
 pub fn enable_adapter_cache(
     id: &str,
     config: &ToolConfig,
@@ -575,9 +582,7 @@ pub fn enable_adapter_cache(
         Operation::Fix => config.fix_args.is_some(),
         Operation::CheckFormat | Operation::Format => return,
     };
-    if id != "eslint"
-        || customized
-        || config.cache != Some(true)
+    if customized
         || invocation
             .args
             .iter()
@@ -585,19 +590,45 @@ pub fn enable_adapter_cache(
     {
         return;
     }
-    let mut location = cache_directory.join("eslint").display().to_string();
-    location.push('/');
-    // Options lead so changed-file paths stay the trailing arguments.
-    invocation.args.splice(
-        0..0,
-        [
-            "--cache".to_owned(),
-            "--cache-location".to_owned(),
-            location,
-            "--cache-strategy".to_owned(),
-            "content".to_owned(),
-        ],
-    );
+    // A directory, ending in a separator, so the tool names the files it keeps there.
+    let location = |name: &str| {
+        let mut location = cache_directory.join(name).display().to_string();
+        location.push('/');
+        location
+    };
+    match id {
+        "eslint" if config.cache == Some(true) => {
+            // Options lead so changed-file paths stay the trailing arguments.
+            invocation.args.splice(
+                0..0,
+                [
+                    "--cache".to_owned(),
+                    "--cache-location".to_owned(),
+                    location(crate::cache::ESLINT_DIRECTORY),
+                    "--cache-strategy".to_owned(),
+                    "content".to_owned(),
+                ],
+            );
+        }
+        "tilde"
+            if config.cache != Some(false)
+                && invocation
+                    .args
+                    .first()
+                    .is_some_and(|argument| argument == "check") =>
+        {
+            // `--cache-location` turns on `--cache`. It follows the subcommand,
+            // so changed-file paths stay the trailing arguments.
+            invocation.args.splice(
+                1..1,
+                [
+                    "--cache-location".to_owned(),
+                    location(crate::cache::TILDE_DIRECTORY),
+                ],
+            );
+        }
+        _ => {}
+    }
 }
 
 pub fn external_detects(project: &Project, config: &ExternalToolConfig) -> bool {
@@ -1038,7 +1069,7 @@ pub fn catalog() -> Vec<Tool> {
             id: "tilde",
             name: "Tilde",
             executable: "tilde",
-            install_hint: "Install Tilde with its installer (https://github.com/santi020k/tilde#install) or Cargo (`cargo install --git https://github.com/santi020k/tilde --tag v0.5.0 --locked`).",
+            install_hint: "Install Tilde 1.1 or later with its installer (https://github.com/santi020k/tilde#install), in the repository (`npm install --save-dev @santi020k/tilde`), or with Cargo (`cargo install --git https://github.com/santi020k/tilde --tag v1.1.0 --locked`).",
             detector: detects_tilde,
             check_args: &["check", "--format", "json"],
             format_check_args: None,
@@ -2089,12 +2120,19 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("biome"), "").unwrap();
         std::fs::write(temp.path().join("biome.json"), "{}").unwrap();
+        // `@santi020k/tilde` installs the native binary behind this script.
+        std::fs::write(bin.join("tilde"), "").unwrap();
+        std::fs::write(temp.path().join("tilde.toml"), "words = []\n").unwrap();
         let project = Project::discover(temp.path()).unwrap();
 
         let biome = find("biome")
             .invocation(&project, &ToolConfig::default(), Operation::Check, None)
             .unwrap();
         assert_eq!(biome.command, bin.join("biome"));
+        let tilde = find("tilde")
+            .invocation(&project, &ToolConfig::default(), Operation::Check, None)
+            .unwrap();
+        assert_eq!(tilde.command, bin.join("tilde"));
         let oxlint = find("oxlint")
             .invocation(
                 &project,

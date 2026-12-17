@@ -56,7 +56,7 @@ tools:
     check_args: [detekt]
 ```
 
-JavaScript adapters automatically prefer executables under `node_modules/.bin`. Android Lint locates nested Gradle wrappers automatically.
+JavaScript adapters and Tilde automatically prefer executables under `node_modules/.bin`. Android Lint locates nested Gradle wrappers automatically.
 
 ## Repository tasks
 
@@ -155,7 +155,7 @@ path to the repository's `.gitignore` to keep cache files out of `git status`. E
 distinct combination of inputs adds one entry, so a long-lived directory grows:
 `quality cache prune` removes results unused for 30 days and keeps at most the
 5000 most recently used. `quality cache clear` removes recognized task records and
-owned ESLint cache files; legacy or unknown files remain untouched. The cache
+owned ESLint and Tilde cache files; legacy or unknown files remain untouched. The cache
 requires a Git work tree; elsewhere tasks simply run. Tasks run without result
 caching when their working directory goes through a symlink, or when inputs
 are symlinks or fall under linked directories or submodules. Git does not
@@ -192,6 +192,23 @@ It is safe to enable only when every rule decides a file from that file alone,
 for example a purely syntactic configuration with no typed rules and no import
 resolution. When in doubt, leave it off: a slower correct lint beats a fast
 stale one.
+
+### Tilde's file cache is on
+
+Quality runs [Tilde](/adapters/#tilde) with
+`--cache-location .quality/cache/tilde/`, so a check reads again only the files
+that changed since the last one. Unlike ESLint's, this cache cannot hide a
+finding: Tilde keys each file by its text, `tilde.toml` and its word lists, and
+its own release, and reports the same findings with or without it. It stays off
+when `check_args` are customized, when `cache.enabled` is `false`, and for
+`quality check --no-cache`. It needs Tilde 1.1 or later; with an older Tilde,
+which does not know the option, turn it off:
+
+```yaml
+tools:
+  tilde:
+    cache: false
+```
 
 ### Split an imported gate
 

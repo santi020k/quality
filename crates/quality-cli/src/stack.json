@@ -37,7 +37,8 @@
       "docs": "https://github.com/santi020k/tilde#readme",
       "repository": "santi020k/tilde",
       "use": "always",
-      "recommended": "0.5.0"
+      "packages": ["@santi020k/tilde"],
+      "recommended": "1.1.0"
     },
     {
       "id": "og",

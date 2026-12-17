@@ -102,6 +102,11 @@ Typos for other recommended or strict native-language repositories. A repository
 with a `tilde.toml` keeps [Tilde](/adapters/#tilde) instead. Repositories can
 override that choice explicitly in `quality.yml`.
 
+Tilde is the recommended spell checker: it is one binary with its dictionaries
+built in, and it checks a large repository in under a second. To switch, run
+`tilde import cspell.config.yaml`, or add a `tilde.toml`, and then run
+`quality preset update`.
+
 ## Native setup
 
 Print setup guidance for the ecosystems recorded in the preset:
