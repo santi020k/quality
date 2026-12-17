@@ -843,6 +843,8 @@ mod publishing {
 # State: refs/<tag> holds a commit, objects/<sha> a tag object, releases/<tag>/ a release.
 set -eu
 echo "$*" >> "$FAKE/calls"
+# Like gh, color the output on a pipe when a variable forces a terminal.
+if [ -n "${GH_FORCE_TTY:-}" ] || [ "${CLICOLOR_FORCE:-0}" != 0 ]; then printf '\033[1;37m'; fi
 reply() { printf 'HTTP/2.0 %s X\r\nA: b\r\n\r\n%s' "$1" "$2"; [ "$1" = 200 ] || { echo "gh: HTTP $1" >&2; exit 1; }; exit 0; }
 release_json() {
   assets=; for file in "$FAKE/releases/$1/assets"/*; do [ -e "$file" ] && assets="$assets{\"name\":\"${file##*/}\"},"; done
@@ -1645,5 +1647,35 @@ esac
         );
         remote.set("no-dispatch", "");
         assert!(remote.refused(&["pr"]).contains("ci.yml did not start"));
+    }
+
+    /// A shell can force `gh` to color its output, which then no longer parses.
+    #[test]
+    fn ignores_variables_that_force_colored_output() {
+        let remote = Remote::new(&with_major_tag());
+        let root = remote.root();
+        let forced = |args: &[&str]| {
+            let output = remote
+                .prepare(args)
+                .env("CLICOLOR_FORCE", "1")
+                .env("GH_FORCE_TTY", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        forced(&["publish", "--dry-run"]);
+        forced(&["publish"]);
+        assert_eq!(remote.state("latest").unwrap(), "v1.0.0");
+
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "--quiet", "--bare"]);
+        git(
+            root,
+            &["remote", "add", "origin", origin.path().to_str().unwrap()],
+        );
+        change(root, "next", "app: minor", "Add it.");
+        commit_all(root, "feat: next");
+        assert!(forced(&["pr"]).contains("Opened"));
     }
 }

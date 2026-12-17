@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -126,11 +126,10 @@ impl<'a> GitHub<'a> {
         let program = which::which("gh").context(
             "the GitHub CLI `gh` is required to read and record deployments; use `--base <commit>` to plan without it",
         )?;
-        let mut child = Command::new(program)
+        let mut child = crate::gh::command(&program, self.root)
             .arg("api")
             .args(args)
             .args(["--input", "-"])
-            .current_dir(self.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

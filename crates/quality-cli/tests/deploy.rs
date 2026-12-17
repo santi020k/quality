@@ -331,6 +331,8 @@ body=$(cat)
 # Targets finish together, and this state is a plain file.
 until mkdir "$FAKE/lock" 2>/dev/null; do sleep 0.01; done
 trap 'rmdir "$FAKE/lock"' EXIT
+# Like gh, color the output on a pipe when a variable forces a terminal.
+if [ -n "${GH_FORCE_TTY:-}" ] || [ "${CLICOLOR_FORCE:-0}" != 0 ]; then printf '\033[1;37m'; fi
 field() { printf '%s' "$body" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 case "$2" in
   graphql)
@@ -494,6 +496,25 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
                 .ok(&["plan", "--environment", "staging"])
                 .contains("no recorded deployment")
         );
+    }
+
+    /// A shell can force `gh` to color its output, which then no longer parses.
+    #[test]
+    fn ignores_variables_that_force_colored_output() {
+        let remote = Remote::new();
+        let forced = |args: &[&str]| {
+            let output = remote
+                .prepare(args)
+                .env("CLICOLOR_FORCE", "1")
+                .env("GH_FORCE_TTY", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        forced(&["run"]);
+        assert!(remote.calls().contains(&"record production-web".to_owned()));
+        assert!(forced(&["plan"]).contains("Nothing to deploy"));
     }
 
     #[test]

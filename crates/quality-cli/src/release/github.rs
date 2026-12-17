@@ -39,6 +39,11 @@ fn command(name: &str, root: &Path) -> Result<Command> {
     Ok(command)
 }
 
+fn gh_command(root: &Path) -> Result<Command> {
+    let program = which::which("gh").context("`gh` is required to publish")?;
+    Ok(crate::gh::command(&program, root))
+}
+
 fn failure(name: &str, output: &Output) -> anyhow::Error {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let reason = if stderr.trim().is_empty() {
@@ -77,7 +82,7 @@ impl<'a> GitHub<'a> {
     }
 
     fn gh<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String> {
-        let output = command("gh", self.root)?
+        let output = gh_command(self.root)?
             .args(args)
             .output()
             .context("could not start `gh`")?;
@@ -91,7 +96,7 @@ impl<'a> GitHub<'a> {
     /// because it says nothing about whether the resource exists.
     fn get_text(&self, path: &str, accept: &str) -> Result<Option<String>> {
         let endpoint = self.endpoint(path);
-        let output = command("gh", self.root)?
+        let output = gh_command(self.root)?
             .args(["api", "--include", "-H", &format!("Accept: {accept}")])
             .arg(&endpoint)
             .output()
@@ -133,7 +138,7 @@ impl<'a> GitHub<'a> {
 
     fn send(&self, method: &str, path: &str, body: &Value) -> Result<Value> {
         let endpoint = self.endpoint(path);
-        let mut child = command("gh", self.root)?
+        let mut child = gh_command(self.root)?
             .args(["api", "--method", method, "--input", "-"])
             .arg(&endpoint)
             .stdin(Stdio::piped())

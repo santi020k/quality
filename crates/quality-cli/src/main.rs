@@ -9,6 +9,7 @@ mod commit;
 mod config;
 mod deploy;
 mod diagnostics;
+mod gh;
 mod git;
 mod github_workflow;
 mod hooks;
