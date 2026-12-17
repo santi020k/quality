@@ -16,7 +16,7 @@ concurrency:
 env:
   QUALITY_CI_BASE: ${{ github.event.pull_request.base.sha }}
   QUALITY_CI_FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') }}
-  QUALITY_REVIEW_ENABLED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.QUALITY_REVIEW_PROVIDER != '' && vars.QUALITY_REVIEW_MODEL != '' }}
+  QUALITY_REVIEW_ENABLED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.QUALITY_REVIEW_ANTHROPIC_MODEL != '' || vars.QUALITY_REVIEW_OPENAI_MODEL != '') }}
 
 jobs:
   ci:
@@ -115,15 +115,17 @@ jobs:
     needs: ci
     if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.ci.outputs.review-artifact != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     continue-on-error: true
     permissions:
       contents: read
     steps:
-      - name: Load reviewer from the PR base
+      # Other PRs load the reviewer from their base, so a PR cannot change the code that receives
+      # the provider keys. A release PR runs the reviewer it releases, which tests it first.
+      - name: Load the reviewer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || github.event.pull_request.base.sha }}
           persist-credentials: false
           sparse-checkout: |
             actions/review
@@ -133,14 +135,38 @@ jobs:
         with:
           artifact-ids: ${{ needs.ci.outputs.review-artifact }}
           path: review-findings
-      - name: Review changes and findings
-        if: hashFiles('actions/review/action.yml') != ''
+      # Each configured reviewer runs on its own. One that fails, for example when its account is
+      # out of credits, leaves a warning and the next one still reviews. The output limit is set
+      # here because the reviewer comes from the PR base, which may still have the old default.
+      # QUALITY_REVIEW_MAX_INPUT_TOKENS raises the input limit for a large release.
+      - name: Review with Claude
+        if: hashFiles('actions/review/action.yml') != '' && vars.QUALITY_REVIEW_ANTHROPIC_MODEL != ''
         uses: ./actions/review
         with:
-          provider: ${{ vars.QUALITY_REVIEW_PROVIDER }}
-          model: ${{ vars.QUALITY_REVIEW_MODEL }}
-          api-key: ${{ secrets.QUALITY_REVIEW_API_KEY }}
+          provider: anthropic
+          model: ${{ vars.QUALITY_REVIEW_ANTHROPIC_MODEL }}
+          api-key: ${{ secrets.QUALITY_REVIEW_ANTHROPIC_API_KEY }}
           sarif: review-findings/quality.sarif
+          max-input-tokens: ${{ vars.QUALITY_REVIEW_MAX_INPUT_TOKENS || 100000 }}
+          max-output-tokens: 16000
+          exclude: |
+            apps/site/.og-cache.json
+            apps/site/public/og/
+            crates/quality-cli/tests/fixtures/commitlint.json
+      - name: Review with OpenAI
+        if: hashFiles('actions/review/action.yml') != '' && vars.QUALITY_REVIEW_OPENAI_MODEL != ''
+        uses: ./actions/review
+        with:
+          provider: openai
+          model: ${{ vars.QUALITY_REVIEW_OPENAI_MODEL }}
+          api-key: ${{ secrets.QUALITY_REVIEW_OPENAI_API_KEY }}
+          sarif: review-findings/quality.sarif
+          max-input-tokens: ${{ vars.QUALITY_REVIEW_MAX_INPUT_TOKENS || 100000 }}
+          max-output-tokens: 16000
+          exclude: |
+            apps/site/.og-cache.json
+            apps/site/public/og/
+            crates/quality-cli/tests/fixtures/commitlint.json
       - name: Explain unavailable reviewer
         if: hashFiles('actions/review/action.yml') == ''
-        run: echo 'AI review skipped. The PR base does not yet contain the reviewer.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'AI review skipped. The loaded revision does not contain the reviewer.' >> "$GITHUB_STEP_SUMMARY"

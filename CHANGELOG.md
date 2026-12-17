@@ -47,6 +47,10 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - PR reviews from `actions/review` read without scrolling sideways. Long lines wrap at 100 characters, and the provider, model, and token usage move to small print below the review, with thousands separators. The model is asked for plain text without Markdown, because the review is shown literally.
 
+- PR reviews from `actions/review` review code, not generated files. Build output, lockfiles, source maps, minified files, logs, images, fonts and archives are left out of the diff, and the model gets only their names. The new `exclude` input adds patterns in `.gitignore` style, and `!` brings a file back. Diffs of up to 32 MiB are read, so a large release can be reviewed with a higher `max-input-tokens`. See [review a large release](https://quality.santi020k.com/ai-agents/#review-a-large-release).
+
+- PR reviews from `actions/review` finish on models that reason before they answer. `max-output-tokens` now defaults to 16,000, because reasoning counts toward it, and generation may take up to ten minutes. A skipped review names the provider's stop reason, such as `max_tokens`, and a failed one names the provider's error type, such as `insufficient_quota`. With Claude, a review that a safety classifier declines falls back to the model Anthropic recommends, and the usage line names both models and counts every attempt. See [run more than one reviewer](https://quality.santi020k.com/ai-agents/#run-more-than-one-reviewer).
+
 ## 3.0.0
 
 ### Major Changes

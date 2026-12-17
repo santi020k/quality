@@ -54,14 +54,27 @@ changes.
 
 ## Enable AI review in this repository
 
-In GitHub Actions settings, add the repository variables `QUALITY_REVIEW_PROVIDER`
-(`openai`, `anthropic`, or `gemini`) and `QUALITY_REVIEW_MODEL` (a model ID from
-that provider). Save the matching API key as the Actions secret
-`QUALITY_REVIEW_API_KEY`. Clearing either variable turns reviews off.
+CI runs one reviewer for each provider that has a model set. In GitHub Actions
+settings, add a repository variable with the model ID and an Actions secret with
+that provider's API key:
+
+| Provider | Variable                         | Secret                             |
+| -------- | -------------------------------- | ---------------------------------- |
+| Claude   | `QUALITY_REVIEW_ANTHROPIC_MODEL` | `QUALITY_REVIEW_ANTHROPIC_API_KEY` |
+| OpenAI   | `QUALITY_REVIEW_OPENAI_MODEL`    | `QUALITY_REVIEW_OPENAI_API_KEY`    |
+
+Clearing a variable turns that reviewer off. A reviewer whose account is out of
+credits leaves a warning, and the other one still reviews.
+
+Each review reads at most 100,000 input tokens and leaves out generated files, such
+as the Action bundles, lockfiles and site images. To review a large release, set the
+repository variable `QUALITY_REVIEW_MAX_INPUT_TOKENS`, for example to `1000000`, and
+delete it once the release is merged. A pull request from a `release/` branch runs the
+reviewer from its own head, so the release tests the reviewer it ships. Other pull
+requests run the reviewer from their base.
 
 On same-repository PRs targeting a branch that contains the reviewer, CI sends
-the PR diff and the canonical check's SARIF findings to the selected provider.
-The advisory review and token usage appear in the **AI PR review** job summary,
-including when the quality check reports findings. The job loads the reviewer
-from the PR's base commit. See the [review guide](apps/site/src/content/docs/ai-agents.md#review-pull-requests)
+the PR diff and the canonical check's SARIF findings to each configured provider.
+The advisory reviews and token usage appear in the **AI PR review** job summary,
+including when the quality check reports findings. See the [review guide](apps/site/src/content/docs/ai-agents.md#review-pull-requests)
 for token limits and model examples.

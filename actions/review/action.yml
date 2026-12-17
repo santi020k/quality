@@ -16,12 +16,18 @@ inputs:
   sarif:
     description: Optional Quality SARIF report from the same workflow run, inside the workspace.
     required: false
+  exclude:
+    description: >-
+      More files to leave out of the review, one pattern per line in .gitignore style. The review
+      already leaves out generated files such as build output, lockfiles, source maps, logs, images
+      and fonts. Start a pattern with ! to review a file that an earlier pattern leaves out.
+    required: false
   max-input-tokens:
     description: Skip generation when the provider counts more input tokens than this limit.
     default: "12000"
   max-output-tokens:
-    description: Output token limit requested from the model.
-    default: "2048"
+    description: Output token limit requested from the model, including the tokens it spends reasoning.
+    default: "16000"
   publish-review:
     description: Post the summary as a COMMENT review on the pull request.
     default: "false"
@@ -29,9 +35,9 @@ outputs:
   status:
     description: reviewed, skipped, or error.
   input-tokens:
-    description: Provider-reported input tokens used for generation, when available.
+    description: Provider-reported input tokens used for generation, across every attempt, when available.
   output-tokens:
-    description: Provider-reported output tokens used for generation, when available.
+    description: Provider-reported output tokens used for generation, across every attempt, when available.
 runs:
   using: node24
   main: index.mjs

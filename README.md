@@ -642,8 +642,9 @@ can consume the same normalized diagnostics through `--format agent` to explain
 or propose fixes, without putting AI inside the deterministic checking path.
 
 For pull requests, the opt-in `actions/review` Action sends the diff and optional
-Quality SARIF findings to OpenAI, Anthropic, or Gemini. Select a model, set token
-limits, and read its suggestions and usage in the job summary or on the PR.
+Quality SARIF findings to OpenAI, Anthropic, or Gemini. Select a model, or run
+several providers side by side, set token limits, and read each one's suggestions
+and usage in the job summary or on the PR.
 [Set up PR reviews](apps/site/src/content/docs/ai-agents.md#review-pull-requests)
 
 ## Develop the monorepo

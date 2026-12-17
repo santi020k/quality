@@ -94,7 +94,7 @@ const providers = [
       content: [{ type: "text", text: reviewText }],
       usage: { input_tokens: 79, cache_read_input_tokens: 20, output_tokens: 17 },
     },
-    limit: { max_tokens: 64 },
+    limit: { max_tokens: 64, fallbacks: "default" },
     auth: { "x-api-key": "provider-secret", "anthropic-version": "2023-06-01" },
   },
   {
@@ -199,6 +199,77 @@ test("wraps long review lines and shows usage below the review", async () => {
   expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
 });
 
+test("names both models and counts every attempt when Claude falls back", async () => {
+  core.inputs.set("provider", "anthropic");
+  core.inputs.set("model", "claude-opus-5-5");
+  const attempt = { cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 90 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        model: "claude-opus-4-8",
+        stop_reason: "end_turn",
+        content: [
+          {
+            type: "fallback",
+            from: { model: "claude-opus-5-5" },
+            to: { model: "claude-opus-4-8" },
+            trigger: { type: "refusal", category: "cyber" },
+          },
+          { type: "text", text: reviewText },
+        ],
+        usage: {
+          ...attempt,
+          input_tokens: 412,
+          output_tokens: 1264,
+          iterations: [
+            { ...attempt, type: "message", model: "claude-opus-5-5", input_tokens: 535, output_tokens: 0 },
+            { ...attempt, type: "fallback_message", model: "claude-opus-4-8", input_tokens: 412, output_tokens: 1264 },
+          ],
+        },
+      }),
+    );
+  await runReview(env);
+
+  expect(http.mock.calls[1]?.[1]?.headers).not.toHaveProperty("anthropic-beta");
+  expect(http.mock.calls[2]?.[1]?.headers).toHaveProperty("anthropic-beta", "server-side-fallback-2026-07-01");
+  expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
+  expect(core.setOutput).toHaveBeenCalledWith("input-tokens", 947);
+  expect(core.setOutput).toHaveBeenCalledWith("output-tokens", 1264);
+  expect(core.summary.addRaw).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /<\/pre>\n\n<sub>anthropic \/ claude-opus-5-5 → claude-opus-4-8 · 947 input tokens · 1,264 output tokens<\/sub>$/u,
+    ),
+  );
+});
+
+test.each([
+  { response: { stop_reason: "max_tokens" }, stop: "max_tokens" },
+  {
+    response: { stop_reason: "refusal", stop_details: { type: "refusal", category: "cyber" } },
+    stop: "refusal: cyber",
+  },
+  { response: { stop_reason: "refusal", stop_details: null }, stop: "refusal" },
+])("says why Claude stopped with $stop", async ({ response, stop }) => {
+  core.inputs.set("provider", "anthropic");
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 90 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...response,
+        content: [{ type: "text", text: "partial" }],
+        usage: { input_tokens: 90, output_tokens: 64 },
+      }),
+    );
+  await runReview(env);
+  expect(core.setOutput).toHaveBeenCalledWith("status", "skipped");
+  expect(core.warning).toHaveBeenCalledWith(
+    `Quality AI review skipped. The provider did not return a complete text review. It stopped with ${stop}. anthropic / example-model · 90 input tokens · 64 output tokens.`,
+  );
+});
+
 test.each(["push", "pull_request_target", "fork", "missing-key"])("skips %s before network access", async (reason) => {
   if (reason === "missing-key") core.inputs.delete("api-key");
   else if (reason === "fork") await writeEvent("fork/project");
@@ -231,6 +302,26 @@ test("keeps HTTP error bodies out of user-visible diagnostics", async () => {
   expect(http).toHaveBeenCalledTimes(2);
 });
 
+test.each([
+  {
+    name: "an OpenAI quota error",
+    error: { message: "private error body", type: "insufficient_quota", code: "insufficient_quota" },
+    shown: " (insufficient_quota)",
+  },
+  {
+    name: "a Gemini status",
+    error: { message: "private error body", code: 429, status: "RESOURCE_EXHAUSTED" },
+    shown: " (RESOURCE_EXHAUSTED)",
+  },
+  { name: "no type that is free text", error: { message: "private error body", type: "<img> private" }, shown: "" },
+])("names the provider error type without its message for $name", async ({ error, shown }) => {
+  http.mockResolvedValueOnce(new Response(sampleDiff)).mockResolvedValueOnce(Response.json({ error }, { status: 429 }));
+  await runReview(env);
+  expect(core.setOutput).toHaveBeenCalledWith("status", "error");
+  expect(core.warning).toHaveBeenCalledWith(`Quality AI review failed. AI provider returned HTTP 429${shown}.`);
+  expect(core.summary.addRaw).not.toHaveBeenCalledWith(expect.stringContaining("private"));
+});
+
 test.each(["completed", "incomplete"])("records usage for a %s summary-only response", async (status) => {
   http
     .mockResolvedValueOnce(new Response(sampleDiff))
@@ -248,7 +339,48 @@ test.each(["completed", "incomplete"])("records usage for a %s summary-only resp
   expect(core.setOutput).toHaveBeenCalledWith("status", status === "completed" ? "reviewed" : "skipped");
 });
 
-test.each(["", "x".repeat(256 * 1024 + 1)])("skips empty or oversized diffs", async (diff) => {
+test("leaves generated files out of the review and names them for the model", async () => {
+  core.inputs.set("exclude", "fixtures/\n!fixtures/keep.json");
+  const bundle =
+    "diff --git a/dist/index.js b/dist/index.js\n--- a/dist/index.js\n+++ b/dist/index.js\n@@ -1 +1 @@\n+bundled()\n";
+  const fixture =
+    "diff --git a/fixtures/big.json b/fixtures/big.json\n--- a/fixtures/big.json\n+++ b/fixtures/big.json\n@@ -1 +1 @@\n+recorded\n";
+  http
+    .mockResolvedValueOnce(new Response(`${bundle}${sampleDiff}\n${fixture}`))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 20 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        status: "completed",
+        output: [{ type: "message", content: [{ type: "output_text", text: reviewText }] }],
+        usage: { input_tokens: 21, output_tokens: 5 },
+      }),
+    );
+  await runReview(env);
+
+  const sent = JSON.parse(String(http.mock.calls[1]?.[1]?.body));
+  const input = JSON.parse(sent.input);
+  expect(input.diff).toBe(`${sampleDiff}\n`);
+  expect(input.excludedFiles).toEqual(["dist/index.js", "fixtures/big.json"]);
+  expect(sent.instructions).toContain("Do not review them or guess at their changes.");
+  expect(core.summary.addRaw).toHaveBeenCalledWith(
+    expect.stringContaining(`${head.slice(0, 12)} · Diff only · 2 generated files left out\n`),
+  );
+  expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
+});
+
+test("skips a pull request that changes only generated files", async () => {
+  http.mockResolvedValueOnce(
+    new Response(
+      "diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1 +1 @@\n+x\n",
+    ),
+  );
+  await runReview(env);
+  expect(http).toHaveBeenCalledTimes(1);
+  expect(core.setOutput).toHaveBeenCalledWith("status", "skipped");
+  expect(core.warning).toHaveBeenCalledWith(expect.stringContaining("changes only generated files"));
+});
+
+test.each(["", "x".repeat(32 * 1024 * 1024 + 1)])("skips empty or oversized diffs", async (diff) => {
   http.mockResolvedValueOnce(new Response(diff));
   await runReview(env);
   expect(http).toHaveBeenCalledTimes(1);

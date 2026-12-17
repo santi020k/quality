@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import * as core from "@actions/core";
 import { object, parseJson, ReviewSkipped, readBody, readFindings, request, string } from "./data.js";
+import { filterDiff, generatedFiles } from "./diff.js";
 import { generateReview } from "./providers.js";
 
 function positiveInteger(name: string): number {
@@ -69,6 +70,19 @@ function wrap(text: string): string {
 
 const count = new Intl.NumberFormat("en-US");
 
+function listInput(name: string): string[] {
+  return core
+    .getInput(name)
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+// A release can change several megabytes, mostly in generated files that the review leaves out.
+const diffLimit = 32 * 1024 * 1024;
+// Below the request size limits of the providers.
+const inputLimit = 16 * 1024 * 1024;
+
 async function review(env: NodeJS.ProcessEnv) {
   if (env.GITHUB_EVENT_NAME !== "pull_request") throw new ReviewSkipped("Reviews run only on pull_request events.");
   const event = parseJson(await readFile(env.GITHUB_EVENT_PATH ?? "", "utf8"), "GitHub event");
@@ -92,23 +106,31 @@ async function review(env: NodeJS.ProcessEnv) {
     { headers: { ...headers, Accept: "application/vnd.github.diff" } },
     "GitHub diff",
   );
-  const diff = await readBody(diffResponse, 256 * 1024, "GitHub diff");
+  const diff = await readBody(diffResponse, diffLimit, "GitHub diff");
   if (!diff.trim()) throw new ReviewSkipped("The pull request diff is empty.");
-  const answer = await generateReview({
-    provider,
-    model,
-    key,
-    input: JSON.stringify({ diff, quality }),
-    maxInput,
-    maxOutput,
-  });
+  const reviewed = filterDiff(diff, [...generatedFiles, ...listInput("exclude")]);
+  if (!reviewed.diff.trim()) {
+    throw new ReviewSkipped("The pull request changes only generated files, such as builds and lockfiles.");
+  }
+  // The model gets the names of the files left out, so it neither reviews nor guesses at them.
+  const input = JSON.stringify({ diff: reviewed.diff, quality, excludedFiles: reviewed.excluded.slice(0, 500) });
+  if (Buffer.byteLength(input) > inputLimit) {
+    throw new ReviewSkipped(`The diff to review exceeds ${inputLimit / 1024 / 1024} MiB.`);
+  }
+  const answer = await generateReview({ provider, model, key, input, maxInput, maxOutput });
   core.setOutput("input-tokens", answer.input);
   core.setOutput("output-tokens", answer.output);
-  const usage = `${provider} / ${model} · ${count.format(answer.input)} input tokens · ${count.format(answer.output)} output tokens`;
+  const served = answer.fallback ? `${model} → ${answer.fallback}` : model;
+  const usage = `${provider} / ${served} · ${count.format(answer.input)} input tokens · ${count.format(answer.output)} output tokens`;
   if (!answer.complete || !answer.text.trim()) {
-    throw new ReviewSkipped(`The provider did not return a complete text review. ${usage}.`);
+    const stop = answer.stop ? ` It stopped with ${answer.stop}.` : "";
+    throw new ReviewSkipped(`The provider did not return a complete text review.${stop} ${usage}.`);
   }
-  const context = quality ? `${quality.findings} Quality findings` : "Diff only";
+  const left = reviewed.excluded.length;
+  const context = [
+    quality ? `${quality.findings} Quality findings` : "Diff only",
+    ...(left ? [`${count.format(left)} generated ${left === 1 ? "file" : "files"} left out`] : []),
+  ].join(" · ");
   const heading = `## Quality AI review\n\n${pr.headSha.slice(0, 12)} · ${context}\n\n`;
   const text = wrap(answer.text.trim());
   const escaped = literal(text);
