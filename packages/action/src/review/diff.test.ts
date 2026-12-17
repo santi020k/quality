@@ -1,5 +1,5 @@
 import { expect, it as test } from "vitest";
-import { filterDiff, generatedFiles } from "./diff.js";
+import { filterDiff, fitDiff, generatedFiles } from "./diff.js";
 
 function change(path: string, line = "+changed") {
   return `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n${line}\n`;
@@ -71,4 +71,32 @@ test("keeps diff lines that look like headers inside a change", () => {
   const result = filterDiff(diff, generatedFiles);
   expect(kept(result.diff)).toEqual(["src/a.ts"]);
   expect(result.diff).toContain("+++++ b/dist/x.js");
+});
+
+// The bytes of ASCII text once it is a JSON string in the model's input.
+function escaped(text: string) {
+  return JSON.stringify(text).length - 2;
+}
+
+test("leaves out the largest files first and keeps the rest in order", () => {
+  const small = [change("src/a.ts"), change("docs/b.md"), change("src/c.ts", `+${"y".repeat(100)}`)];
+  const diff = `${small[0]}${change("src/big.ts", `+${"x".repeat(400)}`)}${small[1]}${small[2]}`;
+  const limit = small.reduce((total, section) => total + escaped(section), 0);
+  const fitted = fitDiff(diff, limit);
+  expect(kept(fitted.diff)).toEqual(["src/a.ts", "docs/b.md", "src/c.ts"]);
+  expect(fitted.omitted).toEqual(["src/big.ts"]);
+  expect(fitDiff(diff, limit - 1).omitted).toEqual(["src/big.ts", "src/c.ts"]);
+});
+
+test("keeps the whole diff when it fits and nothing when no file fits", () => {
+  const diff = `${change("src/a.ts")}${change("src/b.ts")}`;
+  expect(fitDiff(diff, escaped(diff))).toEqual({ diff, omitted: [] });
+  expect(fitDiff(diff, 10)).toEqual({ diff: "", omitted: ["src/a.ts", "src/b.ts"] });
+});
+
+test("measures files as they are escaped in the model's input", () => {
+  const quoted = change("src/q.ts", `+${'"'.repeat(50)}`);
+  // Each quote and line break takes two bytes once the diff is a JSON string.
+  expect(fitDiff(quoted, quoted.length).omitted).toEqual(["src/q.ts"]);
+  expect(fitDiff(quoted, escaped(quoted)).omitted).toEqual([]);
 });

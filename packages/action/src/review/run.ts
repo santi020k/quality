@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
 import * as core from "@actions/core";
 import { object, parseJson, ReviewSkipped, readBody, readFindings, request, string } from "./data.js";
-import { filterDiff, generatedFiles } from "./diff.js";
+import { filterDiff, fitDiff, generatedFiles } from "./diff.js";
 import { fileListBudget, listFiles } from "./files.js";
-import { generateReview } from "./providers.js";
+import { countTokens, generateReview } from "./providers.js";
 
 function positiveInteger(name: string): number {
   const value = core.getInput(name, { required: true });
@@ -36,8 +36,12 @@ function githubContext(event: unknown, repository: string | undefined) {
 }
 
 // Keep model output literal in both GitHub surfaces, including Markdown links, HTML and mentions.
+function escapeHtml(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
 function literal(text: string): string {
-  return `<pre>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`;
+  return `<pre>${escapeHtml(text)}</pre>`;
 }
 
 const wrapWidth = 100;
@@ -85,6 +89,45 @@ const diffLimit = 32 * 1024 * 1024;
 const inputLimit = 16 * 1024 * 1024;
 // GitHub stops a recursive tree at 100,000 entries, about 25 MiB of JSON.
 const treeLimit = 32 * 1024 * 1024;
+// Token counts before the review gives up on fitting the diff to max-input-tokens.
+const fitAttempts = 4;
+
+interface Fitted {
+  diff: string;
+  omitted: string[];
+}
+
+interface Fit {
+  // The reviewed diff, before any file is left out.
+  diff: string;
+  // The model's input for a part of the diff.
+  build: (part: Fitted) => string;
+  count: (input: string) => Promise<number>;
+  maxInput: number;
+  // The bytes of the input around the diff, with every file named as left out.
+  overhead: number;
+}
+
+// Counts the input and, while the provider counts more than max-input-tokens, leaves out more of
+// the largest files and counts again. Each count sets the next cut, so the counts run in turn.
+async function fitInput(fit: Fit, part: Fitted, attempt = 1): Promise<{ part: Fitted; input: string }> {
+  if (!part.diff.trim()) {
+    throw new ReviewSkipped(
+      `No changed file fits max-input-tokens (${fit.maxInput}) next to the Quality findings and the file list.`,
+    );
+  }
+  const input = fit.build(part);
+  const counted = await fit.count(input);
+  if (counted <= fit.maxInput) return { part, input };
+  if (attempt === fitAttempts) {
+    throw new ReviewSkipped(
+      `The provider counted ${counted} input tokens, above the limit of ${fit.maxInput}, after ${fitAttempts} attempts to leave out files.`,
+    );
+  }
+  // Aim a tenth below the limit, at the bytes per token of this input.
+  const target = Math.floor((Buffer.byteLength(input) * fit.maxInput * 0.9) / counted) - fit.overhead;
+  return fitInput(fit, fitDiff(fit.diff, Math.max(0, target)), attempt + 1);
+}
 
 async function review(env: NodeJS.ProcessEnv) {
   if (env.GITHUB_EVENT_NAME !== "pull_request") throw new ReviewSkipped("Reviews run only on pull_request events.");
@@ -128,16 +171,28 @@ async function review(env: NodeJS.ProcessEnv) {
     fileListBudget(maxInput),
   );
   // The model gets the names of the files left out, so it neither reviews nor guesses at them.
-  const input = JSON.stringify({
-    diff: reviewed.diff,
-    quality,
-    excludedFiles: reviewed.excluded.slice(0, 500),
-    files,
-  });
-  if (Buffer.byteLength(input) > inputLimit) {
-    throw new ReviewSkipped(`The diff to review exceeds ${inputLimit / 1024 / 1024} MiB.`);
-  }
-  const answer = await generateReview({ provider, model, key, input, maxInput, maxOutput });
+  const build = (part: Fitted) =>
+    JSON.stringify({
+      diff: part.diff,
+      quality,
+      excludedFiles: reviewed.excluded.slice(0, 500),
+      omittedFiles: part.omitted.slice(0, 500),
+      files,
+    });
+  // A diff above the limit is not skipped: the largest files are left out until the provider counts
+  // no more than max-input-tokens, so a large pull request still gets most of its files reviewed.
+  const overhead = Buffer.byteLength(build({ diff: "", omitted: reviewed.reviewed }));
+  const { part: fitted, input } = await fitInput(
+    {
+      diff: reviewed.diff,
+      build,
+      count: (candidate) => countTokens({ provider, model, key, input: candidate }),
+      maxInput,
+      overhead,
+    },
+    fitDiff(reviewed.diff, inputLimit - overhead),
+  );
+  const answer = await generateReview({ provider, model, key, input, maxOutput });
   core.setOutput("input-tokens", answer.input);
   core.setOutput("output-tokens", answer.output);
   const served = answer.fallback ? `${model} → ${answer.fallback}` : model;
@@ -147,11 +202,19 @@ async function review(env: NodeJS.ProcessEnv) {
     throw new ReviewSkipped(`The provider did not return a complete text review.${stop} ${usage}.`);
   }
   const left = reviewed.excluded.length;
+  const omitted = fitted.omitted.length;
   const context = [
     quality ? `${quality.findings} Quality findings` : "Diff only",
     ...(left ? [`${count.format(left)} generated ${left === 1 ? "file" : "files"} left out`] : []),
+    ...(omitted
+      ? [`${count.format(omitted)} ${omitted === 1 ? "file" : "files"} not reviewed to fit max-input-tokens`]
+      : []),
   ].join(" · ");
-  const heading = `## Quality AI review\n\n${pr.headSha.slice(0, 12)} · ${context}\n\n`;
+  // File names come from the pull request, so they stay literal like the review.
+  const names = fitted.omitted.slice(0, 10).map((path) => `<code>${escapeHtml(path)}</code>`);
+  const more = omitted > 10 ? ` and ${count.format(omitted - 10)} more` : "";
+  const unreviewed = omitted ? `Not reviewed: ${names.join(", ")}${more}.\n\n` : "";
+  const heading = `## Quality AI review\n\n${pr.headSha.slice(0, 12)} · ${context}\n\n${unreviewed}`;
   const text = wrap(answer.text.trim());
   const escaped = literal(text);
   // The GitHub review body has a 65,536-character limit.

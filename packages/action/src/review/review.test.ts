@@ -448,3 +448,82 @@ test.each([
   expect(sent.instructions).toContain("Before reporting that a file is missing, look for it there.");
   expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
 });
+
+function section(file: string, size: number) {
+  return `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -0,0 +1 @@\n+${"x".repeat(size)}\n`;
+}
+
+const completed = (input: number) =>
+  Response.json({
+    status: "completed",
+    output: [{ type: "message", content: [{ type: "output_text", text: reviewText }] }],
+    usage: { input_tokens: input, output_tokens: 5 },
+  });
+
+test("reviews the files that fit when the diff is above max-input-tokens", async () => {
+  const small = section("main.js", 20);
+  http
+    .mockResolvedValueOnce(new Response(`${small}${section("big.js", 20_000)}`))
+    .mockResolvedValueOnce(tree("main.js", "big.js"))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 1000 }))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 60 }))
+    .mockResolvedValueOnce(completed(61));
+  await runReview(env);
+
+  expect(http).toHaveBeenCalledTimes(5);
+  const counted = JSON.parse(JSON.parse(String(http.mock.calls[3]?.[1]?.body)).input);
+  const generated = JSON.parse(JSON.parse(String(http.mock.calls[4]?.[1]?.body)).input);
+  for (const input of [counted, generated]) {
+    expect(input.diff).toBe(small);
+    expect(input.omittedFiles).toEqual(["big.js"]);
+  }
+  expect(JSON.parse(String(http.mock.calls[4]?.[1]?.body)).instructions).toContain("omittedFiles");
+  expect(core.summary.addRaw).toHaveBeenCalledWith(
+    expect.stringContaining(
+      `${head.slice(0, 12)} · Diff only · 1 file not reviewed to fit max-input-tokens\n\nNot reviewed: <code>big.js</code>.\n\n`,
+    ),
+  );
+  expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
+});
+
+test("names at most ten files that were not reviewed and keeps their names literal", async () => {
+  const names = Array.from({ length: 12 }, (_, index) => `src/<b>${index}.js`);
+  http
+    .mockResolvedValueOnce(new Response(`${sampleDiff}\n${names.map((name) => section(name, 5_000)).join("")}`))
+    .mockResolvedValueOnce(tree("main.js", ...names))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 2_000 }))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 40 }))
+    .mockResolvedValueOnce(completed(41));
+  await runReview(env);
+
+  const summary = String(core.summary.addRaw.mock.calls[0]?.[0]);
+  expect(summary).toContain("12 files not reviewed to fit max-input-tokens");
+  expect(summary).toContain("<code>src/&lt;b&gt;0.js</code>");
+  expect(summary).toContain("<code>src/&lt;b&gt;9.js</code> and 2 more.");
+  expect(summary).not.toContain("<b>");
+  expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
+});
+
+test("skips when no changed file fits next to the file list", async () => {
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 1_000_000 }));
+  await runReview(env);
+  expect(http).toHaveBeenCalledTimes(3);
+  expect(core.setOutput).toHaveBeenCalledWith("status", "skipped");
+  expect(core.warning).toHaveBeenCalledWith(expect.stringContaining("No changed file fits max-input-tokens (100)"));
+});
+
+test("stops fitting the diff after four token counts", async () => {
+  const files = Array.from({ length: 50 }, (_, index) => `f${String(index).padStart(2, "0")}.js`);
+  http
+    .mockResolvedValueOnce(new Response(files.map((file) => section(file, 1_000)).join("")))
+    .mockResolvedValueOnce(tree(...files))
+    // A response body can be read once, so each count gets its own.
+    .mockImplementation(async () => Response.json({ input_tokens: 101 }));
+  await runReview(env);
+  expect(http).toHaveBeenCalledTimes(6);
+  expect(core.setOutput).toHaveBeenCalledWith("status", "skipped");
+  expect(core.warning).toHaveBeenCalledWith(expect.stringContaining("after 4 attempts to leave out files"));
+});

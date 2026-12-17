@@ -23,7 +23,9 @@ inputs:
       and fonts. Start a pattern with ! to review a file that an earlier pattern leaves out.
     required: false
   max-input-tokens:
-    description: Skip generation when the provider counts more input tokens than this limit.
+    description: >-
+      Most input tokens to send. Above it, the largest changed files are left out until the provider
+      counts no more than this, and the review names them.
     default: "12000"
   max-output-tokens:
     description: Output token limit requested from the model, including the tokens it spends reasoning.

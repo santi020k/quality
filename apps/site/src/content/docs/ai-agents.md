@@ -153,8 +153,13 @@ of `max-input-tokens`, and at most 32 KiB, so a large repository is listed in
 part. A file that a change refers to but doesn't touch, such as a README named in
 a manifest, is then not reported as missing.
 
-Generation runs once if the count fits `max-input-tokens`, with
-`max-output-tokens` passed to the model.
+Generation runs once, with `max-output-tokens` passed to the model, after the
+provider counts no more than `max-input-tokens`. A larger diff isn't skipped: the
+review leaves out whole files, the largest first, and counts again, so a large
+pull request still gets most of its files reviewed. The model gets the names of
+the files left out, and the review lists up to ten of them above its text. Only
+when no changed file fits next to the Quality findings and the file list is the
+review skipped.
 The defaults are 12,000 and 16,000 respectively. Current models reason before
 they answer, and those tokens count toward `max-output-tokens`. When a model
 reaches the limit, the review is skipped and the summary names the stop reason,
@@ -185,8 +190,9 @@ A refusal that has no fallback is skipped, and the summary names its category.
 
 A release PR can carry weeks of changes. Without its generated files, the
 Quality 4.0.0 release is about 225 files and 2 MB of diff, roughly 600,000 to
-700,000 tokens. Raise `max-input-tokens` for that PR only, up to the model's
-context window less `max-output-tokens`. Claude Opus 5.5 has a 1,000,000-token
+700,000 tokens. With the usual limit, the review covers the files that fit and
+names the rest. To review all of it, raise `max-input-tokens` for that PR only,
+up to the model's context window less `max-output-tokens`. Claude Opus 5.5 has a 1,000,000-token
 window, and at its price of $4 per million input tokens such a review costs about
 $3 for each push. Generation can take several minutes, so allow the review job
 at least 25 minutes.

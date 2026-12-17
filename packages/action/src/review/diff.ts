@@ -148,3 +148,39 @@ export function filterDiff(
   }
   return { diff: kept.join(""), excluded, reviewed };
 }
+
+// The bytes a diff section takes once it is a JSON string in the model's input.
+function inputBytes(text: string): number {
+  return Buffer.byteLength(JSON.stringify(text)) - 2;
+}
+
+// The diff cut to at most `limit` bytes of input by leaving out whole files, the largest first, so
+// as many files as possible are reviewed. The files keep their order, and `omitted` names the files
+// that were left out, in the diff's order.
+export function fitDiff(diff: string, limit: number): { diff: string; omitted: string[] } {
+  const sections = diff
+    .split(/^(?=diff --git )/mu)
+    .filter(Boolean)
+    .map((text, index) => ({
+      index,
+      text,
+      path: text.startsWith("diff --git ") ? changedPath(text) : undefined,
+      size: inputBytes(text),
+    }));
+  const kept = new Set<number>();
+  let size = 0;
+  for (const section of [...sections].sort((a, b) => a.size - b.size || a.index - b.index)) {
+    if (size + section.size > limit) break;
+    kept.add(section.index);
+    size += section.size;
+  }
+  return {
+    diff: sections
+      .filter((section) => kept.has(section.index))
+      .map((section) => section.text)
+      .join(""),
+    omitted: sections
+      .filter((section) => !kept.has(section.index))
+      .map((section) => section.path ?? "(unnamed diff section)"),
+  };
+}

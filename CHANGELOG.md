@@ -57,6 +57,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - PR reviews from `actions/review` no longer report a file as missing because the diff does not show it. The model also gets the names of the files in the pull request's head commit, starting with the folders of the changed files, in about a tenth of `max-input-tokens` and at most 32 KiB. When a problem depends on code it cannot read, it says what to check instead of reporting a defect. See [review pull requests](https://quality.santi020k.com/ai-agents/#review-pull-requests).
 
+- PR reviews from `actions/review` no longer skip a pull request above `max-input-tokens`. The largest changed files are left out until the provider counts no more than the limit, the model gets their names, and the review lists up to ten of them above its text. A review is skipped only when no changed file fits next to the Quality findings and the file list.
+
 - PR reviews from `actions/review` finish on models that reason before they answer. `max-output-tokens` now defaults to 16,000, because reasoning counts toward it, and generation may take up to ten minutes. A skipped review names the provider's stop reason, such as `max_tokens`, and a failed one names the provider's error type, such as `insufficient_quota`. With Claude, a review that a safety classifier declines falls back to the model Anthropic recommends, and the usage line names both models and counts every attempt. See [run more than one reviewer](https://quality.santi020k.com/ai-agents/#run-more-than-one-reviewer).
 
 ## 3.0.0
