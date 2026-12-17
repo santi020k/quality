@@ -72,9 +72,8 @@ repository variable `QUALITY_REVIEW_MAX_INPUT_TOKENS`, for example to `1000000`,
 delete it once the release is merged. A model's context window holds its output too, so
 a 1,000,000-token model reviews at most about 984,000 input tokens. If the release is
 larger, set `QUALITY_REVIEW_EXCLUDE` to more patterns to leave out, one per line, such
-as `*.md`, and delete it with the limit. A pull request from a `release/` branch runs the
-reviewer from its own head, so the release tests the reviewer it ships. Other pull
-requests run the reviewer from their base.
+as `*.md`, and delete it with the limit. Every pull request, a release included, runs the
+reviewer from its base, so a pull request cannot change the code that receives the keys.
 
 On same-repository PRs targeting a branch that contains the reviewer, CI sends
 the PR diff and the canonical check's SARIF findings to each configured provider.

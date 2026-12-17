@@ -121,12 +121,13 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      # Other PRs load the reviewer from their base, so a PR cannot change the code that receives
-      # the provider keys. A release PR runs the reviewer it releases, which tests it first.
+      # Every PR loads the reviewer from its base, so a PR cannot change the code that receives
+      # the provider keys and the token that posts its review. A release PR, too, uses the reviewer
+      # of the last release.
       - name: Load the reviewer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ startsWith(github.head_ref, 'release/') && github.event.pull_request.head.sha || github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
           sparse-checkout: |
             actions/review
@@ -176,4 +177,4 @@ jobs:
             ${{ vars.QUALITY_REVIEW_EXCLUDE }}
       - name: Explain unavailable reviewer
         if: hashFiles('actions/review/action.yml') == ''
-        run: echo 'AI review skipped. The loaded revision does not contain the reviewer.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'AI review skipped. The PR base does not yet contain the reviewer.' >> "$GITHUB_STEP_SUMMARY"
