@@ -45,7 +45,19 @@
             throw "The checksum file must contain exactly one SHA-256 entry for $asset."
         }
         $expected = ($entries[0] -replace $pattern, '$1').ToLowerInvariant()
-        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+        # Not Get-FileHash: Windows PowerShell 5.1 started from PowerShell 7 inherits its module
+        # path and cannot load the script module that defines it.
+        $stream = [IO.File]::OpenRead($archive)
+        try {
+            $sha256 = [Security.Cryptography.SHA256]::Create()
+            try {
+                $actual = ([BitConverter]::ToString($sha256.ComputeHash($stream)) -replace '-', '').ToLowerInvariant()
+            } finally {
+                $sha256.Dispose()
+            }
+        } finally {
+            $stream.Dispose()
+        }
         if ($actual -ne $expected) {
             throw "Checksum mismatch for ${asset}: expected $expected, got $actual."
         }
