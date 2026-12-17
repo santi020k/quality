@@ -21,11 +21,13 @@ jobs:
     permissions:
       pull-requests: read
     steps:
-      # The commit rules live in these files. No code from the pull request runs.
+      # The commit rules live in these files. They come from the base branch, so a pull
+      # request cannot loosen the rules for its own title, and no code from it runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: >-
           !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
         with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           sparse-checkout: |
             /quality.yml
@@ -38,7 +40,9 @@ jobs:
         with:
           node-version: 24
       # The squash commit takes the title, so it follows the same rules as `quality commit check`
-      # in the commit-msg hook. The published release checks it, because this job builds nothing.
+      # in the commit-msg hook. The latest published 4.x checks it, because this job builds
+      # nothing. Every 4.x release has `commit check --message`. An exact version would break
+      # the release pull request, which names a version npm does not have yet.
       - name: Validate pull request title
         if: >-
           !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
