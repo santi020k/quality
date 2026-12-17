@@ -319,9 +319,30 @@ fn explains_problems_before_deploying() {
 
 #[cfg(unix)]
 mod remote {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
+    use std::process::Stdio;
 
     use super::*;
+
+    /// Writes an executable fake tool from a child process, so this process never holds it open
+    /// for writing. Tests run on threads, and a child that another thread is starting inherits
+    /// this process's open files until it execs. On Linux, running a file that such a child
+    /// still holds open for writing fails with "Text file busy".
+    fn write_tool(path: &Path, script: &str) {
+        let mut child = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success(), "{}", path.display());
+    }
 
     /// `deployments` holds one `environment task state commit` line each, oldest first.
     const GH: &str = r#"#!/bin/sh
@@ -383,9 +404,7 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
         fn new() -> Self {
             let tools = tempfile::tempdir().unwrap();
             for (name, script) in [("gh", GH), ("turbo", TURBO), ("curl", CURL)] {
-                let path = tools.path().join(name);
-                fs::write(&path, script).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+                write_tool(&tools.path().join(name), script);
             }
             for name in ["calls", "deployments"] {
                 fs::write(tools.path().join(name), "").unwrap();
