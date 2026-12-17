@@ -906,6 +906,14 @@ mod tests {
             pawl.requires["@biomejs/biome"],
             crate::presets::BIOME_VERSION
         );
+        let tilde = crate::presets::TILDE_VERSION;
+        assert_eq!(tool("tilde").recommended.as_deref(), Some(tilde));
+        let hint = crate::tools::catalog()
+            .into_iter()
+            .find(|tool| tool.id == "tilde")
+            .unwrap()
+            .install_hint;
+        assert!(hint.contains(&format!("--tag v{tilde} ")), "{hint}");
     }
 
     #[test]

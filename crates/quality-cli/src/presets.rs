@@ -13,6 +13,8 @@ use crate::project::Project;
 pub const PAWL_VERSION: &str = "1.0.0";
 // Pawl accepts one exact Biome version, so these two move together.
 pub const BIOME_VERSION: &str = "2.6.10";
+// The install hint in tools.rs, the workflows, and the docs repeat this one; tests compare them.
+pub const TILDE_VERSION: &str = "0.1.0";
 const CSPELL_VERSION: &str = "10.1.0";
 const CODESPELL_VERSION: &str = "2.4.3";
 const KNIP_VERSION: &str = "6.32.2";
@@ -382,7 +384,7 @@ pub fn setup(project: &Project, install: bool) -> Result<()> {
                 "--git",
                 "https://github.com/santi020k/tilde",
                 "--tag",
-                "v0.1.0",
+                &format!("v{TILDE_VERSION}"),
                 "--locked",
             ]
             .map(str::to_owned),

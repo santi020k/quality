@@ -1,8 +1,6 @@
 # yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json
 # tilde: ignore actionlint clippy detekt knip ktlint swiftformat swiftlint
 # quality.yml — one code-quality workflow for this repository
-# Preset-managed tools are merged with repository-owned tasks, hooks, and custom adapters.
-# Generated from the `recommended` preset; rerun `quality preset update` to refresh it.
 version: 1
 output: pretty
 baseline: .quality-baseline.json

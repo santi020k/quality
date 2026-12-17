@@ -120,9 +120,6 @@ same production target.
 
 ## Adoption and recovery
 
-See the [cross-project rollout inventory](impact-rollout.md) for implemented
-pilots, observed release refs, and repository-specific adoption work remaining.
-
 Keep the complete release gate while comparing impact plans with real full
 runs. Test shared configuration, generators, deletions, renames, lockfiles,
 unknown paths, and transitive consumers before changing required selection.

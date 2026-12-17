@@ -131,7 +131,6 @@ words = [
 [files]
 exclude = [
     ".quality-baseline.json",
-    ".quality-preset.json",
     "**/coverage/**",
     "**/dist/**",
     "**/node_modules/**",

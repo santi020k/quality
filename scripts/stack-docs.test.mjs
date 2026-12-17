@@ -28,3 +28,19 @@ test("the stack guide lists the tools and versions that the check uses", () => {
     );
   assert.deepEqual(rows, expected);
 });
+
+test("the guides and workflows install the Tilde version that the stack recommends", () => {
+  const { tools } = JSON.parse(read("crates/quality-cli/src/stack.json"));
+  const expected = `v${tools.find((tool) => tool.id === "tilde").recommended}`;
+  const files = [
+    "apps/site/src/content/docs/adapters.md",
+    ".github/workflows/adapter-compatibility.yml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+  ];
+  for (const file of files) {
+    const versions = [...read(file).matchAll(/santi020k\/tilde(?:\/| | --tag )(v\d[^\s/]*)/g)].map((match) => match[1]);
+    assert.ok(versions.length >= 2, `${file} does not install Tilde`);
+    assert.deepEqual([...new Set(versions)], [expected], file);
+  }
+});

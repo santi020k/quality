@@ -115,7 +115,7 @@ retaining the documentation job's setup and planning costs.
 The live audit took 0.75 seconds and failed on 16 existing dependency advisories
 (5 high, 9 moderate, 2 low), also observed before the pilot. That benchmark
 exited with failure for the audit; these timings do not establish release
-readiness. A subsequent [dependency security follow-up](../RELEASING.md#dependency-security-follow-up--2026-10-25)
+readiness. A subsequent [dependency security follow-up](../RELEASING.md#security-overrides)
 patched those dependencies, and a fresh `pnpm check:security` reported no known
 vulnerabilities. Both affected and full validation retain the live audit gate.
 The original timing samples were not rerun or rewritten after remediation.

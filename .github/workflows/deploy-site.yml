@@ -101,7 +101,7 @@ jobs:
         if: steps.deploy-toolchain-cache.outputs.cache-hit != 'true'
         run: |
           pnpm --frozen-lockfile --ignore-scripts \
-            --filter @quality-preset-e2e/quality-monorepo install
+            --filter @quality/monorepo install
           expected_wrangler_version="$(node -p "require('./package.json').devDependencies.wrangler")"
           test "$(node_modules/.bin/wrangler --version)" = "$expected_wrangler_version"
           mkdir -p .deploy

@@ -801,6 +801,10 @@ fn validate_single_line(name: &str, value: &str) -> Result<()> {
 }
 
 fn github_project_setup(project: &Project, install_command: &str) -> String {
+    let install_tilde = format!(
+        "      - name: Install tilde\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v{version}/install.sh | sh -s -- santi020k/tilde v{version}\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"",
+        version = presets::TILDE_VERSION
+    );
     let mut steps = Vec::new();
     if install_command
         .split_ascii_whitespace()
@@ -852,9 +856,7 @@ fn github_project_setup(project: &Project, install_command: &str) -> String {
         );
     }
     if detected_tool(project, "tilde") {
-        steps.push(
-            "      - name: Install tilde\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.1.0/install.sh | sh -s -- santi020k/tilde v0.1.0\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"",
-        );
+        steps.push(&install_tilde);
     }
     if detected_tool(project, "swiftlint") {
         steps.push("      - name: Install SwiftLint\n        run: brew install swiftlint");
