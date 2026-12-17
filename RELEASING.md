@@ -144,6 +144,14 @@ If a release run fails after npm published some packages, use **Re-run failed
 jobs**. npm versions cannot be replaced, so the job publishes only the packages
 that npm does not have yet. A defect in a published package needs a new version.
 
+**Re-run failed jobs** runs the workflow of the original commit, so it cannot
+recover from a defect in `release.yml` itself. Fix the workflow in a pull
+request and merge it. A push starts a release only when a version file changes,
+so the merge publishes nothing. Then start **Release** on `main` from the
+Actions tab, or with `gh workflow run release.yml --ref main`. The new run
+builds and checks again, and publishes only what npm and crates.io do not have
+yet.
+
 ### Set up crates.io
 
 crates.io also publishes through trusted publishing, so no crates.io token is

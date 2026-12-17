@@ -529,7 +529,9 @@ jobs:
           path: packs
       - name: Publish the packages that npm does not have
         run: |
-          main="packs/santi020k-quality-$VERSION.tgz"
+          # npm 12 reads `packs/name.tgz` as the GitHub repository `packs/name.tgz` and refuses
+          # to fetch it, so every tarball path starts with `./`.
+          main="./packs/santi020k-quality-$VERSION.tgz"
           test -f "$main"
           # Like `quality release`: a prerelease goes to its own tag, such as `rc`, and an older
           # line, such as 4.0.1 after 4.1.0, to `release-4.0` instead of `latest`.
@@ -560,7 +562,7 @@ jobs:
             }
           }
           # The binaries come first, so that @santi020k/quality never names one that npm lacks.
-          for tarball in packs/*.tgz; do
+          for tarball in ./packs/*.tgz; do
             if [ "$tarball" != "$main" ]; then publish "$tarball"; fi
           done
           publish "$main"
