@@ -18,7 +18,8 @@ fn preset_list_and_show_describe_all_profiles() {
     let strict = quality(temp.path(), &["preset", "show", "strict"]);
     assert!(strict.status.success());
     let stdout = String::from_utf8_lossy(&strict.stdout);
-    assert!(stdout.contains("JavaScript: Pawl with @santi020k/pawl-policy"));
+    assert!(stdout.contains("JavaScript: Pawl with @santi020k/pawl-policy, Knip, and Tilde"));
+    assert!(stdout.contains("Spelling: Tilde, unless the repository already runs CSpell"));
     assert!(stdout.contains("github-actions"));
 }
 
@@ -117,9 +118,18 @@ fn javascript_presets_run_pawl() {
             assert!(config["tools"].get(tool).is_none());
         }
         let extras = profile != "minimal";
-        for file in ["knip.json", "cspell.config.yaml"] {
+        for file in ["knip.json", "tilde.toml"] {
             assert_eq!(temp.path().join(file).exists(), extras, "{profile}: {file}");
         }
+        assert!(!temp.path().join("cspell.config.yaml").exists());
+        assert_eq!(stdout.contains("@santi020k/tilde@"), extras, "{stdout}");
+        assert_eq!(config["tools"]["tilde"]["enabled"] == true, extras);
+
+        // The package manager installs Tilde with the other development tools.
+        let setup = quality(temp.path(), &["preset", "setup"]);
+        let setup = String::from_utf8_lossy(&setup.stdout);
+        assert_eq!(setup.contains("@santi020k/tilde@"), extras, "{setup}");
+        assert!(!setup.contains("cargo install"), "{setup}");
 
         // Installing Pawl must not make the applied preset look outdated.
         fs::write(
@@ -149,13 +159,8 @@ fn presets_replace_the_eslint_files_they_generated_before() {
             r#"{"schema_version":1,"catalog_version":2,"profile":"minimal","ecosystems":["java-script"],"gate":"auto","managed_files":{"eslint.config.mjs":"fnv1a64:__HASH__"},"dependencies":{}}"#,
         ),
     ];
-    let hash = b"outdated\n"
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |value, byte| {
-            (value ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-        });
     for (path, contents) in files {
-        let contents = contents.replace("__HASH__", &format!("{hash:016x}"));
+        let contents = contents.replace("fnv1a64:__HASH__", &fingerprint(b"outdated\n"));
         fs::write(temp.path().join(path), contents).unwrap();
     }
     let diff = quality(temp.path(), &["preset", "diff"]);
@@ -220,21 +225,52 @@ fn presets_add_pawl_unless_the_gate_already_runs_it() {
 
 #[test]
 fn preset_updates_leave_one_spelling_adapter_when_tilde_arrives() {
-    for (file, contents, adapter, config_file) in [
+    for (file, contents, ecosystem, adapter, config_file) in [
         (
             "package.json",
             r#"{"devDependencies":{"cspell":"10.1.0"}}"#,
+            "java-script",
             "cspell",
             "cspell.config.yaml",
         ),
-        ("tool.py", "value = 1\n", "codespell", ".codespellrc"),
-        ("lib.rs", "pub fn value() {}\n", "typos", "_typos.toml"),
+        (
+            "tool.py",
+            "value = 1\n",
+            "python",
+            "codespell",
+            ".codespellrc",
+        ),
+        (
+            "lib.rs",
+            "pub fn value() {}\n",
+            "rust",
+            "typos",
+            "_typos.toml",
+        ),
     ] {
         let temp = tempfile::tempdir().unwrap();
         fs::write(temp.path().join(file), contents).unwrap();
-        let output = quality(temp.path(), &["preset", "apply", "recommended"]);
+        // A preset from before Tilde was the default generated this file.
+        fs::write(temp.path().join(config_file), "generated\n").unwrap();
+        fs::write(
+            temp.path().join(".quality-preset.json"),
+            format!(
+                r#"{{"schema_version":1,"catalog_version":2,"profile":"recommended","ecosystems":["{ecosystem}"],"gate":"auto","managed_files":{{"{config_file}":"{}"}},"dependencies":{{}}}}"#,
+                fingerprint(b"generated\n")
+            ),
+        )
+        .unwrap();
+
+        // The repository keeps that adapter, and the preset keeps its file current.
+        let output = quality(temp.path(), &["preset", "update"]);
         assert!(output.status.success(), "{output:?}");
-        assert!(temp.path().join(config_file).exists());
+        let generated = fs::read_to_string(temp.path().join(config_file)).unwrap();
+        assert_ne!(generated, "generated\n", "{adapter}");
+        assert!(!temp.path().join("tilde.toml").exists(), "{adapter}");
+        let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
+        let config: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+        assert_eq!(config["tools"][adapter]["enabled"], true, "{adapter}");
+        assert!(config["tools"].get("tilde").is_none(), "{adapter}");
 
         fs::write(temp.path().join("tilde.toml"), "words = []\n").unwrap();
         // The second update no longer knows that a preset generated the file.
@@ -250,52 +286,173 @@ fn preset_updates_leave_one_spelling_adapter_when_tilde_arrives() {
     }
 }
 
+/// The spelling adapters that a dry run enables, from its `quality.yml` preview.
+fn spelling_adapters(stdout: &str) -> Vec<&'static str> {
+    ["cspell", "codespell", "typos", "tilde"]
+        .into_iter()
+        .filter(|adapter| stdout.contains(&format!("\n  {adapter}:")))
+        .collect()
+}
+
 #[test]
-fn presets_select_one_spelling_adapter_for_each_repository() {
-    let python = tempfile::tempdir().unwrap();
-    fs::write(
-        python.path().join("pyproject.toml"),
-        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n",
-    )
-    .unwrap();
-    fs::write(python.path().join("app.py"), "value = 1\n").unwrap();
-    let output = quality(
-        python.path(),
-        &["preset", "apply", "recommended", "--dry-run"],
-    );
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Ecosystems: python"));
-    assert!(stdout.contains("--- .codespellrc"));
-    assert!(stdout.contains(".venv,coverage,dist,node_modules,target,venv"));
-    assert!(stdout.contains("\n  codespell:"));
-    assert!(!stdout.contains("\n  cspell:"));
-    assert!(!stdout.contains("\n  typos:"));
+fn presets_choose_tilde_for_every_language() {
+    for (file, contents, words) in [
+        (
+            "app.ts",
+            "export const value = 1;\n",
+            r#"words = ["santi"]"#,
+        ),
+        ("app.py", "value = 1\n", "words = []"),
+        ("lib.rs", "pub fn value() {}\n", "words = []"),
+        ("App.swift", "struct App {}\n", "words = []"),
+        ("Main.kt", "class Main\n", "words = []"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join(file), contents).unwrap();
+        let output = quality(
+            temp.path(),
+            &["preset", "apply", "recommended", "--dry-run"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(spelling_adapters(&stdout), ["tilde"], "{file}");
+        // The JavaScript files a preset writes name the @santi020k packages.
+        let seed = format!(
+            "--- tilde.toml\nlanguages = [\"en\"]\n{words}\n\n[files]\nexclude = [\"coverage/\", \"dist/\", \"target/\"]\n"
+        );
+        assert!(stdout.contains(&seed), "{file}: {stdout}");
+        let javascript = file == "app.ts";
+        assert_eq!(stdout.contains("@santi020k/tilde@"), javascript, "{file}");
+        assert_eq!(
+            stdout.contains(r#""ignoreDependencies": ["@santi020k/tilde"]"#),
+            javascript,
+            "{file}"
+        );
+        for generated in ["cspell.config.yaml", ".codespellrc", "_typos.toml"] {
+            assert!(!stdout.contains(generated), "{file}: {generated}");
+        }
+    }
 
-    let rust = tempfile::tempdir().unwrap();
-    fs::write(rust.path().join("lib.rs"), "pub fn value() {}\n").unwrap();
-    let output = quality(
-        rust.path(),
-        &["preset", "apply", "recommended", "--dry-run"],
-    );
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("--- _typos.toml"));
-    assert!(stdout.contains("\n  typos:"));
-    assert!(!stdout.contains("\n  cspell:"));
-    assert!(!stdout.contains("\n  codespell:"));
+    // Python checks spelling even in the minimal profile; the others leave it out.
+    for (file, contents, adapters) in [
+        ("app.py", "value = 1\n", &["tilde"][..]),
+        ("app.ts", "export const value = 1;\n", &[]),
+        ("lib.rs", "pub fn value() {}\n", &[]),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join(file), contents).unwrap();
+        let output = quality(temp.path(), &["preset", "apply", "minimal", "--dry-run"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            spelling_adapters(&String::from_utf8_lossy(&output.stdout)),
+            adapters,
+            "{file}"
+        );
+    }
+}
 
-    fs::write(rust.path().join("tilde.toml"), "words = []\n").unwrap();
-    let output = quality(
-        rust.path(),
-        &["preset", "apply", "recommended", "--dry-run"],
+#[test]
+fn presets_keep_the_spell_checker_a_repository_already_runs() {
+    for (files, adapter, generated) in [
+        // A repository that configured Tilde keeps its own configuration.
+        (
+            &[
+                ("lib.rs", "pub fn value() {}\n"),
+                ("tilde.toml", "words = []\n"),
+            ][..],
+            "tilde",
+            None,
+        ),
+        (
+            &[
+                ("app.ts", "export const value = 1;\n"),
+                ("cspell.json", "{}\n"),
+            ],
+            "cspell",
+            None,
+        ),
+        // CSpell without a configuration of its own gets the one presets wrote before.
+        (
+            &[
+                ("app.ts", "export const value = 1;\n"),
+                ("package.json", r#"{"devDependencies":{"cspell":"10.1.0"}}"#),
+            ],
+            "cspell",
+            Some("cspell.config.yaml"),
+        ),
+        (
+            &[
+                ("app.py", "value = 1\n"),
+                ("pyproject.toml", "[tool.codespell]\nskip = \"build\"\n"),
+            ],
+            "codespell",
+            None,
+        ),
+        (
+            &[
+                ("lib.rs", "pub fn value() {}\n"),
+                ("_typos.toml", "[default]\nextend-ignore-re = []\n"),
+            ],
+            "typos",
+            None,
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        for (path, contents) in files {
+            fs::write(temp.path().join(path), contents).unwrap();
+        }
+        let output = quality(
+            temp.path(),
+            &["preset", "apply", "recommended", "--dry-run"],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(spelling_adapters(&stdout), [adapter], "{adapter}: {stdout}");
+        for file in [
+            "tilde.toml",
+            "cspell.config.yaml",
+            ".codespellrc",
+            "_typos.toml",
+        ] {
+            assert_eq!(
+                stdout.contains(&format!("--- {file}")),
+                generated == Some(file),
+                "{adapter}: {file}"
+            );
+        }
+
+        // A configuration the repository wrote itself is never a conflict.
+        let applied = quality(temp.path(), &["preset", "apply", "recommended"]);
+        assert!(applied.status.success(), "{applied:?}");
+        for (path, contents) in files {
+            assert_eq!(
+                fs::read_to_string(temp.path().join(path)).unwrap(),
+                *contents
+            );
+        }
+    }
+}
+
+#[test]
+fn presets_write_tilde_toml_once_and_leave_it_to_the_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("lib.rs"), "pub fn value() {}\n").unwrap();
+    let apply = ["preset", "apply", "recommended", "--only", "rust"];
+    assert!(quality(temp.path(), &apply).status.success());
+    let metadata = fs::read_to_string(temp.path().join(".quality-preset.json")).unwrap();
+    assert!(!metadata.contains("tilde.toml"), "{metadata}");
+
+    // Words that `tilde ignore` adds are the repository's own.
+    let words = "languages = [\"en\"]\nwords = [\"Kubernetes\"]\n";
+    fs::write(temp.path().join("tilde.toml"), words).unwrap();
+    let diff = quality(temp.path(), &["preset", "diff"]);
+    assert!(diff.status.success(), "{diff:?}");
+    assert!(quality(temp.path(), &["preset", "update"]).status.success());
+    assert!(quality(temp.path(), &apply).status.success());
+    assert_eq!(
+        fs::read_to_string(temp.path().join("tilde.toml")).unwrap(),
+        words
     );
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("\n  tilde:"));
-    assert!(!stdout.contains("tilde.toml"));
-    assert!(!stdout.contains("_typos.toml"));
-    assert!(!stdout.contains("\n  typos:"));
 }
 
 #[test]
@@ -329,12 +486,14 @@ fn preset_apply_is_idempotent_and_refuses_conflicts_before_writing() {
         ],
     );
     assert!(forced.status.success());
+    assert!(String::from_utf8_lossy(&forced.stdout).contains("5 written, 0 unchanged"));
     let repeated = quality(
         temp.path(),
         &["preset", "apply", "recommended", "--only", "rust"],
     );
     assert!(repeated.status.success());
-    assert!(String::from_utf8_lossy(&repeated.stdout).contains("0 written, 5 unchanged"));
+    // The tilde.toml it wrote belongs to the repository now.
+    assert!(String::from_utf8_lossy(&repeated.stdout).contains("0 written, 4 unchanged"));
 }
 
 #[test]
@@ -634,4 +793,14 @@ fn preset_setup_install_executes_supported_native_steps() {
         fs::read_to_string(temp.path().join("native-setup-arguments.txt")).unwrap(),
         "component\nadd\nrustfmt\nclippy\n"
     );
+}
+
+/// The fingerprint that preset metadata records for a generated file.
+fn fingerprint(contents: &[u8]) -> String {
+    let hash = contents
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |value, byte| {
+            (value ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("fnv1a64:{hash:016x}")
 }

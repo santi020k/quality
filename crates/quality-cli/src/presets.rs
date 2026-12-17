@@ -15,6 +15,8 @@ pub const PAWL_VERSION: &str = "1.0.0";
 pub const BIOME_VERSION: &str = "2.6.10";
 // The install hint in tools.rs, the workflows, and the docs repeat this one; tests compare them.
 pub const TILDE_VERSION: &str = "1.1.0";
+/// The package that installs Tilde in a JavaScript repository.
+const TILDE_PACKAGE: &str = "@santi020k/tilde";
 const CSPELL_VERSION: &str = "10.1.0";
 const CODESPELL_VERSION: &str = "2.4.3";
 const KNIP_VERSION: &str = "6.32.2";
@@ -33,7 +35,8 @@ const RETIRED_FILES: [(&str, &str); 2] = [
     ("prettier.config.mjs", "prettier"),
 ];
 
-/// The file that configures each spelling adapter. A preset uses one adapter at a time.
+/// The file that a preset generates for each spelling adapter other than Tilde. A preset uses
+/// one adapter at a time.
 const SPELLING_FILES: [(&str, &str); 3] = [
     ("cspell.config.yaml", "cspell"),
     (".codespellrc", "codespell"),
@@ -45,6 +48,17 @@ enum FileOwnership {
     Replace,
     Merge,
     Metadata,
+    /// Written only when it is missing. It then belongs to the repository, so the metadata
+    /// records no fingerprint for it and later edits are never conflicts.
+    Seed,
+}
+
+/// The spell checker that a preset enables.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Spelling {
+    adapter: &'static str,
+    /// Whether the preset writes the adapter's configuration file.
+    generates_config: bool,
 }
 
 #[derive(Debug)]
@@ -60,6 +74,7 @@ struct PresetPlan {
     ecosystems: BTreeSet<PresetEcosystem>,
     files: Vec<PresetFile>,
     dependencies: BTreeMap<&'static str, &'static str>,
+    spelling: Option<Spelling>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -157,12 +172,15 @@ pub fn print_profile(profile: PresetProfile) {
         }
         PresetProfile::Recommended => {
             println!("Balanced defaults plus spelling and unused-code checks.");
-            println!("JavaScript: Pawl with its standard policy, Knip, and CSpell");
+            println!("JavaScript: Pawl with its standard policy, Knip, and Tilde");
         }
         PresetProfile::Strict => {
             println!("Tighter complexity/size limits and warnings promoted to failures.");
-            println!("JavaScript: Pawl with @santi020k/pawl-policy, Knip, and CSpell");
+            println!("JavaScript: Pawl with @santi020k/pawl-policy, Knip, and Tilde");
         }
+    }
+    if profile != PresetProfile::Minimal {
+        println!("Spelling: Tilde, unless the repository already runs CSpell, Codespell, or Typos");
     }
     println!("Ecosystems: javascript, python, rust, swift, kotlin, github-actions");
     println!("Use `quality preset apply {profile} --dry-run` for a repository-specific preview.");
@@ -370,7 +388,9 @@ pub fn setup(project: &Project, install: bool) -> Result<()> {
             install,
         )?;
     }
-    match selected_spelling_adapter(project, profile, &ecosystems) {
+    // In a JavaScript repository, the development tools above already install Tilde.
+    let tilde_installed = plan.dependencies.contains_key(TILDE_PACKAGE);
+    match plan.spelling.map(|spelling| spelling.adapter) {
         Some("codespell") if which::which("codespell").is_err() => setup_step(
             project,
             "Codespell",
@@ -384,7 +404,7 @@ pub fn setup(project: &Project, install: bool) -> Result<()> {
             ],
             install,
         )?,
-        Some("tilde") if which::which("tilde").is_err() => setup_step(
+        Some("tilde") if !tilde_installed && which::which("tilde").is_err() => setup_step(
             project,
             "Tilde",
             &[
@@ -456,13 +476,18 @@ fn build_plan(
     let mut files = Vec::new();
     let mut tools = BTreeSet::new();
     let mut dependencies = BTreeMap::new();
+    let previous = load_metadata_optional(&project.root)?;
+    let spelling = selected_spelling(project, profile, &ecosystems, previous.as_ref());
 
     if ecosystems.contains(&PresetEcosystem::JavaScript) {
+        let spelling_package = spelling.and_then(|spelling| spelling_package(spelling.adapter));
         // A repository that wrote its own policy as code keeps it.
         if !crate::tools::has_pawl_module_config(project) {
+            let generated_cspell = spelling
+                .is_some_and(|spelling| spelling.adapter == "cspell" && spelling.generates_config);
             files.push(PresetFile {
                 path: PathBuf::from("pawl.config.json"),
-                contents: pawl_config(profile),
+                contents: pawl_config(profile, generated_cspell),
                 ownership: FileOwnership::Replace,
             });
         }
@@ -475,9 +500,15 @@ fn build_plan(
             tools.insert("astro-check".to_owned());
         }
         if profile != PresetProfile::Minimal {
-            files.push(knip_config(profile));
+            files.push(knip_config(
+                profile,
+                spelling_package.map(|(package, _)| package),
+            ));
             dependencies.insert("knip", KNIP_VERSION);
             tools.insert("knip".to_owned());
+        }
+        if let Some((package, version)) = spelling_package {
+            dependencies.insert(package, version);
         }
     }
 
@@ -540,27 +571,16 @@ fn build_plan(
         tools.insert("actionlint".to_owned());
     }
 
-    match selected_spelling_adapter(project, profile, &ecosystems) {
-        Some("cspell") => {
-            files.push(cspell_config());
-            dependencies.insert("cspell", CSPELL_VERSION);
-            tools.insert("cspell".to_owned());
+    if let Some(spelling) = spelling {
+        tools.insert(spelling.adapter.to_owned());
+        if spelling.generates_config {
+            files.push(spelling_config(
+                spelling.adapter,
+                ecosystems.contains(&PresetEcosystem::JavaScript),
+            ));
         }
-        Some("codespell") => {
-            files.push(codespell_config());
-            tools.insert("codespell".to_owned());
-        }
-        Some("typos") => {
-            files.push(typos_config());
-            tools.insert("typos".to_owned());
-        }
-        Some("tilde") => {
-            tools.insert("tilde".to_owned());
-        }
-        _ => {}
     }
 
-    let previous = load_metadata_optional(&project.root)?;
     let retired = previously_managed(previous.as_ref(), &RETIRED_FILES);
     let disabled: Vec<&str> = previously_managed(previous.as_ref(), &SPELLING_FILES)
         .into_iter()
@@ -587,6 +607,7 @@ fn build_plan(
         ecosystems,
         files,
         dependencies,
+        spelling,
     };
     attach_metadata(&mut plan, gate)?;
     plan.files.sort_by(|left, right| left.path.cmp(&right.path));
@@ -624,6 +645,7 @@ fn attach_metadata(plan: &mut PresetPlan, gate: GateProfile) -> Result<()> {
     let managed_files = plan
         .files
         .iter()
+        .filter(|file| file.ownership != FileOwnership::Seed)
         .map(|file| {
             (
                 file.path.display().to_string(),
@@ -714,60 +736,150 @@ fn has_astro(project: &Project) -> bool {
         .any(|name| project.has_file(name))
 }
 
-fn pawl_config(profile: PresetProfile) -> String {
+fn pawl_config(profile: PresetProfile, generated_cspell: bool) -> String {
     let policy = if profile == PresetProfile::Strict {
         "  \"extends\": [\"@santi020k/pawl-policy\"],\n"
     } else {
         ""
     };
+    let cspell = if generated_cspell {
+        "\"cspell.config.yaml\", "
+    } else {
+        ""
+    };
     // Formatting the generated files would make them look like user changes.
     format!(
-        "{{\n{policy}  \"ignore\": [\".quality-preset.json\", \"cspell.config.yaml\", \"knip.json\", \"pawl.config.json\", \"quality.yml\"]\n}}\n"
+        "{{\n{policy}  \"ignore\": [\".quality-preset.json\", {cspell}\"knip.json\", \"pawl.config.json\", \"quality.yml\"]\n}}\n"
     )
 }
 
-fn knip_config(profile: PresetProfile) -> PresetFile {
-    // Knip finds Pawl and Biome itself, but not a policy named only in pawl.config.json.
-    let ignored = if profile == PresetProfile::Strict {
-        "\"@santi020k/pawl-policy\", \"cspell\""
+fn knip_config(profile: PresetProfile, spelling_package: Option<&str>) -> PresetFile {
+    // Knip finds Pawl and Biome itself, but not a policy named only in pawl.config.json, or a
+    // spell checker that only Quality runs.
+    let ignored = (profile == PresetProfile::Strict)
+        .then_some("@santi020k/pawl-policy")
+        .into_iter()
+        .chain(spelling_package)
+        .map(|package| format!("\"{package}\""))
+        .collect::<Vec<_>>();
+    let ignored = if ignored.is_empty() {
+        String::new()
     } else {
-        "\"cspell\""
+        format!(",\n  \"ignoreDependencies\": [{}]", ignored.join(", "))
     };
     PresetFile {
         path: PathBuf::from("knip.json"),
         contents: format!(
-            "{{\n  \"$schema\": \"https://unpkg.com/knip@6/schema.json\",\n  \"ignoreDependencies\": [{ignored}]\n}}\n"
+            "{{\n  \"$schema\": \"https://unpkg.com/knip@6/schema.json\"{ignored}\n}}\n"
         ),
         ownership: FileOwnership::Replace,
     }
 }
 
-fn selected_spelling_adapter(
+/// Chooses the one spell checker a preset enables. Presets choose Tilde, but a repository
+/// keeps a spell checker that Quality already runs for it, so a preset never switches one
+/// silently.
+fn selected_spelling(
     project: &Project,
     profile: PresetProfile,
     ecosystems: &BTreeSet<PresetEcosystem>,
-) -> Option<&'static str> {
+    previous: Option<&PresetMetadata>,
+) -> Option<Spelling> {
     // A repository that already configured Tilde keeps it as its only spell checker.
     if ["tilde.toml", ".tilde.toml"]
         .iter()
         .any(|name| project.has_file(name))
     {
-        return Some("tilde");
+        return Some(Spelling {
+            adapter: "tilde",
+            generates_config: false,
+        });
     }
+    if !checks_spelling(profile, ecosystems) {
+        return None;
+    }
+    let detected = |adapter: &str| {
+        crate::tools::catalog()
+            .into_iter()
+            .any(|tool| tool.id == adapter && tool.detect(project))
+    };
+    // The file an earlier preset generated stays managed while its adapter runs.
+    if let Some(adapter) = previously_managed(previous, &SPELLING_FILES)
+        .into_iter()
+        .find(|adapter| detected(adapter))
+    {
+        return Some(Spelling {
+            adapter,
+            generates_config: true,
+        });
+    }
+    if let Some(adapter) = ["cspell", "codespell", "typos"]
+        .into_iter()
+        .find(|adapter| detected(adapter))
+    {
+        // The repository's own configuration stays as it is. CSpell also runs from its package
+        // alone, and then gets the configuration that presets wrote before.
+        let generates_config = adapter == "cspell"
+            && !crate::tools::CSPELL_CONFIG_FILES
+                .iter()
+                .any(|name| project.has_file(name));
+        return Some(Spelling {
+            adapter,
+            generates_config,
+        });
+    }
+    Some(Spelling {
+        adapter: "tilde",
+        generates_config: true,
+    })
+}
+
+/// Whether the profile checks spelling in these ecosystems. JavaScript and the native
+/// languages leave it to `recommended` and `strict`; Python has it in every profile.
+fn checks_spelling(profile: PresetProfile, ecosystems: &BTreeSet<PresetEcosystem>) -> bool {
     if ecosystems.contains(&PresetEcosystem::JavaScript) {
-        return (profile != PresetProfile::Minimal).then_some("cspell");
+        return profile != PresetProfile::Minimal;
     }
-    if ecosystems.contains(&PresetEcosystem::Python) {
-        return Some("codespell");
+    ecosystems.contains(&PresetEcosystem::Python)
+        || (profile != PresetProfile::Minimal
+            && ecosystems.iter().any(|ecosystem| {
+                matches!(
+                    ecosystem,
+                    PresetEcosystem::Rust | PresetEcosystem::Swift | PresetEcosystem::Kotlin
+                )
+            }))
+}
+
+/// The development dependency that installs a spell checker in a JavaScript repository.
+fn spelling_package(adapter: &str) -> Option<(&'static str, &'static str)> {
+    match adapter {
+        "cspell" => Some(("cspell", CSPELL_VERSION)),
+        "tilde" => Some((TILDE_PACKAGE, TILDE_VERSION)),
+        _ => None,
     }
-    (profile != PresetProfile::Minimal
-        && ecosystems.iter().any(|ecosystem| {
-            matches!(
-                ecosystem,
-                PresetEcosystem::Rust | PresetEcosystem::Swift | PresetEcosystem::Kotlin
-            )
-        }))
-    .then_some("typos")
+}
+
+fn spelling_config(adapter: &str, javascript: bool) -> PresetFile {
+    match adapter {
+        "cspell" => cspell_config(),
+        "codespell" => codespell_config(),
+        "typos" => typos_config(),
+        _ => tilde_config(javascript),
+    }
+}
+
+/// A starting `tilde.toml`, which the repository then owns and adds its words to with
+/// `tilde ignore`. Tilde skips dotfiles, so it never reads the baseline or the preset metadata.
+fn tilde_config(javascript: bool) -> PresetFile {
+    // The JavaScript files a preset writes name the @santi020k packages.
+    let words = if javascript { "\"santi\"" } else { "" };
+    PresetFile {
+        path: PathBuf::from("tilde.toml"),
+        contents: format!(
+            "languages = [\"en\"]\nwords = [{words}]\n\n[files]\nexclude = [\"coverage/\", \"dist/\", \"target/\"]\n"
+        ),
+        ownership: FileOwnership::Seed,
+    }
 }
 
 fn cspell_config() -> PresetFile {
@@ -971,9 +1083,10 @@ fn collect_diff(
         let label = file.path.display();
         if !path.exists() {
             changes.push(format!("A {label}"));
-        } else if fs::read_to_string(&path)
-            .with_context(|| format!("could not read {}", path.display()))?
-            != file.contents
+        } else if file.ownership != FileOwnership::Seed
+            && fs::read_to_string(&path)
+                .with_context(|| format!("could not read {}", path.display()))?
+                != file.contents
         {
             changes.push(format!("M {label}"));
         }
@@ -1016,7 +1129,8 @@ fn write_plan(
     let mut unchanged = 0;
     for file in &plan.files {
         let path = project.root.join(&file.path);
-        if fs::read_to_string(&path).ok().as_deref() == Some(file.contents.as_str()) {
+        let kept = file.ownership == FileOwnership::Seed && path.exists();
+        if kept || fs::read_to_string(&path).ok().as_deref() == Some(file.contents.as_str()) {
             unchanged += 1;
             continue;
         }

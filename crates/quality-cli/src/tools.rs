@@ -1287,22 +1287,25 @@ fn package_json_named(path: &Path, name: &str) -> bool {
         .is_some_and(|manifest| manifest.get("name").and_then(|value| value.as_str()) == Some(name))
 }
 
+/// The files that configure CSpell.
+pub(crate) const CSPELL_CONFIG_FILES: [&str; 10] = [
+    "cspell.json",
+    "cspell.yaml",
+    "cspell.yml",
+    "cspell.config.js",
+    "cspell.config.mjs",
+    "cspell.config.cjs",
+    "cspell.config.json",
+    "cspell.config.ts",
+    "cspell.config.yaml",
+    "cspell.config.yml",
+];
+
 fn detects_cspell(project: &Project) -> bool {
     package_manifest_uses(project, "cspell")
-        || [
-            "cspell.json",
-            "cspell.yaml",
-            "cspell.yml",
-            "cspell.config.js",
-            "cspell.config.mjs",
-            "cspell.config.cjs",
-            "cspell.config.json",
-            "cspell.config.ts",
-            "cspell.config.yaml",
-            "cspell.config.yml",
-        ]
-        .iter()
-        .any(|name| project.has_file(name))
+        || CSPELL_CONFIG_FILES
+            .iter()
+            .any(|name| project.has_file(name))
 }
 
 fn detects_codespell(project: &Project) -> bool {

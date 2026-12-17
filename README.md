@@ -364,12 +364,14 @@ Run `quality preset setup` for platform-aware Python, Rust, Swift, Kotlin,
 Android, spelling, and Actionlint setup guidance. Add `--install` to execute
 supported commands.
 
-Presets select one spelling adapter: CSpell for JavaScript repositories,
-Codespell for Python repositories, and Typos for other recommended or strict
-native-language repositories. A repository with a `tilde.toml` keeps
-[Tilde](https://github.com/santi020k/tilde) instead. Explicit `quality.yml` configuration can enable
-a different combination. Tilde is the recommended spell checker: it checks a large
-repository in under a second. Run `tilde import cspell.config.yaml` to move from CSpell.
+Presets select one spelling adapter, [Tilde](https://github.com/santi020k/tilde),
+which checks a large repository in under a second. They write a starting
+`tilde.toml` that the repository owns from then on, and JavaScript repositories
+get `@santi020k/tilde` as a pinned development dependency. A repository that
+already runs CSpell, Codespell, or Typos keeps it. To move to Tilde, run
+`tilde import cspell.config.yaml` or add a `tilde.toml`, then
+`quality preset update`. Explicit `quality.yml` configuration can enable a
+different combination.
 
 The adapters use repository-local executables where that is conventional:
 `./gradlew` for Android and `node_modules/.bin` for JavaScript and Tilde. Other tools are

@@ -143,11 +143,12 @@ tilde check
 ```
 
 Then remove the CSpell configuration and dependency, and replace `cspell` with
-`tilde` in `quality.yml`. Tilde is an early release with binaries for macOS,
-Linux, and Windows. CSpell, Codespell, and Typos remain
-supported, and presets still choose them unless the repository has a
-`tilde.toml`. With one, `quality preset update` removes the spelling configuration
-that a preset generated and turns its adapter off.
+`tilde` in `quality.yml`. Tilde has binaries for macOS, Linux, and Windows, and
+an npm package, `@santi020k/tilde`. CSpell, Codespell, and Typos remain
+supported. Presets now choose Tilde, but a repository keeps the spell checker it
+already runs, so `quality preset update` changes nothing until the repository has
+a `tilde.toml`. Then it removes the spelling configuration that a preset generated
+and turns its adapter off. See the [spelling policy](/presets/#spelling-policy).
 
 ## Check the santi020k tools
 
