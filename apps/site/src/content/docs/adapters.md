@@ -142,21 +142,29 @@ code and documentation. Quality runs it when the repository has a `tilde.toml` o
 everything when that configuration changes. A report that was cut short fails
 instead of passing.
 
+Unknown and forbidden words are warnings. A forbidden word names what to use
+instead, from `flag-words` in `tilde.toml`. Findings leave out Tilde's spelling
+suggestions, which change with its dictionaries, so a baseline still matches after
+a Tilde update. Run `tilde check` to see them.
+
 Install it on macOS, Linux, or Windows. On Windows, run the installer in Git Bash:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.2.1/install.sh \
-  | sh -s -- santi020k/tilde v0.2.1
+curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.5.0/install.sh \
+  | sh -s -- santi020k/tilde v0.5.0
 ```
 
 With Rust installed, you can use Cargo instead:
 
 ```bash
-cargo install --git https://github.com/santi020k/tilde --tag v0.2.1 --locked
+cargo install --git https://github.com/santi020k/tilde --tag v0.5.0 --locked
 ```
 
 `quality ci github` and `quality release workflow` add the installation step to
-the workflows they generate. To move from CSpell, run
+the workflows they generate. It also runs `tilde install`, which installs the
+languages that `tilde.toml` names and does nothing when there are none. In a
+workflow you write yourself, run `tilde install` before Quality when `tilde.toml`
+names a language other than English. To move from CSpell, run
 `tilde import cspell.config.yaml`, then remove the CSpell configuration so that
 only one spell checker runs. Existing `cspell:ignore` comments keep working.
 

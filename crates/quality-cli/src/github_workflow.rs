@@ -124,8 +124,10 @@ pub fn validate_single_line(name: &str, value: &str) -> Result<()> {
 }
 
 pub fn project_setup(project: &Project, install_command: &str) -> String {
+    // `tilde install` fetches the languages that tilde.toml names beyond the built-in ones, and
+    // does nothing when there are none. Without them, `tilde check` cannot run.
     let install_tilde = format!(
-        "      - name: Install tilde\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v{version}/install.sh | sh -s -- santi020k/tilde v{version}\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"",
+        "      - name: Install tilde\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v{version}/install.sh | sh -s -- santi020k/tilde v{version}\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"\n          \"$HOME/.local/bin/tilde\" install",
         version = crate::presets::TILDE_VERSION
     );
     let mut steps = Vec::new();
@@ -204,12 +206,33 @@ fn detected_tool(project: &Project, id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_single_line;
+    use super::{project_setup, validate_single_line};
+    use crate::project::Project;
 
     #[test]
     fn rejects_empty_or_multiline_shared_values() {
         assert!(validate_single_line("--command", "").is_err());
         assert!(validate_single_line("--command", "pnpm run check\npnpm test").is_err());
         assert!(validate_single_line("--command", "pnpm run verify").is_ok());
+    }
+
+    #[test]
+    fn tilde_setup_installs_the_recommended_release_and_its_languages() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("tilde.toml"),
+            "languages = [\"en\", \"es\"]\n",
+        )
+        .unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let setup = project_setup(&project, "true");
+        let version = crate::presets::TILDE_VERSION;
+        assert!(
+            setup.contains(&format!("santi020k/tilde/v{version}/install.sh")),
+            "{setup}"
+        );
+        let install = setup.find("santi020k/tilde v").unwrap();
+        let languages = setup.find("\"$HOME/.local/bin/tilde\" install").unwrap();
+        assert!(install < languages, "{setup}");
     }
 }

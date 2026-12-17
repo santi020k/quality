@@ -524,12 +524,40 @@ enum TildeRecord {
         column: u64,
         rule: String,
         word: String,
+        /// Names the rule and the word without the suggestions. Tilde writes it from 0.5.0.
+        #[serde(default)]
+        message: Option<String>,
         suggestions: Vec<String>,
     },
     Summary {
         version: u32,
         findings: usize,
     },
+}
+
+/// The message of a Tilde finding. It is part of the baseline fingerprint, so it leaves out
+/// dictionary suggestions, which change with Tilde's dictionaries and installed languages. The
+/// replacements of a forbidden word stay: they come from `flag-words` in the project's own
+/// `tilde.toml`.
+fn tilde_message(
+    rule: &str,
+    word: &str,
+    message: Option<String>,
+    suggestions: &[String],
+) -> String {
+    let message = message.unwrap_or_else(|| match rule {
+        "forbidden-word" => format!("Forbidden word `{word}`"),
+        _ => format!("Unknown word `{word}`"),
+    });
+    match rule {
+        "unknown-word" => format!("{message}; fix it, or add it to `words` in tilde.toml"),
+        "forbidden-word" if !suggestions.is_empty() => {
+            let replacements: Vec<String> =
+                suggestions.iter().map(|word| format!("`{word}`")).collect();
+            format!("{message}; use {} instead", replacements.join(" or "))
+        }
+        _ => message,
+    }
 }
 
 /// Reads Tilde's JSON lines. The closing summary must count the findings before it, so a report
@@ -557,20 +585,16 @@ fn parse_tilde_json(
                 column,
                 rule,
                 word,
+                message,
                 suggestions,
             } => {
-                let suggestion = if suggestions.is_empty() {
-                    "fix it, or add it to `words` in tilde.toml".to_owned()
-                } else {
-                    format!("suggested: {}", suggestions.join(", "))
-                };
                 diagnostics.push(Diagnostic {
                     tool: tool.to_owned(),
                     path: Some(normalize_path(root, working_directory, &path)),
                     line: Some(line),
                     column: Some(column),
                     severity: "warning".to_owned(),
-                    message: format!("Unknown word `{word}`; {suggestion}"),
+                    message: tilde_message(&rule, &word, message, &suggestions),
                     rule: Some(rule),
                 });
             }
@@ -1417,11 +1441,52 @@ mod tests {
         assert_eq!(found[0].rule.as_deref(), Some("unknown-word"));
         assert_eq!(
             found[0].message,
-            "Unknown word `recieve`; suggested: receive"
+            "Unknown word `recieve`; fix it, or add it to `words` in tilde.toml"
         );
 
         let (_, baseline_safe) = parse(finding);
         assert!(!baseline_safe);
+    }
+
+    #[test]
+    fn tilde_messages_survive_dictionary_changes_and_name_forbidden_words() {
+        // tilde: ignore recieve
+        let parse = |output: &str| {
+            parse_diagnostics(
+                DiagnosticParser::TildeJson,
+                "tilde",
+                Path::new("/project"),
+                output,
+                false,
+            )
+            .0
+        };
+        let report = |suggestions: &str| {
+            format!(
+                "{}\n{}\n{}\n",
+                format_args!(
+                    r#"{{"type":"finding","path":"a.md","line":1,"column":1,"rule":"unknown-word","word":"recieve","message":"Unknown word `recieve`","suggestions":[{suggestions}],"future":true}}"#
+                ),
+                r#"{"type":"finding","path":"a.md","line":2,"column":1,"rule":"forbidden-word","word":"leverage","message":"Forbidden word `leverage`","suggestions":["apply","employ"]}"#,
+                r#"{"type":"summary","version":1,"files":1,"findings":2}"#
+            )
+        };
+
+        let found = parse(&report(r#""receive""#));
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            found[0].message,
+            "Unknown word `recieve`; fix it, or add it to `words` in tilde.toml"
+        );
+        assert_eq!(found[1].rule.as_deref(), Some("forbidden-word"));
+        assert_eq!(
+            found[1].message,
+            "Forbidden word `leverage`; use `apply` or `employ` instead"
+        );
+
+        // A dictionary update that changes the suggestions keeps the baseline fingerprint.
+        let updated = parse(&report(r#""receive","relieve""#));
+        assert_eq!(updated[0].message, found[0].message);
     }
 
     #[test]
