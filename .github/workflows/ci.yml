@@ -72,11 +72,27 @@ jobs:
           path: .turbo
           key: turbo-${{ runner.os }}-${{ github.sha }}
           restore-keys: turbo-${{ runner.os }}-
+      - name: Plan affected checks
+        id: plan
+        run: |
+          scope=(--base "$QUALITY_CI_BASE")
+          if [[ "$QUALITY_CI_FULL" == true ]]; then scope=(--full); fi
+          pnpm --silent run ci:plan "${scope[@]}" --format json > "$RUNNER_TEMP/quality-impact-plan.json"
+          browser="$(jq 'any(.selected[]; .id == "site-browser")' "$RUNNER_TEMP/quality-impact-plan.json")"
+          echo "browser=$browser" >> "$GITHUB_OUTPUT"
+      - name: Install Chromium
+        if: steps.plan.outputs.browser == 'true'
+        run: pnpm --filter @quality/site exec playwright install --with-deps chromium
       - name: Check affected projects
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
           QUALITY_CHECK_REPORT: ${{ env.QUALITY_REVIEW_ENABLED == 'true' && format('{0}/quality.sarif', runner.temp) || '' }}
-        run: pnpm run ci --report "$RUNNER_TEMP/quality-ci.json"
+        run: |
+          scope=(--base "$QUALITY_CI_BASE")
+          if [[ "$QUALITY_CI_FULL" == true ]]; then scope=(--full); fi
+          pnpm run ci "${scope[@]}" \
+            --plan "$RUNNER_TEMP/quality-impact-plan.json" \
+            --results "$RUNNER_TEMP/quality-impact-results.json"
       - name: Save findings for PR review
         id: findings
         if: ${{ !cancelled() && env.QUALITY_REVIEW_ENABLED == 'true' }}
@@ -87,21 +103,14 @@ jobs:
           path: ${{ runner.temp }}/quality.sarif
           retention-days: 1
           if-no-files-found: warn
-      - name: Record committed impact plan alongside the canonical gate
-        run: |
-          if [[ "$QUALITY_CI_FULL" == true ]]; then
-            cargo run --locked --quiet --package quality-cli -- impact plan --full --format json > "$RUNNER_TEMP/quality-impact.json"
-          else
-            cargo run --locked --quiet --package quality-cli -- impact plan --base "$QUALITY_CI_BASE" --head HEAD --format json > "$RUNNER_TEMP/quality-impact.json"
-          fi
-      - name: Save validation timing and selection
+      - name: Save the plan and its results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: quality-ci-plan
+          name: quality-impact
           path: |
-            ${{ runner.temp }}/quality-ci.json
-            ${{ runner.temp }}/quality-impact.json
+            ${{ runner.temp }}/quality-impact-plan.json
+            ${{ runner.temp }}/quality-impact-results.json
           if-no-files-found: ignore
           retention-days: 14
 
@@ -139,37 +148,3 @@ jobs:
       - name: Explain unavailable reviewer
         if: hashFiles('actions/review/action.yml') == ''
         run: echo 'AI review skipped. The PR base does not yet contain the reviewer.' >> "$GITHUB_STEP_SUMMARY"
-
-  docs-browser:
-    name: Documentation browser checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # Before installation, workspace edits conservatively request full checks.
-      # Refine those candidates with the installed Turbo graph below.
-      - name: Check whether documentation could be affected
-        id: scope
-        run: node scripts/affected-ci.mjs --plan --github-output
-      - uses: ./actions/setup-pnpm
-        if: steps.scope.outputs.docs-browser == 'true'
-        with:
-          node-version: 24
-          task-cache-path: .turbo/cache
-          task-cache-key: docs-browser
-      - name: Plan documentation checks
-        id: plan
-        if: steps.scope.outputs.docs-browser == 'true'
-        run: pnpm run ci:plan --github-output
-      - name: Install Chromium
-        if: steps.plan.outputs.docs-browser == 'true'
-        run: pnpm --filter @quality/site exec playwright install --with-deps chromium
-      - name: Build documentation
-        if: steps.plan.outputs.docs-browser == 'true'
-        run: pnpm exec turbo run build --filter=@quality/site
-      - name: Check navigation, themes, and accessibility
-        if: steps.plan.outputs.docs-browser == 'true'
-        run: pnpm test:site

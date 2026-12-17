@@ -9,22 +9,22 @@ pnpm install --frozen-lockfile
 pnpm validate
 ```
 
-For faster feedback while editing, preview and run the repository's affected CI
-pilot. Choose the branch you are integrating into as the base; use `HEAD` for
-uncommitted edits only:
+For faster feedback while editing, run `pnpm check --changed HEAD`. Once your
+work is committed, plan and run the checks that it affects, as GitHub does:
 
 ```sh
-pnpm ci:plan --base HEAD
-pnpm run ci --base HEAD
-pnpm run ci --base origin/main --report /tmp/quality-ci.json
+pnpm ci:plan --base origin/main
+pnpm run ci --base origin/main
 ```
 
-This pilot uses Quality's changed checks and Turbo's affected package graph.
-It retains the live dependency audit and release-reference checks. Shared or
-unclassified inputs and missing Git history fall back to full validation.
-`pnpm validate`, pre-push, and release validation remain full gates. See the
-[pilot scope and benchmark procedure](docs/affected-ci-pilot.md) before adopting
-the policy in another repository.
+Both read [`quality-impact.json`](quality-impact.json) and compare commits, so they
+do not see uncommitted edits. The dependency audit, release-reference checks and
+analyzers always run. A shared or unclassified input, or missing Git history,
+selects everything. Use the explicit `run`: pnpm's own `pnpm ci` reinstalls
+dependencies. `pnpm validate`, pre-push, and release validation remain full gates.
+See [Impact pipelines](docs/impact-pipelines.md).
+
+Changes to the site or to shared inputs also run its browser suite.
 
 For documentation UI changes, also run `pnpm test:site` after the production
 build. Install its browser with `pnpm --filter @quality/site exec playwright

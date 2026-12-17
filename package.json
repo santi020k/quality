@@ -17,15 +17,14 @@
     "url": "https://santi020k.com"
   },
   "scripts": {
-    "benchmark:ci": "node scripts/benchmark-ci.mjs",
     "build": "turbo run build",
     "check": "node scripts/run-check.mjs",
     "check:action-dist": "pnpm --filter @quality/action run build && git diff --exit-code -- packages/action/dist && test -z \"$(git ls-files --others --exclude-standard packages/action/dist)\"",
     "check:packages": "turbo run check",
     "check:security": "pnpm audit --audit-level low",
     "check:versions": "node --test scripts/*.test.mjs && pnpm release sync --check",
-    "ci": "node scripts/affected-ci.mjs",
-    "ci:plan": "node scripts/affected-ci.mjs --plan",
+    "ci": "cargo run --locked --quiet --package quality-cli -- impact run",
+    "ci:plan": "cargo run --locked --quiet --package quality-cli -- impact plan",
     "commit": "commitprompt",
     "dev": "turbo run dev --filter=@quality/site",
     "hooks:install": "cargo run --locked --quiet --package quality-cli -- hooks install",

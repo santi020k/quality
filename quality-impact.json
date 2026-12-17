@@ -24,7 +24,7 @@
     "pawl.config.json",
     "biome.json"
   ],
-  "ignored_inputs": [],
+  "ignored_inputs": ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "LICENSE", "docs/", ".changeset/"],
   "nodes": {
     "action": {
       "inputs": ["packages/action/", "actions/review/"],
