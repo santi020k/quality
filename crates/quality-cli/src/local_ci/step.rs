@@ -24,8 +24,11 @@ pub(super) struct HookRepository {
 
 impl HookRepository {
     pub(super) fn from_environment(root: &Path) -> Self {
-        let Some(value) = std::env::var_os("GIT_INDEX_FILE").filter(|value| !value.is_empty())
-        else {
+        Self::new(root, std::env::var_os("GIT_INDEX_FILE"))
+    }
+
+    fn new(root: &Path, index: Option<OsString>) -> Self {
+        let Some(value) = index.filter(|value| !value.is_empty()) else {
             return Self {
                 temporary_index: None,
             };
@@ -40,7 +43,9 @@ impl HookRepository {
             .ok()
             .filter(|output| output.status.success())
             .map(|output| root.join(String::from_utf8_lossy(&output.stdout).trim_end()));
-        let temporary = !default.is_some_and(|default| same_file(&default, &index));
+        // Without the usual index to compare with, the index may be the usual one, which must
+        // not follow a step into other repositories, so the step loses it like the others.
+        let temporary = default.is_some_and(|default| !same_file(&default, &index));
         Self {
             temporary_index: temporary.then_some(value),
         }
@@ -449,6 +454,31 @@ fn retained_tail(captured: &CapturedOutput, keep: usize) -> &[u8] {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    fn kept_index(root: &Path, index: &str) -> Option<OsString> {
+        HookRepository::new(root, Some(OsString::from(index))).temporary_index
+    }
+
+    #[test]
+    fn steps_keep_only_an_index_other_than_the_usual_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let init = crate::git::output(temp.path(), &["init", "--quiet"]).unwrap();
+        assert!(init.status.success());
+
+        assert_eq!(kept_index(temp.path(), ".git/index"), None);
+        assert_eq!(
+            kept_index(temp.path(), ".git/next-index-1.lock"),
+            Some(OsString::from(".git/next-index-1.lock"))
+        );
+    }
+
+    #[test]
+    fn steps_drop_the_index_when_git_cannot_name_the_usual_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("not-a-repository");
+
+        assert_eq!(kept_index(&missing, ".git/next-index-1.lock"), None);
+    }
 
     fn captured(bytes: &[u8], dropped_mid_line: bool) -> CapturedOutput {
         CapturedOutput {
