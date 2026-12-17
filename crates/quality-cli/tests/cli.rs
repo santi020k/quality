@@ -373,7 +373,10 @@ fn generated_gates_keep_direct_commands_in_the_package_script_environment() {
         let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
         let parsed: serde_json::Value = yaml_serde::from_str(&config).unwrap();
         let tasks = parsed["tasks"].as_object().unwrap();
-        assert_eq!(tasks.len(), 1, "{config}");
+        // Nothing shows that this gate runs Pawl, so a preset adds its own task.
+        let preset = command[0] == "preset";
+        assert_eq!(tasks.contains_key("pawl"), preset, "{config}");
+        assert_eq!(tasks.len(), 1 + usize::from(preset), "{config}");
         assert_eq!(tasks["repository-check"]["command"], manager);
         assert_eq!(
             tasks["repository-check"]["args"],
@@ -3724,6 +3727,79 @@ fn presets_replace_the_eslint_files_they_generated_before() {
     assert_eq!(config["tools"]["biome"]["enabled"], false);
     // Its own task stays too.
     assert_eq!(config["tasks"]["pawl"]["command"], "make");
+}
+
+#[test]
+fn presets_add_pawl_unless_the_gate_already_runs_it() {
+    for (scripts, covered) in [
+        (r#"{"check":"eslint . && prettier --check ."}"#, false),
+        (r#"{"check":"npm run lint","lint":"pawl check"}"#, true),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("package.json"),
+            format!(r#"{{"scripts":{scripts}}}"#),
+        )
+        .unwrap();
+        fs::write(temp.path().join("app.ts"), "export const value = 1;\n").unwrap();
+        let apply = ["preset", "apply", "minimal", "--only", "javascript"];
+        assert!(quality(temp.path(), &apply).status.success());
+        let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
+        let config: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+        assert_eq!(
+            config["tasks"].get("pawl").is_none(),
+            covered,
+            "{scripts}: {config}"
+        );
+
+        // An earlier preset generated the configuration that these scripts need.
+        let path = temp.path().join(".quality-preset.json");
+        let metadata = fs::read_to_string(&path).unwrap().replace(
+            "\"managed_files\": {",
+            "\"managed_files\": {\n    \"eslint.config.mjs\": \"fnv1a64:0\",",
+        );
+        fs::write(&path, metadata).unwrap();
+        let output = quality(temp.path(), &["preset", "update"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("still run eslint: `check` in package.json"),
+            !covered,
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn preset_updates_leave_one_spelling_adapter_when_tilde_arrives() {
+    for (file, contents, adapter, config_file) in [
+        (
+            "package.json",
+            r#"{"devDependencies":{"cspell":"10.1.0"}}"#,
+            "cspell",
+            "cspell.config.yaml",
+        ),
+        ("tool.py", "value = 1\n", "codespell", ".codespellrc"),
+        ("lib.rs", "pub fn value() {}\n", "typos", "_typos.toml"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join(file), contents).unwrap();
+        let output = quality(temp.path(), &["preset", "apply", "recommended"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(temp.path().join(config_file).exists());
+
+        fs::write(temp.path().join("tilde.toml"), "words = []\n").unwrap();
+        // The second update no longer knows that a preset generated the file.
+        for _ in 0..2 {
+            let output = quality(temp.path(), &["preset", "update"]);
+            assert!(output.status.success(), "{output:?}");
+            assert!(!temp.path().join(config_file).exists());
+            let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
+            let config: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+            assert_eq!(config["tools"]["tilde"]["enabled"], true);
+            assert_eq!(config["tools"][adapter]["enabled"], false, "{adapter}");
+        }
+    }
 }
 
 #[test]

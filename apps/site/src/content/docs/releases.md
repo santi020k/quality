@@ -229,7 +229,8 @@ quality release promote --package cli
 ```
 
 `--no-promote` leaves the major tag and the latest release where they are until
-`promote`. Quality publishes itself this way. See its
+`promote`. Without `--package`, `promote` skips packages that were released from an
+earlier commit. Quality publishes itself this way. See its
 [release workflow](https://github.com/santi020k/quality/blob/main/.github/workflows/release.yml).
 
 ### Recover

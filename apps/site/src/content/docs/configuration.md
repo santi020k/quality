@@ -384,6 +384,9 @@ With `workspace`, `after_version` defaults to updating the lockfile and
 `before_publish` to the root `build` script. Set either one to replace its default,
 or to `[]` for none.
 
+When `npm` names a directory that the build creates, `before_publish` runs before
+Quality reads it. A dry run never builds, so build first to preview such a package.
+
 `version` and `sync` entries read a JSON `pointer`, `/version` by default, or a
 regular expression in `pattern` for other files. Write `{version}`, or one
 capture group, where the version is. A pattern must match once unless `every` is

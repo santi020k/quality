@@ -14,7 +14,7 @@ use super::VERSION_PLACEHOLDER;
 const DEFAULT_POINTER: &str = "/version";
 /// What `{version}` stands for in a pattern. It stops before the punctuation
 /// that follows a version in prose.
-const VERSION_GROUP: &str = r"([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)";
+const VERSION_GROUP: &str = r"([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)";
 
 /// One version string inside a JSON or text file.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -305,5 +305,10 @@ mod tests {
         assert_eq!(updated, "use quality@v10.0.0 here\nand quality@v10.0.0.\n");
         assert_eq!(docs.mismatch(&updated, "10.0.0").unwrap(), None);
         assert!(docs.replace("none", "1.0.0").is_err());
+
+        // Build metadata is part of the version, so replacing it again changes nothing.
+        let built = docs.replace(text, "1.0.0+build.1").unwrap();
+        assert_eq!(docs.mismatch(&built, "1.0.0+build.1").unwrap(), None);
+        assert_eq!(docs.replace(&built, "1.0.0+build.1").unwrap(), built);
     }
 }

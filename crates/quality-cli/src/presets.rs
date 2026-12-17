@@ -33,6 +33,13 @@ const RETIRED_FILES: [(&str, &str); 2] = [
     ("prettier.config.mjs", "prettier"),
 ];
 
+/// The file that configures each spelling adapter. A preset uses one adapter at a time.
+const SPELLING_FILES: [(&str, &str); 3] = [
+    ("cspell.config.yaml", "cspell"),
+    (".codespellrc", "codespell"),
+    ("_typos.toml", "typos"),
+];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FileOwnership {
     Replace,
@@ -184,6 +191,7 @@ pub fn apply(
             conflicts.join(", ")
         );
     }
+    warn_about_retired_scripts(project, previous.as_ref());
     if install && !plan.dependencies.is_empty() && !project.root.join("package.json").exists() {
         anyhow::bail!("--install requires a package.json at the repository root");
     }
@@ -244,6 +252,7 @@ pub fn update(project: &Project, dry_run: bool, force: bool, install: bool) -> R
             conflicts.join(", ")
         );
     }
+    warn_about_retired_scripts(project, Some(&metadata));
     if dry_run {
         let changes = collect_diff(project, &plan, Some(&metadata))?;
         if changes.is_empty() {
@@ -552,14 +561,10 @@ fn build_plan(
     }
 
     let previous = load_metadata_optional(&project.root)?;
-    let retired: Vec<&str> = RETIRED_FILES
-        .iter()
-        .filter(|(file, _)| {
-            previous
-                .as_ref()
-                .is_some_and(|metadata| metadata.managed_files.contains_key(*file))
-        })
-        .map(|(_, tool)| *tool)
+    let retired = previously_managed(previous.as_ref(), &RETIRED_FILES);
+    let disabled: Vec<&str> = previously_managed(previous.as_ref(), &SPELLING_FILES)
+        .into_iter()
+        .filter(|tool| !tools.contains(*tool))
         .collect();
     let quality = crate::config::merge_preset_text_with_gate(
         project,
@@ -567,6 +572,7 @@ fn build_plan(
         &crate::config::PresetTools {
             enabled: &tools,
             retired: &retired,
+            disabled: &disabled,
             pawl: ecosystems.contains(&PresetEcosystem::JavaScript),
         },
         profile,
@@ -585,6 +591,33 @@ fn build_plan(
     attach_metadata(&mut plan, gate)?;
     plan.files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(plan)
+}
+
+/// The adapters whose files an earlier preset generated.
+fn previously_managed(
+    previous: Option<&PresetMetadata>,
+    files: &[(&str, &'static str)],
+) -> Vec<&'static str> {
+    files
+        .iter()
+        .filter(|(file, _)| {
+            previous.is_some_and(|metadata| metadata.managed_files.contains_key(*file))
+        })
+        .map(|(_, tool)| *tool)
+        .collect()
+}
+
+/// Names the package scripts that still run a tool whose configuration this preset removes.
+fn warn_about_retired_scripts(project: &Project, previous: Option<&PresetMetadata>) {
+    for tool in previously_managed(previous, &RETIRED_FILES) {
+        let scripts = crate::tools::package_scripts_running(project, tool);
+        if !scripts.is_empty() {
+            eprintln!(
+                "Warning: this preset replaces the generated {tool} configuration, but these package scripts still run {tool}: {}. Change them to `pawl check`.",
+                scripts.join(", ")
+            );
+        }
+    }
 }
 
 fn attach_metadata(plan: &mut PresetPlan, gate: GateProfile) -> Result<()> {

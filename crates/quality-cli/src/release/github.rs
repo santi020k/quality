@@ -765,6 +765,21 @@ fn npm_manifest(root: &Path, directory: &Path) -> Result<Value> {
         .with_context(|| format!("could not parse {}/package.json", directory.display()))
 }
 
+/// Whether a directory to publish is build output that does not hold this version yet.
+fn needs_build(root: &Path, directory: &Path, version: &str) -> Result<bool> {
+    let current = npm_manifest(root, directory)
+        .ok()
+        .and_then(|manifest| Some(manifest.get("version")?.as_str()? == version))
+        .unwrap_or(false);
+    if current {
+        return Ok(false);
+    }
+    // A tracked manifest is source, which a build must not be expected to repair.
+    let manifest = directory.join("package.json");
+    let manifest = manifest.to_string_lossy().replace('\\', "/");
+    Ok(git(root, &["ls-files", "--", &manifest])?.is_empty())
+}
+
 fn text_field(manifest: &Value, field: &str, directory: &Path) -> Result<String> {
     manifest
         .get(field)
@@ -816,6 +831,12 @@ impl Target<'_> {
             self.state,
             Some(State::Absent | State::Tagged | State::Draft)
         ) || self.npm.iter().any(|package| !package.published)
+    }
+
+    /// Whether a stable release moves the major tag or GitHub's latest release.
+    fn can_promote(&self, config: &ReleaseConfig) -> bool {
+        !self.version.is_prerelease()
+            && (self.package.major_tag || config.owns_latest(self.package))
     }
 
     /// Whether it was never released, so it can join a shared tag later.
@@ -963,6 +984,10 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
     let upcoming: BTreeSet<String> = super::pending(root, config, &mut files, None)
         .map(|(_, _, releases)| releases.into_iter().map(|release| release.name).collect())
         .unwrap_or_default();
+    // A build may touch tracked files, so look before it runs.
+    let uncommitted = !options.dry_run
+        && !git(root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty();
+    let mut built = false;
     let mut targets = Vec::new();
     let mut inspected: HashMap<String, (State, Option<Value>)> = HashMap::new();
     for (name, package) in selected {
@@ -981,6 +1006,31 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
             }
             None => (None, None),
         };
+        // Only a build can create a generated package, and npm is asked about what it holds.
+        if !built && !config.before_publish.is_empty() {
+            let mut missing = None;
+            for directory in &package.npm {
+                if needs_build(root, directory, &version)? {
+                    missing = Some(directory);
+                    break;
+                }
+            }
+            if let Some(directory) = missing {
+                if options.dry_run {
+                    anyhow::bail!(
+                        "{}/package.json is not built for {version}; a dry run does not run `before_publish`, so build it first",
+                        directory.display()
+                    );
+                }
+                if uncommitted {
+                    anyhow::bail!("commit or discard local changes before publishing");
+                }
+                for step in &config.before_publish {
+                    step.run(root)?;
+                }
+                built = true;
+            }
+        }
         let npm = npm_packages(root, package, &version)?;
         targets.push(Target {
             name,
@@ -1050,9 +1100,7 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
             );
         }
         // Inspection is useful before everything is committed; publishing is not.
-        if !options.dry_run
-            && !git(root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty()
-        {
+        if uncommitted {
             anyhow::bail!("commit or discard local changes before publishing");
         }
         // npm comes first, so find out now whether the commit can be tagged.
@@ -1094,7 +1142,7 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
         waiting,
     };
     if !options.dry_run {
-        if !unpublished.is_empty() {
+        if !unpublished.is_empty() && !built {
             for step in &config.before_publish {
                 step.run(root)?;
             }
@@ -1263,6 +1311,8 @@ pub fn promote(root: &Path, config: &ReleaseConfig, only: &[String]) -> Result<(
     }
     let github = GitHub::new(root, config)?;
     let commit = git(root, &["rev-parse", "HEAD"])?;
+    let mut promoted = false;
+    let mut earlier = Vec::new();
     for (name, package) in &config.packages {
         let chosen = only.is_empty()
             || config
@@ -1295,7 +1345,33 @@ pub fn promote(root: &Path, config: &ReleaseConfig, only: &[String]) -> Result<(
             npm: Vec::new(),
             release: None,
         };
+        // Without a choice, a package that this commit did not release has nothing to promote.
+        if let Some(tag) = target.tag.as_ref().filter(|_| target.can_promote(config)) {
+            if only.is_empty() {
+                let tagged = github.tag_commit(tag)?.filter(|tagged| *tagged != commit);
+                if let Some(tagged) = tagged {
+                    if github
+                        .versions_at(config, name, &tagged)?
+                        .contains(&version)
+                    {
+                        eprintln!(
+                            "{tag} was released from an earlier commit and is left as it is."
+                        );
+                        earlier.push(tag.clone());
+                        continue;
+                    }
+                }
+            }
+            promoted = true;
+        }
+        promoted |= target.version.is_prerelease();
         promote_target(&github, config, &target, &commit)?;
+    }
+    if !promoted && !earlier.is_empty() {
+        anyhow::bail!(
+            "nothing was released from {commit}; run this on the commit of {}",
+            earlier.join(" or ")
+        );
     }
     Ok(())
 }
@@ -1315,7 +1391,7 @@ fn promote_target(
         eprintln!("{tag} is a prerelease and is not promoted.");
         return Ok(());
     }
-    if !package.major_tag && !config.owns_latest(package) {
+    if !target.can_promote(config) {
         return Ok(());
     }
     match github.tag_commit(tag)? {

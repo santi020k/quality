@@ -64,6 +64,10 @@ you edited a generated file. To keep those edits, run `npx @santi020k/pawl migra
 first, which carries ESLint rules and formatting over, review the result, and then
 add `--force` to the update.
 
+The update does not edit your package scripts. It lists the ones that still run
+`eslint` or `prettier`, which would fail without the removed configuration. Change
+them to `pawl check`.
+
 Pawl formats with its own standard style, so expect one large formatting change. Run
 `pawl fix` and commit it separately. Then uninstall `eslint`, `prettier`, and the
 `@santi020k/eslint-config-*` packages if nothing else uses them.
@@ -97,7 +101,8 @@ Then remove the CSpell configuration and dependency, and replace `cspell` with
 `tilde` in `quality.yml`. Tilde is an early release with binaries for macOS and
 Linux; on Windows, install it with Cargo. CSpell, Codespell, and Typos remain
 supported, and presets still choose them unless the repository has a
-`tilde.toml`.
+`tilde.toml`. With one, `quality preset update` removes the spelling configuration
+that a preset generated and turns its adapter off.
 
 ## Check the santi020k tools
 

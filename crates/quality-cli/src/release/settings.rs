@@ -374,10 +374,11 @@ impl ReleaseSettings {
         let cargo = packages.values().any(Package::uses_cargo);
         let npm = packages.values().any(|package| !package.npm.is_empty());
         let config = ReleaseConfig {
-            changes: self
-                .changes
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_CHANGES)),
+            // Git reports paths without a leading `./`, and the two are compared.
+            changes: match self.changes.as_deref() {
+                Some(changes) => changes.strip_prefix(".").unwrap_or(changes).to_owned(),
+                None => PathBuf::from(DEFAULT_CHANGES),
+            },
             repository: self.repository.clone(),
             fixed: expand_groups(&self.fixed, &packages)?,
             linked: expand_groups(&self.linked, &packages)?,

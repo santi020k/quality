@@ -1353,20 +1353,28 @@ fn package_manifest_uses(project: &Project, tool: &str) -> bool {
 /// Whether a package script runs `tool`, without matching an unrelated
 /// dependency that happens to share the command's bare name.
 fn package_scripts_mention(project: &Project, tool: &str) -> bool {
-    project.paths_named("package.json").any(|path| {
-        std::fs::read_to_string(project.root.join(path))
+    !package_scripts_running(project, tool).is_empty()
+}
+
+/// The package scripts that run `tool`, each with its manifest.
+pub(crate) fn package_scripts_running(project: &Project, tool: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for path in project.paths_named("package.json") {
+        let scripts = std::fs::read_to_string(project.root.join(path))
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|manifest| manifest.get("scripts").cloned())
-            .and_then(|scripts| scripts.as_object().cloned())
-            .is_some_and(|scripts| {
-                scripts.values().any(|value| {
-                    value
-                        .as_str()
-                        .is_some_and(|script| command_mentions(script, tool))
-                })
-            })
-    })
+            .and_then(|manifest| manifest.get("scripts")?.as_object().cloned())
+            .unwrap_or_default();
+        for (name, script) in &scripts {
+            if script
+                .as_str()
+                .is_some_and(|script| command_mentions(script, tool))
+            {
+                found.push(format!("`{name}` in {}", path.display()));
+            }
+        }
+    }
+    found
 }
 
 fn swift_package_uses(project: &Project, tool: &str) -> bool {
@@ -1405,7 +1413,7 @@ fn package_json_has_prettier_key(path: &Path) -> bool {
         .is_some_and(|manifest| manifest.get("prettier").is_some())
 }
 
-fn command_mentions(command: &str, tool: &str) -> bool {
+pub(crate) fn command_mentions(command: &str, tool: &str) -> bool {
     command
         .split(|character: char| {
             character.is_ascii_whitespace()

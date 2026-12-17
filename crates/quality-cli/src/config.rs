@@ -619,6 +619,9 @@ pub struct PresetTools<'a> {
     pub enabled: &'a BTreeSet<String>,
     /// Adapters that an earlier preset enabled and this one replaces.
     pub retired: &'a [&'a str],
+    /// Spelling adapters that an earlier preset enabled. A leftover dependency would
+    /// select them again, so they are turned off instead of removed.
+    pub disabled: &'a [&'a str],
     /// Whether Pawl checks the JavaScript.
     pub pawl: bool,
 }
@@ -634,6 +637,15 @@ pub fn merge_preset_text_with_gate(
     let canonical_script_detected = gate_tasks.is_some();
     for id in selected.retired {
         config.tools.remove(*id);
+    }
+    for id in selected.disabled {
+        config.tools.insert(
+            (*id).to_owned(),
+            ToolConfig {
+                enabled: Some(false),
+                ..ToolConfig::default()
+            },
+        );
     }
     for id in selected.enabled {
         let mut tool = config.tools.get(id).cloned().unwrap_or_default();
@@ -658,13 +670,7 @@ pub fn merge_preset_text_with_gate(
     }
     if selected.pawl {
         let manager = project_package_manager(project);
-        // A repository script that already checks everything runs Pawl itself.
-        let covered = canonical_script_detected
-            || config.tasks.contains_key("pawl")
-            || config
-                .tasks
-                .values()
-                .any(|task| task.parser == DiagnosticParser::PawlJson);
+        let covered = config.tasks.contains_key("pawl") || tasks_run_pawl(project, &config.tasks);
         if !covered {
             config.tasks.insert("pawl".to_owned(), pawl_task(manager));
         }
@@ -885,6 +891,30 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
     })
 }
 
+/// Whether a required task runs Pawl, directly or through the root package scripts.
+fn tasks_run_pawl(project: &Project, tasks: &BTreeMap<String, TaskConfig>) -> bool {
+    let scripts = fs::read_to_string(project.root.join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|manifest| manifest.get("scripts")?.as_object().cloned())
+        .unwrap_or_default();
+    let runs_pawl = |command: &str| crate::tools::command_mentions(command, "pawl");
+    tasks.values().filter(|task| task.required).any(|task| {
+        let command = std::iter::once(task.command.to_string_lossy().into_owned())
+            .chain(task.args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        task.parser == DiagnosticParser::PawlJson
+            || runs_pawl(&command)
+            // Another directory has its own scripts.
+            || task.working_directory.is_none()
+                && scripts.keys().any(|script| {
+                    command_invokes_script(&command, script)
+                        && script_reaches(&scripts, script, runs_pawl)
+                })
+    })
+}
+
 fn pawl_task(manager: &str) -> TaskConfig {
     let quiet: &[&str] = if manager == "pnpm" {
         &["--silent"]
@@ -1100,6 +1130,15 @@ pub(crate) fn script_invokes_quality(
     scripts: &serde_json::Map<String, serde_json::Value>,
     script: &str,
 ) -> bool {
+    script_reaches(scripts, script, invokes_quality_check)
+}
+
+/// Whether a script, or one that it runs, has a command that matches.
+fn script_reaches(
+    scripts: &serde_json::Map<String, serde_json::Value>,
+    script: &str,
+    matches: impl Fn(&str) -> bool,
+) -> bool {
     let mut pending = vec![script.to_owned()];
     let mut seen = BTreeSet::new();
     while let Some(name) = pending.pop() {
@@ -1109,7 +1148,7 @@ pub(crate) fn script_invokes_quality(
         let Some(command) = scripts.get(&name).and_then(|value| value.as_str()) else {
             continue;
         };
-        if invokes_quality_check(command) {
+        if matches(command) {
             return true;
         }
         // Running a named script may also run its pre/post lifecycle scripts.

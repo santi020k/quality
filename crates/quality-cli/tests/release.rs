@@ -464,6 +464,15 @@ fn status_since_requires_a_change_file_for_changed_packages() {
     );
     let missing = fails(root, &["status", "--since", "HEAD"], 1);
     assert!(missing.contains("in: app."), "{missing}");
+
+    // A leading `./` names the same directory.
+    let config = CONFIG.replace("release:\n", "release:\n  changes: ./.changeset\n");
+    write(root, "quality.yml", &config);
+    commit_all(root, "Dotted");
+    write(root, "site/page.md", "Newest\n");
+    fails(root, &["status", "--since", "HEAD"], 1);
+    change(root, "page", "site: patch", "Newest page.");
+    succeeds(root, &["status", "--since", "HEAD"]);
 }
 
 #[test]
@@ -1199,6 +1208,87 @@ esac
             remote.writes()[0],
             "npm publish --access public --tag release-1.0"
         );
+    }
+
+    #[test]
+    fn promotion_skips_packages_released_from_an_earlier_commit() {
+        let site = "      changelog: site/CHANGELOG.md\n";
+        let config = with_major_tag().replace(
+            site,
+            &format!("{site}      tag: site-v{{version}}\n      major_tag: true\n"),
+        );
+        let remote = Remote::new(&config);
+        let root = remote.root();
+        write(root, "site/package.json", "{\"version\":\"1.0.0\"}\n");
+        write(root, "site/CHANGELOG.md", "# Site\n\n## 1.0.0\n\n- First\n");
+        let first = commit_all(root, "Site");
+        remote.ok(&["publish"]);
+
+        change(root, "next", "site: minor", "Next.");
+        succeeds(root, &["version"]);
+        let second = commit_all(root, "Prepare");
+        remote.ok(&["publish", "--no-promote"]);
+        // `app` comes first and was released from the earlier commit.
+        assert!(
+            remote
+                .refused(&["promote", "--package", "app"])
+                .contains("not on")
+        );
+        remote.ok(&["promote"]);
+        assert_eq!(remote.state("refs/v1").unwrap(), first);
+        assert_eq!(remote.state("refs/site-v1").unwrap(), second);
+
+        write(root, "README.md", "Use app@v1.0.0 later.\n");
+        commit_all(root, "Later");
+        assert!(
+            remote
+                .refused(&["promote"])
+                .contains("nothing was released from")
+        );
+    }
+
+    #[test]
+    fn builds_a_generated_package_before_reading_it() {
+        let config = CONFIG
+            .replace("      title:", "      npm: [build/app]\n      title:")
+            .replace(
+                "release:\n",
+                "release:\n  before_publish: [{ command: sh, args: [build.sh] }]\n",
+            );
+        let remote = Remote::new(&config);
+        let root = remote.root();
+        write(root, ".gitignore", "/build/\n/runs\n");
+        write(
+            root,
+            "build.sh",
+            "mkdir -p build/app\nsed 's/{/{\"name\":\"app\",/' app/package.json > build/app/package.json\necho run >> runs\n",
+        );
+        commit_all(root, "Build");
+        assert!(
+            remote
+                .refused(&["publish", "--dry-run"])
+                .contains("build it first")
+        );
+        assert!(!root.join("runs").exists());
+        write(root, "README.md", "Use app@v1.0.0 here.\n");
+        assert!(remote.refused(&["publish"]).contains("local changes"));
+        assert!(!root.join("runs").exists());
+        git(root, &["checkout", "--quiet", "--", "."]);
+
+        remote.ok(&["publish"]);
+        assert!(remote.state("npm/app@1.0.0").is_some());
+        assert_eq!(read(root, "runs"), "run\n");
+        // Nothing is left to publish, so nothing is built.
+        remote.ok(&["publish"]);
+        assert_eq!(read(root, "runs"), "run\n");
+
+        // The output of the last release is built again for the next one.
+        change(root, "next", "app: patch", "Next.");
+        succeeds(root, &["version"]);
+        commit_all(root, "Prepare");
+        remote.ok(&["publish"]);
+        assert!(remote.state("npm/app@1.0.1").is_some());
+        assert_eq!(read(root, "runs"), "run\nrun\n");
     }
 
     #[test]
