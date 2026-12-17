@@ -1,5 +1,7 @@
 # @quality/cli
 
+Releases after 3.0.0 are recorded in the [main changelog](../../CHANGELOG.md).
+
 ## 3.0.0
 
 ### Major Changes

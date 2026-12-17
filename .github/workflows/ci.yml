@@ -15,8 +15,8 @@ concurrency:
 
 env:
   QUALITY_CI_BASE: ${{ github.event.pull_request.base.sha }}
-  QUALITY_CI_FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'changeset-release/') }}
-  QUALITY_REVIEW_ENABLED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.QUALITY_REVIEW_PROVIDER != '' && vars.QUALITY_REVIEW_MODEL != '' }}
+  QUALITY_CI_FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') }}
+  QUALITY_REVIEW_ENABLED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.QUALITY_REVIEW_ANTHROPIC_MODEL != '' || vars.QUALITY_REVIEW_OPENAI_MODEL != '') }}
 
 jobs:
   ci:
@@ -33,19 +33,6 @@ jobs:
       - uses: ./actions/setup-pnpm
         with:
           node-version: 24
-      - name: Check user-visible release note
-        if: github.event_name == 'pull_request' && github.head_ref != 'changeset-release/main' && github.actor != 'dependabot[bot]'
-        env:
-          HEAD_BRANCH: ${{ github.head_ref }}
-        run: |
-          if [[ "$HEAD_BRANCH" == release/v* ]]; then
-            node scripts/check-release-preparation.mjs consumed
-            expected_version="${HEAD_BRANCH#release/v}"
-            test "$(node -p "require('./crates/quality-cli/package.json').version")" = "$expected_version"
-            test "$(node -p "require('./packages/action/package.json').version")" = "$expected_version"
-          else
-            pnpm changeset status --since="$QUALITY_CI_BASE"
-          fi
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
@@ -62,17 +49,46 @@ jobs:
             target
           key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
+      - name: Check release notes
+        if: github.actor != 'dependabot[bot]'
+        env:
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if [[ "$HEAD_BRANCH" == release/* ]]; then
+            cargo run --locked --quiet --package quality -- release check
+          fi
+          # Quality starts this workflow on its release branch, which has no base.
+          if [[ -n "$QUALITY_CI_BASE" ]]; then
+            cargo run --locked --quiet --package quality -- \
+              release status --since "$QUALITY_CI_BASE" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Restore Turborepo cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .turbo
           key: turbo-${{ runner.os }}-${{ github.sha }}
           restore-keys: turbo-${{ runner.os }}-
+      - name: Plan affected checks
+        id: plan
+        run: |
+          scope=(--base "$QUALITY_CI_BASE")
+          if [[ "$QUALITY_CI_FULL" == true ]]; then scope=(--full); fi
+          pnpm --silent run ci:plan "${scope[@]}" --format json > "$RUNNER_TEMP/quality-impact-plan.json"
+          browser="$(jq 'any(.selected[]; .id == "site-browser")' "$RUNNER_TEMP/quality-impact-plan.json")"
+          echo "browser=$browser" >> "$GITHUB_OUTPUT"
+      - name: Install Chromium
+        if: steps.plan.outputs.browser == 'true'
+        run: pnpm --filter @quality/site exec playwright install --with-deps chromium
       - name: Check affected projects
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
           QUALITY_CHECK_REPORT: ${{ env.QUALITY_REVIEW_ENABLED == 'true' && format('{0}/quality.sarif', runner.temp) || '' }}
-        run: pnpm run ci --report "$RUNNER_TEMP/quality-ci.json"
+        run: |
+          scope=(--base "$QUALITY_CI_BASE")
+          if [[ "$QUALITY_CI_FULL" == true ]]; then scope=(--full); fi
+          pnpm run ci "${scope[@]}" \
+            --plan "$RUNNER_TEMP/quality-impact-plan.json" \
+            --results "$RUNNER_TEMP/quality-impact-results.json"
       - name: Save findings for PR review
         id: findings
         if: ${{ !cancelled() && env.QUALITY_REVIEW_ENABLED == 'true' }}
@@ -83,21 +99,14 @@ jobs:
           path: ${{ runner.temp }}/quality.sarif
           retention-days: 1
           if-no-files-found: warn
-      - name: Record committed impact plan alongside the canonical gate
-        run: |
-          if [[ "$QUALITY_CI_FULL" == true ]]; then
-            cargo run --locked --quiet --package quality-cli -- impact plan --full --format json > "$RUNNER_TEMP/quality-impact.json"
-          else
-            cargo run --locked --quiet --package quality-cli -- impact plan --base "$QUALITY_CI_BASE" --head HEAD --format json > "$RUNNER_TEMP/quality-impact.json"
-          fi
-      - name: Save validation timing and selection
+      - name: Save the plan and its results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: quality-ci-plan
+          name: quality-impact
           path: |
-            ${{ runner.temp }}/quality-ci.json
-            ${{ runner.temp }}/quality-impact.json
+            ${{ runner.temp }}/quality-impact-plan.json
+            ${{ runner.temp }}/quality-impact-results.json
           if-no-files-found: ignore
           retention-days: 14
 
@@ -106,12 +115,16 @@ jobs:
     needs: ci
     if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.ci.outputs.review-artifact != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     continue-on-error: true
     permissions:
       contents: read
+      pull-requests: write
     steps:
-      - name: Load reviewer from the PR base
+      # Every PR loads the reviewer from its base, so a PR cannot change the code that receives
+      # the provider keys and the token that posts its review. A release PR, too, uses the reviewer
+      # of the last release.
+      - name: Load the reviewer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -124,48 +137,44 @@ jobs:
         with:
           artifact-ids: ${{ needs.ci.outputs.review-artifact }}
           path: review-findings
-      - name: Review changes and findings
-        if: hashFiles('actions/review/action.yml') != ''
+      # Each configured reviewer runs on its own and posts its review on the PR as a comment. One
+      # that fails, for example when its account is out of credits, leaves a warning and the next
+      # one still reviews. The output limit is set here because the reviewer comes from the PR
+      # base, which may still have the old default.
+      # QUALITY_REVIEW_MAX_INPUT_TOKENS raises the input limit for a large release, and
+      # QUALITY_REVIEW_EXCLUDE leaves more files out of it, one pattern per line.
+      - name: Review with Claude
+        if: hashFiles('actions/review/action.yml') != '' && vars.QUALITY_REVIEW_ANTHROPIC_MODEL != ''
         uses: ./actions/review
         with:
-          provider: ${{ vars.QUALITY_REVIEW_PROVIDER }}
-          model: ${{ vars.QUALITY_REVIEW_MODEL }}
-          api-key: ${{ secrets.QUALITY_REVIEW_API_KEY }}
+          provider: anthropic
+          model: ${{ vars.QUALITY_REVIEW_ANTHROPIC_MODEL }}
+          api-key: ${{ secrets.QUALITY_REVIEW_ANTHROPIC_API_KEY }}
           sarif: review-findings/quality.sarif
+          max-input-tokens: ${{ vars.QUALITY_REVIEW_MAX_INPUT_TOKENS || 100000 }}
+          max-output-tokens: 16000
+          publish-review: true
+          exclude: |
+            apps/site/.og-cache.json
+            apps/site/public/og/
+            crates/quality-cli/tests/fixtures/commitlint.json
+            ${{ vars.QUALITY_REVIEW_EXCLUDE }}
+      - name: Review with OpenAI
+        if: hashFiles('actions/review/action.yml') != '' && vars.QUALITY_REVIEW_OPENAI_MODEL != ''
+        uses: ./actions/review
+        with:
+          provider: openai
+          model: ${{ vars.QUALITY_REVIEW_OPENAI_MODEL }}
+          api-key: ${{ secrets.QUALITY_REVIEW_OPENAI_API_KEY }}
+          sarif: review-findings/quality.sarif
+          max-input-tokens: ${{ vars.QUALITY_REVIEW_MAX_INPUT_TOKENS || 100000 }}
+          max-output-tokens: 16000
+          publish-review: true
+          exclude: |
+            apps/site/.og-cache.json
+            apps/site/public/og/
+            crates/quality-cli/tests/fixtures/commitlint.json
+            ${{ vars.QUALITY_REVIEW_EXCLUDE }}
       - name: Explain unavailable reviewer
         if: hashFiles('actions/review/action.yml') == ''
         run: echo 'AI review skipped. The PR base does not yet contain the reviewer.' >> "$GITHUB_STEP_SUMMARY"
-
-  docs-browser:
-    name: Documentation browser checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # Before installation, workspace edits conservatively request full checks.
-      # Refine those candidates with the installed Turbo graph below.
-      - name: Check whether documentation could be affected
-        id: scope
-        run: node scripts/affected-ci.mjs --plan --github-output
-      - uses: ./actions/setup-pnpm
-        if: steps.scope.outputs.docs-browser == 'true'
-        with:
-          node-version: 24
-          task-cache-path: .turbo/cache
-          task-cache-key: docs-browser
-      - name: Plan documentation checks
-        id: plan
-        if: steps.scope.outputs.docs-browser == 'true'
-        run: pnpm run ci:plan --github-output
-      - name: Install Chromium
-        if: steps.plan.outputs.docs-browser == 'true'
-        run: pnpm --filter @quality/site exec playwright install --with-deps chromium
-      - name: Build documentation
-        if: steps.plan.outputs.docs-browser == 'true'
-        run: pnpm exec turbo run build --filter=@quality/site
-      - name: Check navigation, themes, and accessibility
-        if: steps.plan.outputs.docs-browser == 'true'
-        run: pnpm test:site

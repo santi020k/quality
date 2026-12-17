@@ -79,12 +79,62 @@ fn action_scope_retains_analyzers_and_bundle_freshness() {
 }
 
 #[test]
-fn rust_scope_retains_real_playground_validation() {
-    let plan = plan_for("crates/quality-cli/src/tools.rs");
+fn root_documentation_keeps_only_the_checks_that_always_run() {
+    for path in [
+        "README.md",
+        "docs/impact-pipelines.md",
+        ".changeset/note.md",
+    ] {
+        let plan = plan_for(path);
+        assert_eq!(plan["mode"], "affected", "{path}");
+        let ids: Vec<_> = plan["selected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            ["analyzers", "release-contracts", "security"],
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn site_scope_runs_the_browser_suite_without_the_cli() {
+    let plan = plan_for("apps/site/src/content/docs/commands.md");
     assert_eq!(plan["mode"], "affected");
-    assert!(selected(&plan, "rust"));
-    assert!(selected(&plan, "playground"));
-    assert!(selected(&plan, "analyzers"));
+    assert!(selected(&plan, "site-build"));
+    assert!(selected(&plan, "site-browser"));
+    assert!(!selected(&plan, "rust"));
+    assert!(!selected(&plan, "action"));
+}
+
+#[test]
+fn an_unclassified_path_selects_complete_gate() {
+    for path in [
+        "new-directory/file.txt",
+        "packages/new/index.ts",
+        "quality.yml",
+    ] {
+        assert_eq!(plan_for(path)["mode"], "full", "{path}");
+    }
+}
+
+#[test]
+fn rust_scope_retains_real_playground_validation() {
+    for path in [
+        "crates/quality-cli/src/tools.rs",
+        "crates/quality-cli/src/commit_rules/rules.rs",
+        "crates/quality-cli-alias/src/main.rs",
+    ] {
+        let plan = plan_for(path);
+        assert_eq!(plan["mode"], "affected", "{path}");
+        for id in ["rust", "playground", "analyzers"] {
+            assert!(selected(&plan, id), "{path}: missing {id}");
+        }
+    }
 }
 
 #[test]

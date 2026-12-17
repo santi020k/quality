@@ -1,5 +1,25 @@
 # @quality/site
 
+## 0.7.0
+
+### Minor Changes
+
+- Version, tag, and publish packages with `quality release`. ([4c7ba53](https://github.com/santi020k/quality/commit/4c7ba53cd2bd0cc4df9715e0e7240e65c6cd8050))
+
+  It turns change files into versions, changelogs, annotated tags, GitHub Releases, and npm packages, keeps a release pull request up to date, and can be rerun safely. `quality release init` converts a Changesets configuration and keeps its pending change files. See the [releases guide](https://quality.santi020k.com/releases/).
+
+  In an npm or pnpm workspace, `release: { workspace: true }` can be the whole configuration. npm packages are published in dependency order and confirmed on npm before any tag is created. Quality starts the required checks on its own pull request without an extra token, `quality release add` asks for what you leave out, and each pull request shows what merging it releases.
+
+  Migration: existing configuration, commands, and reports work unchanged. Update `.quality-version`, the Action, and CI together before adding a `release` section, because Quality 3 rejects it. Follow [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/).
+
+- Name the product in the header with the plum-tiled Diamond Check icon, "Quality", and "by santi020k", and open the homepage with "One command. Every tool." as the headline. The example terminal now shows a recorded run of seven tools with their times. ([f381a23](https://github.com/santi020k/quality/commit/f381a23575280948e8810d95ce0a971676424de7))
+
+- Add "The santi020k way" to the documentation, with the recommended tools and versions and how `quality stack check` compares a repository with them.
+
+- Update OG to 2.0.0. Social cards use its new type and badge, and show each page's whole description.
+
+- Recommend Tilde as the spell checker. The homepage's example run and agent replay are recorded again with Tilde in place of CSpell, and the adapter guide compares the two on the 9,310 files of the Lumen repository: 0.34 seconds for Tilde and 15.2 seconds for CSpell.
+
 ## 0.6.0
 
 ### Minor Changes

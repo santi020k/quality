@@ -257,18 +257,25 @@ fn print_report(report: &AdoptionReport, format: AdoptionFormat) -> Result<()> {
             if let Some(target) = &report.action_target {
                 println!("Quality Action target: {target}");
             }
+            let term = crate::term::terminal();
             for entry in &report.repositories {
-                let marker = match entry.status {
-                    "ready" => "✓",
-                    "needs_configuration" => "–",
-                    _ => "!",
+                let marker = term.mark(match entry.status {
+                    "ready" => crate::term::Mark::Pass,
+                    "needs_configuration" => crate::term::Mark::Skip,
+                    _ => crate::term::Mark::Warn,
+                });
+                // A person reads words; pipes keep the status IDs the JSON report uses.
+                let status = if term.rich {
+                    term.style.dim(&entry.status.replace('_', " "))
+                } else {
+                    entry.status.to_owned()
                 };
                 let created = if entry.created {
                     " (created quality.yml)"
                 } else {
                     ""
                 };
-                println!("  {marker} {:<24} {}{created}", entry.path, entry.status);
+                println!("  {marker} {:<24} {status}{created}", entry.path);
                 if let Some(pins) = &entry.action_pins {
                     for pin in pins {
                         let status = if pin.needs_update {

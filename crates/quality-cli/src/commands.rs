@@ -1,0 +1,520 @@
+//! What each command does, from parsed arguments to the report it prints.
+
+use std::env;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+use crate::cli::{
+    self, AdapterSelection, BaselineCommand, CheckArgs, CiCommand, Command, FixArgs, FormatArgs,
+    GateProfile, HooksCommand, PresetCommand, TasksCommand,
+};
+use crate::config::{self, Config};
+use crate::project::Project;
+use crate::{
+    baseline, cache, changes, commit, deploy, github_workflow, hooks, impact, local_ci, output,
+    presets, progress, release, repositories, runner, stack, task_import, term, version_pin,
+};
+
+/// Runs a command that works on a repository. Returns whether it passed.
+pub fn run(root: &Path, command: Command) -> Result<bool> {
+    // The stack check reports an old pin, so it must also run where another version is pinned.
+    if !matches!(command, Command::Stack { .. }) {
+        version_pin::enforce(root)?;
+    }
+    let config = || Config::load_or_default(root);
+    let project = || Project::discover(root);
+    match command {
+        Command::Stack { command } => stack::run(root, command),
+        Command::Repositories { command } => passed(repositories::run(root, command)),
+        Command::Impact { command } => passed(impact::run(root, command)),
+        Command::Cache { command } => passed(cache::run(root, &config()?.cache, command)),
+        Command::Commit { command } => commit::run(root, config()?.commit.as_ref(), command),
+        Command::Release { command } => release::run(root, config()?.release.as_ref(), command),
+        Command::Deploy { command } => deploy::run(root, &config()?, command),
+        Command::Init {
+            force,
+            dry_run,
+            gate,
+        } => passed(init(root, force, dry_run, gate)),
+        Command::Preset { command } => preset(project, command),
+        Command::Doctor { format } => {
+            let config = config()?;
+            let report = runner::doctor(&project()?, &config);
+            let format = format.unwrap_or(if term::terminal().agent.is_some() {
+                cli::OutputFormat::Agent
+            } else {
+                cli::OutputFormat::Pretty
+            });
+            output::print_doctor(&report, format)?;
+            Ok(!report.has_errors())
+        }
+        Command::Check(args) => check(root, args),
+        Command::Format(args) => format(root, args),
+        Command::Fix(args) => fix(root, args),
+        Command::Ci { command } => ci(root, command),
+        Command::Baseline { command } => passed(create_baseline(root, command)),
+        Command::Tasks { command } => passed(import_tasks(root, command)),
+        Command::Pull { args } => pull(root, &args),
+        Command::Hooks { command } => {
+            let config = config()?;
+            match command {
+                HooksCommand::Install => passed(hooks::install(root, &config)),
+                HooksCommand::Status => passed(hooks::status(root, &config)),
+                HooksCommand::Uninstall => passed(hooks::uninstall(root, &config)),
+                HooksCommand::Run { event, args } => run_hook(root, &config, &event, &args),
+            }
+        }
+        Command::Completions { .. } | Command::Instructions { .. } => {
+            unreachable!("main answers these without a repository")
+        }
+    }
+}
+
+/// For commands that either finish or return an error.
+fn passed(result: Result<()>) -> Result<bool> {
+    result.map(|()| true)
+}
+
+fn init(root: &Path, force: bool, dry_run: bool, gate: GateProfile) -> Result<()> {
+    let project = Project::discover(root)?;
+    if dry_run {
+        print!("{}", config::initial_text_with_gate(&project, gate)?);
+        return Ok(());
+    }
+    let path = root.join("quality.yml");
+    config::write_initial_with_gate(&path, &project, force, gate)?;
+    println!("Created {}", display_path(&path));
+    let config = Config::load_or_default(root)?;
+    if config
+        .tasks
+        .values()
+        .any(|task| !task.depends_on.is_empty())
+    {
+        println!(
+            "The repository gate was split into {} ordered tasks; its original order is kept.",
+            config.tasks.len()
+        );
+        // Name the script: without one, `tasks import` picks the Auto gate,
+        // which can differ from the `--gate` this command used.
+        let script = config::detected_gate_script(&project, gate)
+            .map(|script| format!("{script} "))
+            .unwrap_or_default();
+        println!(
+            "Speed it up: `quality tasks import {script}--independent-known --force` runs read-only checks in parallel,"
+        );
+        println!("and declaring `inputs` on a task lets unchanged runs reuse its pass.");
+    }
+    println!("Next: quality doctor && quality check");
+    Ok(())
+}
+
+fn preset(project: impl Fn() -> Result<Project>, command: PresetCommand) -> Result<bool> {
+    match command {
+        PresetCommand::List => presets::print_list(),
+        PresetCommand::Show { profile } => presets::print_profile(profile),
+        PresetCommand::Apply {
+            profile,
+            dry_run,
+            force,
+            install,
+            only,
+            gate,
+        } => presets::apply(&project()?, profile, &only, gate, dry_run, force, install)?,
+        PresetCommand::Diff => return presets::diff(&project()?).map(|differs| !differs),
+        PresetCommand::Update {
+            dry_run,
+            force,
+            install,
+        } => presets::update(&project()?, dry_run, force, install)?,
+        PresetCommand::Setup { install } => presets::setup(&project()?, install)?,
+    }
+    Ok(true)
+}
+
+fn check(root: &Path, args: CheckArgs) -> Result<bool> {
+    let config = Config::load_or_default(root)?;
+    let adapters = prepare_selection(&config, args.adapters)?;
+    let mut changes = discover_changes(root, args.changed.as_deref())?;
+    if let Some(changes) = &mut changes {
+        changes.include_link_targets(root)?;
+    }
+    if args.dry_run {
+        runner::print_check_plan(
+            &Project::discover(root)?,
+            &config,
+            changes.as_ref(),
+            &adapters,
+            args.require_checks,
+            args.explain,
+            !args.no_cache,
+        )?;
+        return Ok(true);
+    }
+    let format = resolve_format(args.format, &config);
+    let baseline_path = config.baseline_path(root);
+    let settled = baseline::settlement(&baseline_path)?;
+    let live = live_progress(format, "Checking");
+    let report = runner::execute(
+        &Project::discover(root)?,
+        &config,
+        runner::Operation::Check,
+        runner::FailurePolicy {
+            // A baseline can suppress raw failures after the run.
+            stop_at: (args.fail_fast && !baseline_path.exists()).then_some(args.fail_level),
+            settles: &settled,
+        },
+        changes.as_ref(),
+        &adapters,
+        runner::ExecutionSettings {
+            cache: !args.no_cache,
+            ..execution_settings(args.execution, args.require_checks)
+        },
+    );
+    drop(live);
+    let mut report = report?;
+    baseline::apply(&mut report, &baseline_path)?;
+    present_run(
+        root,
+        &report,
+        runner::Operation::Check,
+        format,
+        args.report,
+        args.report_level,
+        args.fail_level,
+    )?;
+    Ok(!report.failed_at(args.fail_level))
+}
+
+fn format(root: &Path, args: FormatArgs) -> Result<bool> {
+    let (operation, verb) = if args.check {
+        (runner::Operation::CheckFormat, "Checking formatting")
+    } else {
+        (runner::Operation::Format, "Formatting")
+    };
+    rewrite(
+        root,
+        operation,
+        verb,
+        FixArgs {
+            adapters: args.adapters,
+            execution: args.execution,
+            format: args.format,
+            report: args.report,
+            changed: args.changed,
+        },
+    )
+}
+
+fn fix(root: &Path, args: FixArgs) -> Result<bool> {
+    rewrite(root, runner::Operation::Fix, "Fixing", args)
+}
+
+fn rewrite(
+    root: &Path,
+    operation: runner::Operation,
+    verb: &'static str,
+    args: FixArgs,
+) -> Result<bool> {
+    let config = Config::load_or_default(root)?;
+    let adapters = prepare_selection(&config, args.adapters)?;
+    let changes = discover_changes(root, args.changed.as_deref())?;
+    let format = resolve_format(args.format, &config);
+    let live = live_progress(format, verb);
+    let report = runner::execute(
+        &Project::discover(root)?,
+        &config,
+        operation,
+        // No baseline applies: only a pass unblocks dependents.
+        runner::FailurePolicy::strict(None),
+        changes.as_ref(),
+        &adapters,
+        execution_settings(args.execution, false),
+    );
+    drop(live);
+    let report = report?;
+    present_run(
+        root,
+        &report,
+        operation,
+        format,
+        args.report,
+        cli::Severity::Info,
+        cli::Severity::Info,
+    )?;
+    Ok(!report.failed())
+}
+
+fn ci(root: &Path, command: CiCommand) -> Result<bool> {
+    match command {
+        CiCommand::Github(options) => {
+            let path = github_workflow::generate(root, options)?;
+            println!("Created {}", display_path(&path));
+        }
+        CiCommand::Plan {
+            hook,
+            format,
+            strict,
+        } => {
+            let config = Config::load_or_default(root)?;
+            let plan = local_ci::plan(root, &config, &hook)?;
+            local_ci::print_plan(&plan, format)?;
+            return Ok(!strict || plan.summary.uncovered == 0);
+        }
+        CiCommand::Local {
+            hook,
+            step,
+            format,
+            report: report_path,
+            no_history,
+            max_output_bytes,
+            args,
+        } => {
+            let config = Config::load_or_default(root)?;
+            let report = local_ci::execute(
+                root,
+                &config,
+                &hook,
+                local_ci::RunMode::Local {
+                    step: step.map(std::num::NonZeroUsize::get),
+                },
+                &args,
+                max_output_bytes.get(),
+                matches!(format, cli::CiOutputFormat::Pretty),
+            )?;
+            if let Some(path) = report_path {
+                let path = root.join(path);
+                local_ci::write_report(&report, &path)?;
+                eprintln!("Wrote local CI report to {}", display_path(&path));
+            }
+            if !no_history {
+                retain_local_ci_history(root, &config, &report);
+            }
+            local_ci::print_report(&report, format)?;
+            return Ok(report.passed());
+        }
+        CiCommand::History {
+            hook,
+            limit,
+            format,
+        } => local_ci::print_history(root, hook.as_deref(), limit.get(), format)?,
+        CiCommand::Show { run, hook, format } => {
+            local_ci::print_history_run(root, hook.as_deref(), &run, format)?;
+        }
+        CiCommand::Compare {
+            base,
+            head,
+            hook,
+            format,
+        } => local_ci::print_comparison(
+            root,
+            hook.as_deref(),
+            base.as_deref(),
+            head.as_deref(),
+            format,
+        )?,
+    }
+    Ok(true)
+}
+
+fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
+    let BaselineCommand::Create {
+        output,
+        force,
+        execution,
+    } = command;
+    let config = Config::load_or_default(root)?;
+    let report = runner::execute(
+        &Project::discover(root)?,
+        &config,
+        runner::Operation::Check,
+        runner::FailurePolicy {
+            stop_at: None,
+            // Findings it records must not keep dependents from reporting theirs.
+            settles: &baseline::recordable,
+        },
+        None,
+        &AdapterSelection::default(),
+        // A baseline records what the analyzers report now, never a reused pass.
+        runner::ExecutionSettings {
+            cache: false,
+            ..execution_settings(execution, false)
+        },
+    )?;
+    let path = output.map_or_else(|| config.baseline_path(root), |path| root.join(path));
+    let summary = baseline::create(&report, &path, force)?;
+    println!(
+        "Created {} with {} ({})",
+        display_path(&path),
+        crate::term::plural(summary.findings, "finding"),
+        crate::term::plural(summary.occurrences, "occurrence")
+    );
+    println!("Commit this file; future checks will report only new findings.");
+    Ok(())
+}
+
+fn import_tasks(root: &Path, command: TasksCommand) -> Result<()> {
+    let TasksCommand::Import {
+        script,
+        dry_run,
+        independent,
+        independent_known,
+        force,
+        gate,
+    } = command;
+    let config = Config::load_or_default(root)?;
+    let plan = task_import::plan(
+        &Project::discover(root)?,
+        &config,
+        &task_import::ImportOptions {
+            script,
+            gate,
+            independent,
+            independent_known,
+        },
+    )?;
+    print!("{}", task_import::render(&plan));
+    if dry_run {
+        println!("\nPreview only; quality.yml would gain:\n");
+        print!("{}", task_import::render_tasks(&plan)?);
+        return Ok(());
+    }
+    let applied = task_import::apply(root, config, &plan, force)?;
+    println!("\nUpdated {}", display_path(&applied.path));
+    if applied.preserved {
+        println!("Only the tasks block changed; comments and formatting elsewhere are kept.");
+    } else {
+        println!(
+            "quality.yml uses a layout that could not be edited in place, so it was rewritten from its parsed form; comments below the header are not kept."
+        );
+    }
+    println!("Next: quality check --dry-run --explain && quality check");
+    Ok(())
+}
+
+fn pull(root: &Path, args: &[OsString]) -> Result<bool> {
+    let config = Config::load_or_default(root)?;
+    // A pull without its gate would look checked when nothing ran.
+    if !config.hooks.contains_key("pre-pull") {
+        anyhow::bail!(
+            "`quality pull` runs the `pre-pull` gate before pulling, and quality.yml configures none; add `hooks.pre-pull` or run `git pull`"
+        );
+    }
+    if !run_hook(root, &config, "pre-pull", args)? {
+        return Ok(false);
+    }
+    let status = std::process::Command::new("git")
+        .arg("pull")
+        .args(args)
+        .current_dir(root)
+        .status()
+        .context("could not start git pull")?;
+    if !status.success() {
+        // Scripts can tell Git's failures apart by its own exit code.
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(true)
+}
+
+fn run_hook(root: &Path, config: &Config, event: &str, args: &[OsString]) -> Result<bool> {
+    let report = local_ci::execute(
+        root,
+        config,
+        event,
+        local_ci::RunMode::Hook,
+        args,
+        1024 * 1024,
+        true,
+    )?;
+    retain_local_ci_history(root, config, &report);
+    local_ci::print_report(&report, cli::CiOutputFormat::Pretty)?;
+    Ok(report.passed())
+}
+
+/// The report format: `--format` when given, otherwise `output` from quality.yml.
+/// A coding agent gets the agent report in place of `pretty`, which is written for
+/// a person; a machine-readable `output` is for a program and stays as configured.
+fn resolve_format(flag: Option<cli::OutputFormat>, config: &Config) -> cli::OutputFormat {
+    flag.unwrap_or_else(|| match config.output_format() {
+        cli::OutputFormat::Pretty if term::terminal().agent.is_some() => cli::OutputFormat::Agent,
+        configured => configured,
+    })
+}
+
+/// Live progress for the operations that run tools, in the report a person reads.
+fn live_progress(format: cli::OutputFormat, verb: &'static str) -> Option<progress::Live> {
+    matches!(format, cli::OutputFormat::Pretty)
+        .then(|| progress::start(term::terminal(), verb))
+        .flatten()
+}
+
+fn prepare_selection(config: &Config, mut selection: AdapterSelection) -> Result<AdapterSelection> {
+    selection.normalize();
+    let ids: Vec<_> = selection
+        .only
+        .iter()
+        .chain(&selection.exclude)
+        .cloned()
+        .collect();
+    config.validate_adapter_selection(&ids)?;
+    Ok(selection)
+}
+
+fn execution_settings(
+    options: cli::ExecutionOptions,
+    require_checks: bool,
+) -> runner::ExecutionSettings {
+    let defaults = runner::ExecutionSettings::default();
+    runner::ExecutionSettings {
+        jobs: options
+            .jobs
+            .map_or(defaults.jobs, std::num::NonZeroUsize::get),
+        timeout_seconds: options.timeout_seconds.map(std::num::NonZeroU64::get),
+        max_output_bytes: options.max_output_bytes.get(),
+        require_checks,
+        cache: defaults.cache,
+    }
+}
+
+fn discover_changes(root: &Path, base: Option<&str>) -> Result<Option<changes::ChangeSet>> {
+    base.map(|base| changes::discover(root, base)).transpose()
+}
+
+fn present_run(
+    root: &Path,
+    run_report: &runner::RunReport,
+    operation: runner::Operation,
+    format: cli::OutputFormat,
+    report_path: Option<PathBuf>,
+    report_level: cli::Severity,
+    fail_level: cli::Severity,
+) -> Result<()> {
+    if let Some(report_path) = report_path {
+        let report_path = root.join(report_path);
+        output::write_sarif(run_report, &report_path, report_level, root)?;
+        eprintln!("Wrote SARIF report to {}", display_path(&report_path));
+    }
+    output::print_run(
+        run_report,
+        operation,
+        format,
+        report_level,
+        fail_level,
+        root,
+    )
+}
+
+fn retain_local_ci_history(root: &Path, config: &Config, report: &local_ci::LocalCiReport) {
+    if let Err(error) = local_ci::retain_report(root, config, report) {
+        eprintln!("Warning: could not retain local CI history: {error:#}");
+    }
+}
+
+/// A path as someone in the current directory would write it.
+pub fn display_path(path: &Path) -> String {
+    path.strip_prefix(env::current_dir().unwrap_or_default())
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}

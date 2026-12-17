@@ -74,7 +74,7 @@ fn baseline_create_accepts_explicit_execution_limits() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("1 findings (1 occurrences)"),
+        String::from_utf8_lossy(&output.stdout).contains("1 finding (1 occurrence)"),
         "{output:?}"
     );
 }

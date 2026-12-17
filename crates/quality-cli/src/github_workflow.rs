@@ -1,0 +1,445 @@
+//! The workflow that `quality ci github` writes.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+use crate::cli::GithubWorkflowOptions;
+use crate::commands::display_path;
+use crate::project::Project;
+
+/// Writes the workflow and returns its path.
+pub fn generate(root: &Path, options: GithubWorkflowOptions) -> Result<PathBuf> {
+    let path = root.join(".github/workflows/quality.yml");
+    if path.exists() && !options.force {
+        anyhow::bail!(
+            "{} already exists; pass --force to replace it",
+            display_path(&path)
+        );
+    }
+    let workflow = if let Some(reference) = options.shared_ref.as_deref() {
+        let command = options
+            .command
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("--command is required with --shared-ref"))?;
+        render_shared(
+            root,
+            reference,
+            command,
+            options.pull_request_command.as_deref(),
+            options.turbo_cache,
+        )?
+    } else {
+        let install_command = options.install.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("--install is required unless --shared-ref is provided")
+        })?;
+        validate_single_line("--install", install_command)?;
+        let project = Project::discover(root)?;
+        let runner = if project.has_file("Package.swift") || project.path_contains(".xcodeproj/") {
+            "macos-latest"
+        } else {
+            "ubuntu-latest"
+        };
+        let setup = project_setup(&project, install_command);
+        include_str!("../templates/github-actions.yml")
+            .replace("__QUALITY_RUNNER__", runner)
+            .replace("__QUALITY_PROJECT_SETUP__", &setup)
+            .replace("__QUALITY_INSTALL_COMMAND__", install_command)
+    };
+    crate::atomic::write(&path, workflow.as_bytes())
+        .with_context(|| format!("could not write {}", path.display()))?;
+    Ok(path)
+}
+
+fn render_shared(
+    root: &Path,
+    reference: &str,
+    command: &str,
+    pull_request_command: Option<&str>,
+    turbo_cache: bool,
+) -> Result<String> {
+    validate_single_line("--shared-ref", reference)?;
+    validate_single_line("--command", command)?;
+    if reference.contains('@') || reference.chars().any(char::is_whitespace) {
+        anyhow::bail!("--shared-ref must be a tag or commit without whitespace or @");
+    }
+    if !root.join("pnpm-lock.yaml").is_file() {
+        anyhow::bail!("--shared-ref requires a pnpm-lock.yaml repository");
+    }
+    let node_input = if root.join(".node-version").is_file() {
+        "      node-version-file: .node-version"
+    } else {
+        "      node-version: \"24\""
+    };
+    let pnpm_input = if declares_pnpm(root)? {
+        ""
+    } else {
+        "      pnpm-version: \"11.22.0\""
+    };
+    let mut workflow = include_str!("../templates/github-actions-shared.yml")
+        .replace("__QUALITY_SHARED_REF__", reference)
+        .replace("__QUALITY_NODE_INPUT__", node_input)
+        .replace("__QUALITY_PNPM_INPUT__", pnpm_input)
+        .replace(
+            "__QUALITY_SHARED_COMMAND__",
+            &serde_json::to_string(command)?,
+        );
+    if let Some(pr_command) = pull_request_command {
+        validate_single_line("--pull-request-command", pr_command)?;
+        workflow.push_str(&format!(
+            "      pull-request-command: {}\n",
+            serde_json::to_string(pr_command)?
+        ));
+    }
+    if turbo_cache {
+        let config = ["turbo.json", "turbo.jsonc"]
+            .into_iter()
+            .find(|name| root.join(name).is_file())
+            .context("--turbo-cache requires turbo.json or turbo.jsonc in the repository root")?;
+        workflow.push_str(&format!("      task-cache-path: .turbo/cache\n      task-cache-config-path: {config}\n      task-cache-save: default-branch\n"));
+    }
+    Ok(workflow)
+}
+
+fn declares_pnpm(root: &Path) -> Result<bool> {
+    let manifest_path = root.join("package.json");
+    if !manifest_path.is_file() {
+        return Ok(false);
+    }
+    let manifest = std::fs::read_to_string(&manifest_path)
+        .with_context(|| format!("could not read {}", manifest_path.display()))?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest)
+        .with_context(|| format!("could not parse {}", manifest_path.display()))?;
+    Ok(manifest
+        .get("packageManager")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|value| value.starts_with("pnpm@")))
+}
+
+pub fn validate_single_line(name: &str, value: &str) -> Result<()> {
+    if value.trim().is_empty() || value.contains('\n') || value.contains('\r') {
+        anyhow::bail!("{name} must be one non-empty command line");
+    }
+    Ok(())
+}
+
+pub fn project_setup(project: &Project, install_command: &str) -> String {
+    let package_manager = lockfile_package_manager(project);
+    let install_tilde =
+        detected_tool(project, "tilde").then(|| tilde_setup(project, package_manager));
+    let mut steps = Vec::new();
+    if install_command
+        .split_ascii_whitespace()
+        .next()
+        .is_some_and(|command| command == "cargo")
+        || project.has_file("Cargo.toml")
+    {
+        steps.push(
+            "      - name: Install Rust\n        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable",
+        );
+    }
+
+    match package_manager {
+        Some("pnpm") => {
+            steps.push(
+                "      - name: Install pnpm\n        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6\n        with:\n          run_install: false",
+            );
+            steps.push(
+                "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: pnpm",
+            );
+            steps.push(
+                "      - name: Install dependencies\n        run: pnpm install --frozen-lockfile",
+            );
+        }
+        Some("yarn") => {
+            steps.push(
+                "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: yarn",
+            );
+            steps.push(
+                "      - name: Install dependencies\n        run: |\n          corepack enable\n          yarn install --immutable",
+            );
+        }
+        Some("npm") => {
+            steps.push(
+                "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: npm",
+            );
+            steps.push("      - name: Install dependencies\n        run: npm ci");
+        }
+        Some("bun") => {
+            steps.push("      - name: Set up Bun\n        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0");
+            steps.push(
+                "      - name: Install dependencies\n        run: bun install --frozen-lockfile",
+            );
+        }
+        _ => {}
+    }
+
+    if project.has_file("AndroidManifest.xml") {
+        steps.push(
+            "      - name: Set up Java\n        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0\n        with:\n          distribution: temurin\n          java-version: '17'\n          cache: gradle",
+        );
+    }
+    if detected_tool(project, "actionlint") {
+        steps.push(
+            "      - name: Install actionlint\n        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12",
+        );
+    }
+    if let Some(step) = &install_tilde {
+        steps.push(step);
+    }
+    if detected_tool(project, "swiftlint") {
+        steps.push("      - name: Install SwiftLint\n        run: brew install swiftlint");
+    }
+    if detected_tool(project, "swiftformat") {
+        steps.push("      - name: Install SwiftFormat\n        run: brew install swiftformat");
+    }
+
+    if steps.is_empty() {
+        "      # No project toolchain setup was detected.".to_owned()
+    } else {
+        steps.join("\n\n")
+    }
+}
+
+/// The package manager whose lockfile the workflow installs dependencies from.
+fn lockfile_package_manager(project: &Project) -> Option<&'static str> {
+    [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("package-lock.json", "npm"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+    ]
+    .into_iter()
+    .find(|(lockfile, _)| project.has_file(lockfile))
+    .map(|(_, manager)| manager)
+}
+
+/// Installs Tilde and the languages that tilde.toml names beyond the built-in ones. `tilde
+/// install` fetches them and does nothing when there are none; without them, `tilde check`
+/// cannot run.
+fn tilde_setup(project: &Project, package_manager: Option<&str>) -> String {
+    // The dependency install already put the package's `tilde` in node_modules/.bin, where
+    // Quality runs it, so downloading another release would add a second version to keep.
+    if let Some(manager) = package_manager.filter(|manager| {
+        links_node_modules(&project.root, manager) && declares_tilde_package(&project.root)
+    }) {
+        let runner = std::iter::once(manager)
+            .chain(crate::config::local_binary_prefix(manager).iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        return format!(
+            "      - name: Install tilde languages\n        run: {runner} tilde install"
+        );
+    }
+    format!(
+        "      - name: Install tilde\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v{version}/install.sh | sh -s -- santi020k/tilde v{version}\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"\n          \"$HOME/.local/bin/tilde\" install",
+        version = crate::presets::TILDE_VERSION
+    )
+}
+
+/// Whether the root package.json installs `@santi020k/tilde`. Quality runs a package's `tilde`
+/// from the root node_modules/.bin, and a peer dependency is not always installed.
+fn declares_tilde_package(root: &Path) -> bool {
+    std::fs::read_to_string(root.join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|manifest| {
+            ["dependencies", "devDependencies", "optionalDependencies"]
+                .into_iter()
+                .any(|field| {
+                    manifest
+                        .get(field)
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|dependencies| dependencies.contains_key("@santi020k/tilde"))
+                })
+        })
+}
+
+/// Whether the dependency install links packages into node_modules, where Quality looks for
+/// their binaries. Yarn 2 and later use Plug'n'Play, which writes no node_modules/.bin, unless
+/// .yarnrc.yml chooses another linker.
+fn links_node_modules(root: &Path, manager: &str) -> bool {
+    manager != "yarn"
+        || std::fs::read_to_string(root.join(".yarnrc.yml"))
+            .ok()
+            .and_then(|text| yaml_serde::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|settings| {
+                settings
+                    .get("nodeLinker")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|linker| matches!(linker, "node-modules" | "pnpm"))
+            })
+}
+
+fn detected_tool(project: &Project, id: &str) -> bool {
+    crate::tools::catalog()
+        .into_iter()
+        .find(|tool| tool.id == id)
+        .is_some_and(|tool| tool.detect(project))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{project_setup, validate_single_line};
+    use crate::project::Project;
+
+    #[test]
+    fn rejects_empty_or_multiline_shared_values() {
+        assert!(validate_single_line("--command", "").is_err());
+        assert!(validate_single_line("--command", "pnpm run check\npnpm test").is_err());
+        assert!(validate_single_line("--command", "pnpm run verify").is_ok());
+    }
+
+    #[test]
+    fn tilde_setup_installs_the_recommended_release_and_its_languages() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("tilde.toml"),
+            "languages = [\"en\", \"es\"]\n",
+        )
+        .unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let setup = project_setup(&project, "true");
+        let version = crate::presets::TILDE_VERSION;
+        assert!(
+            setup.contains(&format!("santi020k/tilde/v{version}/install.sh")),
+            "{setup}"
+        );
+        let install = setup.find("santi020k/tilde v").unwrap();
+        let languages = setup.find("\"$HOME/.local/bin/tilde\" install").unwrap();
+        assert!(install < languages, "{setup}");
+    }
+
+    /// A tag can move to other code, so every action that a generated workflow uses names a
+    /// commit, and Dependabot updates it with the version in the comment.
+    #[test]
+    fn every_setup_action_is_pinned_to_a_commit() {
+        for lockfile in [
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "package-lock.json",
+            "bun.lock",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            for name in [lockfile, "Cargo.toml", "AndroidManifest.xml"] {
+                std::fs::write(temp.path().join(name), "").unwrap();
+            }
+            let setup = project_setup(&Project::discover(temp.path()).unwrap(), "true");
+            let actions: Vec<&str> = setup
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("uses: "))
+                .collect();
+            assert!(actions.len() >= 3, "{setup}");
+            for action in actions {
+                let (_, reference) = action.split_once('@').expect(action);
+                let (commit, comment) = reference.split_once(" # ").expect(action);
+                assert!(
+                    commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{lockfile}: {action}"
+                );
+                assert!(comment.starts_with('v') || comment == "stable", "{action}");
+            }
+        }
+    }
+
+    /// Repository files, each a name and its contents.
+    type Files<'a> = &'a [(&'a str, &'a str)];
+
+    fn setup_with(files: Files) -> String {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("tilde.toml"),
+            "languages = [\"en\", \"es\"]\n",
+        )
+        .unwrap();
+        for (name, contents) in files {
+            std::fs::write(temp.path().join(name), contents).unwrap();
+        }
+        let project = Project::discover(temp.path()).unwrap();
+        project_setup(&project, "true")
+    }
+
+    #[test]
+    fn tilde_from_the_package_manager_installs_its_languages_without_a_second_release() {
+        let manifest = (
+            "package.json",
+            r#"{"devDependencies":{"@santi020k/tilde":"1.1.0"}}"#,
+        );
+        let cases: [(Files, &str, &str); 4] = [
+            (
+                &[manifest, ("pnpm-lock.yaml", "")],
+                "pnpm install --frozen-lockfile",
+                "run: pnpm exec tilde install",
+            ),
+            (
+                &[manifest, ("package-lock.json", "")],
+                "npm ci",
+                "run: npm exec --no -- tilde install",
+            ),
+            (
+                &[
+                    manifest,
+                    ("yarn.lock", ""),
+                    (".yarnrc.yml", "nodeLinker: node-modules\n"),
+                ],
+                "yarn install --immutable",
+                "run: yarn exec tilde install",
+            ),
+            (
+                &[manifest, ("bun.lock", "")],
+                "bun install --frozen-lockfile",
+                "run: bun x --no-install tilde install",
+            ),
+        ];
+        for (files, dependencies, languages) in cases {
+            let setup = setup_with(files);
+            assert!(!setup.contains("install.sh"), "{files:?}: {setup}");
+            assert!(!setup.contains(".local/bin"), "{files:?}: {setup}");
+            let installed = setup.find(dependencies).unwrap();
+            let languages = setup.find(languages).unwrap();
+            assert!(installed < languages, "{files:?}: {setup}");
+        }
+    }
+
+    #[test]
+    fn tilde_keeps_its_installer_when_the_package_manager_does_not_install_it() {
+        let version = crate::presets::TILDE_VERSION;
+        let installer = format!("santi020k/tilde/v{version}/install.sh");
+        let manifest = (
+            "package.json",
+            r#"{"devDependencies":{"@santi020k/tilde":"1.1.0"}}"#,
+        );
+        let cases: [Files; 6] = [
+            // No lockfile, so the workflow installs no dependencies.
+            &[manifest],
+            // Yarn's Plug'n'Play, its default, writes no node_modules/.bin for Quality.
+            &[manifest, ("yarn.lock", "")],
+            &[
+                manifest,
+                ("yarn.lock", ""),
+                (".yarnrc.yml", "nodeLinker: pnp\n"),
+            ],
+            // Dependencies are installed, but not Tilde.
+            &[
+                ("package.json", r#"{"devDependencies":{"cspell":"10.0.0"}}"#),
+                ("pnpm-lock.yaml", ""),
+            ],
+            // A peer dependency is not always installed.
+            &[
+                (
+                    "package.json",
+                    r#"{"peerDependencies":{"@santi020k/tilde":"1.1.0"}}"#,
+                ),
+                ("package-lock.json", ""),
+            ],
+            // A lockfile without a manifest at the root.
+            &[("yarn.lock", "")],
+        ];
+        for files in cases {
+            let setup = setup_with(files);
+            assert!(setup.contains(&installer), "{files:?}: {setup}");
+            assert!(!setup.contains("tilde languages"), "{files:?}: {setup}");
+        }
+    }
+}

@@ -4,9 +4,11 @@ on:
   pull_request:
     branches: [main, "release/v*"]
     types: [edited, labeled, opened, reopened, synchronize, unlabeled]
+  # `quality release pr` starts this on the branch of its pull request.
+  workflow_dispatch: {}
 
 concurrency:
-  group: pr-title-${{ github.event.pull_request.number }}
+  group: pr-title-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions: {}
@@ -16,6 +18,8 @@ jobs:
     name: Lint PR title
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions:
+      pull-requests: read
     steps:
       - name: Validate pull request title
         if: >-
@@ -23,7 +27,11 @@ jobs:
         shell: bash
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            PR_TITLE=$(gh pr view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
+          fi
           if [[ ! "$PR_TITLE" =~ ^(feat|fix|docs|style|chore|refactor|perf|test|ci|build|revert)([(][-a-z0-9._/]+[)])?!?:[[:space:]][^[:space:]A-Z].*$ ]]; then
             echo "::error::Use a Conventional Commit title, for example: feat: add repository-aware checks"
             exit 1

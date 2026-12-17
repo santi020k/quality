@@ -4,8 +4,9 @@
     "quality-impact.json",
     "Cargo.toml",
     "Cargo.lock",
-    "templates/**",
+    "crates/quality-cli-alias/**",
     "install.sh",
+    "install.ps1",
     "apps/site/public/quality*.schema.json"
   ],
   "tasks": {

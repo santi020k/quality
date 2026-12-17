@@ -4,26 +4,66 @@ title: Getting started
 description: Install Quality and run the first repository check.
 ---
 
-## Install a native release
+## Install Quality
 
-Choose the instructions for [macOS and Linux](#macos-and-linux) or
-[Windows](#windows-x86-64).
+Quality is one native binary for Apple Silicon and Intel macOS, ARM64 and
+x86-64 Linux with glibc, and x86-64 Windows. Install it with
+[npm](#in-a-javascript-project) in a JavaScript project, with the installer
+for [macOS and Linux](#macos-and-linux) or [Windows](#windows-x86-64)
+anywhere else, or with [Cargo](#with-cargo).
+
+### In a JavaScript project
+
+Add it to the development dependencies, so that everyone on the project and CI
+run the same version:
+
+```bash
+pnpm add -D @santi020k/quality
+```
+
+npm installs only the binary for your platform, from an optional dependency
+such as `@santi020k/quality-darwin-arm64`, and runs no install script. Run it from
+a `package.json` script, like `"quality": "quality check"`, or with
+`pnpm exec quality`. To try it without adding it, run
+`npx @santi020k/quality doctor`.
 
 ### macOS and Linux
 
-Run the installer on Apple Silicon or Intel macOS, or on ARM64 or x86-64
-Linux with glibc. It verifies the archive's SHA-256 checksum.
+The installer downloads the archive for your machine, verifies its SHA-256
+checksum, and puts `quality` in `~/.local/bin`:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/santi020k/quality/v3.0.0/install.sh \
-  | sh -s -- santi020k/quality v3.0.0
+curl -fsSL https://quality.santi020k.com/install.sh | sh
 ```
+
+It installs the latest release. To install a version, pass it to the script:
+
+```bash
+curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v4.0.0
+```
+
+Set `QUALITY_INSTALL_DIR` to use another directory. To run the installer from
+the release itself, as `.quality-version` mismatch messages do, download it from
+`https://raw.githubusercontent.com/santi020k/quality/v4.0.0/install.sh`.
 
 ### Windows x86-64
 
-Download `quality-x86_64-pc-windows-msvc.zip` and its matching `.zip.sha256`
-file from [the v3.0.0 release](https://github.com/santi020k/quality/releases/tag/v3.0.0).
+In PowerShell, the installer verifies the archive's SHA-256 checksum, puts
+`quality.exe` in `%LOCALAPPDATA%\Quality\bin`, and adds that folder to your user
+`Path`:
+
+```powershell
+irm https://quality.santi020k.com/install.ps1 | iex
+```
+
+It installs the latest release. To install a version, set it first, like
+`$env:QUALITY_VERSION = "v4.0.0"`. Set `QUALITY_INSTALL_DIR` to use another
+folder, or `QUALITY_NO_MODIFY_PATH=1` to leave `Path` as it is. Terminals that
+were already open need a restart to see the new `Path`.
+
+To install by hand, download `quality-x86_64-pc-windows-msvc.zip` and its
+matching `.zip.sha256` file from
+[the v4.0.0 release](https://github.com/santi020k/quality/releases/tag/v4.0.0).
 Open PowerShell in the download folder and run the whole block to verify
 the checksum before extracting the CLI.
 
@@ -46,6 +86,19 @@ the checksum before extracting the CLI.
 This updates `PATH` for the current session. For new terminals, add
 `%LOCALAPPDATA%\Quality\bin` to your user `Path` in **Environment Variables**.
 Open a new PowerShell window and run `quality --version` to verify the installation.
+
+### With Cargo
+
+The `quality` crate on crates.io builds the same command. `quality-cli` is
+an alias that installs it too, so install only one of them:
+
+```bash
+cargo install quality --locked
+```
+
+With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall),
+`cargo binstall quality` downloads the release binary instead of building it.
+Add `--version` to either command to install a specific release.
 
 ### Build from source
 

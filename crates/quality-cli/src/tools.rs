@@ -187,6 +187,7 @@ impl Tool {
                     | "oxlint"
                     | "astro-check"
                     | "cspell"
+                    | "tilde"
                     | "knip"
                     | "santi-og"
             ) {
@@ -231,6 +232,7 @@ impl Tool {
                 "ktlint" => DiagnosticParser::KtlintJson,
                 "santi-og" => DiagnosticParser::SantiOgJson,
                 "typos" => DiagnosticParser::TyposJson,
+                "tilde" => DiagnosticParser::TildeJson,
                 "biome" | "oxlint" => DiagnosticParser::GithubAnnotations,
                 _ => DiagnosticParser::Generic,
             },
@@ -347,7 +349,7 @@ impl Tool {
                     | "vue"
                     | "svelte"
             ),
-            "codespell" | "typos" => true,
+            "codespell" | "typos" | "tilde" => true,
             "cspell" => matches!(
                 extension,
                 "astro"
@@ -461,6 +463,7 @@ impl Tool {
                 name,
                 "typos.toml" | "_typos.toml" | ".typos.toml" | "Cargo.toml" | "pyproject.toml"
             ),
+            "tilde" => matches!(name, "tilde.toml" | ".tilde.toml"),
             "knip" => {
                 name == "package.json"
                     || name.starts_with("knip.json")
@@ -507,7 +510,7 @@ impl Tool {
                 }
             }
             "swiftformat" | "eslint" | "prettier" | "biome" | "oxlint" | "cspell" | "codespell"
-            | "typos" => {
+            | "typos" | "tilde" => {
                 args.retain(|arg| arg != ".");
                 args.extend(files.iter().map(|path| file_argument(path)));
             }
@@ -549,17 +552,24 @@ impl Tool {
                 | "cspell"
                 | "codespell"
                 | "typos"
+                | "tilde"
         )
     }
 }
 
-/// Turns on ESLint's own cache under the Quality cache directory when the
-/// repository sets `tools.eslint.cache: true`. It is opt-in because ESLint
+/// Turns on an adapter's own file cache in its directory under the Quality
+/// cache directory. Customized arguments are left alone: they may already
+/// configure a cache, or wrap the tool in a command that would not understand
+/// the flags.
+///
+/// ESLint's cache is opt-in, with `tools.eslint.cache: true`, because ESLint
 /// caches each file by its own contents: a type-aware or cross-file rule can
 /// reuse a stale pass after another file changes. Content hashing keeps the
 /// cache valid on fresh CI checkouts, where modification times differ.
-/// Customized arguments are left alone: they may already configure a cache,
-/// or wrap ESLint in a command that would not understand the flags.
+///
+/// Tilde's cache is on unless `tools.tilde.cache: false`. Tilde 1.1 keys it by
+/// each file's text, `tilde.toml` with its word lists, and its own release, and
+/// reports the same findings with or without it.
 pub fn enable_adapter_cache(
     id: &str,
     config: &ToolConfig,
@@ -572,9 +582,7 @@ pub fn enable_adapter_cache(
         Operation::Fix => config.fix_args.is_some(),
         Operation::CheckFormat | Operation::Format => return,
     };
-    if id != "eslint"
-        || customized
-        || config.cache != Some(true)
+    if customized
         || invocation
             .args
             .iter()
@@ -582,19 +590,45 @@ pub fn enable_adapter_cache(
     {
         return;
     }
-    let mut location = cache_directory.join("eslint").display().to_string();
-    location.push('/');
-    // Options lead so changed-file paths stay the trailing arguments.
-    invocation.args.splice(
-        0..0,
-        [
-            "--cache".to_owned(),
-            "--cache-location".to_owned(),
-            location,
-            "--cache-strategy".to_owned(),
-            "content".to_owned(),
-        ],
-    );
+    // A directory, ending in a separator, so the tool names the files it keeps there.
+    let location = |name: &str| {
+        let mut location = cache_directory.join(name).display().to_string();
+        location.push('/');
+        location
+    };
+    match id {
+        "eslint" if config.cache == Some(true) => {
+            // Options lead so changed-file paths stay the trailing arguments.
+            invocation.args.splice(
+                0..0,
+                [
+                    "--cache".to_owned(),
+                    "--cache-location".to_owned(),
+                    location(crate::cache::ESLINT_DIRECTORY),
+                    "--cache-strategy".to_owned(),
+                    "content".to_owned(),
+                ],
+            );
+        }
+        "tilde"
+            if config.cache != Some(false)
+                && invocation
+                    .args
+                    .first()
+                    .is_some_and(|argument| argument == "check") =>
+        {
+            // `--cache-location` turns on `--cache`. It follows the subcommand,
+            // so changed-file paths stay the trailing arguments.
+            invocation.args.splice(
+                1..1,
+                [
+                    "--cache-location".to_owned(),
+                    location(crate::cache::TILDE_DIRECTORY),
+                ],
+            );
+        }
+        _ => {}
+    }
 }
 
 pub fn external_detects(project: &Project, config: &ExternalToolConfig) -> bool {
@@ -1032,6 +1066,17 @@ pub fn catalog() -> Vec<Tool> {
             fix_args: Some(&["--write-changes"]),
         },
         Tool {
+            id: "tilde",
+            name: "Tilde",
+            executable: "tilde",
+            install_hint: "Install Tilde 1.1 or later with its installer (https://github.com/santi020k/tilde#install), in the repository (`npm install --save-dev @santi020k/tilde`), or with Cargo (`cargo install --git https://github.com/santi020k/tilde --tag v1.1.0 --locked`).",
+            detector: detects_tilde,
+            check_args: &["check", "--format", "json"],
+            format_check_args: None,
+            format_args: None,
+            fix_args: None,
+        },
+        Tool {
             id: "knip",
             name: "Knip",
             executable: "knip",
@@ -1217,6 +1262,14 @@ pub(crate) fn detects_pawl(project: &Project) -> bool {
         || PAWL_CONFIG_FILES.iter().any(|name| project.has_file(name))
 }
 
+/// A policy written as code, which Quality never generates or replaces.
+pub(crate) fn has_pawl_module_config(project: &Project) -> bool {
+    PAWL_CONFIG_FILES
+        .iter()
+        .filter(|name| !name.ends_with(".json"))
+        .any(|name| project.root.join(name).is_file())
+}
+
 const PAWL_PACKAGE: &str = "@santi020k/pawl";
 
 const PAWL_CONFIG_FILES: [&str; 5] = [
@@ -1234,22 +1287,25 @@ fn package_json_named(path: &Path, name: &str) -> bool {
         .is_some_and(|manifest| manifest.get("name").and_then(|value| value.as_str()) == Some(name))
 }
 
+/// The files that configure CSpell.
+pub(crate) const CSPELL_CONFIG_FILES: [&str; 10] = [
+    "cspell.json",
+    "cspell.yaml",
+    "cspell.yml",
+    "cspell.config.js",
+    "cspell.config.mjs",
+    "cspell.config.cjs",
+    "cspell.config.json",
+    "cspell.config.ts",
+    "cspell.config.yaml",
+    "cspell.config.yml",
+];
+
 fn detects_cspell(project: &Project) -> bool {
     package_manifest_uses(project, "cspell")
-        || [
-            "cspell.json",
-            "cspell.yaml",
-            "cspell.yml",
-            "cspell.config.js",
-            "cspell.config.mjs",
-            "cspell.config.cjs",
-            "cspell.config.json",
-            "cspell.config.ts",
-            "cspell.config.yaml",
-            "cspell.config.yml",
-        ]
-        .iter()
-        .any(|name| project.has_file(name))
+        || CSPELL_CONFIG_FILES
+            .iter()
+            .any(|name| project.has_file(name))
 }
 
 fn detects_codespell(project: &Project) -> bool {
@@ -1265,6 +1321,12 @@ fn detects_typos(project: &Project) -> bool {
         || project_file_contains(project, "Cargo.toml", "[workspace.metadata.typos]")
         || project_file_contains(project, "Cargo.toml", "[package.metadata.typos]")
         || project_file_contains(project, "pyproject.toml", "[tool.typos]")
+}
+
+fn detects_tilde(project: &Project) -> bool {
+    ["tilde.toml", ".tilde.toml"]
+        .iter()
+        .any(|name| project.has_file(name))
 }
 
 fn project_file_contains(project: &Project, name: &str, section: &str) -> bool {
@@ -1325,20 +1387,28 @@ fn package_manifest_uses(project: &Project, tool: &str) -> bool {
 /// Whether a package script runs `tool`, without matching an unrelated
 /// dependency that happens to share the command's bare name.
 fn package_scripts_mention(project: &Project, tool: &str) -> bool {
-    project.paths_named("package.json").any(|path| {
-        std::fs::read_to_string(project.root.join(path))
+    !package_scripts_running(project, tool).is_empty()
+}
+
+/// The package scripts that run `tool`, each with its manifest.
+pub(crate) fn package_scripts_running(project: &Project, tool: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for path in project.paths_named("package.json") {
+        let scripts = std::fs::read_to_string(project.root.join(path))
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|manifest| manifest.get("scripts").cloned())
-            .and_then(|scripts| scripts.as_object().cloned())
-            .is_some_and(|scripts| {
-                scripts.values().any(|value| {
-                    value
-                        .as_str()
-                        .is_some_and(|script| command_mentions(script, tool))
-                })
-            })
-    })
+            .and_then(|manifest| manifest.get("scripts")?.as_object().cloned())
+            .unwrap_or_default();
+        for (name, script) in &scripts {
+            if script
+                .as_str()
+                .is_some_and(|script| command_mentions(script, tool))
+            {
+                found.push(format!("`{name}` in {}", path.display()));
+            }
+        }
+    }
+    found
 }
 
 fn swift_package_uses(project: &Project, tool: &str) -> bool {
@@ -1377,7 +1447,7 @@ fn package_json_has_prettier_key(path: &Path) -> bool {
         .is_some_and(|manifest| manifest.get("prettier").is_some())
 }
 
-fn command_mentions(command: &str, tool: &str) -> bool {
+pub(crate) fn command_mentions(command: &str, tool: &str) -> bool {
     command
         .split(|character: char| {
             character.is_ascii_whitespace()
@@ -1612,6 +1682,7 @@ mod tests {
         std::fs::write(temp.path().join("cspell.config.yaml"), "version: '0.2'\n").unwrap();
         std::fs::write(temp.path().join(".codespellrc"), "[codespell]\n").unwrap();
         std::fs::write(temp.path().join("_typos.toml"), "[default]\n").unwrap();
+        std::fs::write(temp.path().join("tilde.toml"), "words = []\n").unwrap();
         std::fs::write(temp.path().join("knip.json"), "{}\n").unwrap();
         std::fs::write(
             temp.path().join(".github/workflows/actionlint.yml"),
@@ -1628,6 +1699,7 @@ mod tests {
         assert!(detected.contains(&"cspell"));
         assert!(detected.contains(&"codespell"));
         assert!(detected.contains(&"typos"));
+        assert!(detected.contains(&"tilde"));
         assert!(detected.contains(&"knip"));
         assert!(detected.contains(&"actionlint"));
     }
@@ -1731,6 +1803,37 @@ mod tests {
             .unwrap();
 
         assert_eq!(invocation.args, vec!["--no-progress", "README.md"]);
+    }
+
+    #[test]
+    fn tilde_checks_changed_paths_and_rechecks_the_project_after_a_configuration_change() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("tilde.toml"), "words = []\n").unwrap();
+        std::fs::write(temp.path().join("README.md"), "words\n").unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let tools = catalog();
+        let tilde = tools.iter().find(|tool| tool.id == "tilde").unwrap();
+        let args = |file: &str, operation| {
+            let changes = ChangeSet {
+                base: "HEAD".to_owned(),
+                resolved_base: "HEAD".to_owned(),
+                files: vec![PathBuf::from(file)],
+                deleted: Default::default(),
+                linked_inputs: Default::default(),
+            };
+            tilde
+                .invocation(&project, &ToolConfig::default(), operation, Some(&changes))
+                .map(|invocation| invocation.args)
+        };
+        assert_eq!(
+            args("README.md", Operation::Check).unwrap(),
+            ["check", "--format", "json", "README.md"]
+        );
+        assert_eq!(
+            args("tilde.toml", Operation::Check).unwrap(),
+            ["check", "--format", "json"]
+        );
+        assert!(args("README.md", Operation::Fix).is_none());
     }
 
     #[test]
@@ -2020,12 +2123,19 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("biome"), "").unwrap();
         std::fs::write(temp.path().join("biome.json"), "{}").unwrap();
+        // `@santi020k/tilde` installs the native binary behind this script.
+        std::fs::write(bin.join("tilde"), "").unwrap();
+        std::fs::write(temp.path().join("tilde.toml"), "words = []\n").unwrap();
         let project = Project::discover(temp.path()).unwrap();
 
         let biome = find("biome")
             .invocation(&project, &ToolConfig::default(), Operation::Check, None)
             .unwrap();
         assert_eq!(biome.command, bin.join("biome"));
+        let tilde = find("tilde")
+            .invocation(&project, &ToolConfig::default(), Operation::Check, None)
+            .unwrap();
+        assert_eq!(tilde.command, bin.join("tilde"));
         let oxlint = find("oxlint")
             .invocation(
                 &project,

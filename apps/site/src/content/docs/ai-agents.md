@@ -119,7 +119,7 @@ jobs:
           model: gpt-6.2-sol
           api-key: ${{ secrets.QUALITY_REVIEW_API_KEY }}
           max-input-tokens: 12000
-          max-output-tokens: 2048
+          max-output-tokens: 16000
 ```
 
 Choose a text model available to your provider account. The Action passes the
@@ -132,17 +132,98 @@ model ID to the provider on each request.
 | `gemini`       | `gemini-3.8-flash`, `gemini-4-carbon`  | [Gemini models](https://ai.google.dev/gemini-api/docs/models)        |
 
 The selected provider receives the review instructions, PR diff, and any
-supplied Quality findings for token counting. Generation runs once if the
-count fits `max-input-tokens`, with `max-output-tokens` passed to the model.
-The defaults are 12,000 and 2,048 respectively. The summary and the
+supplied Quality findings for token counting. The diff leaves out generated
+files, which a code review cannot judge: build output such as `dist/`, `build/`
+and `target/`, lockfiles, source maps, minified files, logs, images, fonts and
+archives. The model gets only their names, and the summary says how many were
+left out. List more files in `exclude`, one pattern per line in `.gitignore`
+style, and start a pattern with `!` to review a file the list leaves out:
+
+```yaml
+exclude: |
+  apps/site/public/og/
+  tests/fixtures/*.json
+  !dist/install.sh
+```
+
+The model can't read files the PR doesn't change, so the provider also receives
+the names of the files in the head commit, one folder at a time. The folders of
+changed files and their parent folders come first. The list takes about a tenth
+of `max-input-tokens`, and at most 32 KiB, so a large repository is listed in
+part. A file that a change refers to but doesn't touch, such as a README named in
+a manifest, is then not reported as missing.
+
+Generation runs once, with `max-output-tokens` passed to the model, after the
+provider counts no more than `max-input-tokens`. A larger diff isn't skipped: the
+review leaves out whole files, the largest first, and counts again, so a large
+pull request still gets most of its files reviewed. The model gets the names of
+the files left out, and the review lists up to ten of them above its text. Only
+when no changed file fits next to the Quality findings and the file list is the
+review skipped.
+The defaults are 12,000 and 16,000 respectively. Current models reason before
+they answer, and those tokens count toward `max-output-tokens`. When a model
+reaches the limit, the review is skipped and the summary names the stop reason,
+such as `max_tokens` for Claude, `max_output_tokens` for OpenAI, or `MAX_TOKENS`
+for Gemini. Raise the limit if that happens. The summary and the
 `input-tokens` and `output-tokens` outputs show the provider's actual
 generation usage, which can differ from its preflight count. Each workflow
 rerun has its own limits. [OpenAI token counting](https://developers.openai.com/api/reference/resources/responses/subresources/input_tokens/methods/count) · [Claude token counting](https://platform.claude.com/docs/en/build-with-claude/token-counting) · [Gemini token counting](https://ai.google.dev/api/tokens)
+
+The review is shown as plain text, wrapped at 100 characters, with the
+provider, model, and token usage in small print below it. Links, HTML, and
+mentions in the model's answer stay literal.
 
 By default the review appears in the workflow job summary. To also post a PR
 review, set `publish-review: true` and grant the review job
 `pull-requests: write`. Each completed invocation posts one comment tied to the
 reviewed head commit.
+
+With `anthropic`, the Action turns on Claude's server-side fallback. If a
+safety classifier declines the review, for example on security-related code,
+Claude reruns it in the same request on the model Anthropic recommends for that
+refusal category. The usage line then names both models, such as
+`claude-opus-5-5 → claude-opus-4-8`, and the token counts include every attempt.
+A refusal that has no fallback is skipped, and the summary names its category.
+[Refusals and fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)
+
+### Review a large release
+
+A release PR can carry weeks of changes. Without its generated files, the
+Quality 4.0.0 release is about 225 files and 2 MB of diff, roughly 600,000 to
+700,000 tokens. With the usual limit, the review covers the files that fit and
+names the rest. To review all of it, raise `max-input-tokens` for that PR only,
+up to the model's context window less `max-output-tokens`. Claude Opus 5.5 has a 1,000,000-token
+window, and at its price of $4 per million input tokens such a review costs about
+$3 for each push. Generation can take several minutes, so allow the review job
+at least 25 minutes.
+
+### Run more than one reviewer
+
+Add a reviewer step for each provider, each with its own secret. Every step
+counts tokens and calls its model separately, writes its own section of the job
+summary, and with `publish-review: true` posts its own comment, so you pay for
+each reviewer. The small print under each review names its provider, model and
+token usage.
+
+```yaml
+steps:
+  - uses: santi020k/quality/actions/review@<reviewed-release-commit-sha>
+    with:
+      provider: anthropic
+      model: claude-opus-5-5
+      api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+  - uses: santi020k/quality/actions/review@<reviewed-release-commit-sha>
+    with:
+      provider: openai
+      model: gpt-6.2-sol
+      api-key: ${{ secrets.OPENAI_API_KEY }}
+```
+
+The steps do not depend on each other. A step whose key is empty is skipped.
+A provider that rejects the request, for example because the account is out of
+credits, leaves a warning with the HTTP status and the provider's error type,
+such as `insufficient_quota` or `billing_error`, and the next step still runs.
+Give each step an `id` to read its `status` and token outputs.
 
 ### Include findings from the quality job
 
@@ -189,6 +270,7 @@ tool names, completion flags and reported diagnostics alongside the diff.
 
 The `status` output is `reviewed`, `skipped`, or `error`. The summary explains
 skips such as fork PRs, a missing key, an empty diff, an exceeded input budget,
-or an incomplete answer. Diffs over 256 KiB and reports over 4 MiB are skipped.
+or an incomplete answer. Diffs over 32 MiB, or over 16 MiB without their
+generated files, and reports over 4 MiB are skipped.
 Provider and publishing errors are advisory. Continue to require the
 deterministic Quality job for merge decisions.

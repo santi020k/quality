@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{CacheSpec, TaskCache};
 use crate::cli::{CiOutputFormat, ImpactCommand, ImpactComparison};
+use crate::git::isolated_command;
 use crate::runner::{ExecutionSettings, RunReport};
 use crate::tools::Invocation;
 
@@ -291,8 +292,8 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
                 CiOutputFormat::Pretty => {
                     println!(
-                        "Impact run: {:?} ({} selected, {} skipped by the plan)",
-                        plan.mode,
+                        "Impact run: {} ({} selected, {} skipped by the plan)",
+                        plan.mode.label(),
                         plan.selected.len(),
                         plan.skipped.len()
                     );
@@ -806,7 +807,7 @@ fn discover(
     (source, paths, reasons)
 }
 
-fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
+pub(crate) fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
     let output = git(
         root,
         &[
@@ -842,52 +843,12 @@ fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
     Ok(paths.into_iter().collect())
 }
 
-fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
-    let revision = format!("{revision}^{{commit}}");
-    let value = git_text(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &revision,
-        ],
-    )?;
-    ensure!(
-        (value.len() == 40 || value.len() == 64)
-            && value.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "Git returned an invalid commit identifier"
-    );
-    Ok(value)
-}
-
-pub(crate) fn git_command(root: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root);
-    for key in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS",
-        // Quality supplies pathspecs explicitly, including glob magic for cache inputs.
-        "GIT_LITERAL_PATHSPECS",
-        "GIT_GLOB_PATHSPECS",
-        "GIT_NOGLOB_PATHSPECS",
-        "GIT_ICASE_PATHSPECS",
-    ] {
-        command.env_remove(key);
-    }
-    command.env("GIT_OPTIONAL_LOCKS", "0");
-    command
+pub(crate) fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
+    crate::git::resolve_revision(isolated_command(root), revision)
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Output> {
-    git_command(root)
+    isolated_command(root)
         .args(args)
         .output()
         .context("could not run Git")
@@ -906,7 +867,7 @@ fn plan_identity(root: &Path, plan: &ImpactPlan) -> Result<String> {
     let mut canonical = plan.clone();
     canonical.plan_id.clear();
     let bytes = serde_json::to_vec(&canonical)?;
-    let mut child = git_command(root)
+    let mut child = isolated_command(root)
         .args(["hash-object", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1280,11 +1241,114 @@ fn ensure_clean_source(root: &Path, artifacts: &[&Path]) -> Result<()> {
     Ok(())
 }
 
+impl PlanMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Affected => "affected",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// Why a full plan selects every node, one line per kind of reason. Changed paths of the
+/// same kind share a line, so a large change stays a short list.
+fn full_reason_lines(reasons: &[FullReason]) -> Vec<String> {
+    let paths = |pick: fn(&FullReason) -> Option<&str>| -> Vec<&str> {
+        reasons.iter().filter_map(pick).collect()
+    };
+    let global = paths(|reason| match reason {
+        FullReason::GlobalInput { path } => Some(path),
+        _ => None,
+    });
+    let unclassified = paths(|reason| match reason {
+        FullReason::UnclassifiedInput { path } => Some(path),
+        _ => None,
+    });
+    let mut lines: Vec<String> = reasons
+        .iter()
+        .filter_map(|reason| match reason {
+            FullReason::ExplicitFull => Some("--full was requested".to_owned()),
+            FullReason::HeadUnavailable => {
+                Some("the head revision could not be resolved".to_owned())
+            }
+            FullReason::BaseUnavailable => {
+                Some("the base revision could not be resolved".to_owned())
+            }
+            FullReason::MergeBaseUnavailable => {
+                Some("the base and head revisions share no merge base".to_owned())
+            }
+            FullReason::ComparisonUnavailable => {
+                Some("the base and head revisions could not be compared".to_owned())
+            }
+            FullReason::PolicyChanged => Some("the impact configuration changed".to_owned()),
+            FullReason::GlobalInput { .. } | FullReason::UnclassifiedInput { .. } => None,
+        })
+        .collect();
+    if !global.is_empty() {
+        lines.push(format!(
+            "{} changed: {}",
+            crate::term::plural(global.len(), "global input"),
+            crate::term::sample(&global, 3)
+        ));
+    }
+    if !unclassified.is_empty() {
+        lines.push(format!(
+            "{} no node declares: {}",
+            crate::term::plural(unclassified.len(), "changed path"),
+            crate::term::sample(&unclassified, 3)
+        ));
+    }
+    lines
+}
+
+/// Why a node was selected, in one line.
+fn selection_summary(reasons: &[SelectionReason]) -> String {
+    let inputs: Vec<&str> = reasons
+        .iter()
+        .filter_map(|reason| match reason {
+            SelectionReason::Input { path } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    let nodes = |pick: fn(&SelectionReason) -> Option<&str>| -> Vec<&str> {
+        reasons.iter().filter_map(pick).collect()
+    };
+    let dependencies = nodes(|reason| match reason {
+        SelectionReason::Dependent { node } => Some(node),
+        _ => None,
+    });
+    let dependents = nodes(|reason| match reason {
+        SelectionReason::Prerequisite { node } => Some(node),
+        _ => None,
+    });
+    let mut parts = Vec::new();
+    if reasons.contains(&SelectionReason::Full) {
+        parts.push("full plan".to_owned());
+    }
+    if reasons.contains(&SelectionReason::Always) {
+        parts.push("always runs".to_owned());
+    }
+    if !inputs.is_empty() {
+        parts.push(format!(
+            "{} ({})",
+            crate::term::plural(inputs.len(), "changed input"),
+            crate::term::sample(&inputs, 2)
+        ));
+    }
+    if !dependencies.is_empty() {
+        parts.push(format!("depends on {}", dependencies.join(", ")));
+    }
+    if !dependents.is_empty() {
+        parts.push(format!("needed by {}", dependents.join(", ")));
+    }
+    parts.join("; ")
+}
+
 fn print_plan(plan: &ImpactPlan) {
     println!(
-        "Impact plan: {:?} ({} changed paths, {} selected, {} skipped)",
-        plan.mode,
-        plan.changed_paths.len(),
+        "Impact plan: {} ({}, {} selected, {} skipped)",
+        plan.mode.label(),
+        crate::term::plural(plan.changed_paths.len(), "changed path"),
         plan.selected.len(),
         plan.skipped.len()
     );
@@ -1297,20 +1361,50 @@ fn print_plan(plan: &ImpactPlan) {
             .unwrap_or("unavailable; verification will require a resolved revision")
     );
     println!("Only committed source changes are compared; commands are not executed.");
-    for reason in &plan.reasons {
-        println!("Full selection: {reason:?}");
+    let reasons = full_reason_lines(&plan.reasons);
+    if !reasons.is_empty() {
+        println!();
+        println!("Every node is selected because:");
+        for reason in reasons {
+            println!("  - {reason}");
+        }
     }
-    for (index, batch) in plan.batches.iter().enumerate() {
-        println!("Batch {}: {}", index + 1, batch.join(", "));
+    if !plan.batches.is_empty() {
+        println!();
+        for (index, batch) in plan.batches.iter().enumerate() {
+            println!("Batch {}: {}", index + 1, batch.join(", "));
+        }
     }
-    for node in &plan.selected {
-        println!(
-            "  {}: {} {:?} ({:?})",
-            node.id, node.command, node.args, node.reasons
-        );
+    let width = plan
+        .selected
+        .iter()
+        .map(|node| node.id.as_str())
+        .chain(plan.skipped.iter().map(|node| node.id.as_str()))
+        .map(crate::term::visible_width)
+        .max()
+        .unwrap_or(0);
+    if !plan.selected.is_empty() {
+        println!();
+        println!("Selected:");
+        for node in &plan.selected {
+            println!(
+                "  {}  {}",
+                crate::term::pad(&node.id, width),
+                crate::term::command_line(&node.command, &node.args)
+            );
+            println!(
+                "  {}  {}",
+                " ".repeat(width),
+                selection_summary(&node.reasons)
+            );
+        }
     }
-    for node in &plan.skipped {
-        println!("Skip {}: {}", node.id, node.reason);
+    if !plan.skipped.is_empty() {
+        println!();
+        println!("Skipped:");
+        for node in &plan.skipped {
+            println!("  {}  {}", crate::term::pad(&node.id, width), node.reason);
+        }
     }
 }
 
@@ -1318,6 +1412,53 @@ fn print_plan(plan: &ImpactPlan) {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn plan_reasons_read_as_grouped_sentences() {
+        let path = |path: &str| path.to_owned();
+        let reasons = [
+            FullReason::PolicyChanged,
+            FullReason::GlobalInput {
+                path: path("Cargo.lock"),
+            },
+            FullReason::GlobalInput {
+                path: path("Cargo.toml"),
+            },
+            FullReason::GlobalInput {
+                path: path("biome.json"),
+            },
+            FullReason::GlobalInput {
+                path: path("turbo.json"),
+            },
+            FullReason::UnclassifiedInput {
+                path: path("notes.md"),
+            },
+        ];
+        assert_eq!(
+            full_reason_lines(&reasons),
+            [
+                "the impact configuration changed",
+                "4 global inputs changed: Cargo.lock, Cargo.toml, biome.json, and 1 more",
+                "1 changed path no node declares: notes.md",
+            ]
+        );
+        let selection = [
+            SelectionReason::Always,
+            SelectionReason::Input {
+                path: path("src/a.rs"),
+            },
+            SelectionReason::Dependent {
+                node: path("build"),
+            },
+            SelectionReason::Prerequisite {
+                node: path("deploy"),
+            },
+        ];
+        assert_eq!(
+            selection_summary(&selection),
+            "always runs; 1 changed input (src/a.rs); depends on build; needed by deploy"
+        );
+    }
 
     fn checked_git(root: &Path, args: &[&str]) -> String {
         let output = git(root, args).unwrap();
@@ -1831,24 +1972,6 @@ mod tests {
             "untracked dependency source\n",
         );
         assert!(ensure_clean_source(repo.path(), &[]).is_err());
-    }
-
-    #[test]
-    fn git_command_clears_repository_config_and_pathspec_overrides() {
-        let command = git_command(Path::new("."));
-        let removed: BTreeSet<_> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_str().unwrap())
-            .collect();
-        assert!(removed.contains("GIT_DIR"));
-        assert!(removed.contains("GIT_WORK_TREE"));
-        assert!(removed.contains("GIT_INDEX_FILE"));
-        assert!(removed.contains("GIT_CONFIG_COUNT"));
-        assert!(removed.contains("GIT_LITERAL_PATHSPECS"));
-        assert!(removed.contains("GIT_GLOB_PATHSPECS"));
-        assert!(removed.contains("GIT_NOGLOB_PATHSPECS"));
-        assert!(removed.contains("GIT_ICASE_PATHSPECS"));
     }
 
     #[test]

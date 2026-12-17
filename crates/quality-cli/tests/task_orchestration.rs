@@ -663,12 +663,12 @@ fn eslint_uses_a_content_cache_only_when_the_repository_opts_in() {
 
     let cached = plan(json!({"enabled": true, "cache": true}), &[]);
     assert!(
-        cached.contains(r#""--cache", "--cache-location""#),
+        cached.contains("Command: eslint --cache --cache-location "),
         "{cached}"
     );
     assert!(cached.contains(".quality/cache/eslint/"), "{cached}");
     assert!(
-        cached.contains(r#""--cache-strategy", "content", ".", "--format", "json""#),
+        cached.contains("/ --cache-strategy content . --format json\n"),
         "{cached}"
     );
 
@@ -713,6 +713,48 @@ fn eslint_uses_a_content_cache_only_when_the_repository_opts_in() {
         text.contains("Cache: never cached (no declared inputs)"),
         "{text}"
     );
+}
+
+#[test]
+fn tilde_keeps_its_results_in_the_quality_cache_unless_turned_off() {
+    let plan = |config: Value, args: &[&str]| {
+        let directory = repository(config);
+        fs::write(directory.path().join("tilde.toml"), "words = []\n").unwrap();
+        let mut arguments = vec!["check", "--dry-run"];
+        arguments.extend(args);
+        let output = quality(directory.path(), &arguments);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let tilde = |tool: Value| json!({"version": 1, "tools": {"tilde": tool}});
+
+    // On by default: Tilde reports the same findings with or without its cache.
+    let cached = plan(tilde(json!({"enabled": true})), &[]);
+    assert!(
+        cached.contains("Command: tilde check --cache-location "),
+        "{cached}"
+    );
+    assert!(
+        cached.contains(".quality/cache/tilde/ --format json\n"),
+        "{cached}"
+    );
+
+    for (config, args) in [
+        (tilde(json!({"enabled": true})), vec!["--no-cache"]),
+        (tilde(json!({"enabled": true, "cache": false})), vec![]),
+        (
+            tilde(json!({"enabled": true, "check_args": ["check", "--format", "json"]})),
+            vec![],
+        ),
+        (
+            json!({"version": 1, "cache": {"enabled": false}, "tools": {"tilde": {"enabled": true}}}),
+            vec![],
+        ),
+    ] {
+        let plain = plan(config, &args);
+        assert!(plain.contains("RUN tilde"), "{plain}");
+        assert!(!plain.contains("--cache"), "{plain}");
+    }
 }
 
 #[test]

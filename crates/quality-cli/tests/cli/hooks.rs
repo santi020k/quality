@@ -1,0 +1,405 @@
+use std::fs;
+
+use crate::support::{git, initialize_git, isolated_command, quality};
+
+#[test]
+fn push_hook_replays_real_ref_updates_and_only_exports_a_verified_range() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("work");
+    let remote = temp.path().join("remote.git");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&remote).unwrap();
+    initialize_git(&root);
+    git(&remote, &["init", "--bare"]);
+    git(&root, &["checkout", "-b", "topic"]);
+    git(
+        &root,
+        &["remote", "add", "destination", remote.to_str().unwrap()],
+    );
+    fs::write(
+        root.join("quality.yml"),
+        r#"version: 1
+hooks:
+  pre-push:
+    expose_push_range: true
+    steps:
+      - command: git
+        args: [-c, 'alias.capture=!sh capture.sh first', capture]
+      - command: git
+        args: [-c, 'alias.capture=!sh capture.sh second', capture]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("capture.sh"),
+        r#"set -eu
+cat > ".git/$1.refs"
+printf '%s/%s' "${QUALITY_PUSH_BASE-}" "${QUALITY_PUSH_HEAD-}" > ".git/$1.range"
+if test "$1" = first && test -f .git/dirty-after-first; then
+    printf 'changed by the first step\n' > tracked.txt
+fi
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("tracked.txt"), "original\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "fixture"]);
+    assert!(quality(&root, &["hooks", "install"]).status.success());
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_quality"))
+        .parent()
+        .unwrap();
+    let path = std::env::join_paths(std::iter::once(bin.to_owned()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let push = |updates: &[&str]| {
+        let pushed = isolated_command("git")
+            .current_dir(&root)
+            .args(["push", "destination"])
+            .args(updates)
+            .env("PATH", &path)
+            .env("QUALITY_PUSH_BASE", "stale")
+            .env("QUALITY_PUSH_HEAD", "stale")
+            .output()
+            .unwrap();
+        assert!(
+            pushed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&pushed.stderr)
+        );
+        let refs = fs::read_to_string(root.join(".git/first.refs")).unwrap();
+        assert!(!refs.is_empty());
+        assert_eq!(
+            refs,
+            fs::read_to_string(root.join(".git/second.refs")).unwrap()
+        );
+        let ranges = ["first", "second"]
+            .map(|step| fs::read_to_string(root.join(format!(".git/{step}.range"))).unwrap());
+        (refs, ranges)
+    };
+    let head = || {
+        let result = isolated_command("git")
+            .current_dir(&root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    let target = "refs/heads/topic:refs/heads/release-test";
+    let no_range = ["/", "/"];
+    let base = head();
+    assert_eq!(push(&[target]).1, no_range); // New remote branch.
+    git(&root, &["commit", "--allow-empty", "-qm", "fast forward"]);
+    let new_head = head();
+    let (refs, ranges) = push(&[target]);
+    assert_eq!(
+        refs.trim_end(),
+        format!("refs/heads/topic {new_head} refs/heads/release-test {base}")
+    );
+    let verified = format!("{base}/{new_head}");
+    assert_eq!(ranges, [verified.as_str(); 2]);
+    // A step may change inputs before the next check runs.
+    git(&root, &["commit", "--allow-empty", "-qm", "step mutation"]);
+    let next_head = head();
+    let dirty_marker = root.join(".git/dirty-after-first");
+    fs::write(&dirty_marker, "").unwrap();
+    assert_eq!(
+        push(&[target]).1,
+        [format!("{new_head}/{next_head}").as_str(), "/"]
+    );
+    fs::remove_file(dirty_marker).unwrap();
+    git(&root, &["restore", "--", "tracked.txt"]);
+    // A clean commit range cannot describe unstaged or untracked inputs.
+    git(&root, &["commit", "--allow-empty", "-qm", "more work"]);
+    fs::write(root.join("untracked"), "").unwrap();
+    assert_eq!(push(&[target]).1, no_range);
+    fs::remove_file(root.join("untracked")).unwrap();
+    // Index flags hide a tracked edit from `git status`, so no range is exported.
+    for flag in ["assume-unchanged", "skip-worktree"] {
+        git(&root, &["commit", "--allow-empty", "-qm", flag]);
+        git(
+            &root,
+            &["update-index", &format!("--{flag}"), "tracked.txt"],
+        );
+        fs::write(root.join("tracked.txt"), "hidden edit\n").unwrap();
+        assert_eq!(push(&[target]).1, no_range, "{flag}");
+        git(
+            &root,
+            &["update-index", &format!("--no-{flag}"), "tracked.txt"],
+        );
+        git(&root, &["restore", "--", "tracked.txt"]);
+    }
+    git(
+        &root,
+        &["commit", "--allow-empty", "-qm", "multiple updates"],
+    );
+    let (refs, ranges) = push(&[target, "HEAD:refs/heads/other"]);
+    assert_eq!(refs.lines().count(), 2);
+    assert_eq!(ranges, no_range);
+    assert_eq!(push(&[":refs/heads/other"]).1, no_range);
+    git(&root, &["checkout", "-qb", "diverged", &base]);
+    git(
+        &root,
+        &["commit", "--allow-empty", "-qm", "divergent history"],
+    );
+    assert_eq!(push(&["+HEAD:refs/heads/release-test"]).1, no_range);
+    git(&root, &["checkout", "-q", "topic"]);
+    git(&root, &["branch", "unpublished", "HEAD~1"]);
+    // A valid fast-forward to a different local commit cannot narrow checks on this checkout.
+    assert_eq!(push(&[&format!("{base}:refs/heads/side")]).1, no_range);
+    assert_eq!(
+        push(&["refs/heads/unpublished:refs/heads/side"]).1,
+        no_range
+    );
+
+    // A local replay has no Git push context, even with stale values in the shell.
+    let local = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(&root)
+        .args(["ci", "local", "--step", "1"])
+        .env("QUALITY_PUSH_BASE", &base)
+        .env("QUALITY_PUSH_HEAD", &new_head)
+        .output()
+        .unwrap();
+    assert!(local.status.success());
+    assert_eq!(
+        fs::read_to_string(root.join(".git/first.range")).unwrap(),
+        "/"
+    );
+}
+
+#[test]
+fn pre_push_fans_out_large_binary_input_without_enabling_range_detection() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        r#"version: 1
+hooks:
+  pre-push:
+    steps:
+      - command: git
+        args: [-c, 'alias.capture=!cat > .git/first', capture]
+      - command: git
+        args: [-c, 'alias.capture=!cat > .git/second', capture]
+"#,
+    )
+    .unwrap();
+    let mut hook = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(root)
+        .args(["hooks", "run", "pre-push", "origin", "fixture"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = [0xff, 0, b'\n', b' '].repeat(40_000);
+    hook.stdin.take().unwrap().write_all(&input).unwrap();
+    let output = hook.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(root.join(".git/first")).unwrap(), input);
+    assert_eq!(fs::read(root.join(".git/second")).unwrap(), input);
+}
+
+#[test]
+fn pull_checks_the_gate_before_fetching_and_forwards_git_arguments() {
+    let temp = tempfile::tempdir().unwrap();
+    let remote = temp.path().join("source repo");
+    let checkout = temp.path().join("checkout");
+    fs::create_dir(&remote).unwrap();
+    fs::create_dir(&checkout).unwrap();
+    initialize_git(&remote);
+    initialize_git(&checkout);
+    git(&remote, &["checkout", "-b", "source"]);
+    fs::write(remote.join("incoming"), "change").unwrap();
+    git(&remote, &["add", "incoming"]);
+    git(&remote, &["commit", "-qm", "fixture"]);
+    let args = [
+        "pull",
+        "--",
+        "--ff-only",
+        remote.to_str().unwrap(),
+        "source",
+    ];
+    let unconfigured = quality(&checkout, &args);
+    assert_eq!(unconfigured.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&unconfigured.stderr)
+            .contains("add `hooks.pre-pull` or run `git pull`"),
+        "{}",
+        String::from_utf8_lossy(&unconfigured.stderr)
+    );
+    fs::write(checkout.join("quality.yml"), "version: 1\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [config, --local, --get, quality.ready]\n").unwrap();
+    // This gate also works in clones where another tool manages native hooks.
+    git(&checkout, &["config", "core.hooksPath", ".custom-hooks"]);
+    assert!(quality(&checkout, &["hooks", "install"]).status.success());
+    let status = quality(&checkout, &["hooks", "status"]);
+    assert!(status.status.success());
+    assert!(String::from_utf8_lossy(&status.stdout).contains("quality pull"));
+    assert!(!checkout.join(".custom-hooks/pre-pull").exists());
+    assert_eq!(quality(&checkout, &args).status.code(), Some(1));
+    assert!(!checkout.join(".git/FETCH_HEAD").exists());
+    git(&checkout, &["config", "quality.ready", "true"]);
+    let pulled = quality(&checkout, &args);
+    assert!(
+        pulled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pulled.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join("incoming")).unwrap(),
+        "change"
+    );
+    // A passing gate must also propagate a failed pull.
+    assert!(
+        !quality(
+            &checkout,
+            &["pull", "--", remote.to_str().unwrap(), "missing"]
+        )
+        .status
+        .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_install_run_status_and_uninstall_managed_launchers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    initialize_git(temp.path());
+    let recorder = temp.path().join("record-hook");
+    fs::write(
+        &recorder,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > hook-arguments.txt\n",
+    )
+    .unwrap();
+    fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\nhooks:\n  commit-msg:\n    steps:\n      - name: Record arguments\n        command: ./record-hook\n        args: [configured]\n        pass_hook_args: true\n",
+    )
+    .unwrap();
+
+    let installed = quality(temp.path(), &["hooks", "install"]);
+    assert!(installed.status.success());
+    let launcher = temp.path().join(".git/hooks/commit-msg");
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!quality(temp.path(), &["hooks", "status"]).status.success());
+    assert!(quality(temp.path(), &["hooks", "install"]).status.success());
+    let text = fs::read_to_string(&launcher).unwrap();
+    assert!(text.contains("Managed by quality"));
+    assert_ne!(
+        fs::metadata(&launcher).unwrap().permissions().mode() & 0o111,
+        0
+    );
+
+    let status = quality(temp.path(), &["hooks", "status"]);
+    assert!(status.status.success());
+    let sensitive_argument = "https://token@example.com/repo.git";
+    let run = quality(
+        temp.path(),
+        &["hooks", "run", "commit-msg", sensitive_argument],
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path().join("hook-arguments.txt")).unwrap(),
+        format!("configured\n{sensitive_argument}\n")
+    );
+    let retained: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(temp.path().join(".git/quality/local-ci/latest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(retained["hook"], "commit-msg");
+    assert_eq!(retained["status"], "passed");
+    assert!(retained["steps"][0].get("output").is_none());
+    assert_eq!(retained["steps"][0]["command"], "./record-hook configured");
+    assert!(!retained.to_string().contains("token@example.com"));
+
+    let removed = quality(temp.path(), &["hooks", "uninstall"]);
+    assert!(removed.status.success());
+    assert!(!launcher.exists());
+}
+
+#[test]
+fn hooks_install_preserves_an_existing_unmanaged_hook() {
+    let temp = tempfile::tempdir().unwrap();
+    initialize_git(temp.path());
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [status, --short]\n",
+    )
+    .unwrap();
+    let launcher = temp.path().join(".git/hooks/pre-commit");
+    fs::write(&launcher, "#!/bin/sh\necho existing\n").unwrap();
+
+    let installed = quality(temp.path(), &["hooks", "install"]);
+
+    assert_eq!(installed.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&installed.stderr).contains("not managed by quality"));
+    assert_eq!(
+        fs::read_to_string(launcher).unwrap(),
+        "#!/bin/sh\necho existing\n"
+    );
+}
+
+#[test]
+fn hooks_status_reports_an_inactive_custom_hooks_path() {
+    let temp = tempfile::tempdir().unwrap();
+    initialize_git(temp.path());
+    git(temp.path(), &["config", "core.hooksPath", ".custom-hooks"]);
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [status, --short]\n",
+    )
+    .unwrap();
+
+    let status = quality(temp.path(), &["hooks", "status"]);
+
+    assert_eq!(status.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&status.stderr).contains("not active"));
+}
+
+#[test]
+fn hooks_respect_an_inherited_hooks_path_without_writing_to_it() {
+    let temp = tempfile::tempdir().unwrap();
+    initialize_git(temp.path());
+    let global_config = temp.path().join("global.gitconfig");
+    fs::write(&global_config, "[core]\n\thooksPath = .custom-hooks\n").unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [status, --short]\n",
+    )
+    .unwrap();
+
+    for operation in ["install", "status"] {
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(temp.path())
+            .args(["hooks", operation])
+            .env("GIT_CONFIG_GLOBAL", &global_config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("core.hooksPath"));
+        assert!(!temp.path().join(".custom-hooks").exists());
+        assert!(!temp.path().join(".git/hooks/pre-commit").exists());
+    }
+}

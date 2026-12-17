@@ -1,8 +1,6 @@
 # yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json
-# cspell:ignore actionlint clippy detekt knip ktlint swiftformat swiftlint
+# tilde: ignore actionlint clippy detekt knip ktlint swiftformat swiftlint
 # quality.yml — one code-quality workflow for this repository
-# Preset-managed tools are merged with repository-owned tasks, hooks, and custom adapters.
-# Generated from the `recommended` preset; rerun `quality preset update` to refresh it.
 version: 1
 output: pretty
 baseline: .quality-baseline.json
@@ -19,14 +17,14 @@ tools:
   cargo-fmt:
     enabled: true
     required: true
-  cspell:
-    enabled: true
-    required: true
   eslint:
     enabled: false
   prettier:
     enabled: false
   santi-og:
+    enabled: true
+    required: true
+  tilde:
     enabled: true
     required: true
 tasks:
@@ -36,6 +34,18 @@ tasks:
     args: [--silent, exec, pawl, check, --ci, --format, json]
     required: true
     parser: pawl-json
+  astro-doctor:
+    name: Astro Doctor
+    command: pnpm
+    args: [--silent, exec, astro-doctor, --require-files, --format, github, --no-telemetry, --fail-on, warning]
+    working_directory: apps/site
+    required: true
+    extensions: [astro]
+    config_files:
+      - package.json
+      - astro.config.mjs
+      - pnpm-lock.yaml
+    parser: github-annotations
   action-typecheck:
     name: GitHub Action type-check
     command: pnpm
@@ -51,6 +61,102 @@ tasks:
       - tsconfig.json
       - pnpm-lock.yaml
     parser: generic
+release:
+  repository: santi020k/quality
+  checks: [ci.yml, codeql.yml, pr-title.yml]
+  packages:
+    quality:
+      version:
+        file: crates/quality-cli/package.json
+      sync:
+        - file: packages/action/package.json
+        - file: crates/quality-cli/Cargo.toml
+          pattern: '^version = "{version}"$'
+        # The quality-cli alias on crates.io starts the quality crate of the same version.
+        - file: crates/quality-cli-alias/Cargo.toml
+          pattern: '^version = "{version}"$'
+        - file: crates/quality-cli-alias/Cargo.toml
+          pattern: '^quality = \{ path = "\.\./quality-cli", version = "={version}" \}$'
+        - file: README.md
+          pattern: "v{version}"
+          every: true
+        - file: install.sh
+          pattern: '(?:install\.sh|sh -s --) v{version}'
+          every: true
+        - file: install.ps1
+          pattern: 'QUALITY_VERSION = "v{version}"'
+        - file: apps/site/src/content/docs/commands.md
+          pattern: "--tag v{version}"
+          every: true
+        - file: apps/site/src/content/docs/deployments.md
+          pattern: "v{version}"
+          every: true
+        - file: apps/site/src/content/docs/getting-started.md
+          pattern: "v{version}"
+          every: true
+        - file: apps/site/src/content/docs/github-actions.md
+          pattern: "(?:quality@|version: |example `|--tag )v{version}"
+          every: true
+        - file: apps/site/src/content/docs/migrating-to-faster-gates.md
+          pattern: "v{version}"
+          every: true
+      paths:
+        - crates/quality-cli
+        - crates/quality-cli-alias
+        - packages/action
+        - actions
+        - action.yml
+        - install.sh
+        - install.ps1
+        - npm
+        - scripts/npm-packages.mjs
+        - .github/workflows/reusable-pnpm-ci.yml
+      changelog: CHANGELOG.md
+      tag: "v{version}"
+      title: "Quality {version}"
+      major_tag: true
+    site:
+      version:
+        file: apps/site/package.json
+      changelog: apps/site/CHANGELOG.md
+  after_version:
+    - command: cargo
+      args: [update, --workspace, --quiet]
+    - command: pnpm
+      args: [install, --lockfile-only]
+    - command: pnpm
+      args: [--filter, "@quality/action", run, build]
+# .github/workflows/deploy-site.yml plans and deploys the site after a verified release.
+deploy:
+  # The site build reads none of these. Turbo lists the root files for the Rust CLI. The site
+  # serves install.sh and install.ps1, so a change to them deploys it.
+  ignore:
+    - Cargo.toml
+    - Cargo.lock
+    - crates/quality-cli-alias
+    - quality-impact.json
+    - apps/site/tests
+    - apps/site/playwright.config.ts
+    - apps/site/scripts/*.test.mjs
+  targets:
+    site:
+      package: "@quality/site"
+      steps:
+        # Written at deploy time, so a restored build cannot serve an older revision.
+        - name: Write the deployed revision
+          command: sh
+          args: [-c, 'printf ''{"revision":"%s"}\n'' "$QUALITY_DEPLOY_REVISION" > apps/site/.astro-dist/release.json']
+        - name: Deploy to Cloudflare Workers
+          command: wrangler
+          args: [deploy]
+      check:
+        urls:
+          - https://quality.santi020k.com/
+          - https://quality.santi020k.com/getting-started/
+          - https://quality.santi020k.com/quality.schema.json
+          - https://quality.santi020k.com/install.sh
+          - https://quality.santi020k.com/install.ps1
+        revision_url: https://quality.santi020k.com/release.json
 hooks:
   pre-commit:
     steps:

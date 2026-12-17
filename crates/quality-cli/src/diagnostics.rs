@@ -280,6 +280,7 @@ fn parse_structured(
         DiagnosticParser::KtlintJson => parse_ktlint_json(tool, root, working_directory, stdout),
         DiagnosticParser::SantiOgJson => parse_santi_og_json(tool, root, working_directory, stdout),
         DiagnosticParser::TyposJson => parse_typos_json(tool, root, working_directory, stdout),
+        DiagnosticParser::TildeJson => parse_tilde_json(tool, root, working_directory, stdout),
         DiagnosticParser::GithubAnnotations => {
             parse_github_annotations(tool, root, working_directory, stdout)
         }
@@ -297,7 +298,8 @@ fn resembles_structured_output(parser: DiagnosticParser, stdout: &str) -> bool {
         | DiagnosticParser::SwiftlintJson
         | DiagnosticParser::KtlintJson
         | DiagnosticParser::SantiOgJson
-        | DiagnosticParser::TyposJson => stdout
+        | DiagnosticParser::TyposJson
+        | DiagnosticParser::TildeJson => stdout
             .lines()
             .any(|line| line.trim_start().starts_with(['[', '{'])),
         DiagnosticParser::Codespell
@@ -314,7 +316,9 @@ fn self_delimiting(parser: DiagnosticParser, stdout: &str) -> bool {
     match parser {
         DiagnosticParser::EslintJson
         | DiagnosticParser::SwiftlintJson
-        | DiagnosticParser::SantiOgJson => true,
+        | DiagnosticParser::SantiOgJson
+        // Its closing summary counts the findings before it.
+        | DiagnosticParser::TildeJson => true,
         DiagnosticParser::KtlintJson => stdout.trim_start().starts_with('['),
         DiagnosticParser::TyposJson
         | DiagnosticParser::Codespell
@@ -379,6 +383,7 @@ fn parser_name(parser: DiagnosticParser) -> &'static str {
         DiagnosticParser::KtlintJson => "ktlint-json",
         DiagnosticParser::SantiOgJson => "santi-og-json",
         DiagnosticParser::TyposJson => "typos-json",
+        DiagnosticParser::TildeJson => "tilde-json",
         DiagnosticParser::GithubAnnotations => "github-annotations",
     }
 }
@@ -508,6 +513,100 @@ fn parse_typos_json(
         });
     }
     Some(diagnostics)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum TildeRecord {
+    Finding {
+        path: String,
+        line: u64,
+        column: u64,
+        rule: String,
+        word: String,
+        /// Names the rule and the word without the suggestions. Tilde writes it from 0.5.0.
+        #[serde(default)]
+        message: Option<String>,
+        suggestions: Vec<String>,
+    },
+    Summary {
+        version: u32,
+        findings: usize,
+    },
+}
+
+/// The message of a Tilde finding. It is part of the baseline fingerprint, so it leaves out
+/// dictionary suggestions, which change with Tilde's dictionaries and installed languages. The
+/// replacements of a forbidden word stay: they come from `flag-words` in the project's own
+/// `tilde.toml`.
+fn tilde_message(
+    rule: &str,
+    word: &str,
+    message: Option<String>,
+    suggestions: &[String],
+) -> String {
+    let message = message.unwrap_or_else(|| match rule {
+        "forbidden-word" => format!("Forbidden word `{word}`"),
+        _ => format!("Unknown word `{word}`"),
+    });
+    match rule {
+        "unknown-word" => format!("{message}; fix it, or add it to `words` in tilde.toml"),
+        "forbidden-word" if !suggestions.is_empty() => {
+            let replacements: Vec<String> =
+                suggestions.iter().map(|word| format!("`{word}`")).collect();
+            format!("{message}; use {} instead", replacements.join(" or "))
+        }
+        _ => message,
+    }
+}
+
+/// Reads Tilde's JSON lines. The closing summary must count the findings before it, so a report
+/// that was cut short is unreadable instead of clean.
+fn parse_tilde_json(
+    tool: &str,
+    root: &Path,
+    working_directory: &Path,
+    output: &str,
+) -> Option<Vec<Diagnostic>> {
+    let mut diagnostics = Vec::new();
+    let mut complete = false;
+    for line in output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if complete {
+            return None;
+        }
+        match serde_json::from_str(line).ok()? {
+            TildeRecord::Finding {
+                path,
+                line,
+                column,
+                rule,
+                word,
+                message,
+                suggestions,
+            } => {
+                diagnostics.push(Diagnostic {
+                    tool: tool.to_owned(),
+                    path: Some(normalize_path(root, working_directory, &path)),
+                    line: Some(line),
+                    column: Some(column),
+                    severity: "warning".to_owned(),
+                    message: tilde_message(&rule, &word, message, &suggestions),
+                    rule: Some(rule),
+                });
+            }
+            TildeRecord::Summary { version, findings } => {
+                if version != 1 || findings != diagnostics.len() {
+                    return None;
+                }
+                complete = true;
+            }
+        }
+    }
+    complete.then_some(diagnostics)
 }
 
 /// Reads GitHub workflow-command annotations (`::error file=…,line=…::message`),
@@ -742,9 +841,27 @@ fn parse_santi_og_json(
     output: &str,
 ) -> Option<Vec<Diagnostic>> {
     let result = serde_json::from_str::<serde_json::Value>(output).ok()?;
-    if result.get("command").and_then(serde_json::Value::as_str) != Some("check") {
-        return None;
+    match result.get("command").and_then(serde_json::Value::as_str) {
+        Some("check") => parse_santi_og_check(tool, root, working_directory, &result),
+        Some("audit") => parse_santi_og_audit(tool, root, working_directory, &result),
+        Some("inspect") => parse_santi_og_inspection(tool, &result),
+        Some(_) => None,
+        // Releases before 2.0 name no command in audits and inspections.
+        None if result.get("issues").is_some() => {
+            parse_santi_og_audit(tool, root, working_directory, &result)
+        }
+        None if result.get("checks").is_some() => parse_santi_og_inspection(tool, &result),
+        None => None,
     }
+}
+
+/// Missing or stale images reported by `santi-og check --json`.
+fn parse_santi_og_check(
+    tool: &str,
+    root: &Path,
+    working_directory: &Path,
+    result: &serde_json::Value,
+) -> Option<Vec<Diagnostic>> {
     let config = result.get("config").and_then(serde_json::Value::as_str);
     let stale = result.get("stale")?.as_array()?;
     Some(
@@ -764,6 +881,110 @@ fn parse_santi_og_json(
             })
             .collect(),
     )
+}
+
+/// Findings of `santi-og audit --json`, which checks the built site. An issue that
+/// cannot be read makes the whole report unreadable instead of disappearing from it.
+fn parse_santi_og_audit(
+    tool: &str,
+    root: &Path,
+    working_directory: &Path,
+    result: &serde_json::Value,
+) -> Option<Vec<Diagnostic>> {
+    result
+        .get("issues")?
+        .as_array()?
+        .iter()
+        .map(|issue| {
+            let text = |name: &str| issue.get(name).and_then(serde_json::Value::as_str);
+            let message = text("message")?;
+            Some(Diagnostic {
+                tool: tool.to_owned(),
+                path: text("file").map(|path| normalize_path(root, working_directory, path)),
+                line: None,
+                column: None,
+                severity: match text("severity")? {
+                    "warning" => "warning",
+                    _ => "error",
+                }
+                .to_owned(),
+                message: match text("route") {
+                    Some(route) => format!("{route}: {message}"),
+                    None => message.to_owned(),
+                },
+                rule: Some(text("code")?.to_owned()),
+            })
+        })
+        .collect()
+}
+
+/// Findings of `santi-og inspect --json`, which fetches deployed pages. A page is not
+/// a repository file, so each finding names its URL instead of a path. With
+/// `--sitemap` the report also holds checks that compare pages and pages that could
+/// not be fetched. As in audits, an unreadable check makes the whole report unreadable.
+fn parse_santi_og_inspection(tool: &str, result: &serde_json::Value) -> Option<Vec<Diagnostic>> {
+    let mut diagnostics = Vec::new();
+    let Some(pages) = result.get("pages") else {
+        let url = inspected_url(result)?;
+        push_inspection_checks(tool, Some(url), result.get("checks")?, &mut diagnostics)?;
+        return Some(diagnostics);
+    };
+    for page in pages.as_array()? {
+        let url = inspected_url(page)?;
+        push_inspection_checks(tool, Some(url), page.get("checks")?, &mut diagnostics)?;
+    }
+    push_inspection_checks(tool, None, result.get("checks")?, &mut diagnostics)?;
+    for failure in result.get("failures")?.as_array()? {
+        let text = |name: &str| failure.get(name).and_then(serde_json::Value::as_str);
+        diagnostics.push(Diagnostic {
+            tool: tool.to_owned(),
+            path: None,
+            line: None,
+            column: None,
+            severity: "error".to_owned(),
+            message: format!("{}: {}", text("url")?, text("error")?),
+            rule: Some("inspection-failed".to_owned()),
+        });
+    }
+    Some(diagnostics)
+}
+
+/// The page an inspection describes, after any redirects.
+fn inspected_url(page: &serde_json::Value) -> Option<&str> {
+    page.get("finalUrl")
+        .or_else(|| page.get("requestedUrl"))
+        .and_then(serde_json::Value::as_str)
+}
+
+/// Adds every check that did not pass; passing checks are not findings.
+fn push_inspection_checks(
+    tool: &str,
+    url: Option<&str>,
+    checks: &serde_json::Value,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<()> {
+    for check in checks.as_array()? {
+        let text = |name: &str| check.get(name).and_then(serde_json::Value::as_str);
+        let (code, message) = (text("code")?, text("message")?);
+        let severity = match text("status")? {
+            "pass" => continue,
+            "warning" => "warning",
+            _ => "error",
+        };
+        diagnostics.push(Diagnostic {
+            tool: tool.to_owned(),
+            path: None,
+            line: None,
+            column: None,
+            severity: severity.to_owned(),
+            message: match url {
+                Some(url) => format!("{url}: {message}"),
+                None => message.to_owned(),
+            },
+            rule: Some(code.to_owned()),
+        });
+    }
+    Some(())
 }
 
 fn normalize_path(root: &Path, working_directory: &Path, value: &str) -> String {
@@ -1196,6 +1417,79 @@ mod tests {
     }
 
     #[test]
+    fn parses_tilde_json_and_refuses_an_incomplete_report() {
+        // tilde: ignore recieve
+        let finding = r#"{"type":"finding","path":"docs/a.md","line":3,"column":5,"rule":"unknown-word","word":"recieve","suggestions":["receive"]}"#;
+        let parse = |output: &str| {
+            parse_diagnostics(
+                DiagnosticParser::TildeJson,
+                "tilde",
+                Path::new("/project"),
+                output,
+                false,
+            )
+        };
+        let (found, baseline_safe) = parse(&format!(
+            "{finding}\n{}\n",
+            r#"{"type":"summary","version":1,"files":2,"findings":1}"#
+        ));
+        assert!(baseline_safe);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path.as_deref(), Some("docs/a.md"));
+        assert_eq!(found[0].line, Some(3));
+        assert_eq!(found[0].column, Some(5));
+        assert_eq!(found[0].rule.as_deref(), Some("unknown-word"));
+        assert_eq!(
+            found[0].message,
+            "Unknown word `recieve`; fix it, or add it to `words` in tilde.toml"
+        );
+
+        let (_, baseline_safe) = parse(finding);
+        assert!(!baseline_safe);
+    }
+
+    #[test]
+    fn tilde_messages_survive_dictionary_changes_and_name_forbidden_words() {
+        // tilde: ignore recieve
+        let parse = |output: &str| {
+            parse_diagnostics(
+                DiagnosticParser::TildeJson,
+                "tilde",
+                Path::new("/project"),
+                output,
+                false,
+            )
+            .0
+        };
+        let report = |suggestions: &str| {
+            format!(
+                "{}\n{}\n{}\n",
+                format_args!(
+                    r#"{{"type":"finding","path":"a.md","line":1,"column":1,"rule":"unknown-word","word":"recieve","message":"Unknown word `recieve`","suggestions":[{suggestions}],"future":true}}"#
+                ),
+                r#"{"type":"finding","path":"a.md","line":2,"column":1,"rule":"forbidden-word","word":"leverage","message":"Forbidden word `leverage`","suggestions":["apply","employ"]}"#,
+                r#"{"type":"summary","version":1,"files":1,"findings":2}"#
+            )
+        };
+
+        let found = parse(&report(r#""receive""#));
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            found[0].message,
+            "Unknown word `recieve`; fix it, or add it to `words` in tilde.toml"
+        );
+        assert_eq!(found[1].rule.as_deref(), Some("forbidden-word"));
+        assert_eq!(
+            found[1].message,
+            "Forbidden word `leverage`; use `apply` or `employ` instead"
+        );
+
+        // A dictionary update that changes the suggestions keeps the baseline fingerprint.
+        let updated = parse(&report(r#""receive","relieve""#));
+        assert_eq!(updated[0].message, found[0].message);
+    }
+
+    #[test]
     fn parses_typos_json_lines() {
         let (found, baseline_safe) = parse_diagnostics(
             DiagnosticParser::TyposJson,
@@ -1228,6 +1522,148 @@ mod tests {
         assert_eq!(found[0].rule.as_deref(), Some("og-output-stale"));
         assert!(found[0].message.contains("index.webp"));
         assert!(baseline_safe);
+    }
+
+    #[test]
+    fn parses_santi_og_audit_issues_with_their_route_and_code() {
+        // 2.0 names the command; earlier releases print the same report without it.
+        for command in [r#""command":"audit","#, ""] {
+            let (found, baseline_safe) = parse_diagnostics(
+                DiagnosticParser::SantiOgJson,
+                "og-audit",
+                Path::new("/project/apps/site"),
+                &format!(
+                    r#"{{{command}"directory":"/project/apps/site/dist","errors":1,"issues":[{{"code":"missing-image","file":"/project/apps/site/dist/docs/index.html","message":"Missing og:image.","route":"/docs/","severity":"error"}},{{"code":"long-title","file":"/project/apps/site/dist/index.html","message":"Title is long.","route":"/","severity":"warning"}}],"pages":[],"passed":false,"warnings":1}}"#
+                ),
+                true,
+            );
+
+            assert!(baseline_safe, "{command}");
+            assert_eq!(found.len(), 2, "{command}");
+            assert_eq!(
+                found[0].path.as_deref(),
+                Some("apps/site/dist/docs/index.html")
+            );
+            assert_eq!(found[0].severity, "error");
+            assert_eq!(found[0].rule.as_deref(), Some("missing-image"));
+            assert_eq!(found[0].message, "/docs/: Missing og:image.");
+            assert_eq!(found[1].severity, "warning");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_santi_og_audit_issue_is_never_dropped() {
+        for issues in [r#"[{"code":"missing-image"}]"#, "null"] {
+            for command in [r#""command":"audit","#, ""] {
+                let parsed = parse_captured(
+                    DiagnosticParser::SantiOgJson,
+                    "og-audit",
+                    Path::new(PROJECT),
+                    &format!(r#"{{{command}"issues":{issues},"pages":[]}}"#),
+                    StreamCapture::Complete,
+                    "",
+                    false,
+                );
+                assert!(parsed.unreadable, "{command}{issues}");
+            }
+        }
+    }
+
+    const SANTI_OG_PAGE: &str = r#"{"checks":[{"code":"title","label":"Title","message":"Title is present.","status":"pass"},{"code":"theme-color","label":"Theme color","message":"\"glowing\" is not a CSS color.","status":"warning"},{"code":"og-image","label":"Open Graph image","message":"Missing og:image.","status":"error"}],"finalUrl":"https://example.com/docs/","requestedUrl":"https://example.com/docs","score":72,"summary":{"error":1,"pass":1,"warning":1}}"#;
+
+    #[test]
+    fn parses_santi_og_inspection_checks_with_their_url() {
+        // 2.0 names the command; 1.x printed the same page without it.
+        for output in [
+            format!(
+                r#"{{"command":"inspect",{}"#,
+                SANTI_OG_PAGE.trim_start_matches('{')
+            ),
+            SANTI_OG_PAGE.to_owned(),
+        ] {
+            let (found, baseline_safe) = parse_diagnostics(
+                DiagnosticParser::SantiOgJson,
+                "og-inspect",
+                Path::new(PROJECT),
+                &output,
+                true,
+            );
+
+            assert!(baseline_safe);
+            // Passing checks are not findings.
+            assert_eq!(found.len(), 2);
+            assert_eq!(found[0].severity, "warning");
+            assert_eq!(found[0].rule.as_deref(), Some("theme-color"));
+            assert_eq!(
+                found[0].message,
+                r#"https://example.com/docs/: "glowing" is not a CSS color."#
+            );
+            assert_eq!(found[1].severity, "error");
+            assert_eq!(found[1].rule.as_deref(), Some("og-image"));
+            // A deployed page is not a repository file.
+            assert_eq!(found[1].path, None);
+        }
+    }
+
+    #[test]
+    fn parses_santi_og_site_inspection_pages_shared_checks_and_failures() {
+        let output = format!(
+            r#"{{"command":"inspect","checks":[{{"code":"duplicate-title","label":"Unique titles","message":"2 pages share the title Home.","status":"error"}}],"failures":[{{"error":"Request timed out.","url":"https://example.com/slow/"}}],"pages":[{SANTI_OG_PAGE}],"score":0,"sitemaps":["https://example.com/sitemap.xml"],"summary":{{"error":3,"pass":1,"warning":1}}}}"#
+        );
+        let (found, baseline_safe) = parse_diagnostics(
+            DiagnosticParser::SantiOgJson,
+            "og-inspect",
+            Path::new(PROJECT),
+            &output,
+            true,
+        );
+
+        assert!(baseline_safe);
+        let rules: Vec<_> = found
+            .iter()
+            .filter_map(|item| item.rule.as_deref())
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                "theme-color",
+                "og-image",
+                "duplicate-title",
+                "inspection-failed"
+            ]
+        );
+        assert_eq!(found[2].message, "2 pages share the title Home.");
+        assert_eq!(found[3].severity, "error");
+        assert_eq!(
+            found[3].message,
+            "https://example.com/slow/: Request timed out."
+        );
+    }
+
+    #[test]
+    fn an_unreadable_santi_og_inspection_is_never_dropped() {
+        for output in [
+            // A check without a status.
+            r#"{"command":"inspect","checks":[{"code":"title","message":"Missing title."}],"finalUrl":"https://example.com/"}"#,
+            // A page without its URL.
+            r#"{"command":"inspect","checks":[]}"#,
+            // A sitemap report that lost its failures.
+            r#"{"command":"inspect","checks":[],"pages":[]}"#,
+            r#"{"command":"inspect","checks":null,"failures":[],"pages":[]}"#,
+            // Another command's report.
+            r#"{"command":"generate","generated":[]}"#,
+        ] {
+            let parsed = parse_captured(
+                DiagnosticParser::SantiOgJson,
+                "og-inspect",
+                Path::new(PROJECT),
+                output,
+                StreamCapture::Complete,
+                "",
+                false,
+            );
+            assert!(parsed.unreadable, "{output}");
+        }
     }
 
     #[test]

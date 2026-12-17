@@ -904,7 +904,7 @@ fn findings_below_the_fail_level_pass_in_reports_for_people() {
         text.contains("a.ts:2:3 warning: Unexpected console statement. [no-console]"),
         "{text}"
     );
-    assert!(text.contains("Quality checks passed (1 tools)."), "{text}");
+    assert!(text.contains("Quality checks passed (1 tool)."), "{text}");
     assert!(!text.contains("found problems"), "{text}");
 
     let rich = people_view(temp.path(), &lenient).output().unwrap();
@@ -912,7 +912,7 @@ fn findings_below_the_fail_level_pass_in_reports_for_people() {
     let text = strip_colors(&rich.stdout);
     assert!(text.contains("▲ lint"), "{text}");
     assert!(text.contains("Unexpected console statement."), "{text}");
-    assert!(text.contains(" PASS  1 tools passed."), "{text}");
+    assert!(text.contains(" PASS  1 tool passed."), "{text}");
     assert!(
         !text.contains("FAIL") && !text.contains("found problems"),
         "{text}"
@@ -932,17 +932,13 @@ fn findings_below_the_fail_level_pass_in_reports_for_people() {
     assert_eq!(strict.status.code(), Some(1), "{}", describe(&strict));
     let text = strip_colors(&strict.stdout);
     assert!(text.contains("✖ lint"), "{text}");
-    assert!(
-        text.contains(" FAIL  1 of 1 tools found problems."),
-        "{text}"
-    );
+    assert!(text.contains(" FAIL  1 tool found problems."), "{text}");
     let plain = plain_view(temp.path(), &["check", "--fail-level", "warning"])
         .output()
         .unwrap();
     assert_eq!(plain.status.code(), Some(1), "{}", describe(&plain));
     assert!(
-        String::from_utf8_lossy(&plain.stdout)
-            .contains("Quality checks found problems (1 of 1 tools)."),
+        String::from_utf8_lossy(&plain.stdout).contains("Quality checks found problems (1 tool)."),
         "{}",
         describe(&plain)
     );
@@ -1050,4 +1046,32 @@ fn code_excerpts_never_wait_on_a_fifo() {
     let text = strip_colors(&stdout);
     assert!(text.contains("a.ts:1:1  semi"), "{text}");
     assert!(text.contains("Missing semicolon."), "{text}");
+}
+
+/// A reader that stops early, as `quality … | head` does, ends the run quietly with the
+/// status a shell reports for a closed pipe, not with a panic.
+#[test]
+fn a_closed_output_pipe_ends_the_run_without_a_panic() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut ends = [0; 2];
+    // SAFETY: `pipe` writes two new descriptors into the array it is given.
+    assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+    // SAFETY: each descriptor was just created and is owned only here.
+    let (reader, writer) =
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    drop(reader);
+
+    let output = quality_command(temp.path(), &["stack", "list"])
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(141), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
 }

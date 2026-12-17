@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
+
+use crate::git;
 
 const GIT_HISTORY_GUIDANCE: &str = "fetch the base ref and missing history (for example, `git fetch origin <base-branch>`); in CI, set `fetch-depth: 0` on actions/checkout, then retry";
 
@@ -22,10 +23,10 @@ pub struct ChangeSet {
 
 pub fn discover(root: &Path, base: &str) -> Result<ChangeSet> {
     ensure_repository(root)?;
-    resolve_revision(root, "HEAD").context(
+    git::resolve_revision(git::command(root), "HEAD").context(
         "changed-file mode needs at least one Git commit; run without `--changed` in a new repository",
     )?;
-    let resolved_base = resolve_revision(root, base).with_context(|| {
+    let resolved_base = git::resolve_revision(git::command(root), base).with_context(|| {
         format!("Git base `{base}` does not resolve to a commit; {GIT_HISTORY_GUIDANCE}")
     })?;
 
@@ -87,7 +88,7 @@ impl ChangeSet {
         if self.files.is_empty() {
             return Ok(());
         }
-        let output = git(root, &["ls-files", "--stage", "-z", "--", "."])?;
+        let output = git::output(root, &["ls-files", "--stage", "-z", "--", "."])?;
         anyhow::ensure!(
             output.status.success(),
             "could not inspect Git links for changed task inputs"
@@ -183,7 +184,7 @@ fn collect_diff(root: &Path, comparison: &str, changes: &mut DiffPaths) -> Resul
         "--",
         ".",
     ];
-    let output = git(root, &args)?;
+    let output = git::output(root, &args)?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("git {} failed: {}", args.join(" "), message.trim());
@@ -221,7 +222,7 @@ fn collect_diff(root: &Path, comparison: &str, changes: &mut DiffPaths) -> Resul
 }
 
 fn ensure_repository(root: &Path) -> Result<()> {
-    let output = git(root, &["rev-parse", "--is-inside-work-tree"])?;
+    let output = git::output(root, &["rev-parse", "--is-inside-work-tree"])?;
     if !output.status.success() || output.stdout != b"true\n" {
         anyhow::bail!(
             "{} is not inside a Git repository; `--changed` requires Git",
@@ -231,21 +232,9 @@ fn ensure_repository(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
-    let revision = format!("{revision}^{{commit}}");
-    let output = git(root, &["rev-parse", "--verify", "--quiet", &revision])?;
-    if !output.status.success() {
-        anyhow::bail!("revision does not exist");
-    }
-    Ok(String::from_utf8(output.stdout)
-        .context("Git returned a non-UTF-8 commit identifier")?
-        .trim()
-        .to_owned())
-}
-
 fn collect_untracked(root: &Path, changes: &mut DiffPaths) -> Result<()> {
     let args = ["ls-files", "--others", "--exclude-standard", "-z"];
-    let output = git(root, &args)?;
+    let output = git::output(root, &args)?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("git {} failed: {}", args.join(" "), message.trim());
@@ -269,33 +258,12 @@ fn collect_untracked(root: &Path, changes: &mut DiffPaths) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root).args(args);
-    // Hook-exported repository paths must not override an explicit project root.
-    // Preserve intentional Git configuration and authentication environment.
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_PREFIX",
-    ] {
-        command.env_remove(variable);
-    }
-    command
-        .output()
-        .context("could not run Git; install Git or run without `--changed`")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn run_git(root: &Path, args: &[&str]) {
-        let output = git(root, args).unwrap();
+        let output = git::output(root, args).unwrap();
         assert!(
             output.status.success(),
             "{}",

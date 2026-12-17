@@ -1,5 +1,5 @@
 {
-  "generatorVersion": "1.2.2",
+  "generatorVersion": "2.0.0",
   "routes": {
     "/": {
       "alt": "One command. Every tool. — Quality by santi020k",
@@ -10,8 +10,8 @@
           "height": 630,
           "output": "index.webp",
           "primary": true,
-          "url": "/og/pages/index.webp?v=2ba3b84c1230",
-          "version": "2ba3b84c1230",
+          "url": "/og/pages/index.webp?v=b56259d0cb84",
+          "version": "b56259d0cb84",
           "width": 1200
         }
       ],
@@ -30,8 +30,8 @@
           "height": 630,
           "output": "adapters.webp",
           "primary": true,
-          "url": "/og/pages/adapters.webp?v=00f0f10adbe3",
-          "version": "00f0f10adbe3",
+          "url": "/og/pages/adapters.webp?v=ae64aab82e14",
+          "version": "ae64aab82e14",
           "width": 1200
         }
       ],
@@ -50,8 +50,8 @@
           "height": 630,
           "output": "ai-agents.webp",
           "primary": true,
-          "url": "/og/pages/ai-agents.webp?v=d9c15cca7b2e",
-          "version": "d9c15cca7b2e",
+          "url": "/og/pages/ai-agents.webp?v=4c78731a812e",
+          "version": "4c78731a812e",
           "width": 1200
         }
       ],
@@ -70,8 +70,8 @@
           "height": 630,
           "output": "changed-files-and-baselines.webp",
           "primary": true,
-          "url": "/og/pages/changed-files-and-baselines.webp?v=686aa834f95e",
-          "version": "686aa834f95e",
+          "url": "/og/pages/changed-files-and-baselines.webp?v=77ce6f29ed45",
+          "version": "77ce6f29ed45",
           "width": 1200
         }
       ],
@@ -90,8 +90,8 @@
           "height": 630,
           "output": "commands.webp",
           "primary": true,
-          "url": "/og/pages/commands.webp?v=b199a9daf120",
-          "version": "b199a9daf120",
+          "url": "/og/pages/commands.webp?v=1f9db9b0d945",
+          "version": "1f9db9b0d945",
           "width": 1200
         }
       ],
@@ -110,8 +110,8 @@
           "height": 630,
           "output": "compatibility.webp",
           "primary": true,
-          "url": "/og/pages/compatibility.webp?v=e1d38a4aed85",
-          "version": "e1d38a4aed85",
+          "url": "/og/pages/compatibility.webp?v=06ef6f11df22",
+          "version": "06ef6f11df22",
           "width": 1200
         }
       ],
@@ -130,8 +130,8 @@
           "height": 630,
           "output": "configuration.webp",
           "primary": true,
-          "url": "/og/pages/configuration.webp?v=c18dbf4ad9e9",
-          "version": "c18dbf4ad9e9",
+          "url": "/og/pages/configuration.webp?v=06afb87ee77d",
+          "version": "06afb87ee77d",
           "width": 1200
         }
       ],
@@ -140,6 +140,26 @@
         "TechArticle"
       ],
       "title": "Configuration"
+    },
+    "/deployments/": {
+      "alt": "Deployments — Quality by santi020k",
+      "description": "Deploy only the apps that changed with quality deploy, using the workspace graph, one Turborepo build, and each target's own commands.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "deployments.webp",
+          "primary": true,
+          "url": "/og/pages/deployments.webp?v=87d5d4bc331f",
+          "version": "87d5d4bc331f",
+          "width": 1200
+        }
+      ],
+      "pathname": "/deployments/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Deployments"
     },
     "/getting-started/": {
       "alt": "Getting started — Quality by santi020k",
@@ -150,8 +170,8 @@
           "height": 630,
           "output": "getting-started.webp",
           "primary": true,
-          "url": "/og/pages/getting-started.webp?v=28d9993f1ed7",
-          "version": "28d9993f1ed7",
+          "url": "/og/pages/getting-started.webp?v=acdb60a142d0",
+          "version": "acdb60a142d0",
           "width": 1200
         }
       ],
@@ -170,8 +190,8 @@
           "height": 630,
           "output": "github-actions.webp",
           "primary": true,
-          "url": "/og/pages/github-actions.webp?v=ab3d7d827584",
-          "version": "ab3d7d827584",
+          "url": "/og/pages/github-actions.webp?v=a5efa4a60b5f",
+          "version": "a5efa4a60b5f",
           "width": 1200
         }
       ],
@@ -190,8 +210,8 @@
           "height": 630,
           "output": "local-ci.webp",
           "primary": true,
-          "url": "/og/pages/local-ci.webp?v=f4620a8d3b1c",
-          "version": "f4620a8d3b1c",
+          "url": "/og/pages/local-ci.webp?v=c29c1fc5a8b2",
+          "version": "c29c1fc5a8b2",
           "width": 1200
         }
       ],
@@ -210,8 +230,8 @@
           "height": 630,
           "output": "migrating-to-faster-gates.webp",
           "primary": true,
-          "url": "/og/pages/migrating-to-faster-gates.webp?v=59eb456de09a",
-          "version": "59eb456de09a",
+          "url": "/og/pages/migrating-to-faster-gates.webp?v=c5809b506d15",
+          "version": "c5809b506d15",
           "width": 1200
         }
       ],
@@ -230,8 +250,8 @@
           "height": 630,
           "output": "overview.webp",
           "primary": true,
-          "url": "/og/pages/overview.webp?v=5ae10ca58432",
-          "version": "5ae10ca58432",
+          "url": "/og/pages/overview.webp?v=44e127503ae1",
+          "version": "44e127503ae1",
           "width": 1200
         }
       ],
@@ -250,8 +270,8 @@
           "height": 630,
           "output": "presets.webp",
           "primary": true,
-          "url": "/og/pages/presets.webp?v=979a20f561a3",
-          "version": "979a20f561a3",
+          "url": "/og/pages/presets.webp?v=993e316dc1c8",
+          "version": "993e316dc1c8",
           "width": 1200
         }
       ],
@@ -260,6 +280,46 @@
         "TechArticle"
       ],
       "title": "Language-aware presets"
+    },
+    "/releases/": {
+      "alt": "Releases — Quality by santi020k",
+      "description": "Version, tag, and publish packages from change files with quality release, locally and in GitHub Actions.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "releases.webp",
+          "primary": true,
+          "url": "/og/pages/releases.webp?v=9642ce52054b",
+          "version": "9642ce52054b",
+          "width": 1200
+        }
+      ],
+      "pathname": "/releases/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Releases"
+    },
+    "/stack/": {
+      "alt": "The santi020k stack — Quality by santi020k",
+      "description": "See which santi020k tools fit a project, which versions are recommended, and whether a repository follows them.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "stack.webp",
+          "primary": true,
+          "url": "/og/pages/stack.webp?v=69641810d54d",
+          "version": "69641810d54d",
+          "width": 1200
+        }
+      ],
+      "pathname": "/stack/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "The santi020k stack"
     },
     "/upgrading-to-quality-3/": {
       "alt": "Upgrade to Quality 3 — Quality by santi020k",
@@ -270,8 +330,8 @@
           "height": 630,
           "output": "upgrading-to-quality-3.webp",
           "primary": true,
-          "url": "/og/pages/upgrading-to-quality-3.webp?v=9dfd5c151b9e",
-          "version": "9dfd5c151b9e",
+          "url": "/og/pages/upgrading-to-quality-3.webp?v=e5480d93c2c7",
+          "version": "e5480d93c2c7",
           "width": 1200
         }
       ],
@@ -280,6 +340,26 @@
         "TechArticle"
       ],
       "title": "Upgrade to Quality 3"
+    },
+    "/upgrading-to-quality-4/": {
+      "alt": "Upgrade to Quality 4 — Quality by santi020k",
+      "description": "Move a repository from Quality 3 to 4, adopt releases and Tilde when you want them, and roll back.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "upgrading-to-quality-4.webp",
+          "primary": true,
+          "url": "/og/pages/upgrading-to-quality-4.webp?v=a14467f7a138",
+          "version": "a14467f7a138",
+          "width": 1200
+        }
+      ],
+      "pathname": "/upgrading-to-quality-4/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Upgrade to Quality 4"
     }
   },
   "version": 1

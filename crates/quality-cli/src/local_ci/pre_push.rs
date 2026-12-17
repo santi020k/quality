@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 use tempfile::NamedTempFile;
 
 use super::RunMode;
-use crate::changes::git;
 use crate::config::HookConfig;
+use crate::git::output as git;
 
 #[derive(Default)]
 pub(super) struct HookInput {

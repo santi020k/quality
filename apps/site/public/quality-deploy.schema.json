@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-deploy.schema.json",
+  "title": "quality deploy plan report",
+  "description": "JSON output from quality deploy plan.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "environment", "head", "targets", "unused"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "environment": {
+      "type": "string",
+      "minLength": 1
+    },
+    "head": {
+      "$ref": "#/$defs/commit"
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/target"
+      }
+    },
+    "unused": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Changed files that are no target's input."
+    }
+  },
+  "$defs": {
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "deploy", "reason"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "deploy": {
+          "type": "boolean"
+        },
+        "reason": {
+          "enum": ["changed", "unchanged", "first-deployment", "base-missing", "superseded", "forced"]
+        },
+        "base": {
+          "$ref": "#/$defs/commit",
+          "description": "The commit this target was compared with."
+        },
+        "causes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cause"
+          }
+        }
+      }
+    },
+    "cause": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "path"],
+          "properties": {
+            "kind": {
+              "const": "input"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "path"],
+          "properties": {
+            "kind": {
+              "const": "shared"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "name"],
+          "properties": {
+            "kind": {
+              "const": "dependency"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "const": "settings"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

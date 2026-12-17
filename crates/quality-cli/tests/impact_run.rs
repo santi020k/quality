@@ -124,7 +124,7 @@ fn runs_selected_nodes_in_order_and_produces_verifiable_results() {
     assert!(first.status.success(), "{first:?}");
     let text = String::from_utf8_lossy(&first.stdout);
     assert!(
-        text.contains("Impact run: Affected (3 selected, 1 skipped by the plan)"),
+        text.contains("Impact run: affected (3 selected, 1 skipped by the plan)"),
         "{text}"
     );
     assert!(text.contains("Time: "), "{text}");

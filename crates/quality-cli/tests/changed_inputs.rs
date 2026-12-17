@@ -105,10 +105,10 @@ impl Repository {
 }
 
 fn assert_configuration_rename_runs(preview: &str) {
-    assert!(preview.contains("\"rules.txt\" (deleted)"), "{preview}");
-    assert!(preview.contains("\"archived.txt\""), "{preview}");
+    assert!(preview.contains("\n  rules.txt (deleted)\n"), "{preview}");
+    assert!(preview.contains("\n  archived.txt\n"), "{preview}");
     assert!(preview.contains("\nRUN configuration-check\n"), "{preview}");
-    assert!(preview.contains("1 check command(s) planned."), "{preview}");
+    assert!(preview.contains("1 check command planned."), "{preview}");
 }
 
 #[test]
@@ -294,9 +294,9 @@ fn source_type_changes_run_the_configured_check() {
 
             for base in ["HEAD", "quality-base"] {
                 let preview = repository.preview(repository.root(), base);
-                assert!(preview.contains("\"index.ts\""), "{preview}");
+                assert!(preview.contains("\n  index.ts\n"), "{preview}");
                 assert!(preview.contains("\nRUN source-check\n"), "{preview}");
-                assert!(preview.contains("1 check command(s) planned."), "{preview}");
+                assert!(preview.contains("1 check command planned."), "{preview}");
             }
         }
     }

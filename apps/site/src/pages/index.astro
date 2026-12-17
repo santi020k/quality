@@ -1,6 +1,7 @@
 ---
-import { CodeTabs, CopyButton, Icon } from "@santi020k/lumen-astro";
+import { CodeTabs, Icon } from "@santi020k/lumen-astro";
 import CompanionWorkflow from "../components/CompanionWorkflow.astro";
+import ExampleRun from "../components/ExampleRun.astro";
 import RunReplay from "../components/RunReplay.astro";
 import SiteLayout from "../layouts/SiteLayout.astro";
 
@@ -40,36 +41,20 @@ const guides = [
     icon: "blocks",
   },
 ];
-
-const exampleCommand = "quality check --changed origin/main";
-const checks = ["SwiftLint", "SwiftFormat", "Android Lint", "detekt", "ESLint"];
 ---
 <SiteLayout>
 	<div class="home">
 		<section class="cover" aria-labelledby="home-title">
 			<div class="cover-copy">
-				<img class="masthead brand-lettering" src="/logo.svg" alt="Quality by santi020k" width="545" height="142" />
-				<h1 class="hero-title" id="home-title">One command. <em>Every tool.</em></h1>
-				<p>Run your repository’s linters, formatters, and type checks together. Get the same findings locally and in CI.</p>
+				<h1 class="hero-title" id="home-title">One command. <em>Every&nbsp;tool.</em></h1>
+				<p>Quality runs your repository’s linters, formatters, and type checks together. Get the same findings locally and in CI.</p>
 				<div class="actions">
 					<a class="primary" href="/getting-started/">Get started <Icon name="arrow-right" decorative /></a>
-					<a class="upgrade" href="/upgrading-to-quality-3/">Upgrade to Quality 3</a>
+					<a class="upgrade" href="/upgrading-to-quality-4/">Upgrade to Quality 4</a>
 				</div>
 			</div>
 			<div class="demo-panel">
-				<figure class="hero-preview">
-					<figcaption>
-						<span class="terminal-caption"><Icon name="terminal" decorative /> Example run</span>
-						<div class="terminal-copy">
-							<CopyButton value={exampleCommand} size="sm" label="Copy check command" copiedLabel="Command copied" errorLabel="Copy failed" recoveryLabel="Copy command manually">
-								Copy<Fragment slot="copied">Copied</Fragment>
-							</CopyButton>
-						</div>
-					</figcaption>
-					<code>$ {exampleCommand}</code>
-					<ul>{checks.map((name) => <li><span aria-hidden="true">✓</span>{name}</li>)}</ul>
-					<p>Quality checks passed (5 tools).</p>
-				</figure>
+				<ExampleRun />
 				<a class="demo-link" href="/changed-files-and-baselines/">How changed-file checks work <Icon name="arrow-right" decorative /></a>
 			</div>
 		</section>
@@ -99,33 +84,27 @@ const checks = ["SwiftLint", "SwiftFormat", "Android Lint", "detekt", "ESLint"];
 </SiteLayout>
 <style>
 	.home { width: min(calc(100% - var(--site-gutter) * 2), var(--site-max)); margin: auto; }
-	.cover, .spread { display: grid; grid-template-columns: minmax(0, 1.24fr) minmax(0, .85fr); gap: clamp(2rem, 7vw, 7rem); align-items: center; }
-	.cover { padding-block: clamp(3rem, 6vw, 6.5rem); }
-	.masthead { width: min(100%, 37rem); }
+	.cover, .spread { display: grid; gap: clamp(2rem, 5vw, 5rem); align-items: center; }
+	.cover { grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr); padding-block: clamp(3rem, 5vw, 5rem) clamp(3.5rem, 6vw, 6rem); }
+	.cover-copy { container-type: inline-size; min-width: 0; }
 	.hero-title, h2, h3 { font-family: var(--display); font-weight: 500; letter-spacing: -.045em; }
-	.hero-title { margin: 1.7rem 0 .75rem; font-size: clamp(1.9rem, 3.2vw, 3.2rem); line-height: 1.12; }
-	.hero-title em { color: hsl(var(--brand)); }
+	/* Sized by its own column, so each sentence keeps one line at every width. */
+	.hero-title { margin: 0 0 clamp(1.1rem, 2vw, 1.9rem); font-size: min(16cqi, 6.75rem); line-height: 1; letter-spacing: -.048em; }
+	.hero-title em { display: block; color: hsl(var(--brand)); }
 	.cover-copy p, .spread p, .guide p { color: hsl(var(--ink-soft)); line-height: 1.65; max-width: 45ch; margin: 0; }
+	.cover-copy p { max-width: 36ch; font-size: clamp(1.0625rem, 1.5vw, 1.3125rem); line-height: 1.55; }
 	.actions, .text-link, .primary { display: flex; align-items: center; }
-	.actions { flex-wrap: wrap; gap: .5rem 1.4rem; margin-top: 1.5rem; }
+	.actions { flex-wrap: wrap; gap: .5rem 1.4rem; margin-top: clamp(1.5rem, 2.4vw, 2.25rem); }
 	.actions a, .text-link { font-size: .875rem; font-weight: 600; min-height: 44px; align-content: center; text-underline-offset: .27em; }
+	.cover .actions a { min-height: 3rem; font-size: 1rem; }
 	.primary { gap: 1rem; background: hsl(var(--brand-solid)); color: white; padding: .75rem 1.2rem; border-radius: .6rem; text-decoration: none; }
 	.primary:hover { background: hsl(var(--ink)); color: hsl(var(--canvas)); }
 	.upgrade { color: hsl(var(--brand)); }
 	.upgrade:hover { color: hsl(var(--ink)); }
 	.home :global(svg) { width: 1.1rem; height: 1.1rem; }
-	.demo-panel { min-width: 0; padding: clamp(1.1rem, 3.2vw, 2.8rem) clamp(1rem, 2.4vw, 2.2rem) .6rem; background-color: hsl(var(--brand-soft)); background-image: radial-gradient(hsl(var(--brand) / .22) .8px, transparent .9px); background-size: 12px 12px; border: 1px solid hsl(var(--line)); border-radius: 1.35rem; }
-	.demo-link { display: flex; gap: .7rem; align-items: center; justify-content: space-between; margin-top: .55rem; padding: .5rem .1rem; min-height: 44px; color: hsl(var(--ink)); font-size: .84rem; font-weight: 600; text-decoration: none; }
+	.demo-panel { min-width: 0; padding: clamp(.75rem, 2vw, 1.75rem) clamp(.75rem, 2vw, 1.75rem) .5rem; background-color: hsl(var(--brand-soft)); background-image: radial-gradient(hsl(var(--brand) / .22) .8px, transparent .9px); background-size: 12px 12px; border: 1px solid hsl(var(--line)); border-radius: 1.5rem; }
+	.demo-link { display: flex; gap: .7rem; align-items: center; justify-content: space-between; margin-top: .5rem; padding: .5rem .25rem; min-height: 44px; color: hsl(var(--ink)); font-size: .84rem; font-weight: 600; text-decoration: none; }
 	.demo-link:hover { text-decoration: underline; text-underline-offset: .25em; }
-	.hero-preview { margin: 0; min-width: 0; background: #291027; color: #faf3eb; padding: clamp(1rem, 2vw, 1.8rem); border-radius: .85rem; box-shadow: 0 .5rem 1.5rem #2910271c; font: .85rem/1.65 var(--ui-font-mono); }
-	.hero-preview figcaption { display: flex; align-items: center; gap: .7rem; color: #e0baf7; border-bottom: 1px solid #75516c; padding-bottom: 1rem; margin-bottom: 1.5rem; }
-	.terminal-caption { display: inline-flex; align-items: center; gap: .7rem; }
-	.terminal-copy { display: grid; justify-items: end; gap: .4rem; margin-left: auto; }
-	.hero-preview figcaption { flex-wrap: wrap; }
-	.hero-preview code { font: inherit; overflow-wrap: anywhere; }
-	.hero-preview ul { margin: 1rem 0; padding: 0; list-style: none; }
-	.hero-preview li span { color: #e0baf7; padding-right: .8rem; }
-	.hero-preview p { border-top: 1px solid #75516c; margin: 0; padding-top: 1rem; }
 	.spread, .guides { border-top: 1px solid hsl(var(--line)); padding-block: clamp(2.5rem, 5vw, 4.7rem); }
 	.spread { grid-template-columns: minmax(0, .85fr) minmax(0, 1.24fr); }
 	.quickstart-links { display: flex; flex-wrap: wrap; column-gap: 1rem; }
@@ -158,9 +137,13 @@ const checks = ["SwiftLint", "SwiftFormat", "Android Lint", "detekt", "ESLint"];
 	.guide p { max-width: 30ch; font-size: .9rem; }
 	.guide:hover, .guide:focus-visible { border-color: hsl(var(--brand)); background: hsl(var(--brand-soft)); }
 	.guide :global(.arrow) { position: absolute; right: 1.75rem; top: 1.75rem; }
+	/* The opening fills the first screen of a laptop, and stops growing on taller ones. */
+	@media (min-width: 60rem) {
+		.cover { min-height: min(calc(100svh - 4.5rem), 54rem); }
+	}
 	@media (max-width: 52rem) {
 		.cover, .spread, .guide-grid { grid-template-columns: minmax(0, 1fr); }
-		.masthead { max-width: 31rem; }
+		.cover { padding-top: 2.25rem; }
 		.guide h3 { margin-top: .75rem; }
 	}
 </style>

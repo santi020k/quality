@@ -136,25 +136,82 @@ test("API errors fail explicitly without echoing response bodies or credentials"
   );
 });
 
-test("deployment checks, artifacts, and secrets remain bound to an eligible main commit", () => {
+function workflowJobs() {
   const workflow = readFileSync(".github/workflows/deploy-site.yml", "utf8");
+  const jobs = Object.fromEntries(
+    workflow
+      .slice(workflow.indexOf("\njobs:\n") + 7)
+      .split(/(?=^ {2}[a-z][a-z-]*:\n)/m)
+      .map((section) => [section.slice(2, section.indexOf(":")), section]),
+  );
+  return { workflow, jobs };
+}
+
+test("deployment checks, artifacts, and secrets remain bound to an eligible main commit", () => {
+  const { workflow, jobs } = workflowJobs();
   assert.match(workflow, /workflow_run:\n {4}workflows: \[Release\]\n {4}types: \[completed\]\n {4}branches: \[main\]/);
   assert.match(workflow, /github.event.workflow_run.conclusion == 'success'/);
   assert.match(workflow, /github.event.workflow_run.head_repository.full_name == github.repository/);
-  assert.match(workflow, /actions: read/);
-  assert.equal(workflow.match(/ref: \$\{\{ needs.eligibility.outputs.sha \}\}/g)?.length, 3);
+  assert.equal(workflow.match(/ref: \$\{\{ needs.plan.outputs.sha \}\}/g)?.length, 3);
   assert.equal(workflow.match(/if: steps.current.outputs.ready == 'true'/g)?.length, 2);
   assert.match(workflow, /group: deploy-site-production\n {2}cancel-in-progress: false/);
+  assert.deepEqual(Object.keys(jobs), ["plan", "build", "prepare-deploy-toolchain", "deploy"]);
+  for (const name of ["build", "prepare-deploy-toolchain"]) {
+    assert.match(jobs[name], /^ {4}if: github\.ref == 'refs\/heads\/main' && needs\.plan\.outputs\.deploy == 'true'$/m);
+  }
 });
 
-test("every main push queues a replacement when a newer source commit supersedes pending docs", () => {
-  const workflow = readFileSync(".github/workflows/deploy-site.yml", "utf8");
+test("only the verified-release plan job reads workflow runs, and only the deploy job holds secrets", () => {
+  const { workflow, jobs } = workflowJobs();
+  assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
+  assert.match(jobs.plan, /permissions:\n {6}contents: read\n {6}actions: read\n {6}deployments: read\n/);
+  assert.match(jobs.deploy, /permissions:\n {6}contents: read\n {6}deployments: write\n {6}id-token: write\n/);
+  for (const name of ["plan", "build", "prepare-deploy-toolchain"]) {
+    assert.doesNotMatch(jobs[name], /id-token|secrets\.|Infisical|deployments: write/, name);
+  }
+  // The build runs repository code, so it gets no token that could reach the secrets.
+  assert.doesNotMatch(jobs.build, /^ {4}permissions:/m);
+  const order = ["Check deployment is still current", "Infisical/secrets-action", "quality deploy run"];
+  const positions = order.map((text) => jobs.deploy.indexOf(text));
+  assert.ok(
+    positions.every((position, index) => position > (positions[index - 1] ?? -1)),
+    positions.join(),
+  );
+  assert.match(jobs.deploy, /test -n "\$CLOUDFLARE_ACCOUNT_ID"\n {10}test -n "\$CLOUDFLARE_API_TOKEN"\n/);
+});
+
+test("the plan selects the site from its inputs, and the deploy job only carries it out", () => {
+  const { jobs } = workflowJobs();
+  const plan = jobs.plan;
+  const steps = [
+    "node scripts/deployment-eligibility.mjs",
+    "cargo build --locked --package quality",
+    "deploy plan --target site --github-output",
+  ];
+  const positions = steps.map((text) => plan.indexOf(text));
+  assert.ok(
+    positions.every((position, index) => position > (positions[index - 1] ?? -1)),
+    positions.join(),
+  );
+  assert.match(plan, /fetch-depth: 0/);
+  assert.match(plan, /deploy: \$\{\{ steps\.plan\.outputs\.site \}\}/);
+  assert.equal(plan.match(/if: steps\.release\.outputs\.eligible == 'true'/g)?.length, 4);
+  assert.match(plan, /if \[ "\$FORCE" = true \]; then\n {12}args\+=\(--force\)/);
+  // The deploy job has no history, so it deploys what the plan job selected.
+  assert.doesNotMatch(jobs.deploy, /fetch-depth/);
+  assert.match(jobs.deploy, /sparse-checkout-cone-mode: false/);
+  assert.doesNotMatch(jobs.deploy, /pnpm (?:install|--frozen-lockfile)|cargo |setup-pnpm/);
+  assert.match(jobs.deploy, /quality deploy run --target site --skip-build --force\n/);
+});
+
+test("every main push plans a replacement when a newer source commit supersedes pending docs", () => {
+  const { workflow } = workflowJobs();
   const push = workflow.match(/^ {2}push:\n(?<settings>(?:^ {4}.*\n)+)/m)?.groups?.settings;
   assert.ok(push, "deployment must listen for main pushes");
   assert.match(push, /^ {4}branches: \[main\]$/m);
   assert.doesNotMatch(
     push,
     /^ {4}(?:paths|paths-ignore):/m,
-    "README or Rust updates must queue the current main SHA after superseding a documentation build",
+    "README or Rust updates must still plan the current main SHA after superseding a documentation build",
   );
 });

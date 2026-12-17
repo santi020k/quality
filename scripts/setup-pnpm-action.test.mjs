@@ -62,10 +62,7 @@ test("manual release and deployment runs require the main branch", async () => {
     for (const name of entryJobs) {
       const job = jobs.find((section) => section.startsWith(`  ${name}:\n`));
       assert.ok(job, `${path} must declare the ${name} entry job`);
-      assert.match(
-        job,
-        /^ {4}if: github\.ref == 'refs\/heads\/main'(?: && needs\.eligibility\.outputs\.eligible == 'true')?$/m,
-      );
+      assert.match(job, /^ {4}if: github\.ref == 'refs\/heads\/main'(?: && needs\.plan\.outputs\.deploy == 'true')?$/m);
     }
   }
 });
@@ -80,6 +77,22 @@ test("Rust audits reject warnings without giving pull requests write credentials
   assert.match(workflow, /cargo audit --file Cargo\.lock --deny warnings/);
 });
 
+test("the release pull request job gives its token only to the step that pushes", async () => {
+  const workflow = await readFile(".github/workflows/release-pr.yml", "utf8");
+  const steps = workflow.split(/(?=^ {6}- )/m).slice(1);
+  const last = steps.at(-1);
+  assert.match(steps[0], /uses: actions\/checkout@[0-9a-f]{40} .*\n(?: {8}.*\n)*? {10}persist-credentials: false\n/);
+  for (const step of steps.slice(0, -1)) {
+    assert.doesNotMatch(step, /github\.token|secrets\.|GH_TOKEN|GITHUB_TOKEN/);
+  }
+  assert.match(workflow, /run: pnpm install --frozen-lockfile --ignore-scripts\n/);
+  assert.match(steps.at(-2), /run: cargo build --locked --quiet --package quality\n/);
+  assert.match(last, /GH_TOKEN: \$\{\{ github\.token \}\}\n/);
+  assert.match(last, /npm_config_ignore_scripts: "true"\n/);
+  assert.match(last, /gh auth setup-git\n\s+target\/debug\/quality release pr\n/);
+  assert.doesNotMatch(last, /cargo (?:run|build)/);
+});
+
 test("ordinary PRs use their actual base while release and manual CI stay full", async () => {
   const workflow = await readFile(".github/workflows/ci.yml", "utf8");
   assert.match(workflow, /branches: \[main, "release\/v\*"\]/);
@@ -88,8 +101,19 @@ test("ordinary PRs use their actual base while release and manual CI stay full",
     workflow,
     /QUALITY_CI_FULL:.*github\.event_name == 'workflow_dispatch'.*startsWith\(github\.head_ref, 'release\/'\)/,
   );
-  assert.match(workflow, /pnpm changeset status --since="\$QUALITY_CI_BASE"/);
-  assert.match(workflow, /if: github\.event_name == 'pull_request' && github\.head_ref/);
+  assert.match(workflow, /"\$HEAD_BRANCH" == release\/\* \]\]; then\n\s+cargo run .* -- release check\n/);
+  assert.match(workflow, /release status --since "\$QUALITY_CI_BASE" --format markdown >> "\$GITHUB_STEP_SUMMARY"/);
+});
+
+test("the workflows that Quality starts on its release pull request accept it", async () => {
+  const config = await readFile("quality.yml", "utf8");
+  const checks = config.match(/^ {2}checks: \[(.+)\]$/m)?.[1].split(", ") ?? [];
+  assert.deepEqual(checks, ["ci.yml", "codeql.yml", "pr-title.yml"]);
+  const workflows = await Promise.all(checks.map((name) => readFile(`.github/workflows/${name}`, "utf8")));
+  for (const workflow of workflows) {
+    assert.match(workflow, /^ {2}workflow_dispatch:/m);
+  }
+  assert.match(await readFile(".github/workflows/release-pr.yml", "utf8"), /^ {6}actions: write$/m);
 });
 
 test("CodeQL refreshes the default branch baseline after merges", async () => {

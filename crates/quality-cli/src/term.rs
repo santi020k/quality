@@ -110,6 +110,42 @@ fn unicode_supported(env: &impl Fn(&str) -> Option<String>) -> bool {
     }
 }
 
+/// The exit status of a run whose reader left early, as in `quality impact plan | head`:
+/// what a shell reports for a command that a closed pipe ends.
+const READER_LEFT_STATUS: i32 = if cfg!(unix) { 141 } else { 1 };
+
+/// Whether a panic message is the one Rust's print macros raise when the other end of
+/// standard output or standard error has closed.
+fn reader_left(message: &str) -> bool {
+    #[cfg(unix)]
+    let codes = [libc::EPIPE];
+    // ERROR_BROKEN_PIPE and ERROR_NO_DATA.
+    #[cfg(not(unix))]
+    let codes = [109, 232];
+    message.starts_with("failed printing to std")
+        && codes
+            .iter()
+            .any(|code| message.ends_with(&format!("(os error {code})")))
+}
+
+/// Ends the run quietly when its reader closes the pipe, the way other command-line tools
+/// do, instead of reporting a panic. Every other panic is reported as before.
+pub fn exit_quietly_when_the_reader_leaves() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        if reader_left(message) {
+            std::process::exit(READER_LEFT_STATUS);
+        }
+        report(info);
+    }));
+}
+
 /// How Quality talks to whoever runs it, worked out once per run.
 #[derive(Clone, Debug)]
 pub struct Terminal {
@@ -127,6 +163,10 @@ pub struct Terminal {
     /// a line that wraps would leave rows behind when the board is redrawn.
     pub columns: usize,
 }
+
+/// The most columns a tool's name takes in a list before it is cut with an ellipsis. The
+/// live view, the report, and the doctor share it, so a name looks the same in each.
+pub const NAME_WIDTH: usize = 28;
 
 /// Below this many columns the live view has no room for its rows, so it stays off.
 const LIVE_COLUMNS: usize = 20;
@@ -164,6 +204,37 @@ impl Terminal {
             },
             width: columns.clamp(40, 120),
             columns,
+        }
+    }
+}
+
+/// What a line of a short report says about its item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mark {
+    Pass,
+    Fail,
+    Warn,
+    Skip,
+}
+
+impl Terminal {
+    /// The mark that starts a report line: the full view's symbol in its color for a
+    /// person, and the plain mark pipes and logs have always shown.
+    pub fn mark(&self, mark: Mark) -> String {
+        if !self.rich {
+            return match mark {
+                Mark::Pass => "✓",
+                Mark::Fail => "✗",
+                Mark::Warn => "!",
+                Mark::Skip => "–",
+            }
+            .to_owned();
+        }
+        match mark {
+            Mark::Pass => self.style.accent(self.symbols.tick),
+            Mark::Fail => self.style.red(self.symbols.cross),
+            Mark::Warn => self.style.yellow(self.symbols.warning),
+            Mark::Skip => self.style.dim(self.symbols.skip),
         }
     }
 }
@@ -297,6 +368,46 @@ pub static ASCII: Symbols = Symbols {
     waiting: "o",
     spinner: ["-", "\\", "|", "/"],
 };
+
+/// A command and its arguments as a person would type them: an argument with spaces,
+/// quotes, or other shell characters is single-quoted.
+pub fn command_line(command: &str, args: &[String]) -> String {
+    let quote = |word: &str| -> String {
+        let plain = !word.is_empty()
+            && word
+                .chars()
+                .all(|character| character.is_alphanumeric() || "-_./:=@%+,^".contains(character));
+        if plain {
+            word.to_owned()
+        } else {
+            format!("'{}'", word.replace('\'', "'\\''"))
+        }
+    };
+    std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Up to `limit` items joined by commas, then how many more there are.
+pub fn sample(items: &[&str], limit: usize) -> String {
+    let shown = items
+        .iter()
+        .take(limit)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match items.len().saturating_sub(limit) {
+        0 => shown,
+        more => format!("{shown}, and {more} more"),
+    }
+}
+
+/// A count and its noun, with an `s` unless the count is one: `1 file`, `2 files`.
+pub fn plural(count: usize, word: &str) -> String {
+    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+}
 
 /// Text without its color escapes.
 pub fn strip_ansi(text: &str) -> String {
@@ -628,6 +739,68 @@ mod tests {
         assert_eq!(visible_width(&format!("{} two", style.red("✖"))), 5);
         assert_eq!(pad(&style.red("ab"), 4), format!("{}  ", style.red("ab")));
         assert_eq!(truncate("abcdefgh", 5), "abcd…");
+    }
+
+    #[test]
+    fn command_lines_quote_only_what_a_shell_would_split() {
+        let args = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            command_line("pnpm", &args(&["run", "check", "--filter=@quality/cli"])),
+            "pnpm run check --filter=@quality/cli"
+        );
+        assert_eq!(
+            command_line("sh", &args(&["-c", "echo it's done", ""])),
+            "sh -c 'echo it'\\''s done' ''"
+        );
+    }
+
+    #[test]
+    fn recognizes_a_closed_reader_only() {
+        let closed = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        assert!(!reader_left(&format!(
+            "failed printing to stdout: {closed}"
+        )));
+        #[cfg(unix)]
+        {
+            let closed = std::io::Error::from_raw_os_error(libc::EPIPE);
+            assert!(reader_left(&format!("failed printing to stdout: {closed}")));
+            assert!(reader_left(&format!("failed printing to stderr: {closed}")));
+        }
+        assert!(!reader_left(
+            "index out of bounds: the len is 0 but the index is 0"
+        ));
+        let full = std::io::Error::from_raw_os_error(28);
+        assert!(!reader_left(&format!("failed printing to stdout: {full}")));
+    }
+
+    #[test]
+    fn marks_follow_the_view() {
+        let plain = Terminal::detect(env(&[]), false, false);
+        assert_eq!(plain.mark(Mark::Pass), "✓");
+        assert_eq!(plain.mark(Mark::Skip), "–");
+        let person = Terminal::detect(env(&[("TERM", "xterm-256color")]), true, true);
+        assert_eq!(strip_ansi(&person.mark(Mark::Fail)), "✖");
+        assert_ne!(
+            person.mark(Mark::Fail),
+            "✖",
+            "a person sees the mark in color"
+        );
+        let console = Terminal::detect(env(&[("TERM", "linux")]), true, true);
+        assert_eq!(strip_ansi(&console.mark(Mark::Pass)), "v");
+    }
+
+    #[test]
+    fn samples_and_plurals_read_as_text() {
+        assert_eq!(sample(&["a", "b"], 3), "a, b");
+        assert_eq!(sample(&["a", "b", "c", "d", "e"], 3), "a, b, c, and 2 more");
+        assert_eq!(plural(1, "file"), "1 file");
+        assert_eq!(plural(0, "file"), "0 files");
+        assert_eq!(plural(2, "tool"), "2 tools");
     }
 
     #[test]

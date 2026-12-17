@@ -15,6 +15,8 @@ updates:
       # astro check refuses TypeScript 7; move both packages together once it supports it.
       - dependency-name: typescript
         versions: [">=7"]
+      # Pawl accepts one exact Biome version; update them together by hand.
+      - dependency-name: "@biomejs/biome"
       # Node types follow the Node 24 runtime of the Action, not the newest Node release.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
@@ -50,6 +52,10 @@ updates:
     open-pull-requests-limit: 1
     commit-message:
       prefix: "chore(deps)"
+    ignore:
+      # Each toolchain is a branch of this action, so Dependabot moves the `stable` pin to the
+      # newest commit of any branch, such as `1.85.0`. Update the pins by hand.
+      - dependency-name: dtolnay/rust-toolchain
     groups:
       actions:
         patterns:

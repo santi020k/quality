@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import Ajv2020 from "ajv/dist/2020.js";
+
+const ajv = new Ajv2020({ allowUnionTypes: true });
+for (const name of ["quality.schema.json", "quality-release.schema.json", "quality-commit.schema.json"]) {
+  ajv.addSchema(JSON.parse(readFileSync(new URL(`../apps/site/public/${name}`, import.meta.url), "utf8")), name);
+}
+const validateConfig = ajv.getSchema("quality.schema.json");
+const validateReport = ajv.getSchema("quality-release.schema.json");
+const validateCommitReport = ajv.getSchema("quality-commit.schema.json");
+assert.ok(validateCommitReport);
+assert.ok(validateConfig);
+assert.ok(validateReport);
+
+const version = { file: "package.json" };
+
+test("the configuration schema accepts documented release sections", () => {
+  for (const release of [
+    { packages: { app: { version } } },
+    { workspace: true },
+    {
+      workspace: { ignore: ["@x/*"], private: true, changelog: false, tag: "{directory}-v{version}" },
+      packages: { "@x/a": { tag: false, changelog: "CHANGELOG.md", npm: [] } },
+      fixed: [["@x/*"]],
+      checks: ["ci.yml"],
+    },
+    {
+      changes: ".changes",
+      repository: "owner/name",
+      packages: {
+        app: {
+          version: { file: "apps/web/package.json", pointer: "/version" },
+          sync: [
+            { file: "Cargo.toml", pattern: '^version = "{version}"$' },
+            { file: "README.md", pattern: "v{version}", every: true },
+          ],
+          paths: ["apps/web", "packages/app"],
+          changelog: "CHANGELOG.md",
+          tag: "app@{version}",
+          title: "App {version}",
+          github_release: true,
+          major_tag: true,
+          latest: true,
+          npm: ["packages/app"],
+        },
+        "@scope/lib": { version: { file: "packages/lib/package.json" } },
+      },
+      fixed: [["app", "@scope/lib"]],
+      linked: [],
+      after_version: [{ command: "pnpm", args: ["install", "--lockfile-only"] }],
+      before_publish: [{ command: "make" }],
+    },
+  ]) {
+    assert.equal(validateConfig({ version: 1, release }), true, JSON.stringify(validateConfig.errors));
+  }
+});
+
+test("the configuration schema rejects invalid release sections", () => {
+  for (const release of [
+    {},
+    { packages: {} },
+    { packages: { app: {} } },
+    { packages: { app: { version, tag: "release" } } },
+    { packages: { app: { version, tag: "v {version}" } } },
+    { packages: { app: { version, tag: "{version}-{version}" } } },
+    { packages: { app: { version, title: "App" } } },
+    { packages: { app: { version, unknown: true } } },
+    { packages: { app: { version: { file: "a.json", pointer: "version" } } } },
+    { packages: { app: { version: { file: "a.json", pointer: "/version", pattern: "(a)" } } } },
+    { packages: { app: { version: { file: "a.json", every: true } } } },
+    { packages: { app: { version } }, after_version: ["pnpm install"] },
+    { packages: { app: { version } }, repository: "name" },
+    { workspace: false },
+    { workspace: false, packages: { app: {} } },
+    { workspace: true, packages: { app: { tag: false, title: "App {version}" } } },
+    { workspace: { unknown: true } },
+    { workspace: { tag: "{other}@{version}" } },
+    { workspace: true, packages: { app: { tag: true } } },
+    { workspace: true, checks: ["../ci.yml"] },
+  ]) {
+    assert.equal(validateConfig({ version: 1, release }), false, JSON.stringify(release));
+  }
+});
+
+// The reports come from the CLI, so the schema cannot drift from its output.
+for (const command of ["check", "status"]) {
+  test(`the report schema describes release ${command}`, () => {
+    const result = spawnSync(
+      "cargo",
+      ["run", "--locked", "--quiet", "--package", "quality", "--", "release", command, "--format", "json"],
+      { encoding: "utf8" },
+    );
+    const report = JSON.parse(result.stdout);
+    assert.equal(validateReport(report), true, JSON.stringify(validateReport.errors));
+    assert.equal(validateReport({ ...report, unknown: true }), false);
+  });
+}
+
+test("the report schema describes a publish plan", () => {
+  const report = {
+    schema_version: 1,
+    repository: "owner/name",
+    commit: "a".repeat(40),
+    dry_run: true,
+    published: true,
+    packages: [
+      {
+        name: "app",
+        version: "1.0.0",
+        prerelease: false,
+        tag: "v1.0.0",
+        state: "absent",
+        npm: [{ name: "app", directory: "packages/app", published: false, tag: null, new: true }],
+        publish: true,
+      },
+    ],
+    waiting: [{ name: "next", version: "0.0.0", reason: "it is still at 0.0.0" }],
+  };
+  assert.equal(validateReport(report), true, JSON.stringify(validateReport.errors));
+  report.packages[0].state = "unknown";
+  assert.equal(validateReport(report), false);
+});
+
+test("the configuration schema accepts commit message rules", () => {
+  for (const rules of [{}, { "header-max-length": [0] }, { "type-enum": [2, "always", ["feat", "fix"]] }]) {
+    assert.equal(validateConfig({ version: 1, commit: { rules } }), true, JSON.stringify(validateConfig.errors));
+  }
+  for (const commit of [
+    { types: ["feat"] },
+    { rules: { "type-enum": "feat" } },
+    { rules: { "type-enum": [3] } },
+    { rules: { "type-enum": [2, "sometimes", []] } },
+  ]) {
+    assert.equal(validateConfig({ version: 1, commit }), false, JSON.stringify(commit));
+  }
+});
+
+test("the report schema describes commit check", () => {
+  for (const source of [
+    ["--message", "Not conventional"],
+    ["--since", "HEAD"],
+  ]) {
+    const result = spawnSync(
+      "cargo",
+      ["run", "--locked", "--quiet", "--package", "quality", "--", "commit", "check", ...source, "--format", "json"],
+      { encoding: "utf8" },
+    );
+    const report = JSON.parse(result.stdout);
+    assert.equal(validateCommitReport(report), true, JSON.stringify(validateCommitReport.errors));
+    assert.equal(validateCommitReport({ ...report, unknown: true }), false);
+  }
+});

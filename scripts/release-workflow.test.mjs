@@ -2,17 +2,22 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { prepareReleaseNotes } from "./prepare-release-notes.mjs";
 
 const workflow = readFileSync(".github/workflows/release.yml", "utf8");
-const notesScript = resolve("scripts/prepare-release-notes.mjs");
 
 function job(name) {
   const section = workflow.split(/(?=^ {2}[a-z][a-z-]*:\n)/m).find((part) => part.startsWith(`  ${name}:\n`));
   assert.ok(section, `Missing ${name} job`);
   return section;
+}
+
+/** The jobs that a job waits for. */
+function needs(name) {
+  const value = job(name).match(/^ {4}needs: (.+)$/m)?.[1];
+  assert.ok(value, `${name} needs no job`);
+  return value.startsWith("[") ? value.slice(1, -1).split(", ") : [value];
 }
 
 function runStep(jobName, stepName) {
@@ -29,11 +34,21 @@ function runStep(jobName, stepName) {
     .join("\n");
 }
 
-function fixture(t) {
+/** The fake `quality`: it prints a plan, or fails with a message, or fails silently. */
+function fakeQuality(plan) {
+  if (typeof plan === "string") {
+    return `#!/bin/sh\ncat >&2 <<'LOG'\nChecking the release\n\n${plan}\nLOG\nexit 2\n`;
+  }
+  return plan ? `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(plan)}\nJSON\n` : "#!/bin/sh\nexit 1\n";
+}
+
+/** Runs one workflow step in a repository with a fake `quality` and `gh`. */
+function fixture(t, plan) {
   const directory = mkdtempSync(join(tmpdir(), "quality-release-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const bin = join(directory, "bin");
   mkdirSync(bin);
+  mkdirSync(join(directory, "target/debug"), { recursive: true });
   const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
   git("init", "--quiet");
   git(
@@ -48,264 +63,93 @@ function fixture(t) {
     "Fixture",
   );
   const sha = git("rev-parse", "HEAD");
-  const callsPath = join(directory, "gh-calls.jsonl");
-  const outputPath = join(directory, "outputs");
-  writeFileSync(callsPath, "");
-  writeFileSync(outputPath, "");
-  writeFileSync(join(bin, "cargo"), "#!/bin/sh\nprintf '%s\\n' \"$FAKE_CARGO_METADATA\"\n", { mode: 0o755 });
-  writeFileSync(
-    join(bin, "gh"),
-    `#!/usr/bin/env node
-import { appendFileSync } from "node:fs";
-const args = process.argv.slice(2);
-appendFileSync(process.env.GH_CALLS, JSON.stringify(args) + "\\n");
-function reply(data, status = 200) {
-  if (args.includes("--include")) {
-    console.log("HTTP/2.0 " + status + " Test\\r\\nContent-Type: application/json\\r\\n\\r\\n" + JSON.stringify(data));
-  } else if (args.includes("--jq")) {
-    console.log(data.sha);
-  }
-  process.exit(status >= 400 ? 1 : 0);
-}
-const endpoint = args.find((arg) => arg.startsWith("repos/")) || "";
-if (args[0] === "api" && !args.includes("--method") && process.env.FAKE_API_FAILURE && endpoint.includes(process.env.FAKE_API_FAILURE)) {
-  if (process.env.FAKE_API_STATUS === "offline") process.exit(1);
-  reply({ message: "Unavailable" }, Number(process.env.FAKE_API_STATUS || "503"));
-}
-if (args[0] === "api" && endpoint.includes("/releases/tags/")) {
-  reply({ tag_name: process.env.TAG }, process.env.FAKE_RELEASE_EXISTS === "true" ? 200 : 404);
-} else if (args[0] === "api" && endpoint.includes("/commits/")) {
-  const ref = decodeURIComponent(endpoint.split("/commits/")[1]);
-  const major = "v" + process.env.VERSION.split(".")[0];
-  const sha = ref === "refs/tags/" + process.env.TAG ? process.env.FAKE_TAG_SHA
-    : ref === "refs/tags/" + major ? process.env.FAKE_MAJOR_SHA
-    : ref === "refs/tags/" + process.env.FAKE_LATEST_TAG ? process.env.FAKE_LATEST_SHA : undefined;
-  reply(sha ? { sha } : { message: "Not Found" }, sha ? 200 : 404);
-} else if (args[0] === "api" && endpoint.includes("/git/ref/tags/")) {
-  const isVersion = endpoint.endsWith("/" + process.env.TAG);
-  const exists = isVersion ? process.env.FAKE_TAG_EXISTS : process.env.FAKE_MAJOR_EXISTS;
-  reply({ object: { sha: process.env.FAKE_MAJOR_SHA } }, exists === "true" ? 200 : 404);
-} else if (args[0] === "api" && endpoint.includes("/contents/")) {
-  reply({ encoding: "base64", content: Buffer.from(JSON.stringify({ version: process.env.FAKE_MAJOR_VERSION })).toString("base64") });
-} else if (args[0] === "api" && endpoint.endsWith("/releases/latest")) {
-  reply({ tag_name: process.env.FAKE_LATEST_TAG }, process.env.FAKE_LATEST_EXISTS === "false" ? 404 : 200);
-}
-`,
-    { mode: 0o755 },
-  );
-  const env = {
-    ...process.env,
-    PATH: `${bin}:${process.env.PATH}`,
-    GITHUB_REPOSITORY: "fixture/quality",
-    GITHUB_SHA: sha,
-    GITHUB_OUTPUT: outputPath,
-    GH_CALLS: callsPath,
-    TAG: "v2.0.0",
-    VERSION: "2.0.0",
-    PRERELEASE: "false",
-    FAKE_CARGO_METADATA: JSON.stringify({ packages: [{ name: "quality-cli", version: "2.0.0" }] }),
-    FAKE_TAG_SHA: sha,
-    FAKE_TAG_EXISTS: "true",
-    FAKE_MAJOR_EXISTS: "true",
-    FAKE_MAJOR_SHA: "a".repeat(40),
-    FAKE_MAJOR_VERSION: "2.0.0",
-    FAKE_LATEST_EXISTS: "true",
-    FAKE_LATEST_TAG: "v1.9.0",
-    FAKE_LATEST_SHA: "c".repeat(40),
-    FAKE_API_FAILURE: "",
-    FAKE_RELEASE_EXISTS: "false",
-  };
+  const outputs = join(directory, "outputs");
+  writeFileSync(outputs, "");
+  writeFileSync(join(directory, "target/debug/quality"), fakeQuality(plan), { mode: 0o755 });
+  writeFileSync(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "$FAKE_TAG_SHA"\n', { mode: 0o755 });
   return {
     directory,
-    env,
-    git,
+    bin,
     sha,
     run(jobName, stepName, overrides = {}) {
-      return spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", runStep(jobName, stepName)], {
+      return spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", runStep(jobName, stepName)], {
         cwd: directory,
-        env: { ...env, ...overrides },
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_OUTPUT: outputs,
+          GITHUB_REPOSITORY: "fixture/quality",
+          GITHUB_SHA: sha,
+          RUNNER_TEMP: directory,
+          TAG: "v2.0.0",
+          FAKE_TAG_SHA: sha,
+          ...overrides,
+        },
         encoding: "utf8",
       });
     },
-    calls() {
-      return readFileSync(callsPath, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => {
-          const value = /** @type {unknown} */ (JSON.parse(line));
-          assert.ok(Array.isArray(value) && value.every((entry) => typeof entry === "string"));
-          return value.map(String);
-        });
-    },
     outputs() {
       return Object.fromEntries(
-        readFileSync(outputPath, "utf8")
+        readFileSync(outputs, "utf8")
           .trim()
           .split("\n")
+          .filter(Boolean)
           .map((line) => line.split("=")),
       );
     },
   };
 }
 
-function assertSuccess(result) {
-  assert.equal(result.status, 0, result.error?.message ?? `${result.stdout}\n${result.stderr}`);
-}
-
-test("prepared notes retain migration guidance and select only the exact version", () => {
-  const changelog =
-    "# Changelog\n\n## Unreleased\n\nFuture.\n\n## 2.0.0\n\n### Major Changes\n\n- Migrate old config.\n\n## 2.0.0-rc.1\n\nPreview only.\n\n## 1.4.0\n\nOld.\n";
-  assert.equal(prepareReleaseNotes(changelog, "2.0.0"), "### Major Changes\n\n- Migrate old config.\n");
-  assert.equal(prepareReleaseNotes(changelog, "2.0.0-rc.1"), "Preview only.\n");
-  assert.throws(() => prepareReleaseNotes(changelog, "3.0.0"), /no prepared release notes/);
-  assert.throws(() => prepareReleaseNotes("## 2.0.0\n\n## 1.4.0\nOld.", "2.0.0"), /no prepared release notes/);
-});
-
-test("notes CLI writes the prepared section and fails without creating missing notes", (t) => {
-  const f = fixture(t);
-  writeFileSync(join(f.directory, "CHANGELOG.md"), "## 2.0.0\n\nMigration instructions.\n");
-  const output = join(f.directory, "release-notes.md");
-  assertSuccess(spawnSync(process.execPath, [notesScript, "2.0.0", output], { cwd: f.directory, encoding: "utf8" }));
-  assert.equal(readFileSync(output, "utf8"), "Migration instructions.\n");
-  const failure = spawnSync(process.execPath, [notesScript, "3.0.0", output], { cwd: f.directory, encoding: "utf8" });
-  assert.equal(failure.status, 1);
-  assert.match(failure.stderr, /no prepared release notes for 3.0.0/);
-  assert.equal(readFileSync(output, "utf8"), "Migration instructions.\n");
-});
-
-for (const [version, prerelease] of [
-  ["2.0.0", "false"],
-  ["2.0.0-rc.1", "true"],
-  ["2.0.0+ci-build", "false"],
-  ["2.0.0-rc.1+ci-build", "true"],
+for (const [version, prerelease, state, publish] of [
+  ["2.0.0", false, "absent", true],
+  ["2.0.0-rc.1", true, "draft", true],
+  ["2.0.0", false, "released", false],
+  ["2.0.0", false, "earlier", false],
 ]) {
-  test(`release preparation classifies ${version} correctly`, (t) => {
-    const f = fixture(t);
-    assertSuccess(
-      f.run("prepare", "Resolve version", {
-        FAKE_CARGO_METADATA: JSON.stringify({ packages: [{ name: "quality-cli", version }] }),
-      }),
-    );
-    assert.deepEqual(f.outputs(), { version, tag: `v${version}`, prerelease, release: "true" });
-  });
-}
-
-for (const annotated of [false, true]) {
-  test(`preparation accepts matching ${annotated ? "annotated" : "lightweight"} tags and rejects a different commit`, (t) => {
-    const f = fixture(t);
-    f.git(
-      "-c",
-      "user.name=Release test",
-      "-c",
-      "user.email=release@example.invalid",
-      "tag",
-      ...(annotated ? ["-a", "-m", "Prepared release"] : []),
-      f.env.TAG,
-    );
-    assertSuccess(f.run("prepare", "Resolve version"));
-    f.git(
-      "-c",
-      "user.name=Release test",
-      "-c",
-      "user.email=release@example.invalid",
-      "commit",
-      "--quiet",
-      "--allow-empty",
-      "-m",
-      "Other commit",
-    );
-    const failure = f.run("prepare", "Resolve version", {
-      GITHUB_SHA: f.git("rev-parse", "HEAD"),
-      FAKE_RELEASE_EXISTS: "true",
+  test(`preparation forwards the plan for ${version} in state ${state}`, (t) => {
+    const f = fixture(t, {
+      packages: [{ name: "quality", version, tag: `v${version}`, prerelease, state, publish }],
     });
-    assert.equal(failure.status, 1);
-    assert.match(failure.stdout, /Existing tag .* does not point to the release commit/);
+    const result = f.run("prepare", "Resolve version");
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(f.outputs(), {
+      release: String(publish),
+      state,
+      tag: `v${version}`,
+      version,
+      prerelease: String(prerelease),
+    });
   });
 }
 
-test("publication creates an absent tag at the intended commit and never moves an existing wrong tag", (t) => {
+test("a failed release plan stops before anything else runs", (t) => {
   const f = fixture(t);
-  assertSuccess(f.run("publish", "Ensure version tag matches release commit", { FAKE_TAG_EXISTS: "false" }));
-  assert.ok(
-    f
-      .calls()
-      .some((args) => args.includes("POST") && args.includes(`sha=${f.sha}`) && args.includes("ref=refs/tags/v2.0.0")),
-  );
-  const before = f.calls().length;
-  const failure = f.run("publish", "Ensure version tag matches release commit", { FAKE_TAG_SHA: "b".repeat(40) });
-  assert.equal(failure.status, 1);
-  assert.match(failure.stdout, /does not point to the release commit/);
-  assert.ok(
-    f
-      .calls()
-      .slice(before)
-      .every((args) => !args.includes("POST") && !args.includes("PATCH")),
-  );
+  const result = f.run("prepare", "Resolve version");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout, /^::error title=No release plan::quality release publish --dry-run failed/m);
+  assert.deepEqual(f.outputs(), {});
 });
 
-test("an existing release at the intended commit remains eligible for smoke on push reruns", (t) => {
-  const f = fixture(t);
-  f.git("tag", f.env.TAG);
-  assertSuccess(f.run("prepare", "Resolve version", { FAKE_RELEASE_EXISTS: "true" }));
-  assert.equal(f.outputs().release, "false");
-  assert.equal(f.outputs().version, "2.0.0");
-  const smoke = job("action-smoke");
-  assert.match(smoke, /needs\.prepare\.outputs\.release == 'false' && needs\.prepare\.outputs\.version != '0\.0\.0'/);
-  assert.doesNotMatch(smoke, /github\.event_name/);
-  assert.match(smoke, /needs\.prepare\.result == 'success'/);
+test("a waiting quality package names the reason in the error", (t) => {
+  const reason = "quality: `quality` waits for the next release: 2.0.0 has pending changes and no notes";
+  const f = fixture(t, reason);
+  const result = f.run("prepare", "Resolve version");
+  assert.notEqual(result.status, 0);
+  assert.ok(result.stdout.includes(`::error title=No release plan::${reason}\n`), result.stdout);
+  assert.match(result.stderr, /Checking the release/);
+  assert.deepEqual(f.outputs(), {});
 });
 
-for (const status of ["403", "503", "offline"]) {
-  test(`a failed release or tag lookup (${status}) stops before publication`, (t) => {
-    const f = fixture(t);
-    for (const [jobName, step, path] of [
-      ["prepare", "Resolve version", "/releases/tags/"],
-      ["publish", "Ensure version tag matches release commit", "/git/ref/tags/"],
-    ]) {
-      const failure = f.run(jobName, step, { FAKE_API_FAILURE: path, FAKE_API_STATUS: status });
-      assert.equal(failure.status, 1, failure.stdout);
-      assert.match(failure.stdout, /::error::Could not check/);
-      assert.equal(f.outputs().release, undefined);
-      assert.deepEqual(mutations(f.calls()), []);
-    }
-  });
-}
-
-test("a matching version tag needs no write on a publication retry", (t) => {
-  const f = fixture(t);
-  assertSuccess(f.run("publish", "Ensure version tag matches release commit"));
-  assert.deepEqual(mutations(f.calls()), []);
-});
-
-for (const [version, title, prerelease, notesHeading] of [
-  ["2.0.0", "v2.0.0", "false", ""],
-  ["3.0.0", "Quality 3.0.0 Bracho", "false", "## Quality 3.0.0 Bracho\n\n"],
-  ["3.0.0-rc.1", "v3.0.0-rc.1", "true", ""],
-  ["3.0.0+build.1", "v3.0.0+build.1", "false", ""],
+for (const [description, packages] of [
+  ["no package", []],
+  ["another package", [{ name: "site", version: "1.0.0", tag: null, prerelease: false, state: null, publish: false }]],
 ]) {
-  test(`publication carries the title and notes for ${version} without changing latest`, (t) => {
-    const f = fixture(t);
-    mkdirSync(join(f.directory, "release-notes"));
-    mkdirSync(join(f.directory, "release"));
-    const output = join(f.directory, "release-notes/release-notes.md");
-    writeFileSync(join(f.directory, "CHANGELOG.md"), `## ${version}\n\nMigration guidance.\n`);
-    writeFileSync(join(f.directory, "release/archive.tar.gz"), "fixture");
-    const notes = spawnSync(process.execPath, [notesScript, version, output], { cwd: f.directory, encoding: "utf8" });
-    assertSuccess(notes);
-    assert.equal(notes.stdout.trim(), title);
-    assert.equal(readFileSync(output, "utf8"), `${notesHeading}Migration guidance.\n`);
-
-    const tag = `v${version}`;
-    assertSuccess(f.run("publish", "Create release", { TAG: tag, TITLE: notes.stdout.trim(), PRERELEASE: prerelease }));
-    const [args] = f.calls();
-    assert.deepEqual(args.slice(0, 3), ["release", "create", tag]);
-    assert.ok(args.includes("--latest=false"));
-    assert.ok(args.includes(`--prerelease=${prerelease}`));
-    assert.ok(args.includes("--verify-tag"));
-    assert.equal(args[args.indexOf("--title") + 1], title);
-    assert.equal(args[args.indexOf("--notes-file") + 1], "release-notes/release-notes.md");
-    assert.ok(!args.includes("--generate-notes"));
+  test(`a plan with ${description} fails instead of skipping the release`, (t) => {
+    const f = fixture(t, { packages });
+    const result = f.run("prepare", "Resolve version");
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /^::error title=Unexpected release plan::/m);
+    assert.deepEqual(f.outputs(), {});
   });
 }
 
@@ -321,178 +165,303 @@ test("direct prepublish invocation supplies every boolean Action input", () => {
 
 test("published smoke verifies both the remote tag and the Action checkout", (t) => {
   const f = fixture(t);
-  assertSuccess(f.run("action-smoke", "Verify published release commit"));
-  for (const overrides of [
-    { FAKE_TAG_SHA: "b".repeat(40) },
-    { GITHUB_SHA: "b".repeat(40), FAKE_TAG_SHA: "b".repeat(40) },
-  ]) {
+  assert.equal(f.run("action-smoke", "Verify published release commit").status, 0);
+  const other = "b".repeat(40);
+  for (const overrides of [{ FAKE_TAG_SHA: other }, { GITHUB_SHA: other, FAKE_TAG_SHA: other }]) {
     const failure = f.run("action-smoke", "Verify published release commit", overrides);
     assert.equal(failure.status, 1);
     assert.match(failure.stdout, /Published tag and Action checkout must match/);
   }
 });
 
-test("publication fails before invoking GitHub when prepared notes are missing", (t) => {
-  const f = fixture(t);
-  const failure = f.run("publish", "Create release");
-  assert.equal(failure.status, 1);
-  assert.deepEqual(f.calls(), []);
+test("an existing release at this commit remains eligible for smoke on reruns", () => {
+  const smoke = job("action-smoke");
+  assert.match(smoke, /needs\.prepare\.outputs\.state == 'released'/);
+  assert.match(smoke, /needs\.prepare\.result == 'success'/);
+  assert.match(smoke, /ref: refs\/tags\/\$\{\{ needs\.prepare\.outputs\.tag \}\}/);
 });
 
-test("stable promotion rechecks the tag and only updates latest after the major tag", (t) => {
+const npmPackages = [
+  "quality-darwin-arm64",
+  "quality-darwin-x64",
+  "quality-linux-arm64-gnu",
+  "quality-linux-x64-gnu",
+  "quality-win32-x64",
+  "quality",
+];
+
+/**
+ * Runs the npm publishing step with the packed packages of `version` and a fake `npm` that logs its
+ * arguments, reports `latest` as the npm `latest` tag, and has the packages in `published` already.
+ */
+function publishToNpm(t, version, { latest = "", published = [], fail = "" } = {}) {
   const f = fixture(t);
-  assertSuccess(
-    f.run("promote-major-tag", "Update stable major tag and latest release", { VERSION: "2.1.0", TAG: "v2.1.0" }),
-  );
-  const calls = f.calls();
-  const commitReads = calls.filter((args) => args.some((arg) => arg.includes("/commits/")));
-  assert.equal(commitReads.length, 3);
-  for (const args of commitReads) {
-    assert.deepEqual(args.slice(-2), ["--jq", ".sha"]);
+  const log = join(f.directory, "npm.log");
+  writeFileSync(log, "");
+  for (const name of npmPackages) {
+    const payload = join(f.directory, "payload", name, "package");
+    mkdirSync(payload, { recursive: true });
+    writeFileSync(join(payload, "package.json"), JSON.stringify({ name: `@santi020k/${name}`, version }));
+    mkdirSync(join(f.directory, "packs"), { recursive: true });
+    execFileSync("tar", ["-czf", join(f.directory, "packs", `santi020k-${name}-${version}.tgz`), "package"], {
+      cwd: join(payload, ".."),
+    });
   }
-  assert.ok(calls.some((args) => args.includes("PATCH") && args.includes(`sha=${f.sha}`)));
-  assert.deepEqual(calls.at(-1), ["release", "edit", "v2.1.0", "--repo", "fixture/quality", "--latest"]);
-  const before = calls.length;
-  const failure = f.run("promote-major-tag", "Update stable major tag and latest release", {
-    FAKE_TAG_SHA: "b".repeat(40),
-  });
-  assert.equal(failure.status, 1);
-  assert.match(failure.stderr, /refusing release promotion/);
-  assert.equal(f.calls().length, before + 1);
-});
-
-test("stable zero-major releases can become latest without creating a moving major tag", (t) => {
-  const f = fixture(t);
-  assertSuccess(
-    f.run("promote-major-tag", "Update stable major tag and latest release", {
-      VERSION: "0.9.0",
-      TAG: "v0.9.0",
-      FAKE_LATEST_EXISTS: "false",
-    }),
+  writeFileSync(
+    join(f.bin, "npm"),
+    [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> "$NPM_LOG"',
+      'if [ "$1" = view ] && [ "$3" = dist-tags.latest ]; then [ -n "$FAKE_LATEST" ] || exit 1; echo "$FAKE_LATEST"; exit 0; fi',
+      'if [ "$1" = view ]; then case " $FAKE_PUBLISHED " in *" $2 "*) echo "$VERSION" ;; *) exit 1 ;; esac; exit 0; fi',
+      'if [ "$1" = publish ] && [ -n "$FAKE_FAIL" ]; then case "$2" in *"$FAKE_FAIL"*) exit 1 ;; esac; fi',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
   );
-  assert.equal(f.calls().length, 3);
-  assert.ok(f.calls().at(-1).includes("--latest"));
-});
+  const result = f.run("npm-publish", "Publish the packages that npm does not have", {
+    VERSION: version,
+    NPM_LOG: log,
+    FAKE_LATEST: latest,
+    FAKE_PUBLISHED: published.map((name) => `@santi020k/${name}@${version}`).join(" "),
+    FAKE_FAIL: fail,
+  });
+  const published_ = readFileSync(log, "utf8")
+    .split("\n")
+    .filter((line) => line.startsWith("publish "));
 
-function mutations(calls) {
-  return calls.filter((args) => args.includes("--method") || (args[0] === "release" && args[1] === "edit"));
+  return { result, published: published_ };
 }
 
-test("rerunning an older release leaves both newer release pointers unchanged", (t) => {
-  const f = fixture(t);
-  assertSuccess(
-    f.run("promote-major-tag", "Update stable major tag and latest release", {
-      FAKE_MAJOR_VERSION: "2.1.0",
-      FAKE_LATEST_TAG: "v2.1.0",
-    }),
+for (const [version, latest, tag] of [
+  ["4.0.0", "", "latest"],
+  ["4.0.0", "3.0.0", "latest"],
+  ["4.0.1", "4.1.0", "release-4.0"],
+  ["4.1.0", "4.0.10", "latest"],
+  ["4.1.0-rc.1", "4.0.0", "rc"],
+  ["4.1.0-0", "4.0.0", "next"],
+]) {
+  test(`npm publishes ${version} under the ${tag} tag when npm's latest is ${latest || "missing"}`, (t) => {
+    const { result, published } = publishToNpm(t, version, { latest });
+
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.deepEqual(
+      published,
+      npmPackages.map(
+        (name) =>
+          `publish packs/santi020k-${name}-${version}.tgz --access public --provenance --tag ${tag} --ignore-scripts`,
+      ),
+      "The binaries go first, so @santi020k/quality never names one that npm lacks.",
+    );
+  });
+}
+
+test("a rerun publishes only the npm packages that npm does not have", (t) => {
+  const { result, published } = publishToNpm(t, "4.0.0", {
+    published: ["quality-darwin-arm64", "quality-linux-x64-gnu"],
+  });
+
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /@santi020k\/quality-darwin-arm64@4\.0\.0 is already on npm\./);
+  assert.deepEqual(
+    published.map((line) => line.split(" ")[1]),
+    ["quality-darwin-x64", "quality-linux-arm64-gnu", "quality-win32-x64", "quality"].map(
+      (name) => `packs/santi020k-${name}-4.0.0.tgz`,
+    ),
   );
-  assert.deepEqual(mutations(f.calls()), []);
 });
 
-test("a lower-major backport advances its own alias without replacing latest", (t) => {
-  const f = fixture(t);
-  assertSuccess(
-    f.run("promote-major-tag", "Update stable major tag and latest release", {
-      VERSION: "2.0.1",
-      TAG: "v2.0.1",
-      FAKE_LATEST_TAG: "v3.0.0",
-    }),
+test("a failed npm publication stops before @santi020k/quality names the missing binary", (t) => {
+  const { result, published } = publishToNpm(t, "4.0.0", { fail: "quality-linux-arm64-gnu" });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout, /::error::Could not publish @santi020k\/quality-linux-arm64-gnu\./);
+  assert.equal(
+    published.at(-1),
+    "publish packs/santi020k-quality-linux-arm64-gnu-4.0.0.tgz --access public --provenance --tag latest --ignore-scripts",
   );
-  assert.deepEqual(mutations(f.calls()), [
-    ["api", "--method", "PATCH", "repos/fixture/quality/git/refs/tags/v2", "-f", `sha=${f.sha}`, "-F", "force=true"],
+});
+
+test("npm is published and installable before the GitHub release, and only one job can publish it", () => {
+  assert.match(job("npm"), /needs: \[prepare, build\]/);
+  assert.match(job("npm-test"), /needs: \[prepare, npm\]/);
+  assert.deepEqual(needs("npm-publish"), [
+    "prepare",
+    "validate",
+    "prepublish-smoke",
+    "npm",
+    "npm-test",
+    "crates-verify",
+  ]);
+  assert.match(job("npm-verify"), /needs: \[prepare, npm-publish\]/);
+  for (const name of ["npm", "npm-test", "npm-publish", "npm-verify"]) {
+    assert.match(job(name), /if: needs\.prepare\.outputs\.release == 'true'/);
+  }
+  const publisher = job("npm-publish");
+  assert.match(publisher, /environment:\n {6}name: npm\n/);
+  assert.match(publisher, /permissions:\n {6}contents: read\n {6}id-token: write\n/);
+  // The job that can publish to npm runs no package code: no checkout, no scripts, no installed binary.
+  assert.doesNotMatch(publisher, /actions\/checkout|npm exec|npx |pnpm |node /);
+  for (const command of publisher.match(/npm (?:install|publish) [^\n]*/g) ?? []) {
+    assert.match(command, /--ignore-scripts/);
+  }
+  const jobs = [...workflow.matchAll(/^ {2}([a-z][a-z-]*):\n/gm)].map(([, name]) => name);
+  assert.deepEqual(
+    jobs.filter((name) => /id-token: write/.test(job(name))),
+    ["npm-publish", "crates-publish", "publish"],
+  );
+});
+
+test("crates.io is published before the GitHub release by a job that runs no package code", () => {
+  assert.deepEqual(needs("crates-verify"), ["prepare"]);
+  assert.match(job("crates-verify"), /cargo package --locked --package quality\n/);
+  assert.deepEqual(needs("crates-publish"), ["prepare", "validate", "prepublish-smoke", "npm-test", "crates-verify"]);
+  for (const name of ["crates-verify", "crates-publish"]) {
+    assert.match(job(name), /if: needs\.prepare\.outputs\.release == 'true'/);
+  }
+  const publisher = job("crates-publish");
+  assert.match(publisher, /environment:\n {6}name: crates-io\n/);
+  assert.match(publisher, /permissions:\n {6}contents: read\n {6}id-token: write\n/);
+  assert.match(publisher, /persist-credentials: false/);
+  // Building a crate runs its build scripts, so the job with the token only uploads.
+  assert.deepEqual(publisher.match(/\bcargo [a-z]+[^\n]*/g), [
+    'cargo publish --locked --no-verify --package "$crate" || {',
+  ]);
+  assert.match(
+    runStep("crates-publish", "Find the crates that crates.io does not have"),
+    /for crate in quality quality-cli;/,
+  );
+});
+
+/** Runs the crates.io steps with a fake `curl` and `cargo`; `published` lists what crates.io has. */
+function publishToCrates(t, { published = [], status = "", fail = "" } = {}) {
+  const f = fixture(t);
+  const log = join(f.directory, "cargo.log");
+  writeFileSync(log, "");
+  writeFileSync(
+    join(f.bin, "curl"),
+    [
+      "#!/bin/sh",
+      "for argument; do url=$argument; done",
+      // https://crates.io/api/v1/crates/<crate>/<version>
+      'crate=$(printf %s "$url" | cut -d / -f 7)',
+      'if [ -n "$FAKE_STATUS" ]; then printf %s "$FAKE_STATUS"; exit 0; fi',
+      'case " $FAKE_PUBLISHED " in *" $crate "*) printf 200 ;; *) printf 404 ;; esac',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(f.bin, "cargo"),
+    [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> "$CARGO_LOG"',
+      'case "$*" in *"--package $FAKE_FAIL") exit 1 ;; esac',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const environment = {
+    VERSION: "4.0.0",
+    CARGO_LOG: log,
+    FAKE_PUBLISHED: published.join(" "),
+    FAKE_STATUS: status,
+    FAKE_FAIL: fail,
+  };
+  const found = f.run("crates-publish", "Find the crates that crates.io does not have", environment);
+  const missing = f.outputs().missing ?? "";
+  const result =
+    found.status === 0 && missing
+      ? f.run("crates-publish", "Publish the crates that crates.io does not have", { ...environment, MISSING: missing })
+      : undefined;
+  const published_ = readFileSync(log, "utf8").split("\n").filter(Boolean);
+  return { found, missing, result, published: published_ };
+}
+
+test("crates.io gets quality before the quality-cli alias that starts it", (t) => {
+  const { found, missing, result, published } = publishToCrates(t);
+
+  assert.equal(found.status, 0, found.stderr + found.stdout);
+  assert.equal(missing, "quality quality-cli");
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(published, [
+    "publish --locked --no-verify --package quality",
+    "publish --locked --no-verify --package quality-cli",
   ]);
 });
 
-test("an already-current release performs no pointer mutations", (t) => {
-  const f = fixture(t);
-  assertSuccess(
-    f.run("promote-major-tag", "Update stable major tag and latest release", {
-      FAKE_MAJOR_SHA: f.sha,
-      FAKE_LATEST_TAG: f.env.TAG,
-    }),
-  );
-  assert.deepEqual(mutations(f.calls()), []);
+test("a rerun publishes only the crates that crates.io does not have", (t) => {
+  const { found, missing, published } = publishToCrates(t, { published: ["quality"] });
+
+  assert.equal(found.status, 0, found.stderr + found.stdout);
+  assert.match(found.stdout, /quality 4\.0\.0 is already on crates\.io\./);
+  assert.equal(missing, "quality-cli");
+  assert.deepEqual(published, ["publish --locked --no-verify --package quality-cli"]);
+
+  const done = publishToCrates(t, { published: ["quality", "quality-cli"] });
+  assert.equal(done.found.status, 0);
+  assert.equal(done.missing, "");
+  assert.deepEqual(done.published, []);
 });
 
-test("the first stable release creates its absent alias and latest pointer", (t) => {
-  const f = fixture(t);
-  assertSuccess(
-    f.run("promote-major-tag", "Update stable major tag and latest release", {
-      FAKE_MAJOR_EXISTS: "false",
-      FAKE_LATEST_EXISTS: "false",
-    }),
-  );
-  assert.equal(mutations(f.calls()).length, 2);
-  assert.ok(mutations(f.calls())[0].includes("POST"));
-  assert.ok(mutations(f.calls())[1].includes("--latest"));
+test("an unclear crates.io answer or a failed upload stops the release", (t) => {
+  const unclear = publishToCrates(t, { status: "503" });
+  assert.notEqual(unclear.found.status, 0);
+  assert.match(unclear.found.stdout, /::error::Could not check whether crates\.io has quality 4\.0\.0 \(HTTP 503\)\./);
+
+  const { result, published } = publishToCrates(t, { fail: "quality" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout, /::error::Could not publish quality\./);
+  assert.deepEqual(published, ["publish --locked --no-verify --package quality"]);
 });
 
-test("equal precedence cannot replace another commit or release build", (t) => {
-  const scenarios = [
-    {},
-    { VERSION: "2.0.0+build.two", TAG: "v2.0.0+build.two", FAKE_MAJOR_VERSION: "2.0.0+build.one" },
-    { FAKE_MAJOR_EXISTS: "false", FAKE_LATEST_TAG: "v2.0.0+build.one" },
-  ];
-  for (const overrides of scenarios) {
-    const f = fixture(t);
-    const failure = f.run("promote-major-tag", "Update stable major tag and latest release", overrides);
-    assert.equal(failure.status, 1);
-    assert.match(failure.stderr, /Ambiguous equal-precedence/);
-    assert.deepEqual(mutations(f.calls()), []);
+test("the binaries build while the repository is validated, and nothing is published before every check passes", () => {
+  // Building has no side effects, so it does not wait for validate.
+  for (const name of ["build-intel", "build", "prepublish-smoke", "npm", "npm-test", "crates-verify"]) {
+    assert.ok(!needs(name).includes("validate"), `${name} waits for validate`);
   }
-});
-
-test("API failures and unresolvable pointer versions fail before any promotion", (t) => {
-  const scenarios = [
-    { FAKE_API_FAILURE: "/commits/", FAKE_API_STATUS: "503" },
-    { FAKE_MAJOR_SHA: "a".repeat(39) },
-    { FAKE_LATEST_SHA: "invalid" },
-    { FAKE_API_FAILURE: "/git/ref/tags/v2", FAKE_API_STATUS: "403" },
-    { FAKE_API_FAILURE: "/releases/latest", FAKE_API_STATUS: "503" },
-    { FAKE_API_FAILURE: "/contents/", FAKE_API_STATUS: "404" },
-    { FAKE_MAJOR_VERSION: "not-a-version" },
-    { FAKE_MAJOR_VERSION: "1.9.0" },
-    { FAKE_LATEST_TAG: "nightly" },
-  ];
-  for (const overrides of scenarios) {
-    const f = fixture(t);
-    const failure = f.run("promote-major-tag", "Update stable major tag and latest release", {
-      VERSION: "2.1.0",
-      TAG: "v2.1.0",
-      ...overrides,
-    });
-    assert.equal(failure.status, 1, failure.stdout);
-    assert.deepEqual(mutations(f.calls()), []);
+  // npm and crates.io keep every version, so each publisher waits for every check, the other's too.
+  // The GitHub release waits for both publishers.
+  for (const publisher of ["npm-publish", "crates-publish"]) {
+    for (const check of ["validate", "prepublish-smoke", "npm-test", "crates-verify"]) {
+      assert.ok(needs(publisher).includes(check), `${publisher} does not wait for ${check}`);
+    }
   }
+  assert.ok(needs("publish").includes("crates-publish"));
+  assert.ok(needs("publish").includes("npm-verify"));
 });
 
-test("version comparison does not round large SemVer components", (t) => {
-  const f = fixture(t);
-  assertSuccess(
-    f.run("promote-major-tag", "Update stable major tag and latest release", {
-      VERSION: "2.9007199254740993.0",
-      TAG: "v2.9007199254740993.0",
-      FAKE_MAJOR_VERSION: "2.9007199254740992.0",
-      FAKE_LATEST_TAG: "v2.9007199254740992.0",
-    }),
-  );
-  assert.equal(mutations(f.calls()).length, 2);
-});
-
-test("workflow gates stable promotion on smoke and carries notes without running checkout code with write access", () => {
+test("the released binary publishes itself, and only a verified stable release is promoted", () => {
   const publish = job("publish");
-  assert.match(job("prepare"), /node scripts\/prepare-release-notes\.mjs/);
-  assert.match(job("prepare"), /name: quality-release-notes/);
-  assert.match(publish, /name: quality-release-notes\n {10}path: release-notes/);
-  assert.match(publish, /pattern: release-\*/);
-  assert.match(job("action-smoke"), /ref: refs\/tags\/\$\{\{ needs\.prepare\.outputs\.tag \}\}/);
+  assert.match(publish, /needs: \[prepare, build, prepublish-smoke, npm-verify, crates-publish\]/);
+  assert.match(publish, /release publish --package quality --assets release --no-promote/);
   const promote = job("promote-major-tag");
+  assert.match(promote, /release promote --package quality/);
   assert.match(promote, /needs: \[prepare, action-smoke\]/);
   assert.match(
     promote,
     /if: >-\n {6}always\(\) &&\n {6}needs\.prepare\.result == 'success' &&\n {6}needs\.action-smoke\.result == 'success' &&\n {6}needs\.prepare\.outputs\.prerelease == 'false'/,
   );
-  for (const privilegedJob of [publish, promote]) {
-    assert.doesNotMatch(privilegedJob, /uses: actions\/checkout|node scripts\/|pnpm |cargo /);
+  for (const privileged of [publish, promote]) {
+    assert.match(privileged, /contents: write/);
+    assert.match(privileged, /persist-credentials: false/);
+    // Dependencies and build scripts never run with a token that can write.
+    assert.doesNotMatch(privileged, /\b(?:node|pnpm|npm|cargo) /);
+  }
+  for (const name of [
+    "prepare",
+    "validate",
+    "build-intel",
+    "build",
+    "prepublish-smoke",
+    "npm",
+    "npm-test",
+    "npm-publish",
+    "npm-verify",
+    "crates-verify",
+    "crates-publish",
+    "action-smoke",
+  ]) {
+    assert.doesNotMatch(job(name), /contents: write/);
   }
 });

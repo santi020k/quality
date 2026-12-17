@@ -280,7 +280,7 @@ test("real CLI affected/full plans and successful/failed verification conform to
   function quality(expectedExit, ...args) {
     const output = spawnSync(
       "cargo",
-      ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "--root", root, ...args, "--format", "json"],
+      ["run", "--locked", "--quiet", "--package", "quality", "--", "--root", root, ...args, "--format", "json"],
       {
         cwd: repository,
         encoding: "utf8",

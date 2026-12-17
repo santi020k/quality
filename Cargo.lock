@@ -263,8 +263,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "quality-cli"
-version = "3.0.0"
+name = "quality"
+version = "4.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -280,6 +280,13 @@ dependencies = [
  "walkdir",
  "which",
  "yaml_serde",
+]
+
+[[package]]
+name = "quality-cli"
+version = "4.0.0"
+dependencies = [
+ "quality",
 ]
 
 [[package]]

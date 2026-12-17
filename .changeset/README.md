@@ -1,6 +1,12 @@
-# Changesets
+# Change files
 
-Run `pnpm changeset` for every user-visible change. The release workflow turns
-pending changesets into a version pull request, keeps the CLI and Action on the
-same version, and publishes native GitHub release assets after that pull request
-is merged.
+Every change that users notice gets a file here. Create one with:
+
+```sh
+quality release add minor --package quality --message "What changed for the user."
+```
+
+Use `quality` for the CLI and the GitHub Action, and `site` for the website. For a
+pull request that needs no release, run `quality release add --empty`.
+`quality release version` consumes these files and writes the changelog.
+See the [release guide](../RELEASING.md).

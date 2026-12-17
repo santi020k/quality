@@ -16,8 +16,9 @@
 contain Rust, Swift, Android/Kotlin, Python, JavaScript, and Astro projects. It does not replace the
 ecosystem's best analyzers. It detects, runs, and explains them through one CLI.
 Add your type-check, test, and build scripts as repository tasks to bring the
-full validation gate together. [Pawl](https://pawl.santi020k.com) is an optional
-linting and formatting companion; Quality also works with your existing tools.
+full validation gate together. [Pawl](https://pawl.santi020k.com) is the linting and
+formatting companion that the JavaScript presets set up; Quality also works with
+your existing tools.
 
 Website and documentation: <https://quality.santi020k.com>
 
@@ -29,10 +30,10 @@ Website and documentation: <https://quality.santi020k.com>
 [Issues](https://github.com/santi020k/quality/issues) ·
 [Contributing](CONTRIBUTING.md)
 
-> Status: `3.x` stable. Public CLI, configuration, report, and Action contracts follow the
-> documented compatibility policy for this major release.
+> Status: stable. The CLI, configuration, reports, and Action follow the documented
+> [compatibility policy](https://quality.santi020k.com/compatibility/).
 
-**Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install for development](#install-for-development) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
+**Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install](#install) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 
 ## GitHub Action
 
@@ -41,9 +42,9 @@ Website and documentation: <https://quality.santi020k.com>
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v3.0.0
+- uses: santi020k/quality@v4.0.0
   with:
-    version: v3.0.0
+    version: v4.0.0
     changed-only: true
     fail-fast: true
     report-level: warning
@@ -61,6 +62,9 @@ reviewed full commit SHA. For a monorepo job that only builds one package, set
 `install-filter: "@scope/site..."` on the reusable workflow or setup action.
 The frozen install includes the selected package and its workspace dependencies.
 Use the full install for jobs that also need tools from the workspace root.
+After a deploy, `santi020k/quality/actions/inspect-metadata@<full-commit-sha>` checks
+the live pages' social and search metadata with `@santi020k/og` and fails the job on
+problems. See [Inspect production metadata](apps/site/src/content/docs/github-actions.md#inspect-production-metadata).
 
 ## The developer experience
 
@@ -101,24 +105,53 @@ override all timeouts with `--timeout-seconds`. Each analyzer retains at most
 CI can use `--require-checks` to prevent an empty policy from passing while
 changed-file runs may still skip every configured adapter when no input applies.
 
-## Install for development
+## Install
+
+In a JavaScript project, add it to the development dependencies, so that everyone
+on the project and CI run the same version:
+
+```bash
+pnpm add -D @santi020k/quality
+```
+
+npm installs only the binary for your platform, from an optional dependency, and
+runs no install script.
+
+Anywhere else, the installer downloads the binary for macOS or Linux, verifies its
+SHA-256 checksum, and puts it in `~/.local/bin`:
+
+```bash
+curl -fsSL https://quality.santi020k.com/install.sh | sh
+```
+
+In PowerShell on Windows, it puts it in `%LOCALAPPDATA%\Quality\bin` and adds that
+to your `PATH`:
+
+```powershell
+irm https://quality.santi020k.com/install.ps1 | iex
+```
+
+Both install the latest release. To install a version, pass it to the script, like
+`sh -s -- v4.0.0`, or set `$env:QUALITY_VERSION = "v4.0.0"` before PowerShell runs
+it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
+published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
+x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
+for more options.
+
+With Rust, install it from crates.io. The `quality` and `quality-cli` crates install
+the same `quality` command, so pick one:
+
+```bash
+cargo install quality --locked
+```
+
+`cargo binstall quality` downloads the release binary instead of building it.
+
+When developing the CLI itself, install it from a local checkout:
 
 ```bash
 cargo install --path crates/quality-cli
 ```
-
-Unix users can install a checksum-verified native binary without Rust:
-
-```bash
-curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/santi020k/quality/v3.0.0/install.sh \
-  | sh -s -- santi020k/quality v3.0.0
-```
-
-Omit the version to install the latest release. Native archives are published for
-Intel and Apple Silicon macOS, x86-64 and ARM64 Linux, and x86-64 Windows.
-On [Windows](https://quality.santi020k.com/getting-started/#windows-x86-64),
-verify the ZIP in PowerShell and add the extracted directory to `PATH`.
 
 Then run these commands from any repository:
 
@@ -132,6 +165,7 @@ quality preset apply recommended --dry-run # Preview language configs and depend
 quality preset apply recommended # Generate configs without overwriting existing files
 quality preset apply strict --install # Generate strict configs and install pinned JS tools
 quality doctor          # Explain what is enabled, installed, or missing
+quality stack check     # Compare santi020k tools and versions with the recommended stack
 quality check           # Run applicable linters concurrently
 quality check --format agent # Emit compact Markdown for an AI coding agent
 quality --root ~/Projects repositories audit # Audit a folder of repositories
@@ -150,8 +184,14 @@ quality ci history     # Inspect retained metadata-only runs
 quality ci compare     # Compare recent runs with matching executed steps
 quality hooks install   # Install the Git hooks declared in quality.yml
 quality hooks status    # Verify that every configured hook is installed
+quality commit check --since origin/main # Check commit messages without Node.js
 quality pull -- --ff-only # Run the configured pre-pull gate, then pull
 ```
+
+`quality commit check` enforces Conventional Commits in a hook or in CI. For a guided
+prompt, AI and editor setup, or Commitlint plugins, use
+[Commitprompt](https://commitprompt.santi020k.com).
+[Compare them](https://quality.santi020k.com/overview/#commit-messages).
 
 For quick local feedback, scope checks, formatting, or fixes to Git changes:
 
@@ -257,6 +297,7 @@ for configuration, result contracts, adoption, and release boundaries.
 | JavaScript/TypeScript | Oxlint          |   yes |        fix |
 | Astro                 | Astro Check     |   yes |          — |
 | JavaScript/TypeScript | Prettier        |   yes |        yes |
+| Content               | Tilde           |   yes |          — |
 | Content               | CSpell          |   yes |          — |
 | Content               | Codespell       |   yes |        fix |
 | Content               | Typos           |   yes |        fix |
@@ -287,11 +328,10 @@ quality preset setup
 ```
 
 `minimal` installs the essential ecosystem checks, `recommended` adds balanced
-formatting, spelling, and unused-code policy, and `strict` tightens thresholds
+spelling, and unused-code policy, and `strict` tightens thresholds
 and promotes warnings where the underlying analyzer supports it. JavaScript
-presets use `@santi020k/eslint-config-basic`: minimal selects its `basic`
-preset, recommended uses its recommended severity mode, and strict selects
-`pedantic` mode.
+presets use [Pawl](https://pawl.santi020k.com), which lints and formats with one
+standard. Strict extends `@santi020k/pawl-policy`.
 
 Generation supports JavaScript/TypeScript/Astro, Python, Rust, Swift,
 Kotlin/Android, and GitHub Actions. Limit an application with `--only`, preview
@@ -305,9 +345,7 @@ quality preset apply minimal --only javascript
 
 JavaScript dependencies are pinned in the displayed install command. Pass
 `--install` to run that command with the package manager declared by the root
-project. Explicit framework packs are selected for detected Angular, Astro,
-Expo, Hono, Lit, Nest, Next, Nuxt, Preact, Qwik, React, React Router, Slidev,
-Solid, Svelte, TanStack Start, Vite, and Vue projects.
+project and let Pawl write the configuration for the frameworks it finds.
 
 Each application records its catalog version, profile, ecosystems, managed
 file fingerprints, and dependency pins in `.quality-preset.json`. Use
@@ -326,13 +364,17 @@ Run `quality preset setup` for platform-aware Python, Rust, Swift, Kotlin,
 Android, spelling, and Actionlint setup guidance. Add `--install` to execute
 supported commands.
 
-Presets select one spelling adapter: CSpell for JavaScript repositories,
-Codespell for Python repositories, and Typos for other recommended or strict
-native-language repositories. Explicit `quality.yml` configuration can enable
-a different combination.
+Presets select one spelling adapter, [Tilde](https://github.com/santi020k/tilde),
+which checks a large repository in under a second. They write a starting
+`tilde.toml` that the repository owns from then on, and JavaScript repositories
+get `@santi020k/tilde` as a pinned development dependency. A repository that
+already runs CSpell, Codespell, or Typos keeps it. To move to Tilde, run
+`tilde import cspell.config.yaml` or add a `tilde.toml`, then
+`quality preset update`. Explicit `quality.yml` configuration can enable a
+different combination.
 
 The adapters use repository-local executables where that is conventional:
-`./gradlew` for Android and `node_modules/.bin` for JavaScript. Other tools are
+`./gradlew` for Android and `node_modules/.bin` for JavaScript and Tilde. Other tools are
 resolved from `PATH` or can be overridden in `quality.yml`.
 
 ## External adapters
@@ -361,8 +403,8 @@ custom:
 With `file_mode: append`, changed source paths are appended to the configured
 arguments. Use `project` for analyzers that must always inspect the whole
 project. Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
-`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, and
-`typos-json`. Generic diagnostics use the familiar format:
+`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`,
+`typos-json`, and `tilde-json`. Generic diagnostics use the familiar format:
 
 ```text
 path/to/file:line:column: warning: Message (rule-id)
@@ -382,6 +424,9 @@ Run only this adapter with:
 quality check --only santi-og
 ```
 
+To report built-site audits and deployed-page inspections, add repository tasks
+that run `santi-og audit --json` or `santi-og inspect --json` with the
+`santi-og-json` parser; see [built-in adapters](https://quality.santi020k.com/adapters/).
 See the [`@santi020k/og` package guide](https://og.santi020k.com/docs/) for
 generation, caching, and built-site auditing.
 
@@ -462,6 +507,38 @@ tasks:
     config_files: [package.json, tsconfig.json, pnpm-lock.yaml]
 ```
 
+## Release packages
+
+`quality release` replaces Changesets and the workflow scripts around it. It
+turns change files into versions, changelogs, tags, GitHub Releases, and npm
+packages, and reruns safely:
+
+```sh
+quality release init                    # Configure it, converting Changesets
+quality release workflow                # Create the GitHub workflow
+quality release add                     # Describe a change
+quality release status                  # Preview the next versions
+```
+
+In a workspace, `release: { workspace: true }` can be the whole configuration.
+
+This repository releases itself the same way. See the
+[releases guide](https://quality.santi020k.com/releases/).
+
+### Deployments
+
+`quality deploy` deploys the parts of a monorepo that changed since each one was last
+deployed. It follows the workspace and Turborepo graph, builds the selected apps in one
+Turbo run, and then runs your own deploy commands in order:
+
+```bash
+quality deploy plan   # Show what needs a deployment, and why
+quality deploy run    # Build, deploy, and record it
+```
+
+A failed target stays pending until it succeeds. See the
+[deployments guide](https://quality.santi020k.com/deployments/).
+
 ## Adopt incrementally with a baseline
 
 For an existing repository with many findings, record the current state once:
@@ -493,8 +570,9 @@ quality completions fish > ~/.config/fish/completions/quality.fish
 ```
 
 The release workflow builds native archives for Linux, Apple Silicon and Intel
-macOS, and Windows after a prepared version change is merged into `main`. GitHub
-Actions creates the version tag and release after validation; see
+macOS, and Windows after a prepared version change is merged into `main`. It
+installs them from their npm packages on each platform and publishes those to npm.
+Then GitHub Actions creates the version tag and release; see
 [Releasing](RELEASING.md) for the complete process.
 
 Workflow generation requires an explicit installation command, preventing the
@@ -505,7 +583,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v3.0.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.0.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:
@@ -565,9 +643,11 @@ Future adapters can implement a documented plugin protocol. AI integrations
 can consume the same normalized diagnostics through `--format agent` to explain
 or propose fixes, without putting AI inside the deterministic checking path.
 
-For pull requests, the opt-in `actions/review` Action sends the diff and optional
-Quality SARIF findings to OpenAI, Anthropic, or Gemini. Select a model, set token
-limits, and read its suggestions and usage in the job summary or on the PR.
+For pull requests, the opt-in `actions/review` Action sends the diff, the names
+of the repository's files at the PR head, and optional Quality SARIF findings to
+OpenAI, Anthropic, or Gemini. Select a model, or run several providers side by
+side, set token limits, and read each one's suggestions and usage in the job
+summary or on the PR.
 [Set up PR reviews](apps/site/src/content/docs/ai-agents.md#review-pull-requests)
 
 ## Develop the monorepo
@@ -576,9 +656,10 @@ The repository keeps the Rust CLI and its website/documentation together:
 
 ```text
 quality/
-├── crates/quality-cli/  # Rust binary
-├── apps/site/           # Astro + Starlight website and docs
-├── Cargo.toml           # Cargo workspace
+├── crates/quality-cli/       # The `quality` crate and binary
+├── crates/quality-cli-alias/ # The `quality-cli` crate, which installs the same binary
+├── apps/site/                # Astro + Starlight website and docs
+├── Cargo.toml                # Cargo workspace
 ├── pnpm-workspace.yaml
 └── turbo.json
 ```
@@ -625,13 +706,15 @@ playground workflow automatically.
 
 | Resource                                                                      | Use it for                                              |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------- |
-| [Upgrade to Quality 3](https://quality.santi020k.com/upgrading-to-quality-3/) | Moving a repository from Quality 2.x to 3.0.            |
+| [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/) | Moving a repository from Quality 3.x to 4.0.            |
+| [Releases](https://quality.santi020k.com/releases/)                           | Versioning, tagging, and publishing packages.           |
+| [Deployments](https://quality.santi020k.com/deployments/)                     | Deploying only the apps that changed.                   |
 | [Contributing](CONTRIBUTING.md)                                               | Contributor setup and validation workflow.              |
 | [Security policy](SECURITY.md)                                                | Private vulnerability reporting and support boundaries. |
 
 ## Generated social images
 
-The site uses `@santi020k/og` 1.2 to generate route cards and a manifest before
+The site uses `@santi020k/og` 2 to generate route cards and a manifest before
 Astro builds. Social metadata reads the manifest's content-versioned WebP URLs so
 copy, asset, renderer, or generator updates invalidate preview caches. Run
 `pnpm --filter @quality/site build` to regenerate cards and audit the built site;

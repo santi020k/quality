@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
+use crate::release::Level;
+
 /// The colors of `--help`: Quality's blue for headings and commands, gray for placeholders.
 pub const HELP_STYLES: clap::builder::Styles = {
     use clap::builder::styling::{AnsiColor, Styles};
@@ -60,74 +62,11 @@ pub enum Command {
         format: Option<OutputFormat>,
     },
     /// Run every applicable analyzer.
-    Check {
-        /// Preview the check commands without executing analyzers (text output only).
-        #[arg(long, conflicts_with_all = ["format", "report"])]
-        dry_run: bool,
-        /// Include selection and scope reasons in the preview.
-        #[arg(long, requires = "dry_run")]
-        explain: bool,
-        #[command(flatten)]
-        adapters: AdapterSelection,
-        #[command(flatten)]
-        execution: ExecutionOptions,
-        #[arg(long, value_enum)]
-        format: Option<OutputFormat>,
-        /// Also write a SARIF report without changing console output.
-        #[arg(long, value_name = "PATH")]
-        report: Option<PathBuf>,
-        /// Stop scheduling on failure and finish active checks. With a baseline, evaluate the complete run.
-        #[arg(long)]
-        fail_fast: bool,
-        /// Check files changed since BASE. With no BASE, include local changes since HEAD.
-        #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
-        changed: Option<String>,
-        /// Lowest severity shown in human, GitHub, and SARIF reports.
-        #[arg(long, value_enum, default_value_t = Severity::Info)]
-        report_level: Severity,
-        /// Lowest diagnostic severity that makes the command fail.
-        #[arg(long, value_enum, default_value_t = Severity::Info)]
-        fail_level: Severity,
-        /// Fail when no check adapters are configured, while allowing changed scopes to skip work.
-        #[arg(long)]
-        require_checks: bool,
-        /// Run selected checks without reading or writing the result cache.
-        #[arg(long)]
-        no_cache: bool,
-    },
+    Check(CheckArgs),
     /// Format the project or verify formatting without changing files.
-    Format {
-        #[command(flatten)]
-        adapters: AdapterSelection,
-        #[command(flatten)]
-        execution: ExecutionOptions,
-        /// Only check formatting; do not change files.
-        #[arg(long)]
-        check: bool,
-        #[arg(long, value_enum)]
-        format: Option<OutputFormat>,
-        /// Also write a SARIF report without changing console output.
-        #[arg(long, value_name = "PATH")]
-        report: Option<PathBuf>,
-        /// Format files changed since BASE. With no BASE, include local changes since HEAD.
-        #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
-        changed: Option<String>,
-    },
+    Format(FormatArgs),
     /// Apply safe fixes exposed by configured tools.
-    Fix {
-        #[command(flatten)]
-        adapters: AdapterSelection,
-        #[command(flatten)]
-        execution: ExecutionOptions,
-        #[arg(long, value_enum)]
-        format: Option<OutputFormat>,
-        /// Also write a SARIF report without changing console output.
-        #[arg(long, value_name = "PATH")]
-        report: Option<PathBuf>,
-        /// Fix files changed since BASE. With no BASE, include local changes since HEAD.
-        #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
-        changed: Option<String>,
-    },
+    Fix(FixArgs),
     /// Record existing findings so adoption can focus on new regressions.
     Baseline {
         #[command(subcommand)]
@@ -153,10 +92,30 @@ pub enum Command {
         #[command(subcommand)]
         command: RepositoriesCommand,
     },
+    /// Compare this repository with the recommended santi020k tools and versions.
+    Stack {
+        #[command(subcommand)]
+        command: StackCommand,
+    },
     /// Plan affected validation and verify complete, revision-bound results.
     Impact {
         #[command(subcommand)]
         command: ImpactCommand,
+    },
+    /// Check commit messages against the Conventional Commits rules, without Node.js.
+    Commit {
+        #[command(subcommand)]
+        command: CommitCommand,
+    },
+    /// Version, describe, and publish releases from reviewed change files.
+    Release {
+        #[command(subcommand)]
+        command: ReleaseCommand,
+    },
+    /// Deploy only what changed since each target was last deployed.
+    Deploy {
+        #[command(subcommand)]
+        command: DeployCommand,
     },
     /// Manage the repository-defined tasks in quality.yml.
     Tasks {
@@ -181,6 +140,95 @@ pub enum Command {
     },
 }
 
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// Preview the check commands without executing analyzers (text output only).
+    #[arg(long, conflicts_with_all = ["format", "report"])]
+    pub dry_run: bool,
+    /// Include selection and scope reasons in the preview.
+    #[arg(long, requires = "dry_run")]
+    pub explain: bool,
+    #[command(flatten)]
+    pub adapters: AdapterSelection,
+    #[command(flatten)]
+    pub execution: ExecutionOptions,
+    /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
+    #[arg(long, value_enum)]
+    pub format: Option<OutputFormat>,
+    /// Also write a SARIF report without changing console output.
+    #[arg(long, value_name = "PATH")]
+    pub report: Option<PathBuf>,
+    /// Stop scheduling on failure and finish active checks. With a baseline, evaluate the complete run.
+    #[arg(long)]
+    pub fail_fast: bool,
+    /// Check files changed since BASE. With no BASE, include local changes since HEAD.
+    #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
+    pub changed: Option<String>,
+    /// Lowest severity shown in human, GitHub, and SARIF reports.
+    #[arg(long, value_enum, default_value_t = Severity::Info)]
+    pub report_level: Severity,
+    /// Lowest diagnostic severity that makes the command fail.
+    #[arg(long, value_enum, default_value_t = Severity::Info)]
+    pub fail_level: Severity,
+    /// Fail when no check adapters are configured, while allowing changed scopes to skip work.
+    #[arg(long)]
+    pub require_checks: bool,
+    /// Run selected checks without reading or writing the result cache.
+    #[arg(long)]
+    pub no_cache: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct FormatArgs {
+    #[command(flatten)]
+    pub adapters: AdapterSelection,
+    #[command(flatten)]
+    pub execution: ExecutionOptions,
+    /// Only check formatting; do not change files.
+    #[arg(long)]
+    pub check: bool,
+    /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
+    #[arg(long, value_enum)]
+    pub format: Option<OutputFormat>,
+    /// Also write a SARIF report without changing console output.
+    #[arg(long, value_name = "PATH")]
+    pub report: Option<PathBuf>,
+    /// Format files changed since BASE. With no BASE, include local changes since HEAD.
+    #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
+    pub changed: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct FixArgs {
+    #[command(flatten)]
+    pub adapters: AdapterSelection,
+    #[command(flatten)]
+    pub execution: ExecutionOptions,
+    /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
+    #[arg(long, value_enum)]
+    pub format: Option<OutputFormat>,
+    /// Also write a SARIF report without changing console output.
+    #[arg(long, value_name = "PATH")]
+    pub report: Option<PathBuf>,
+    /// Fix files changed since BASE. With no BASE, include local changes since HEAD.
+    #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
+    pub changed: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum StackCommand {
+    /// Print the recommended tools and versions.
+    List {
+        #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
+        format: AdoptionFormat,
+    },
+    /// Check tool versions and setup without changing files or using the network.
+    Check {
+        #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
+        format: AdoptionFormat,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum CacheCommand {
     /// Print the resolved cache directory.
@@ -199,6 +247,202 @@ pub enum CacheCommand {
     },
     /// Remove every cached result and adapter cache.
     Clear,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum StatusFormat {
+    Pretty,
+    Json,
+    /// A preview for a pull request summary.
+    Markdown,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CommitCommand {
+    /// Check a message file, some text, or the commits on a branch.
+    Check {
+        /// Message file supplied by Git's commit-msg hook. Use `-` for standard input.
+        #[arg(required_unless_present_any = ["message", "since"])]
+        file: Option<PathBuf>,
+        /// Check this text, such as a pull request title.
+        #[arg(short, long, value_name = "TEXT", conflicts_with_all = ["file", "since"])]
+        message: Option<String>,
+        /// Check every commit after this revision, up to HEAD.
+        #[arg(long, value_name = "REF", conflicts_with = "file")]
+        since: Option<String>,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReleaseCommand {
+    /// Add a `release` section to quality.yml, converting Changesets when present.
+    Init {
+        /// Print the section without writing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Describe one user-visible change for the next release.
+    Add {
+        /// How much the change moves the version. A terminal asks for what is missing.
+        #[arg(value_enum)]
+        level: Option<Level>,
+        /// Record that the work needs no release.
+        #[arg(long, conflicts_with_all = ["level", "package"])]
+        empty: bool,
+        /// Affected package. Repeat it for several. Defaults to the packages changed on this branch.
+        #[arg(short, long, value_name = "NAME")]
+        package: Vec<String>,
+        /// Text for the changelog, in Markdown.
+        #[arg(short, long, value_name = "TEXT")]
+        message: Option<String>,
+    },
+    /// Show the versions that the pending changes would produce.
+    Status {
+        /// Fail when a package changed since this revision without a change file.
+        #[arg(long, value_name = "REF")]
+        since: Option<String>,
+        #[arg(long, value_enum, default_value_t = StatusFormat::Pretty)]
+        format: StatusFormat,
+    },
+    /// Apply the pending changes: versions, changelogs, and generated files.
+    Version {
+        /// Prepare `-<NAME>.N` and keep the change files for the stable version.
+        #[arg(long, value_name = "NAME")]
+        prerelease: Option<String>,
+        /// Report the result without writing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Verify that version files, changelogs, changes, and tags agree.
+    Check {
+        /// Tag that the prepared version must produce.
+        #[arg(long, value_name = "TAG")]
+        tag: Option<String>,
+        /// Check only this package. Repeat it for several.
+        #[arg(short, long, value_name = "NAME")]
+        package: Vec<String>,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Copy each package's version into the files that repeat it.
+    Sync {
+        /// Fail when a file is out of date instead of updating it.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Print the changelog section of the current version.
+    Notes {
+        /// Package to read; optional with one package.
+        #[arg(short, long, value_name = "NAME")]
+        package: Option<String>,
+        /// Write the notes to this path instead of printing them.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+    },
+    /// Write a GitHub workflow that maintains the release pull request and publishes.
+    Workflow {
+        /// Command that installs Quality. Defaults to this version's installer.
+        #[arg(long, value_name = "COMMAND")]
+        install: Option<String>,
+        /// Replace an existing workflow.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Push the next versions to a branch and open or update its pull request.
+    Pr {
+        /// Branch that receives the release.
+        #[arg(long, default_value = "main")]
+        base: String,
+        /// Branch that Quality owns and force-pushes.
+        #[arg(long, default_value = "release/next")]
+        branch: String,
+        /// Report the result without writing or pushing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Publish every version that is not released yet: npm, tag, GitHub Release.
+    Publish {
+        /// Publish only this package. Repeat it for several.
+        #[arg(short, long, value_name = "NAME")]
+        package: Vec<String>,
+        /// File, or directory of files, to attach to the GitHub Release.
+        #[arg(long, value_name = "PATH")]
+        assets: Vec<PathBuf>,
+        /// Leave the major tag and GitHub's latest release for `promote`.
+        #[arg(long)]
+        no_promote: bool,
+        /// Inspect the remote state without changing it.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Point the major tag and GitHub's latest release at the published version.
+    Promote {
+        /// Promote only this package. Repeat it for several.
+        #[arg(short, long, value_name = "NAME")]
+        package: Vec<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct DeploySelection {
+    /// Consider only this target. Repeat it for several.
+    #[arg(short, long, value_name = "ID")]
+    pub target: Vec<String>,
+    /// Environment whose last deployments are compared.
+    #[arg(long, value_name = "NAME", default_value = "production")]
+    pub environment: String,
+    /// Compare every target with this commit instead of its last recorded deployment.
+    #[arg(long, value_name = "REF")]
+    pub base: Option<String>,
+    /// Select the targets without comparing anything, for example after changing a secret.
+    #[arg(long, conflicts_with = "base")]
+    pub force: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeployCommand {
+    /// Show which targets need a deployment, and why, without changing anything.
+    Plan {
+        #[command(flatten)]
+        selection: DeploySelection,
+        /// Write `any`, `targets`, and one true or false per target to GITHUB_OUTPUT.
+        #[arg(long)]
+        github_output: bool,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Build the targets that need a deployment in one Turbo run.
+    Build {
+        #[command(flatten)]
+        selection: DeploySelection,
+    },
+    /// Build and deploy the targets that need it, then record each one.
+    Run {
+        #[command(flatten)]
+        selection: DeploySelection,
+        /// Use the files that `quality deploy build` already built.
+        #[arg(long)]
+        skip_build: bool,
+        /// Do not record the deployments on GitHub. The next run repeats them.
+        #[arg(long)]
+        no_record: bool,
+        /// Targets to deploy at the same time. Defaults to the number of cores.
+        #[arg(short, long, value_name = "COUNT")]
+        jobs: Option<NonZeroUsize>,
+    },
+    /// Record that the current commit was deployed by other means.
+    Record {
+        /// Deployed target. Repeat it for several.
+        #[arg(short, long, value_name = "ID", required = true)]
+        target: Vec<String>,
+        /// Environment that received it.
+        #[arg(long, value_name = "NAME", default_value = "production")]
+        environment: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -229,12 +473,16 @@ pub enum TasksCommand {
 pub enum ImpactCommand {
     /// Plan committed changes without executing commands or reading local source edits.
     Plan {
+        /// Impact configuration that declares the nodes, their inputs, and global inputs.
         #[arg(long, default_value = "quality-impact.json", value_name = "PATH")]
         config: PathBuf,
+        /// Committed revision to compare against, such as `origin/main`. Required unless --full.
         #[arg(long, required_unless_present = "full", value_name = "REF")]
         base: Option<String>,
+        /// Committed revision whose changes are planned.
         #[arg(long, default_value = "HEAD", value_name = "REF")]
         head: String,
+        /// Compare HEAD with its merge base with BASE, or with BASE itself.
         #[arg(long, value_enum, default_value_t = ImpactComparison::MergeBase)]
         comparison: ImpactComparison,
         /// Select every configured node, regardless of changed paths.
@@ -245,12 +493,16 @@ pub enum ImpactCommand {
     },
     /// Plan committed changes, then run the selected nodes in dependency order.
     Run {
+        /// Impact configuration that declares the nodes, their inputs, and global inputs.
         #[arg(long, default_value = "quality-impact.json", value_name = "PATH")]
         config: PathBuf,
+        /// Committed revision to compare against, such as `origin/main`. Required unless --full.
         #[arg(long, required_unless_present = "full", value_name = "REF")]
         base: Option<String>,
+        /// Committed revision whose changes are planned.
         #[arg(long, default_value = "HEAD", value_name = "REF")]
         head: String,
+        /// Compare HEAD with its merge base with BASE, or with BASE itself.
         #[arg(long, value_enum, default_value_t = ImpactComparison::MergeBase)]
         comparison: ImpactComparison,
         /// Select every configured node, regardless of changed paths.
@@ -272,8 +524,10 @@ pub enum ImpactCommand {
     },
     /// Reject missing, stale, malformed, failed, or skipped planned results.
     Verify {
+        /// Plan written by `quality impact run --plan`.
         #[arg(long, value_name = "PATH")]
         plan: PathBuf,
+        /// Results written by `quality impact run --results`.
         #[arg(long, value_name = "PATH")]
         results: PathBuf,
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
@@ -609,13 +863,16 @@ pub enum BaselineCommand {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
+    /// Emit a readable report: colors and live progress in a terminal, plain text in a pipe.
     #[default]
     Pretty,
     /// Emit compact, bounded Markdown for AI coding agents.
     Agent,
     /// Emit `file:line:col: severity: message [rule]` lines for editor problem matchers.
     Editor,
+    /// Emit the complete report as JSON for scripts.
     Json,
+    /// Emit a SARIF 2.1.0 log for code-scanning tools.
     Sarif,
     /// Emit GitHub Actions workflow commands for inline annotations.
     Github,
@@ -648,8 +905,10 @@ fn severity_rank(severity: &str) -> u8 {
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub enum CiOutputFormat {
+    /// Emit a readable summary.
     #[default]
     Pretty,
+    /// Emit the complete result as JSON for scripts.
     Json,
 }
 

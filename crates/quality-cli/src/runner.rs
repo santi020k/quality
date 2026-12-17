@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Read};
+use std::io;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -10,6 +10,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::cache::{CacheEntry, TaskCache};
+use crate::capture::{OutputReader, Retain};
 use crate::changes::ChangeSet;
 use crate::cli::{AdapterSelection, Severity};
 use crate::config::{Config, DiagnosticParser};
@@ -18,21 +19,27 @@ use crate::process::AnalyzerProcess;
 use crate::project::Project;
 use crate::tools::{self, Invocation};
 
-type CapturedOutput = (Vec<u8>, bool);
-
-/// Captures a child's stdout/stderr on a background thread without ever
-/// blocking the collector on that thread's `read`. A killed or exited
-/// process can leave its pipe open if an inherited-fd descendant (e.g. a
-/// background `sleep &` under `sh -c`) keeps writing to or simply holding
-/// the same pipe, so the reader thread may never see EOF. `state` lets the
-/// collector take a snapshot of whatever has been read so far instead of
-/// joining the thread.
-struct OutputReader {
-    state: Arc<Mutex<CapturedOutput>>,
-    completed: mpsc::Receiver<()>,
+/// The first bytes of one stream.
+#[derive(Clone, Default)]
+struct CapturedOutput {
+    bytes: Vec<u8>,
+    truncated: bool,
 }
 
-type OutputReaders = (Option<OutputReader>, Option<OutputReader>);
+impl Retain for CapturedOutput {
+    fn push(&mut self, bytes: &[u8], limit: usize) {
+        let keep = bytes.len().min(limit.saturating_sub(self.bytes.len()));
+        self.bytes.extend_from_slice(&bytes[..keep]);
+        self.truncated |= keep < bytes.len();
+    }
+
+    fn mark_unfinished(&mut self) {
+        self.truncated = true;
+    }
+}
+
+type Reader = OutputReader<CapturedOutput>;
+type OutputReaders = (Option<Reader>, Option<Reader>);
 
 pub const REPORT_SCHEMA_VERSION: u8 = 1;
 
@@ -1005,10 +1012,13 @@ pub fn print_check_plan(
         println!("Base: {}", changes.base);
         if explain {
             println!("Changed inputs (including deletions):");
+            if changes.files.is_empty() {
+                println!("  (none)");
+            }
             for path in &changes.files {
                 println!(
-                    "  {:?}{}",
-                    path,
+                    "  {}{}",
+                    path.display(),
                     if changes.is_deleted(path) {
                         " (deleted)"
                     } else {
@@ -1025,11 +1035,31 @@ pub fn print_check_plan(
             .find(|invocation| invocation.id == candidate.id);
         if let Some(invocation) = planned {
             println!("\nRUN {}", invocation.id);
-            println!("  Directory: {:?}", invocation.working_directory);
-            println!("  Executable: {:?}", invocation.command);
-            println!("  Arguments: {:?}", invocation.args);
+            println!(
+                "  Command: {}",
+                crate::term::command_line(&invocation.command.to_string_lossy(), &invocation.args)
+            );
+            let directory = invocation
+                .working_directory
+                .strip_prefix(&project.root)
+                .map_or_else(
+                    |_| invocation.working_directory.display().to_string(),
+                    |relative| {
+                        if relative.as_os_str().is_empty() {
+                            ".".to_owned()
+                        } else {
+                            relative.display().to_string()
+                        }
+                    },
+                );
+            println!("  Directory: {directory}");
             if !invocation.env.is_empty() {
-                println!("  Environment: {:?}", invocation.env);
+                let environment: Vec<String> = invocation
+                    .env
+                    .iter()
+                    .map(|(name, value)| crate::term::command_line(&format!("{name}={value}"), &[]))
+                    .collect();
+                println!("  Environment: {}", environment.join(" "));
             }
             if !invocation.depends_on.is_empty() {
                 println!("  After: {}", invocation.depends_on.join(", "));
@@ -1056,6 +1086,12 @@ pub fn print_check_plan(
                     "Enabled check; full configured scope."
                 } else if invocation.args != candidate.args || invocation.env != candidate.env {
                     "Changed-file scope; arguments or environment restrict the input."
+                } else if config.tasks.get(&invocation.id).is_some_and(|task| {
+                    task.extensions.is_empty()
+                        && task.config_files.is_empty()
+                        && task.inputs.is_empty()
+                }) {
+                    "Runs on every change: the task declares no `inputs`, `extensions`, or `config_files` to match changed paths against."
                 } else {
                     "Applicable changed inputs; full configured scope (project analyzer, configuration change, or command override)."
                 };
@@ -1102,8 +1138,8 @@ pub fn print_check_plan(
         }
     }
     println!(
-        "\n{} check command(s) planned. A preview does not verify tool availability or check results.",
-        selected.len()
+        "\n{} planned. A preview does not verify tool availability or check results.",
+        crate::term::plural(selected.len(), "check command")
     );
     Ok(())
 }
@@ -1246,8 +1282,8 @@ fn run_one_with_readers(
                 },
                 None => (child.wait(), false),
             };
-            let stdout = collect_output(stdout);
-            let stderr = collect_output(stderr);
+            let stdout = stdout.map(Reader::collect).unwrap_or_default();
+            let stderr = stderr.map(Reader::collect).unwrap_or_default();
             let limit = settings.max_output_bytes;
             let (combined, output_truncated) = combine_limited_output(&stdout, &stderr, limit);
             if timed_out {
@@ -1281,8 +1317,8 @@ fn run_one_with_readers(
                 Ok(status) => status,
                 Err(error) => return execution_error(invocation, command_display, started, error),
             };
-            let stdout_text = String::from_utf8_lossy(&stdout.0);
-            let stderr_text = String::from_utf8_lossy(&stderr.0);
+            let stdout_text = String::from_utf8_lossy(&stdout.bytes);
+            let stderr_text = String::from_utf8_lossy(&stderr.bytes);
             let parsed = parse_output(
                 invocation.parser,
                 &invocation.id,
@@ -1453,70 +1489,13 @@ fn analyzer_cleanup_guidance(error: io::Error) -> String {
 fn start_output_readers(child: &mut AnalyzerProcess, limit: usize) -> io::Result<OutputReaders> {
     let stdout = child
         .take_stdout()
-        .map(|stdout| spawn_output_reader(stdout, limit))
+        .map(|stdout| Reader::spawn(stdout, limit))
         .transpose()?;
     let stderr = child
         .take_stderr()
-        .map(|stderr| spawn_output_reader(stderr, limit))
+        .map(|stderr| Reader::spawn(stderr, limit))
         .transpose()?;
     Ok((stdout, stderr))
-}
-
-fn spawn_output_reader(
-    mut reader: impl Read + Send + 'static,
-    limit: usize,
-) -> io::Result<OutputReader> {
-    let state = Arc::new(Mutex::new((Vec::new(), false)));
-    let thread_state = Arc::clone(&state);
-    let (completed_tx, completed) = mpsc::channel();
-    thread::Builder::new().spawn(move || {
-        read_limited(&mut reader, limit, &thread_state);
-        let _ = completed_tx.send(());
-    })?;
-    Ok(OutputReader { state, completed })
-}
-
-fn read_limited(reader: &mut impl Read, limit: usize, state: &Mutex<CapturedOutput>) {
-    let mut buffer = [0_u8; 8192];
-    loop {
-        let Ok(read) = reader.read(&mut buffer) else {
-            if let Ok(mut captured) = state.lock() {
-                captured.1 = true;
-            }
-            break;
-        };
-        if read == 0 {
-            break;
-        }
-        if let Ok(mut captured) = state.lock() {
-            let remaining = limit.saturating_sub(captured.0.len());
-            let keep = read.min(remaining);
-            captured.0.extend_from_slice(&buffer[..keep]);
-            captured.1 |= keep < read;
-        }
-    }
-}
-
-/// Takes a snapshot of the captured output without blocking on the reader
-/// thread, which may still be stuck in a blocking `read` on a pipe an
-/// inherited-fd descendant keeps open well past the parent process's exit.
-/// Any capture that hasn't finished within the grace window is marked
-/// truncated, since there is no way to know whether more output was coming.
-fn collect_output(handle: Option<OutputReader>) -> CapturedOutput {
-    let Some(handle) = handle else {
-        return (Vec::new(), false);
-    };
-    let completed = handle
-        .completed
-        .recv_timeout(Duration::from_millis(250))
-        .is_ok();
-    let mut captured = handle
-        .state
-        .lock()
-        .map(|state| state.clone())
-        .unwrap_or_else(|_| (Vec::new(), true));
-    captured.1 |= !completed;
-    captured
 }
 
 /// Keeps the first `limit` captured bytes, preferring standard output.
@@ -1525,11 +1504,12 @@ fn combine_limited_output(
     stderr: &CapturedOutput,
     limit: usize,
 ) -> (String, bool) {
-    let stdout_keep = stdout.0.len().min(limit);
-    let stderr_keep = stderr.0.len().min(limit - stdout_keep);
-    let truncated = stdout.1 || stderr.1 || stdout.0.len() + stderr.0.len() > limit;
+    let stdout_keep = stdout.bytes.len().min(limit);
+    let stderr_keep = stderr.bytes.len().min(limit - stdout_keep);
+    let truncated =
+        stdout.truncated || stderr.truncated || stdout.bytes.len() + stderr.bytes.len() > limit;
     (
-        join_streams(&stdout.0[..stdout_keep], &stderr.0[..stderr_keep]),
+        join_streams(&stdout.bytes[..stdout_keep], &stderr.bytes[..stderr_keep]),
         truncated,
     )
 }
@@ -1545,9 +1525,9 @@ fn display_output(mut output: String, truncated: bool, limit: usize) -> String {
 }
 
 fn stream_capture(captured: &CapturedOutput, limit: usize) -> StreamCapture {
-    if !captured.1 {
+    if !captured.truncated {
         StreamCapture::Complete
-    } else if captured.0.len() >= limit {
+    } else if captured.bytes.len() >= limit {
         StreamCapture::Truncated(limit)
     } else {
         StreamCapture::Unfinished
@@ -1661,7 +1641,7 @@ mod tests {
             invocation,
             ExecutionSettings::default(),
             |child, limit| {
-                let _stdout = spawn_output_reader(child.take_stdout().unwrap(), limit).unwrap();
+                let _stdout = Reader::spawn(child.take_stdout().unwrap(), limit).unwrap();
                 let start = Instant::now();
                 while !root.join("started.txt").exists() {
                     assert!(start.elapsed() < Duration::from_secs(3));
@@ -1685,13 +1665,17 @@ mod tests {
         assert!(!root.join("leftover.txt").exists());
     }
 
+    fn captured(bytes: &[u8]) -> CapturedOutput {
+        CapturedOutput {
+            bytes: bytes.to_vec(),
+            truncated: false,
+        }
+    }
+
     #[test]
     fn stream_separator_does_not_count_toward_capture_limit() {
-        let (combined, truncated) = combine_limited_output(
-            &(b"checking".to_vec(), false),
-            &(b"src/a.ts".to_vec(), false),
-            16,
-        );
+        let (combined, truncated) =
+            combine_limited_output(&captured(b"checking"), &captured(b"src/a.ts"), 16);
         assert_eq!(combined, "checking\nsrc/a.ts");
         assert!(!truncated, "the separator is not captured output");
     }

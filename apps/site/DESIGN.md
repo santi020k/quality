@@ -1,16 +1,21 @@
 # Quality documentation design
 
-The site pairs the lowercase Wildcard wordmark and serif headings with Lumen’s
-self-hosted Inter for interface text. Curved braces enclose the name. The
-asterisk above the `i` stands for every tool in one command. The braces close
-around that asterisk to form the `{*}` icon.
+The header names the product with the plum-tiled Diamond Check icon, “Quality”,
+and a quieter “by santi020k”. The homepage opens with its message as the
+headline, so the full horizontal lockup appears only in the footer. Serif
+headings pair with Lumen’s self-hosted Inter for interface text. In the icon, an
+ivory upper chevron (one command) and a lilac lower checkmark (every tool
+verified) lock into a softened geometric diamond on a deep plum tile
+(`#291027`), matching the rounded-square tile convention across the santi020k
+suite.
 
-The site sets `color-scheme` on the logo image so `public/logo.svg` follows the
-selected theme. Plum (`#291027`) and violet (`#773dc3`) switch to ivory
-(`#faf3eb`) and lilac (`#d9afff`) in dark mode. Keep the fixed light and dark
-SVGs in `docs/assets/readme/` in sync. The wordmark hides its byline at 260px
-and below. The favicon uses simplified paths at 20px and below. The Apple
-touch icon uses the full mark on an opaque lilac square (`#e0baf7`).
+The site sets `color-scheme` on both `.brand-icon` and `.brand-lettering` so
+`public/favicon.svg` and `public/logo.svg` follow the selected theme. Plum ink
+(`#291027`) switches to ivory (`#faf3eb`) in dark mode, and the plum tile gains
+a subtle `#563454` rim for separation on dark surfaces. Keep the fixed light and
+dark SVGs in `docs/assets/readme/` in sync. The lockup hides its byline and
+centers “Quality” at 260px and below. The Apple touch icon uses the full Diamond
+Check mark on an opaque plum square (`#291027`).
 
 ## Shared contracts
 
@@ -23,8 +28,11 @@ touch icon uses the full mark on an opaque lilac square (`#e0baf7`).
 - `src/lib/docs-navigation.ts` is the source of guide order for the sidebar,
   mobile menus, previous/next links, and language-model documentation endpoints.
 - `src/pages/index.astro` owns homepage composition and its scoped styles.
-  The example terminal uses Lumen CopyButton. CodeTabs provides keyboard navigation,
-  clipboard recovery, and a scroll cue when commands overflow.
+  CodeTabs provides keyboard navigation, clipboard recovery, and a scroll cue
+  when commands overflow.
+- `src/components/ExampleRun.astro` is the terminal in the homepage opening. Its
+  tools, times, and summary are the output of one real run; record it again
+  instead of editing a number. It uses Lumen CopyButton.
 - `src/pages/[slug].astro` applies one reading template to every guide.
   Tables of contents come from rendered headings; every guide exposes its
   Markdown source and neighboring pages. Article content is never hidden behind
@@ -45,6 +53,14 @@ touch icon uses the full mark on an opaque lilac square (`#e0baf7`).
   links stay identical.
 - The existing Satteri Markdown processor applies protected external links at
   build time. Internal routes, fragments, and downloads keep native navigation.
+- `scripts/diagrams.mjs` draws guide diagrams from Markdown directives.
+  `:::flow[Caption]` wraps an ordered list of stages, each starting with a bold
+  title, with nested steps and a blockquote for a branch. `:::history[Caption]`
+  wraps a table of commits and deploy targets. Each becomes a captioned figure
+  that `global.css` draws in both themes; the list or table inside stays the
+  text alternative and what the Markdown endpoints, search, and language-model
+  files read. Leave a blank line before the closing `:::`, so the formatter
+  keeps it out of the table or quote. An unknown name or shape fails the build.
 
 ## Verification
 

@@ -20,7 +20,16 @@ impl Project {
         let mut relative_paths = BTreeSet::new();
         let mut directory_extensions = BTreeSet::new();
 
-        for entry in WalkDir::new(root).into_iter().filter_entry(should_visit) {
+        let ignored = git_ignored(root);
+        let visit = |entry: &DirEntry| {
+            should_visit(entry)
+                && !is_other_checkout(entry)
+                && !entry
+                    .path()
+                    .strip_prefix(root)
+                    .is_ok_and(|relative| ignored.contains(relative))
+        };
+        for entry in WalkDir::new(root).into_iter().filter_entry(visit) {
             let entry = entry.with_context(|| {
                 format!(
                     "could not inspect project contents under {}",
@@ -73,6 +82,10 @@ impl Project {
             .any(|path| path.to_string_lossy().contains(fragment))
     }
 
+    pub fn relative_paths(&self) -> impl Iterator<Item = &Path> {
+        self.relative_paths.iter().map(PathBuf::as_path)
+    }
+
     pub fn paths_named(&self, name: &str) -> impl Iterator<Item = &Path> {
         self.relative_paths
             .iter()
@@ -96,6 +109,66 @@ impl Project {
     pub fn contains_path(&self, path: &Path) -> bool {
         self.relative_paths.contains(path)
     }
+}
+
+/// The untracked paths under `root` that Git ignores, relative to it, with ignored
+/// directories listed once. Tracked files are never in it, so a checkout reads the same
+/// committed project everywhere; what it leaves out is local output, such as build
+/// folders and the worktrees of coding agents. Empty outside a repository, or when Git
+/// cannot say, so every path is read as before.
+fn git_ignored(root: &Path) -> BTreeSet<PathBuf> {
+    let Ok(output) = crate::git::command(root)
+        .args([
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ])
+        .output()
+    else {
+        return BTreeSet::new();
+    };
+    if !output.status.success() {
+        return BTreeSet::new();
+    }
+    let paths: BTreeSet<PathBuf> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .map(|path| PathBuf::from(path.trim_end_matches('/')))
+        .collect();
+    // A root inside an ignored folder lists itself; reading nothing would hide the project.
+    if paths
+        .iter()
+        .any(|path| path.as_os_str().is_empty() || path == Path::new("."))
+    {
+        return BTreeSet::new();
+    }
+    paths
+}
+
+/// A folder below the root that holds another checkout: a nested repository, or a linked
+/// worktree such as the ones coding agents create. Its files belong to that checkout. A
+/// submodule stays part of the project, as before.
+fn is_other_checkout(entry: &DirEntry) -> bool {
+    if entry.depth() == 0 || !entry.file_type().is_dir() {
+        return false;
+    }
+    let marker = entry.path().join(".git");
+    if marker.is_dir() {
+        return true;
+    }
+    std::fs::read_to_string(&marker).is_ok_and(|text| {
+        text.lines().next().is_some_and(|line| {
+            line.strip_prefix("gitdir:").is_some_and(|target| {
+                let target = target.trim().replace('\\', "/");
+                target.contains("/worktrees/")
+            })
+        })
+    })
 }
 
 fn should_visit(entry: &DirEntry) -> bool {
@@ -184,6 +257,96 @@ mod tests {
         assert_eq!(
             project.paths_named("Cargo.toml").collect::<Vec<_>>(),
             vec![Path::new("groups/a/b/c/d/e/f/application/Cargo.toml")]
+        );
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = crate::git::command(root)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn write(root: &Path, path: &str, content: &str) {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn leaves_out_what_git_ignores_but_keeps_tracked_files() {
+        let temp = tempfile::tempdir().unwrap();
+        git(temp.path(), &["init", "--quiet"]);
+        write(
+            temp.path(),
+            ".gitignore",
+            "/out/
+/.agents/
+*.local.swift
+",
+        );
+        write(temp.path(), "src/index.ts", "");
+        write(temp.path(), "out/Generated.kt", "");
+        write(
+            temp.path(),
+            ".agents/worktree/apps/site/astro.config.mjs",
+            "",
+        );
+        write(temp.path(), "src/Scratch.local.swift", "");
+        write(temp.path(), "src/Kept.local.swift", "");
+        git(temp.path(), &["add", "--force", "src/Kept.local.swift"]);
+
+        let project = Project::discover(temp.path()).unwrap();
+
+        assert!(project.has_extension("ts"));
+        assert!(
+            !project.has_extension("kt"),
+            "ignored output is not the project"
+        );
+        assert!(!project.has_file("astro.config.mjs"));
+        assert!(project.contains_path(Path::new("src/Kept.local.swift")));
+        assert!(!project.contains_path(Path::new("src/Scratch.local.swift")));
+
+        // A root inside an ignored folder still reads its own files.
+        let inside = Project::discover(&temp.path().join("out")).unwrap();
+        assert!(inside.has_extension("kt"));
+    }
+
+    #[test]
+    fn leaves_out_nested_checkouts_but_keeps_submodules() {
+        let temp = tempfile::tempdir().unwrap();
+        write(temp.path(), "src/index.ts", "");
+        write(
+            temp.path(),
+            "worktrees/feature/.git",
+            "gitdir: /repository/.git/worktrees/feature\n",
+        );
+        write(temp.path(), "worktrees/feature/App.swift", "");
+        write(temp.path(), "clone/.git/HEAD", "ref: refs/heads/main\n");
+        write(temp.path(), "clone/Main.kt", "");
+        write(
+            temp.path(),
+            "vendor-lib/.git",
+            "gitdir: ../.git/modules/vendor-lib\n",
+        );
+        write(temp.path(), "vendor-lib/lib.py", "");
+
+        let project = Project::discover(temp.path()).unwrap();
+
+        assert!(project.has_extension("ts"));
+        assert!(
+            !project.has_extension("swift"),
+            "a linked worktree is another checkout"
+        );
+        assert!(
+            !project.has_extension("kt"),
+            "a nested repository is another checkout"
+        );
+        assert!(
+            project.has_extension("py"),
+            "a submodule stays part of the project"
         );
     }
 

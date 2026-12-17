@@ -18,11 +18,18 @@ export const docsGroups: readonly DocsGroup[] = [
     ],
   },
   {
+    label: "The santi020k way",
+    items: [{ label: "Tools & versions", slug: "stack" }],
+  },
+  {
     label: "Use quality",
     items: [
       { label: "Commands", slug: "commands" },
       { label: "Configuration", slug: "configuration" },
       { label: "Changed files & baselines", slug: "changed-files-and-baselines" },
+      { label: "Releases", slug: "releases" },
+      { label: "Deployments", slug: "deployments" },
+      { label: "Upgrade to Quality 4", slug: "upgrading-to-quality-4" },
       { label: "Upgrade to Quality 3", slug: "upgrading-to-quality-3" },
       { label: "Migrate to faster gates", slug: "migrating-to-faster-gates" },
     ],

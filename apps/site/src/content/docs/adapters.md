@@ -20,6 +20,7 @@ description: Supported analyzers and the extension model for additional tools.
 | JavaScript/TypeScript | Oxlint          |   ✓   |      fix       |
 | Astro                 | Astro Check     |   ✓   |       —        |
 | JavaScript/TypeScript | Prettier        |   ✓   |     format     |
+| Content               | Tilde           |   ✓   |       —        |
 | Content               | CSpell          |   ✓   |       —        |
 | Content               | Codespell       |   ✓   |      fix       |
 | Content               | Typos           |   ✓   |      fix       |
@@ -40,6 +41,47 @@ that workspace triggers the package's fast, content-aware integrity check. Run
 only this adapter with `quality check --only santi-og`; see the
 [`@santi020k/og` package guide](https://og.santi020k.com/docs/) for generation,
 caching, and built-site auditing.
+
+`santi-og audit` checks the built site, so it is not part of the adapter. To include its
+findings in a Quality report, add a task that uses the `santi-og-json` parser:
+
+```yaml
+version: 1
+tasks:
+  og-audit:
+    name: Social image and metadata audit
+    command: pnpm
+    args: [--silent, exec, santi-og, audit, --config, og.audit.config.mjs, --json]
+    required: true
+    parser: santi-og-json
+```
+
+Each finding keeps its severity and audit code, and names the route. Build the site first,
+then run `quality check --only og-audit`. Use `quality check --exclude og-audit` for checks
+that run before the build.
+
+`santi-og inspect` fetches deployed pages, so its results depend on the network and the live
+site. The same parser reads it:
+
+```yaml
+version: 1
+tasks:
+  og-inspect:
+    name: Deployed metadata inspection
+    command: pnpm
+    args: [--silent, exec, santi-og, inspect, https://example.com, --sitemap, --json]
+    required: true
+    parser: santi-og-json
+```
+
+Each check that does not pass becomes a finding with its inspection code, prefixed with the page
+URL. With `--sitemap`, checks that compare pages, such as repeated titles, are reported too, and a
+page that could not be fetched is an `inspection-failed` error. A deployed page is not a repository
+file, so baselines do not record these findings. Run `quality check --only og-inspect` after a
+deployment, and exclude the task from checks that run before one.
+
+The parser reads every `@santi020k/og` release that prints these reports. From 2.0, each report
+names its command.
 
 ## Choosing a JavaScript linter and formatter
 
@@ -92,9 +134,83 @@ for fast partial runs.
 
 <span id="pawl-integration-beta"></span>
 
+## Tilde
+
+[Tilde](https://github.com/santi020k/tilde) is a fast spell checker for source
+code and documentation. Quality runs it when the repository has a `tilde.toml` or
+`.tilde.toml`, checks only changed files with `--changed`, and rechecks
+everything when that configuration changes. A report that was cut short fails
+instead of passing.
+
+Quality runs Tilde with its cache, in `.quality/cache/tilde/`, so a check reads
+again only the files that changed since the last one and reuses the findings of
+the rest. Tilde keys each file by its text, `tilde.toml` and its word lists, and
+its own release, and reports the same findings with or without the cache. In CI,
+restore `.quality/cache` before Quality runs, as
+[`quality-cache: true`](/github-actions/#recommended-consumer-workflow) does:
+every file of a new checkout is read again, but only those whose text changed
+are checked. The cache needs Tilde 1.1 or later. `tools.tilde.cache: false` turns
+it off, as do `cache.enabled: false` and `quality check --no-cache`, and
+`quality cache clear` removes it.
+
+Tilde is the recommended spell checker. On the 9,310 files of the
+[Lumen](https://lumen.santi020k.com) repository, it checks everything in 0.34
+seconds; CSpell takes 15.2 seconds, or 3.4 seconds with a warm cache. Both used
+Lumen's word lists and found the same typos added to its files. The times are
+medians of five runs of Tilde 0.6.0 and CSpell 10.7.0 on an Apple M5 Pro.
+
+Unknown and forbidden words are warnings. A forbidden word names what to use
+instead, from `flag-words` in `tilde.toml`. Findings leave out Tilde's spelling
+suggestions, which change with its dictionaries, so a baseline still matches after
+a Tilde update. Run `tilde check` to see them.
+
+Install it on macOS, Linux, or Windows. On Windows, run the installer in Git Bash:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v1.1.0/install.sh \
+  | sh -s -- santi020k/tilde v1.1.0
+```
+
+With Rust installed, you can use Cargo instead:
+
+```bash
+cargo install --git https://github.com/santi020k/tilde --tag v1.1.0 --locked
+```
+
+In a JavaScript repository, add it as a development dependency. Quality runs the
+`tilde` in `node_modules/.bin`, and `quality stack check` reads its version from
+the lockfile:
+
+```bash
+npm install --save-dev @santi020k/tilde
+```
+
+`quality ci github` and `quality release workflow` set up Tilde in the workflows
+they generate, and run `tilde install`, which installs the languages that
+`tilde.toml` names and does nothing when there are none. When the root
+`package.json` lists `@santi020k/tilde` and the workflow installs dependencies
+from a lockfile, that install provides Tilde, and the workflow runs
+`tilde install` with the package manager, for example `pnpm exec tilde install`.
+Yarn qualifies only when `.yarnrc.yml` sets `nodeLinker` to `node-modules` or
+`pnpm`, because Plug'n'Play writes no `node_modules/.bin` for Quality to run.
+Otherwise the workflow installs Tilde with the installer above first. In a
+workflow you write yourself, run `tilde install` before Quality when `tilde.toml`
+names a language other than English, or use Tilde's Action. With `args` empty, it
+installs Tilde and those languages, caches them, and leaves the check to Quality:
+
+```yaml
+- uses: santi020k/tilde@v1
+  with:
+    args: ""
+```
+
+To move from CSpell, run
+`tilde import cspell.config.yaml`, then remove the CSpell configuration so that
+only one spell checker runs. Existing `cspell:ignore` comments keep working.
+
 ## Pawl integration
 
-Quality 3 can run Pawl 1 as a required repository task and read its version 1 JSON report. Install Pawl and its engines in the project, then add this task to `quality.yml`:
+Quality can run Pawl 1 as a required repository task and read its version 1 JSON report. Install Pawl and its engines in the project, then add this task to `quality.yml`:
 
 ```yaml
 version: 1
@@ -140,8 +256,8 @@ custom:
 Use `file_mode: append` to append changed source paths to configured arguments. Use `project` for analyzers that must inspect the whole repository.
 
 Supported parsers are `generic`, `codespell`, `eslint-json`,
-`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, `pawl-json`, and
-`typos-json`. The `github-annotations` parser reads GitHub workflow-command
+`github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, `pawl-json`,
+`typos-json`, and `tilde-json`. The `github-annotations` parser reads GitHub workflow-command
 lines such as `::error file=src/app.ts,line=3,col=5,title=rule-id::Message`
 from standard output. Generic diagnostics use:
 

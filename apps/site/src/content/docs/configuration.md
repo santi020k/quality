@@ -56,7 +56,7 @@ tools:
     check_args: [detekt]
 ```
 
-JavaScript adapters automatically prefer executables under `node_modules/.bin`. Android Lint locates nested Gradle wrappers automatically.
+JavaScript adapters and Tilde automatically prefer executables under `node_modules/.bin`. Android Lint locates nested Gradle wrappers automatically.
 
 ## Repository tasks
 
@@ -155,7 +155,7 @@ path to the repository's `.gitignore` to keep cache files out of `git status`. E
 distinct combination of inputs adds one entry, so a long-lived directory grows:
 `quality cache prune` removes results unused for 30 days and keeps at most the
 5000 most recently used. `quality cache clear` removes recognized task records and
-owned ESLint cache files; legacy or unknown files remain untouched. The cache
+owned ESLint and Tilde cache files; legacy or unknown files remain untouched. The cache
 requires a Git work tree; elsewhere tasks simply run. Tasks run without result
 caching when their working directory goes through a symlink, or when inputs
 are symlinks or fall under linked directories or submodules. Git does not
@@ -185,14 +185,30 @@ file's own contents. A rule that reads other files can therefore report a stale
 pass: change a type in `a.ts`, and an unchanged `b.ts` that now misuses it is
 served from cache as clean. This applies to typescript-eslint's typed rules
 (`projectService` or `parserOptions.project`, `strictTypeChecked`,
-`recommendedTypeChecked`), which `@santi020k/eslint-config-basic` enables by
-default, and to cross-file rules such as `import/no-cycle` or
+`recommendedTypeChecked`) and to cross-file rules such as `import/no-cycle` or
 `import/no-unresolved`.
 
 It is safe to enable only when every rule decides a file from that file alone,
 for example a purely syntactic configuration with no typed rules and no import
 resolution. When in doubt, leave it off: a slower correct lint beats a fast
 stale one.
+
+### Tilde's file cache is on
+
+Quality runs [Tilde](/adapters/#tilde) with
+`--cache-location .quality/cache/tilde/`, so a check reads again only the files
+that changed since the last one. Unlike ESLint's, this cache cannot hide a
+finding: Tilde keys each file by its text, `tilde.toml` and its word lists, and
+its own release, and reports the same findings with or without it. It stays off
+when `check_args` are customized, when `cache.enabled` is `false`, and for
+`quality check --no-cache`. It needs Tilde 1.1 or later; with an older Tilde,
+which does not know the option, turn it off:
+
+```yaml
+tools:
+  tilde:
+    cache: false
+```
 
 ### Split an imported gate
 
@@ -219,7 +235,7 @@ ask:
 - `--independent-known` frees only steps that resolve to a read-only check:
   ESLint, Oxlint, Biome, Stylelint, markdownlint, actionlint, or ShellCheck
   without a fix flag; `tsc`/`vue-tsc` with `--noEmit`; Prettier with `--check`;
-  CSpell, codespell, or typos without a write flag; and Knip without `--fix`.
+  CSpell, codespell, typos, or tilde without a write flag; and Knip without `--fix`.
   Steps with output flags such as `--output-file` or `--reporter-file` keep
   their order so later steps can read the report. Builds, tests, and anything
   unrecognized also keep their order. A type check that
@@ -278,9 +294,200 @@ GitHub Actions `run:` commands that a broader wrapper intentionally includes;
 it changes `quality ci plan` coverage only and never changes what is executed.
 `parser` normalizes failed output with the same `generic`, `codespell`,
 `eslint-json`, `github-annotations`, `swiftlint-json`, `ktlint-json`,
-`santi-og-json`, `pawl-json`, and `typos-json` parsers available to repository tasks. The
+`santi-og-json`, `pawl-json`, `typos-json`, and `tilde-json` parsers available to repository tasks. The
 command must emit the format selected by the parser. Commands under `covers` must be non-empty single lines. See
 [Local CI and PR gates](/local-ci/) for execution and reporting behavior.
+
+## Commit messages
+
+[`quality commit check`](/commands/#quality-commit-check) starts from the rules of
+`@commitlint/config-conventional`. The optional `commit` section changes them, in
+[Commitlint's rule format](https://commitlint.js.org/reference/rules.html):
+
+```yaml
+commit:
+  rules:
+    type-enum: [2, always, [feat, fix, docs, chore, release]]
+    scope-empty: [2, never]
+    body-max-line-length: [0]
+```
+
+The first value is `0` to disable the rule, `1` to warn, or `2` to fail. Rules you
+leave out keep their conventional setting.
+
+Without a `commit` section, Quality reads the repository's Commitlint
+configuration from `package.json`, `package.yaml`, `.commitlintrc`,
+`.commitlintrc.json`, `.commitlintrc.yaml`, or `.commitlintrc.yml`. Keep the rules
+there when Commitprompt or Commitlint also uses them, because those tools do not
+read `quality.yml`. Setting rules in both places is an error.
+
+Quality does not run JavaScript. A `commitlint.config.js` file, `plugins`,
+`parserPreset`, `ignores`, the `references-empty` and `trailer-exists` rules, and
+`extends` entries other than `@commitlint/config-conventional` stop the command
+with exit code `2`, so a rule is never skipped silently. Move plain rules to
+`.commitlintrc.json`, or validate with
+[Commitprompt](https://commitprompt.santi020k.com).
+
+## Releases
+
+The optional `release` section configures [`quality release`](/releases/).
+`quality release init` writes a first version of it.
+
+```yaml
+release:
+  repository: owner/name
+  checks: [ci.yml]
+  packages:
+    cli:
+      version:
+        file: packages/cli/package.json
+      sync:
+        - file: Cargo.toml
+          pattern: '^version = "{version}"$'
+        - file: README.md
+          pattern: "cli@v{version}"
+          every: true
+      changelog: CHANGELOG.md
+      tag: v{version}
+      title: CLI {version}
+      major_tag: true
+      npm: [packages/cli]
+    site:
+      version:
+        file: apps/site/package.json
+      changelog: apps/site/CHANGELOG.md
+  after_version:
+    - command: pnpm
+      args: [install, --lockfile-only]
+```
+
+| Setting          | Meaning                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------ |
+| `workspace`      | Finds the packages of an npm or pnpm workspace. See [workspace packages](#workspace-packages).         |
+| `packages`       | Names that change files use, each with the settings below. Required without `workspace`.               |
+| `repository`     | GitHub `owner/name`. Links changelog entries to pull requests, and is the fallback publishing target.  |
+| `changes`        | Directory for change files. Defaults to `.changeset`.                                                  |
+| `fixed`          | Lists of packages that always release together with one version. Accepts globs such as `@scope/*`.     |
+| `linked`         | Lists of packages that share one version when they are released. Accepts globs.                        |
+| `checks`         | Workflow files to [start on the release branch](/releases/#run-checks-on-the-release-pull-request).    |
+| `after_version`  | Commands that refresh lockfiles and generated files after versions change.                             |
+| `before_publish` | Commands that run once before publishing, such as a build. Skipped when nothing needs to be published. |
+
+Each package accepts:
+
+| Setting          | Meaning                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| `version`        | The only source of the version. Required unless `workspace` finds the package.                |
+| `sync`           | Other places that must carry the same version.                                                |
+| `paths`          | Files and directories it owns for `status --since`. Defaults to the version file's directory. |
+| `changelog`      | File that receives each version's notes. Required for a GitHub Release.                       |
+| `tag`            | Git tag, ending in `{version}`. Without it, the package only gets a version.                  |
+| `github_release` | Set to `false` to create only the tag.                                                        |
+| `title`          | GitHub Release title. Defaults to the tag.                                                    |
+| `major_tag`      | Set to `true` to keep a tag such as `v4` on the newest stable release.                        |
+| `latest`         | Whether its releases become GitHub's latest. On by default when there is only one tag.        |
+| `npm`            | Directories to publish to npm.                                                                |
+
+Packages in one `fixed` list can use the same `tag`. They then share one GitHub
+Release, so `title`, `github_release`, `major_tag`, and `latest` must match. Each
+package keeps its own `changelog`.
+
+### Workspace packages
+
+`workspace: true` finds every public package with a name and a version. It reads
+`pnpm-workspace.yaml` or the `workspaces` field, or uses the root `package.json` in
+a repository with a single package. A pattern that starts with `!` excludes
+packages. In `package.json`, a later entry can name an excluded package to include
+it again. To change a default for all of them, use a mapping:
+
+```yaml
+release:
+  workspace:
+    ignore: ["@scope/playground"]
+    tag: "{directory}-v{version}"
+  packages:
+    "@scope/cli":
+      major_tag: true
+    "@scope/internal":
+      tag: false
+      npm: []
+```
+
+| Setting          | Meaning                                                                                                               |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `ignore`         | Names or globs of packages to leave alone.                                                                            |
+| `private`        | Set to `true` to version private packages too. They never go to npm.                                                  |
+| `tag`            | Tag for every package, or `false`. Accepts `{name}` and `{directory}`. Public packages default to `{name}@{version}`. |
+| `title`          | GitHub Release title. Accepts the same placeholders.                                                                  |
+| `changelog`      | Set to `false` to write no changelogs. GitHub Releases need them, so turn off `tag` or `github_release` too.          |
+| `github_release` | Set to `false` to create only tags.                                                                                   |
+| `major_tag`      | Set to `true` to keep a major tag for every package.                                                                  |
+
+An entry in `packages` changes one package. Use `tag: false`, `changelog: false`, or
+`npm: []` to turn a default off. Naming a private package includes it, and an entry
+with its own `version` adds something that is not a workspace package.
+
+With `workspace`, `after_version` defaults to updating the lockfile and
+`before_publish` to the root `build` script. Set either one to replace its default,
+or to `[]` for none.
+
+When `npm` names a directory that the build creates, `before_publish` runs before
+Quality reads it. A dry run never builds, so build first to preview such a package.
+
+`version` and `sync` entries read a JSON `pointer`, `/version` by default, or a
+regular expression in `pattern` for other files. Write `{version}`, or one
+capture group, where the version is. A pattern must match once unless `every` is
+set, and `^` and `$` match at line boundaries. Only the version's own characters
+change, so formatting is kept.
+
+Quality 3 rejects this section as an unknown key. Update `.quality-version`, CI,
+and local installations before you add it.
+
+## Deployments
+
+The optional `deploy` section configures [`quality deploy`](/deployments/).
+
+```yaml
+deploy:
+  shared: [brand]
+  ignore: ["**/*.test.ts"]
+  targets:
+    api:
+      package: "@app/api"
+      steps:
+        - name: Deploy the Worker
+          command: wrangler
+          args: [deploy]
+          working_directory: apps/api
+    web:
+      package: "@app/web"
+      inputs: [content]
+      after: [api]
+```
+
+| Setting   | Meaning                                                                              |
+| --------- | ------------------------------------------------------------------------------------ |
+| `targets` | Everything that can be deployed on its own, by ID.                                   |
+| `shared`  | Paths that affect every target, beyond the manifests, lockfiles, and Turbo settings. |
+| `ignore`  | Paths that never cause a deployment, even inside a package or when Turbo lists them. |
+
+A target needs a `package`, or `inputs` and `steps`:
+
+| Target setting | Meaning                                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `package`      | Workspace package to deploy. Its files and those of the workspace packages it depends on are inputs.                  |
+| `inputs`       | More paths that the target is made from.                                                                              |
+| `after`        | Targets that go first when both are deployed in one run. It does not select them.                                     |
+| `build`        | Turbo task that builds the package. Defaults to `build` when `turbo.json` defines it. Use `false` if the steps build. |
+| `steps`        | Commands to run in order. Defaults to the package's `deploy` script.                                                  |
+| `check`        | `urls` that must respond in production, and a `revision_url` that must show the deployed commit. Use either or both.  |
+
+Paths are repository-relative files, directories, or glob patterns. A step has a
+`command`, and optionally `args`, a `name`, and a `working_directory`. It runs without a
+shell and finds tools in `node_modules/.bin` first.
+
+Quality 3 rejects this section as an unknown key. Update `.quality-version`, CI,
+and local installations before you add it.
 
 ## Validation
 

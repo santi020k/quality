@@ -10,7 +10,7 @@ const logo = "public/favicon.svg";
 const wordmarkPath = "public/logo.svg";
 const wordmark = (await readFile(path.join(root, wordmarkPath), "utf8")).replace(
   "<svg ",
-  '<svg x="804" y="255" width="324" height="96" ',
+  '<svg x="804" y="257" width="324" height="92" ',
 );
 const docsDirectory = path.join(root, "src", "content", "docs");
 
@@ -65,8 +65,8 @@ export default definePresetConfig({
       badge: page.badge,
       description: page.description,
       domain: "quality.santi020k.com",
+      layout: "copy",
       title: page.title,
-      variant: "product",
     }),
     {
       output: (page) => page.image.output,
@@ -83,7 +83,13 @@ export default definePresetConfig({
   outputDirectory: "public/og/pages",
   preset: {
     brand: { domain: "quality.santi020k.com", logo, name: "Quality by santi020k" },
-    decoration: () => `<rect x="784" y="181" width="364" height="244" rx="24" fill="#e0baf7"/>${wordmark}`,
+    // The built-in layouts shorten descriptions to two lines, and page descriptions need up to four. A
+    // project layout draws no decoration, so it places the wordmark panel beside the copy itself.
+    layouts: {
+      copy: ({ copy, height }) =>
+        copy({ bottom: height - 98, maximumDescriptionLines: 4, top: 136, width: 640, x: 72 }) +
+        `<rect x="784" y="181" width="364" height="244" rx="24" fill="#e0baf7"/>${wordmark}`,
+    },
     theme: { accent: "#e0baf7", background: "#291027", foreground: "#faf3eb", muted: "#decbda", panel: "#452a41" },
   },
   root,

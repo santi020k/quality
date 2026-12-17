@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-commit.schema.json",
+  "title": "Quality commit message report",
+  "description": "Output of quality commit check --format json.",
+  "type": "object",
+  "required": ["schema_version", "passed", "messages"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "passed": { "type": "boolean" },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["header", "valid", "errors", "warnings"],
+        "additionalProperties": false,
+        "properties": {
+          "commit": { "description": "Abbreviated commit, with --since.", "type": "string" },
+          "header": { "type": "string" },
+          "valid": { "type": "boolean" },
+          "errors": { "$ref": "#/$defs/findings" },
+          "warnings": { "$ref": "#/$defs/findings" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "rule": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}

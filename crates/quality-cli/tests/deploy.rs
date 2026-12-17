@@ -1,0 +1,726 @@
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+const CONFIG: &str = r#"version: 1
+deploy:
+  shared: [brand]
+  ignore: ["**/*.test.ts"]
+  targets:
+    api:
+      package: "@app/api"
+      steps:
+        - command: sh
+          args: [steps.sh, api]
+    web:
+      package: "@app/web"
+      after: [api]
+      steps:
+        - name: Upload
+          command: sh
+          args: [steps.sh, web]
+    docs:
+      inputs: [manual]
+      steps:
+        - command: sh
+          args: [steps.sh, docs]
+"#;
+const LOCK: &str = "lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+
+importers:
+
+  .: {}
+
+  apps/api:
+    dependencies:
+      hono:
+        specifier: ^4.0.0
+        version: 4.0.0
+
+  apps/web:
+    dependencies:
+      next:
+        specifier: ^16.0.0
+        version: 16.0.0
+
+packages:
+
+  hono@4.0.0:
+    resolution: {integrity: sha512-hono}
+
+  next@16.0.0:
+    resolution: {integrity: sha512-next}
+
+snapshots:
+
+  hono@4.0.0: {}
+
+  next@16.0.0: {}
+";
+
+fn write(root: &Path, path: &str, text: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath="])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn commit(root: &Path, message: &str) -> String {
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "--message", message]);
+    git(root, &["rev-parse", "HEAD"])
+}
+
+fn fixture() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for (path, text) in [
+        ("quality.yml", CONFIG),
+        ("pnpm-lock.yaml", LOCK),
+        (
+            "pnpm-workspace.yaml",
+            "packages: ['apps/*', 'packages/*']\ncatalog: {next: ^16.0.0}\n",
+        ),
+        (
+            "package.json",
+            r#"{"name":"root","version":"1.0.0","private":true,"packageManager":"pnpm@11.0.0"}"#,
+        ),
+        (
+            "turbo.json",
+            "{\n  // Shared by every build.\n  \"globalDependencies\": [\"tsconfig.json\"],\n  \"tasks\": {\n    \"build\": { \"dependsOn\": [\"^build\"] },\n    \"@app/web#build\": { \"inputs\": [\"$TURBO_DEFAULT$\", \"$TURBO_ROOT$/content/**\"] },\n  },\n}\n",
+        ),
+        ("tsconfig.json", "{}"),
+        (
+            "apps/api/package.json",
+            r#"{"name":"@app/api","dependencies":{"@app/db":"workspace:*","hono":"^4.0.0"}}"#,
+        ),
+        (
+            "apps/web/package.json",
+            r#"{"name":"@app/web","dependencies":{"@app/ui":"workspace:*","next":"catalog:"}}"#,
+        ),
+        ("packages/db/package.json", r#"{"name":"@app/db"}"#),
+        (
+            "packages/ui/package.json",
+            r#"{"name":"@app/ui","devDependencies":{"@app/tokens":"workspace:*"}}"#,
+        ),
+        ("packages/tokens/package.json", r#"{"name":"@app/tokens"}"#),
+        ("packages/cli/package.json", r#"{"name":"@app/cli"}"#),
+        ("README.md", "# App\n"),
+        ("manual/index.md", "# Manual\n"),
+        (
+            "steps.sh",
+            "echo \"live $1 $QUALITY_DEPLOY_TARGET $QUALITY_DEPLOY_ENVIRONMENT $QUALITY_DEPLOY_REVISION\"\necho '::add-mask::secret'\n[ -z \"${FAKE:-}\" ] || echo \"step $1\" >> \"$FAKE/calls\"\n[ ! -e \"${FAKE:-none}/fail-$1\" ]\n",
+        ),
+    ] {
+        write(root, path, text);
+    }
+    git(root, &["init", "--quiet", "--initial-branch", "main"]);
+    commit(root, "Start");
+    directory
+}
+
+fn command(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_quality"));
+    command
+        .env("QUALITY_AGENT", "0")
+        .env_remove("GITHUB_REPOSITORY")
+        .env_remove("GITHUB_OUTPUT")
+        .env_remove("GITHUB_RUN_ID")
+        .arg("--root")
+        .arg(root)
+        .arg("deploy")
+        .args(args);
+    command
+}
+
+fn error(output: &Output) -> String {
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+/// The plan against the previous commit, as `(target, causes)` for each selected target.
+fn selected(root: &Path) -> Vec<(String, Vec<String>)> {
+    let output = command(root, &["plan", "--base", "HEAD~1", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    plan["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|target| target["deploy"] == true)
+        .map(|target| {
+            let causes = target["causes"].as_array().unwrap().iter();
+            let causes = causes.map(|cause| {
+                let kind = cause["kind"].as_str().unwrap();
+                let name = cause["path"].as_str().or(cause["name"].as_str());
+                format!("{kind} {}", name.unwrap_or_default())
+                    .trim()
+                    .to_owned()
+            });
+            (target["id"].as_str().unwrap().to_owned(), causes.collect())
+        })
+        .collect()
+}
+
+fn ids(root: &Path) -> Vec<String> {
+    selected(root).into_iter().map(|(id, _)| id).collect()
+}
+
+#[test]
+fn selects_the_targets_that_a_change_reaches() {
+    let repository = fixture();
+    let root = repository.path();
+    for (path, expected) in [
+        ("apps/api/src/index.ts", &["api"][..]),
+        ("packages/db/schema.sql", &["api"]),
+        // Through @app/ui.
+        ("packages/tokens/color.json", &["web"]),
+        // Named by turbo.json as an input outside the package.
+        ("content/post.md", &["web"]),
+        ("manual/index.md", &["docs"]),
+        // Shared by Turbo, or by the configuration.
+        ("tsconfig.json", &["api", "web"]),
+        (".npmrc", &["api", "web"]),
+        ("brand/logo.svg", &["api", "docs", "web"]),
+        // No target uses these.
+        ("packages/cli/index.ts", &[]),
+        ("README.md", &[]),
+        (".github/workflows/ci.yml", &[]),
+        ("apps/web/page.test.ts", &[]),
+        // A name that only starts like a package directory.
+        ("apps/web-old/index.ts", &[]),
+    ] {
+        write(root, path, "changed");
+        commit(root, path);
+        assert_eq!(ids(root), expected, "{path}");
+    }
+    // Removing a file is a change too.
+    fs::remove_file(root.join("apps/api/src/index.ts")).unwrap();
+    commit(root, "Remove");
+    assert_eq!(ids(root), ["api"]);
+}
+
+#[test]
+fn compares_root_manifests_by_what_they_change() {
+    let repository = fixture();
+    let root = repository.path();
+
+    let updated = LOCK
+        .replace("16.0.0", "16.1.0")
+        .replace("sha512-next", "sha512-next2");
+    write(root, "pnpm-lock.yaml", &updated);
+    write(
+        root,
+        "pnpm-workspace.yaml",
+        "packages: ['apps/*', 'packages/*']\ncatalog: {next: ^16.1.0}\n",
+    );
+    commit(root, "Update next");
+    assert_eq!(
+        selected(root),
+        [(
+            "web".to_owned(),
+            vec![
+                "dependency next@16.0.0".to_owned(),
+                "dependency next@16.1.0".to_owned()
+            ]
+        )]
+    );
+
+    let manifest = |version, manager| {
+        format!(
+            r#"{{"name":"root","version":"{version}","private":true,"packageManager":"pnpm@{manager}"}}"#
+        )
+    };
+    write(root, "package.json", &manifest("1.1.0", "11.0.0"));
+    commit(root, "Release");
+    assert!(ids(root).is_empty());
+    write(root, "package.json", &manifest("1.1.0", "11.1.0"));
+    commit(root, "Update pnpm");
+    assert_eq!(ids(root), ["api", "web"]);
+
+    write(
+        root,
+        "pnpm-lock.yaml",
+        &updated.replace("autoInstallPeers: true", "autoInstallPeers: false"),
+    );
+    commit(root, "Change lockfile settings");
+    assert_eq!(ids(root), ["api", "web"]);
+
+    write(
+        root,
+        "quality.yml",
+        &CONFIG.replace("name: Upload", "name: Publish"),
+    );
+    commit(root, "Change how web is deployed");
+    assert_eq!(
+        selected(root),
+        [("web".to_owned(), vec!["settings".to_owned()])]
+    );
+}
+
+#[test]
+fn explains_problems_before_deploying() {
+    let repository = fixture();
+    let root = repository.path();
+    let run = |args: &[&str]| error(&command(root, args).output().unwrap());
+    assert!(run(&["plan", "--force", "--target", "ios"]).contains("Targets: api, docs, web"));
+    assert!(run(&["plan", "--base", "missing"]).contains("not a commit in this checkout"));
+    assert!(run(&["plan", "--force", "--environment", "a\"b"]).contains("not a valid environment"));
+    assert!(run(&["plan", "--force", "--github-output"]).contains("GITHUB_OUTPUT"));
+
+    write(root, "README.md", "edited");
+    assert!(run(&["run", "--force", "--no-record"]).contains("commit or stash"));
+
+    for (from, to, expected) in [
+        ("@app/api", "@app/gone", "not a workspace package"),
+        (
+            "      steps:\n        - command: sh\n          args: [steps.sh, api]\n",
+            "",
+            "has no `deploy` script",
+        ),
+        (
+            "      package: \"@app/api\"\n",
+            "      package: \"@app/api\"\n      build: bundle\n",
+            "turbo.json does not define",
+        ),
+    ] {
+        write(root, "quality.yml", &CONFIG.replacen(from, to, 1));
+        let message = run(&["plan", "--force"]);
+        assert!(message.contains(expected), "{message}");
+    }
+
+    write(root, "quality.yml", "version: 1\n");
+    write(
+        root,
+        "apps/web/package.json",
+        r#"{"name":"@app/web","scripts":{"deploy":"wrangler deploy"}}"#,
+    );
+    assert!(run(&["plan"]).contains("targets:\n    web:\n      package: \"@app/web\""));
+}
+
+#[cfg(unix)]
+mod remote {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    use super::*;
+
+    /// Writes an executable fake tool from a child process, so this process never holds it open
+    /// for writing. Tests run on threads, and a child that another thread is starting inherits
+    /// this process's open files until it execs. On Linux, running a file that such a child
+    /// still holds open for writing fails with "Text file busy".
+    fn write_tool(path: &Path, script: &str) {
+        let mut child = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success(), "{}", path.display());
+    }
+
+    /// `deployments` holds one `environment task state commit` line each, oldest first.
+    const GH: &str = r#"#!/bin/sh
+set -eu
+body=$(cat)
+[ ! -e "$FAKE/gh-down" ] || { echo "gh: HTTP 503" >&2; exit 1; }
+# Targets finish together, and this state is a plain file.
+until mkdir "$FAKE/lock" 2>/dev/null; do sleep 0.01; done
+trap 'rmdir "$FAKE/lock"' EXIT
+# Like gh, color the output on a pipe when a variable forces a terminal.
+if [ -n "${GH_FORCE_TTY:-}" ] || [ "${CLICOLOR_FORCE:-0}" != 0 ]; then printf '\033[1;37m'; fi
+field() { printf '%s' "$body" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+case "$2" in
+  graphql)
+    echo "read" >> "$FAKE/calls"
+    index=0; separator=
+    printf '{"data":{"repository":{'
+    for environment in $(printf '%s' "$body" | grep -o 'environments: \[\\"[^\\]*' | sed 's/.*"//'); do
+      printf '%s"t%s":{"nodes":[' "$separator" "$index"
+      awk -v name="$environment" '$1 == name { line[++count] = $0 } END { for (i = count; i > 0; i--) { split(line[i], part, " "); printf "%s{\"task\":\"%s\",\"state\":\"%s\",\"commitOid\":\"%s\"}", (i < count ? "," : ""), part[2], part[3], part[4] } }' "$FAKE/deployments"
+      printf ']}'
+      index=$((index + 1)); separator=,
+    done
+    printf '}}}' ;;
+  --method)
+    case "$4" in
+      repos/owner/app/deployments)
+        [ ! -e "$FAKE/no-record" ] || { echo "gh: HTTP 403" >&2; exit 1; }
+        echo "$(field environment) $(field task) PENDING $(field ref)" >> "$FAKE/deployments"
+        echo "{\"id\":$(wc -l < "$FAKE/deployments")}" ;;
+      repos/owner/app/deployments/*/statuses)
+        id=${4#repos/owner/app/deployments/}; id=${id%/statuses}
+        sed "${id}s/PENDING/ACTIVE/" "$FAKE/deployments" > "$FAKE/next"
+        mv "$FAKE/next" "$FAKE/deployments"
+        echo "record $(sed -n "${id}p" "$FAKE/deployments" | cut -d' ' -f1)" >> "$FAKE/calls"
+        echo '{}' ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+"#;
+    const TURBO: &str =
+        "#!/bin/sh\necho \"turbo $*\" >> \"$FAKE/calls\"\n[ ! -e \"$FAKE/fail-build\" ]\n";
+
+    /// Answers with the files `live-status`, `live-body`, and the last argument.
+    const CURL: &str = r#"#!/bin/sh
+for url; do :; done
+echo "check $url" >> "$FAKE/calls"
+cat "$FAKE/live-body"
+printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
+"#;
+
+    struct Remote {
+        tools: tempfile::TempDir,
+        repository: tempfile::TempDir,
+    }
+
+    impl Remote {
+        fn new() -> Self {
+            let tools = tempfile::tempdir().unwrap();
+            for (name, script) in [("gh", GH), ("turbo", TURBO), ("curl", CURL)] {
+                write_tool(&tools.path().join(name), script);
+            }
+            for name in ["calls", "deployments"] {
+                fs::write(tools.path().join(name), "").unwrap();
+            }
+            Self {
+                tools,
+                repository: fixture(),
+            }
+        }
+
+        fn root(&self) -> &Path {
+            self.repository.path()
+        }
+
+        fn prepare(&self, args: &[&str]) -> Command {
+            self.prepare_in(self.root(), args)
+        }
+
+        fn prepare_in(&self, root: &Path, args: &[&str]) -> Command {
+            let path = std::env::var("PATH").unwrap();
+            let mut command = command(root, args);
+            command
+                .env("PATH", format!("{}:{path}", self.tools.path().display()))
+                .env("FAKE", self.tools.path())
+                .env("GITHUB_REPOSITORY", "owner/app");
+            command
+        }
+
+        fn run(&self, args: &[&str]) -> Output {
+            self.prepare(args).output().unwrap()
+        }
+
+        fn ok(&self, args: &[&str]) -> String {
+            let output = self.run(args);
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        }
+
+        fn failed(&self, args: &[&str]) -> String {
+            let output = self.run(args);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        }
+
+        fn set(&self, name: &str) {
+            fs::write(self.tools.path().join(name), "").unwrap();
+        }
+
+        fn unset(&self, name: &str) {
+            fs::remove_file(self.tools.path().join(name)).unwrap();
+        }
+
+        /// What happened since the last look.
+        fn calls(&self) -> Vec<String> {
+            let path = self.tools.path().join("calls");
+            let calls = fs::read_to_string(&path).unwrap();
+            fs::write(path, "").unwrap();
+            calls.lines().map(str::to_owned).collect()
+        }
+
+        fn change(&self, path: &str) -> String {
+            write(self.root(), path, path);
+            commit(self.root(), path)
+        }
+    }
+
+    #[test]
+    fn deploys_everything_once_and_then_only_changes() {
+        let remote = Remote::new();
+        let output = remote.ok(&["run"]);
+        assert!(output.contains("no recorded deployment"), "{output}");
+        let head = git(remote.root(), &["rev-parse", "HEAD"]);
+        assert!(
+            output.contains(&format!("[web] live web web production {head}")),
+            "{output}"
+        );
+        // GitHub only masks a value when the command starts the line.
+        assert!(output.lines().any(|line| line == "::add-mask::secret"));
+        let calls = remote.calls();
+        assert_eq!(
+            calls[..2],
+            [
+                "read",
+                "turbo run build --filter=@app/api --filter=@app/web"
+            ]
+        );
+        let at = |call: &str| calls.iter().position(|other| other == call).unwrap();
+        assert!(at("record production-api") < at("step web"), "{calls:?}");
+        assert!(at("step docs") < at("record production-docs"), "{calls:?}");
+
+        assert!(remote.ok(&["run"]).contains("Nothing to deploy"));
+        assert_eq!(remote.calls(), ["read"]);
+
+        remote.change("packages/tokens/color.json");
+        remote.ok(&["run"]);
+        assert_eq!(
+            remote.calls(),
+            [
+                "read",
+                "turbo run build --filter=@app/web",
+                "step web",
+                "record production-web"
+            ]
+        );
+        // Another environment has its own history.
+        assert!(
+            remote
+                .ok(&["plan", "--environment", "staging"])
+                .contains("no recorded deployment")
+        );
+    }
+
+    /// A shell can force `gh` to color its output, which then no longer parses.
+    #[test]
+    fn ignores_variables_that_force_colored_output() {
+        let remote = Remote::new();
+        let forced = |args: &[&str]| {
+            let output = remote
+                .prepare(args)
+                .env("CLICOLOR_FORCE", "1")
+                .env("GH_FORCE_TTY", "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        forced(&["run"]);
+        assert!(remote.calls().contains(&"record production-web".to_owned()));
+        assert!(forced(&["plan"]).contains("Nothing to deploy"));
+    }
+
+    #[test]
+    fn a_failed_target_stays_pending_after_unrelated_commits() {
+        let remote = Remote::new();
+        remote.ok(&["run"]);
+        remote.calls();
+        remote.change("apps/api/index.ts");
+        remote.change("apps/web/index.ts");
+        remote.change("manual/page.md");
+        remote.set("fail-api");
+        let output = remote.failed(&["run"]);
+        assert!(
+            output.contains("web: skipped, because api was not deployed"),
+            "{output}"
+        );
+        assert!(output.contains("Still to deploy: api, web"), "{output}");
+        let calls = remote.calls();
+        assert!(!calls.contains(&"step web".to_owned()), "{calls:?}");
+        // The independent target finished, so it is not repeated.
+        assert!(calls.contains(&"record production-docs".to_owned()));
+
+        remote.unset("fail-api");
+        remote.change("README.md");
+        remote.ok(&["run"]);
+        assert_eq!(
+            remote.calls()[2..],
+            [
+                "step api",
+                "record production-api",
+                "step web",
+                "record production-web"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_build_deploys_nothing() {
+        let remote = Remote::new();
+        remote.set("fail-build");
+        remote.failed(&["run"]);
+        assert_eq!(remote.calls().len(), 2);
+        remote.unset("fail-build");
+        remote.ok(&["build"]);
+        remote.calls();
+        remote.ok(&["run", "--skip-build", "--target", "web"]);
+        assert_eq!(
+            remote.calls(),
+            ["read", "step web", "record production-web"]
+        );
+    }
+
+    #[test]
+    fn never_puts_an_older_commit_back_by_accident() {
+        let remote = Remote::new();
+        let old = git(remote.root(), &["rev-parse", "HEAD"]);
+        remote.change("apps/web/index.ts");
+        remote.ok(&["run"]);
+        git(remote.root(), &["checkout", "--quiet", &old]);
+        let output = remote.ok(&["run", "--target", "web"]);
+        assert!(output.contains("is already deployed"), "{output}");
+        // An intended rollback is possible, and the next commit is compared with it.
+        remote.ok(&["run", "--target", "web", "--force"]);
+        git(remote.root(), &["checkout", "--quiet", "main"]);
+        assert!(remote.ok(&["plan"]).contains("deploy  web: changed since"));
+    }
+
+    #[test]
+    fn an_unknown_history_is_an_error_and_not_a_first_deployment() {
+        let remote = Remote::new();
+        remote.set("gh-down");
+        assert!(error(&remote.run(&["run"])).contains("could not read the last deployments"));
+        remote.unset("gh-down");
+
+        // A workflow job with an environment also creates deployments, and a deployment
+        // without a result did not finish.
+        let head = git(remote.root(), &["rev-parse", "HEAD"]);
+        let gone = "a".repeat(40);
+        let record = |lines: &str| {
+            fs::write(remote.tools.path().join("deployments"), lines).unwrap();
+            remote.ok(&["plan", "--target", "web"])
+        };
+        let plan = record(&format!(
+            "production-web deploy ACTIVE {head}\nproduction-web quality-deploy PENDING {head}\n"
+        ));
+        assert!(plan.contains("no recorded deployment"), "{plan}");
+        let plan = record(&format!("production-web quality-deploy INACTIVE {head}\n"));
+        assert!(plan.contains("no changes since"), "{plan}");
+        let plan = record(&format!("production-web quality-deploy ACTIVE {gone}\n"));
+        assert!(plan.contains("no longer exists"), "{plan}");
+
+        let shallow = tempfile::tempdir().unwrap();
+        let url = format!("file://{}", remote.root().display());
+        remote.change("README.md");
+        let target = shallow.path().join("clone");
+        let target = target.to_str().unwrap();
+        git(
+            remote.root(),
+            &["clone", "--quiet", "--depth=1", &url, target],
+        );
+        let mut command = remote.prepare_in(Path::new(target), &["plan", "--target", "web"]);
+        assert!(error(&command.output().unwrap()).contains("fetch-depth: 0"));
+    }
+
+    #[test]
+    fn a_deployment_that_cannot_be_recorded_fails() {
+        let remote = Remote::new();
+        remote.set("no-record");
+        let output = remote.failed(&["run", "--target", "docs"]);
+        assert!(output.contains("deployed, but not recorded"), "{output}");
+        remote.ok(&["run", "--target", "docs", "--no-record"]);
+        remote.unset("no-record");
+        remote.ok(&["record", "--target", "docs"]);
+        assert!(remote.ok(&["plan"]).contains("docs: no changes"));
+    }
+
+    #[test]
+    fn a_target_is_recorded_only_after_its_production_check() {
+        let remote = Remote::new();
+        write(
+            remote.root(),
+            "quality.yml",
+            "version: 1\ndeploy:\n  targets:\n    docs:\n      inputs: [manual]\n      steps: [{command: sh, args: [steps.sh, docs]}]\n      check:\n        urls: [https://docs.test/]\n        revision_url: https://docs.test/release.json\n",
+        );
+        let head = commit(remote.root(), "Check the site");
+        let live = |status: &str, revision: &str| {
+            fs::write(remote.tools.path().join("live-status"), status).unwrap();
+            let body = format!("{{\"revision\":\"{revision}\"}}");
+            fs::write(remote.tools.path().join("live-body"), body).unwrap();
+        };
+        let run = |args: &[&str]| {
+            let mut command = remote.prepare(args);
+            command.env("QUALITY_DEPLOY_WAIT_SECONDS", "0");
+            let output = command.output().unwrap();
+            let text = String::from_utf8(output.stdout).unwrap();
+            (output.status.code(), text)
+        };
+        let requests = [
+            "check https://docs.test/",
+            "check https://docs.test/release.json",
+        ];
+
+        // The URLs belong to production, so another environment cannot use them.
+        live("503", "old");
+        let (code, output) = run(&["run", "--environment", "staging"]);
+        assert_eq!(code, Some(0), "{output}");
+        assert_eq!(remote.calls(), ["read", "step docs", "record staging-docs"]);
+
+        live("200", "old");
+        let (code, output) = run(&["run"]);
+        assert_eq!(code, Some(1), "{output}");
+        assert!(output.contains("still serves \"old\""), "{output}");
+        assert!(output.contains("Still to deploy: docs"), "{output}");
+        assert_eq!(remote.calls()[2..], requests);
+
+        live("200", &head);
+        let (code, output) = run(&["run"]);
+        assert_eq!(code, Some(0), "{output}");
+        assert_eq!(remote.calls()[2..4], requests);
+        assert!(remote.ok(&["plan"]).contains("docs: no changes"));
+    }
+
+    #[test]
+    fn writes_the_selection_for_later_workflow_jobs() {
+        let remote = Remote::new();
+        remote.ok(&["run"]);
+        let written = |remote: &Remote| {
+            let path = remote.tools.path().join("output");
+            let _ = fs::remove_file(&path);
+            let mut command = remote.prepare(&["plan", "--github-output"]);
+            assert!(
+                command
+                    .env("GITHUB_OUTPUT", &path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            fs::read_to_string(path).unwrap()
+        };
+        assert_eq!(
+            written(&remote),
+            "any=false\ntargets=[]\napi=false\ndocs=false\nweb=false\n"
+        );
+        remote.change("tsconfig.json");
+        assert_eq!(
+            written(&remote),
+            "any=true\ntargets=[\"api\",\"web\"]\napi=true\ndocs=false\nweb=true\n"
+        );
+    }
+}

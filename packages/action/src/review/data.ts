@@ -24,13 +24,34 @@ export function parseJson(raw: string, source: string): unknown {
   }
 }
 
-export async function request(url: string, init: RequestInit, source: string): Promise<Response> {
-  const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(90_000) }).catch(
+// A short identifier from a provider response, such as an error type or a stop reason. Anything
+// else is dropped, so free text from a response never reaches the summary or the review.
+export function code(value: unknown): string | undefined {
+  const text = string(value);
+  return text && /^[A-Za-z0-9_.-]{1,64}$/u.test(text) ? text : undefined;
+}
+
+// Error bodies stay private, but their type, such as insufficient_quota or billing_error, says
+// whether a retry can help.
+async function errorCode(response: Response): Promise<string | undefined> {
+  try {
+    const error = object(object(parseJson(await readBody(response, 16 * 1024, "Error"), "Error")).error);
+    return code(error.code) ?? code(error.type) ?? code(error.status);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function request(url: string, init: RequestInit, source: string, timeout = 90_000): Promise<Response> {
+  const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(timeout) }).catch(
     (error: unknown) => {
       throw new Error(`${source} request could not be completed.`, { cause: error });
     },
   );
-  if (!response.ok) throw new Error(`${source} returned HTTP ${response.status}.`);
+  if (!response.ok) {
+    const type = await errorCode(response);
+    throw new Error(`${source} returned HTTP ${response.status}${type ? ` (${type})` : ""}.`);
+  }
   return response;
 }
 

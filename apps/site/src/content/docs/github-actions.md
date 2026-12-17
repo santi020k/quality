@@ -30,10 +30,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v3.0.0
+      - uses: santi020k/quality@v4.0.0
         id: quality
         with:
-          version: v3.0.0
+          version: v4.0.0
           changed-only: true
           report-level: warning
           fail-level: warning
@@ -50,7 +50,7 @@ jobs:
 
 Omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v3.0.0`);
+(for example `v4.0.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
 to follow the latest release. Downloaded and cached exact-version binaries are
 checked with `quality --version` before checks run.
@@ -82,7 +82,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v3.0.0
+- uses: santi020k/quality@v4.0.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -113,7 +113,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v3.0.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.0.0 --locked'
 ```
 
 The generated workflow:
@@ -121,7 +121,8 @@ The generated workflow:
 1. Checks out complete Git history for change detection.
 2. Selects macOS for Swift repositories and Linux otherwise.
 3. Sets up the detected package manager and installs frozen dependencies.
-4. Sets up detected Rust, Java/Gradle, SwiftLint, SwiftFormat, and Actionlint requirements.
+4. Sets up detected Rust, Java/Gradle, SwiftLint, SwiftFormat, Actionlint, and
+   [Tilde](/adapters/#tilde) requirements.
 5. Installs `quality` using the command you supplied.
 6. Runs `quality doctor` to expose environment problems.
 7. Checks pull-request changes against the base branch.
@@ -162,11 +163,11 @@ on the reusable workflow or `setup-pnpm`. The frozen install includes that
 package and its workspace dependencies. Leave the filter empty when the job
 also needs tools installed at the repository root.
 
-Deployment credentials, database migrations, environment approvals, tagging and
-production smoke tests stay in the consuming repository. Deployment jobs can use
-`santi020k/quality/actions/setup-pnpm` to remove repeated setup steps without moving
-those safeguards into shared code. Package-release jobs can pass `registry-url`;
-authentication tokens remain scoped to the consuming workflow's environment.
+Credentials, database migrations, environment approvals and rollback stay in the
+consuming repository. Deployment jobs can use `santi020k/quality/actions/setup-pnpm`
+to remove repeated setup steps, and [`quality deploy`](/deployments/) to deploy only
+what changed. Package-release jobs can pass `registry-url`; authentication tokens
+remain scoped to the consuming workflow's environment.
 
 ### Migrate an existing pnpm job
 
@@ -254,7 +255,7 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v3.0.0
+      quality-version: v4.0.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       quality-cache: true
@@ -321,6 +322,57 @@ It exposes `task-cache-hit`, `quality-cache-hit`, `playwright-version`, and
 `playwright-cache-hit`. Split a serial gate first with `quality tasks import`
 and declare task `inputs`; a single opaque `pnpm run verify` task has nothing
 for these caches to reuse.
+
+## Inspect production metadata
+
+`actions/inspect-metadata` checks the metadata of live pages with the
+[`@santi020k/og`](https://og.santi020k.com/docs/) inspector: titles and
+descriptions, canonical URLs, Open Graph and Twitter tags, JSON-LD, the social
+image, icons and the web manifest. Run it right after the deploy step, so a
+problem fails the deployment that caused it:
+
+```yaml
+- name: Deploy
+  run: pnpm run deploy
+
+- uses: santi020k/quality/actions/inspect-metadata@<reviewed-release-commit-sha>
+  with:
+    urls: https://example.com/
+```
+
+- **`urls`** are the pages to inspect, separated by spaces or new lines.
+- **`sitemap: "true"`** also inspects the pages listed in each site's sitemap,
+  and runs the checks that compare pages. `limit` caps how many pages are fetched.
+- **`fail-on-warnings`** is `"true"` by default, so warnings fail the job as well
+  as errors. Set it to `"false"` to fail on errors only.
+- **`og-version`** is the `@santi020k/og` version or range to run, `2` by default.
+  The action runs it with `npx`, so the repository does not need it as a dependency.
+- **`node-version`** sets up Node.js 24 by default. Leave it empty when an earlier
+  step, such as `setup-pnpm`, has already set up Node.js.
+
+A problem that does not come from a deploy, such as a changed CDN or an expired
+image, shows up on a schedule. The job needs no checkout:
+
+```yaml
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: santi020k/quality/actions/inspect-metadata@<reviewed-release-commit-sha>
+        with:
+          urls: https://example.com/
+          sitemap: "true"
+          limit: "25"
+```
 
 ## Cost-aware CI
 

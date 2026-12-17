@@ -1,16 +1,29 @@
+# On crates.io this is the `quality` crate. `quality-cli`, in crates/quality-cli-alias, installs
+# the same command under the name of this folder.
 [package]
-name = "quality-cli"
-version = "3.0.0"
+name = "quality"
+version = "4.0.0"
 edition = "2024"
 rust-version = "1.85"
 description = "One fast code-quality workflow for multi-platform projects"
 license = "MIT"
-readme = "../../README.md"
-publish = false
+readme = "README.md"
 keywords = ["lint", "swift", "kotlin", "android", "ci"]
 categories = ["command-line-utilities", "development-tools"]
 repository = "https://github.com/santi020k/quality"
 homepage = "https://quality.santi020k.com"
+# The crate needs only what builds the command: the templates are compiled into it.
+include = ["/src/**/*.rs", "/src/stack.json", "/templates/*", "/LICENSE", "/README.md"]
+
+# `cargo binstall quality` downloads the binary that the GitHub release has for its platform.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/quality-{ target }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/quality-{ target }.zip"
+pkg-fmt = "zip"
 
 [[bin]]
 name = "quality"
@@ -22,7 +35,7 @@ clap = { version = "4.5", features = ["derive"] }
 clap_complete = "4.6"
 regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
 yaml_serde = "0.10.7"
 tempfile = "3.20"
 unicode-width = { version = "0.2.3", default-features = false }

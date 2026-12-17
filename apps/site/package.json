@@ -1,6 +1,6 @@
 {
   "name": "@quality/site",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "scripts": {
     "astro": "astro",
@@ -24,7 +24,8 @@
     "@astrojs/markdown-satteri": "0.5.0",
     "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.66.0",
-    "@santi020k/og": "1.2.2",
+    "@santi020k/astro-doctor": "2.0.0",
+    "@santi020k/og": "2.0.0",
     "github-slugger": "2.0.0",
     "typescript": "^6.0.3"
   }

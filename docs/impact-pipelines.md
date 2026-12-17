@@ -2,12 +2,14 @@
 
 Quality separates validation planning from execution and delivery. Turborepo
 continues to schedule and cache workspace tasks; native tools keep their own
-build caches. Quality does not publish packages or deploy applications.
+build caches. `quality release` prepares and publishes versions.
+[`quality deploy`](../apps/site/src/content/docs/deployments.md) selects and runs
+deployments from its own section of `quality.yml`.
 
 ## Plan a committed revision
 
-Declare `quality-impact.json` at the repository root. The repository's own file
-is a conservative example, initially used alongside the canonical full gate.
+Declare `quality-impact.json` at the repository root. This repository's own file
+selects the checks for its pull requests.
 Existing `quality.yml` check tasks and `quality ci plan` are unchanged.
 
 ```sh
@@ -119,26 +121,38 @@ same production target.
 
 ## Adoption and recovery
 
-See the [cross-project rollout inventory](impact-rollout.md) for implemented
-pilots, observed release refs, and repository-specific adoption work remaining.
-
 Keep the complete release gate while comparing impact plans with real full
 runs. Test shared configuration, generators, deletions, renames, lockfiles,
 unknown paths, and transitive consumers before changing required selection.
 An always-running final gate must verify every selected result. A periodic full
 run supplements, but does not replace, affected release qualification.
 
-Start with the existing repository-local affected pilot and this committed
-plan. Pin the published Quality 3 binary after its release workflow succeeds
-before adopting `quality impact run` in consumers.
+Pin a published Quality release before adopting `quality impact run` in
+consumers.
 Restore full selection with `quality impact plan --full`. The canonical
 `pnpm validate` and production browser gate remain the recovery path. There is
 no persisted application-data migration.
 
+## How this repository uses it
+
+The required "Affected checks" job plans the pull request from its base commit,
+installs Chromium only when the plan selects `site-browser`, then runs the plan
+and uploads it with its results. Manual runs and release branches pass `--full`,
+which covers every part of `pnpm validate` and the browser suite. Pre-push and
+the Release workflow keep running `pnpm validate` itself.
+
+The `rust` node's tests build into `target/tests`. Every Cargo command deletes
+and links `target/debug/quality` again, even when nothing changed, and the
+`analyzers`, `release-contracts` and `playground` nodes run Cargo beside it, so
+tests that started that binary would find it missing.
+
+Root documentation and change files are ignored inputs: the analyzers, the
+dependency audit and the release-reference checks run for every change anyway.
+Set `QUALITY_CI_FULL` to `true` in the workflow to turn selection off.
+
 ## Release notes
 
-Reviewed Changesets remain the source of version intent and migration notes.
-The owned `scripts/changelog.mjs` renderer formats those notes deterministically
-without GitHub enrichment or network access. Changesets remains responsible for
-version propagation. Native manifest adapters remain repository-owned. A change
-fragment never substitutes for source-based impact analysis.
+Change files in `.changeset` remain the source of version intent and migration
+notes. [`quality release`](../apps/site/src/content/docs/releases.md) turns them
+into versions and changelogs without network access. A change file never
+substitutes for source-based impact analysis.

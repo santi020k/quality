@@ -6,7 +6,7 @@ if (failFast === "true" && !args.includes("--fail-fast")) args.push("--fail-fast
 if (report && !args.some((arg) => arg === "--report" || arg.startsWith("--report="))) {
   args.push("--report", report);
 }
-const result = spawnSync("cargo", ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "check", ...args], {
+const result = spawnSync("cargo", ["run", "--locked", "--quiet", "--package", "quality", "--", "check", ...args], {
   stdio: "inherit",
   env: {
     ...environment,

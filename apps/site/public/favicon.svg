@@ -1,19 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="Quality" fill="#291027">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Quality">
   <style>
-    #small { display: none; }
-    @media (max-width: 20px) { #full { display: none; } #small { display: inline; } }
+    @media (prefers-color-scheme: dark) {
+      .rim { stroke: #563454; }
+    }
   </style>
-  <rect x="0" y="0" width="160" height="160" rx="34" fill="#e0baf7"/>
-  <g id="full">
-    <g transform="translate(15.456 23) scale(0.838)">
-      <path d="M46 0H56V19H48C39.5 19 36 22.5 36 31V46C36 58 31 65 20 68C31 71 36 78 36 90V105C36 113.5 39.5 117 48 117H56V136H46C24 136 14 126.5 14 106V91C14 81 11 77.5 0 77.5V58.5C11 58.5 14 55 14 45V30C14 9.5 24 0 46 0Z"/>
-      <path transform="translate(154 0) scale(-1 1)" d="M46 0H56V19H48C39.5 19 36 22.5 36 31V46C36 58 31 65 20 68C31 71 36 78 36 90V105C36 113.5 39.5 117 48 117H56V136H46C24 136 14 126.5 14 106V91C14 81 11 77.5 0 77.5V58.5C11 58.5 14 55 14 45V30C14 9.5 24 0 46 0Z"/>
-      <path transform="translate(77 68)" d="M-8.75 -32L8.75 -32L8.75 -15.155L23.338 -23.578L32.088 -8.422L17.5 0L32.088 8.422L23.338 23.578L8.75 15.155L8.75 32L-8.75 32L-8.75 15.155L-23.338 23.578L-32.088 8.422L-17.5 0L-32.088 -8.422L-23.338 -23.578L-8.75 -15.155Z"/>
-    </g>
-  </g>
-  <g id="small" transform="scale(10)">
-    <path d="M6 2H5Q3 2 3 4V5.8Q3 7 1 7V9Q3 9 3 10.2V12Q3 14 5 14H6V12Q5 12 5 11V10Q5 8.4 3.75 8Q5 7.6 5 6V5Q5 4 6 4Z"/>
-    <path transform="translate(16 0) scale(-1 1)" d="M6 2H5Q3 2 3 4V5.8Q3 7 1 7V9Q3 9 3 10.2V12Q3 14 5 14H6V12Q5 12 5 11V10Q5 8.4 3.75 8Q5 7.6 5 6V5Q5 4 6 4Z"/>
-    <path transform="translate(8 8)" d="M-0.75 -2.65L0.75 -2.65L0.75 -1.299L1.92 -1.975L2.67 -0.675L1.5 0L2.67 0.675L1.92 1.975L0.75 1.299L0.75 2.65L-0.75 2.65L-0.75 1.299L-1.92 1.975L-2.67 0.675L-1.5 0L-2.67 -0.675L-1.92 -1.975L-0.75 -1.299Z"/>
-  </g>
+  <rect width="64" height="64" rx="15" fill="#291027"/>
+  <rect class="rim" x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" fill="none" stroke="none" stroke-width="1.5"/>
+  <path fill="#faf3eb" d="M10.6 30.4L30.4 10.6Q32 9 33.6 10.6L48.6 25.6L41.4 32.8L40.6 32L32 23.4L16.2 39.2L10.6 33.6Q9 32 10.6 30.4Z"/>
+  <path fill="#d9afff" d="M20.6 43.6L27.8 36.4L32 40.6L47.8 24.8L53.4 30.4Q55 32 53.4 33.6L33.6 53.4Q32 55 30.4 53.4Z"/>
 </svg>

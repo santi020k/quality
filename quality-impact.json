@@ -11,18 +11,23 @@
     "Cargo.lock",
     ".github/",
     "scripts/",
-    "templates/",
+    "crates/quality-cli/templates/",
     "install.sh",
+    "install.ps1",
+    "npm/",
     "apps/site/public/quality.schema.json",
     "apps/site/public/quality-report.schema.json",
     "crates/quality-cli/src/impact.rs",
     "crates/quality-cli/src/cli.rs",
+    "crates/quality-cli/src/git.rs",
+    "crates/quality-cli/src/commands.rs",
     "crates/quality-cli/src/main.rs",
+    "crates/quality-cli/src/lib.rs",
     "apps/site/public/",
     "pawl.config.json",
     "biome.json"
   ],
-  "ignored_inputs": [],
+  "ignored_inputs": ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "LICENSE", "docs/", ".changeset/"],
   "nodes": {
     "action": {
       "inputs": ["packages/action/", "actions/review/"],
@@ -30,7 +35,7 @@
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/action"]
     },
     "rust": {
-      "inputs": ["crates/quality-cli/", "playground/"],
+      "inputs": ["crates/quality-cli/", "crates/quality-cli-alias/", "playground/"],
       "command": "pnpm",
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/cli"]
     },

@@ -297,6 +297,41 @@ run in order, stop at the first failure, report per-step and total wall time,
 and can receive Git's hook arguments with `pass_hook_args: true`. The timed
 report includes a focused rerun command when a step fails.
 
+## `quality commit check`
+
+Check commit messages against the Conventional Commits rules, without Node.js:
+
+```bash
+quality commit check .git/COMMIT_EDITMSG          # The file that Git passes to commit-msg
+quality commit check --message "feat: add search" # Text, such as a pull request title
+quality commit check --since origin/main          # Every commit on the branch, for CI
+printf 'feat: add search' | quality commit check - # Standard input
+```
+
+For a message file, the comment lines that Git drops and the `git commit --verbose`
+diff are ignored. Comment lines that Git keeps are checked, such as with
+`commit.cleanup=whitespace` or `git commit -m`. Other input is checked exactly as given. Merge, revert, `fixup!`, and
+`squash!` messages that Git writes are accepted. In CI, `--since` needs the
+branch's history, so use a full checkout.
+
+To run it as a hook, add this step and run `quality hooks install`:
+
+```yaml
+hooks:
+  commit-msg:
+    steps:
+      - name: Validate commit message
+        command: quality
+        args: [commit, check]
+        pass_hook_args: true
+```
+
+Results match Commitlint 21.3. The command exits `1` when a message breaks a rule
+and `2` when the configuration or input cannot be read. `--format json` prints a
+[versioned report](/quality-commit.schema.json). See
+[commit message rules](/configuration/#commit-messages) to change them, and
+[when to use Commitprompt](/overview/#commit-messages) for guided commits.
+
 ## `quality pull`
 
 Run the configured `pre-pull` checks and then pull from Git. Pass Git options and a remote after `--`.
@@ -398,6 +433,61 @@ result files. Keep full release gates while qualifying affected selection.
 See the [impact pipeline guide](https://github.com/santi020k/quality/blob/main/docs/impact-pipelines.md)
 for the configuration and result contracts, cache boundaries, and migration.
 
+## `quality release`
+
+Version, tag, and publish packages from change files. The
+[releases guide](/releases/) walks through the whole flow, and the
+[`release` section](/configuration/#releases) configures it.
+
+```bash
+quality release init                      # Add the section, converting Changesets
+quality release workflow                  # Create the GitHub workflow
+quality release add                       # Describe a change, with questions in a terminal
+quality release add minor -m "Add CSV."   # Describe a change in one line
+quality release status --since main       # Preview versions and require change files
+quality release version --prerelease rc   # Apply the changes; omit the flag for a stable version
+quality release check --tag "$TAG"        # Verify versions, notes, changes, and the tag
+quality release sync --check              # Compare the files that repeat a version
+quality release notes --output notes.md   # Extract the current version's notes
+quality release pr                        # Open or update the release pull request
+quality release publish --dry-run         # Read the remote state, then omit the flag to publish
+quality release promote                   # Move the major tag and the latest release
+```
+
+With several packages, `add`, `check`, `publish`, and `promote` accept a
+repeatable `--package`, and `notes` requires one. `check`, `status`, and `publish`
+support `--format json`, and `status` also supports `--format markdown` for a pull
+request summary.
+
+`status --since`, `check`, and `sync --check` exit `1` when they find a problem.
+Invalid configuration, unreadable files, and failed requests exit `2`.
+`quality check` never runs any of these commands.
+
+## `quality deploy`
+
+Deploy only the targets that changed since each one was last deployed. The
+[deployments guide](/deployments/) explains the setup and the GitHub workflow, and the
+[`deploy` section](/configuration/#deployments) configures the targets.
+
+```bash
+quality deploy plan                      # Show which targets need a deployment, and why
+quality deploy plan --base main~5        # Compare with a commit instead of the history
+quality deploy plan --github-output      # Also write the selection for later workflow steps
+quality deploy build                     # Build those targets in one Turbo run
+quality deploy run                       # Build, deploy, and record them
+quality deploy run --skip-build          # Deploy what `build` already built
+quality deploy run --target web --force  # Deploy one target without comparing it
+quality deploy record --target web       # Record a deployment made by other means
+```
+
+Every command accepts a repeatable `--target` and an `--environment`, which defaults to
+`production`. `plan` supports `--format json`. `run` deploys independent targets at the
+same time, and `--jobs` limits how many. `--no-record` leaves the history unchanged, so
+the next run deploys the same targets again.
+
+`build` and `run` exit `1` when a build or a target fails. Invalid configuration and
+failed GitHub requests exit `2`. `quality check` never runs any of these commands.
+
 ## `quality ci github`
 
 Quality 3 requires the `github` subcommand. If a script uses `quality ci --install`
@@ -408,7 +498,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v3.0.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.0.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds
@@ -471,6 +561,19 @@ The adoption report includes readiness state, detected adapters, generated
 tasks, the exact IDs of missing toolchains, invalid configurations, and created
 files for every repository. Pretty output prints missing IDs below the affected
 repository, while JSON exposes them through `missing_toolchains`.
+
+## `quality stack`
+
+Compare a repository with the recommended santi020k tools and versions:
+
+```bash
+quality stack check                # Versions and setup; exits 1 when something needs attention
+quality stack check --format json
+quality stack list                 # The recommended tools and versions
+```
+
+Both commands are offline and change no files. See [the santi020k stack](/stack/) for the
+tools, what the check reads, and what each status means.
 
 All commands accept `--root PATH` when the target repository is not the current directory.
 
