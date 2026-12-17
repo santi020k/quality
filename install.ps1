@@ -63,8 +63,11 @@
         }
         Write-Host "Verified the SHA-256 checksum of $asset."
 
+        # Not Expand-Archive either: that inherited path can load PowerShell 7's version, which
+        # calls an overload that .NET Framework does not have.
         $extracted = Join-Path $temporary 'extracted'
-        Expand-Archive -LiteralPath $archive -DestinationPath $extracted
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $extracted)
         $binary = Join-Path $extracted 'quality.exe'
         if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
             throw 'The release archive does not contain quality.exe.'
