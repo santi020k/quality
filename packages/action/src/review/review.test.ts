@@ -174,6 +174,31 @@ test.each(providers)("reviews the pinned diff and Quality findings with $provide
   expect(core.setOutput).toHaveBeenCalledWith("output-tokens", 17);
 });
 
+test("wraps long review lines and shows usage below the review", async () => {
+  core.inputs.set("publish-review", "true");
+  const words = (n: number) => Array.from({ length: n }, () => "word").join(" ");
+  const link = `- https://example.com/${"x".repeat(120)}`;
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 20 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        status: "completed",
+        output: [{ type: "message", content: [{ type: "output_text", text: `1. ${words(40)}\n\n${link}` }] }],
+        usage: { input_tokens: 1234, output_tokens: 17 },
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ id: 1 }));
+  await runReview(env);
+
+  const { body } = JSON.parse(String(http.mock.calls[3]?.[1]?.body));
+  expect(body).toContain(`<pre>1. ${words(19)}\n   ${words(19)}\n   ${words(2)}\n\n${link}</pre>`);
+  expect(body.endsWith("</pre>\n\n<sub>openai / example-model · 1,234 input tokens · 17 output tokens</sub>")).toBe(
+    true,
+  );
+  expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
+});
+
 test.each(["push", "pull_request_target", "fork", "missing-key"])("skips %s before network access", async (reason) => {
   if (reason === "missing-key") core.inputs.delete("api-key");
   else if (reason === "fork") await writeEvent("fork/project");

@@ -38,6 +38,37 @@ function literal(text: string): string {
   return `<pre>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`;
 }
 
+const wrapWidth = 100;
+
+// GitHub shows <pre> without wrapping, so long review lines would scroll sideways. Break them at
+// spaces, continue list items under their text, and keep a word longer than a line whole.
+function wrap(text: string): string {
+  return text
+    .split(/\r?\n/u)
+    .flatMap((line) => {
+      if (line.length <= wrapWidth) return [line];
+      const prefix = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?/u.exec(line)?.[0] ?? "";
+      const indent = " ".repeat(Math.min(prefix.length, 8));
+      const lines: string[] = [];
+      let current = prefix;
+      let started = false;
+      for (const word of line.slice(prefix.length).split(/\s+/u).filter(Boolean)) {
+        if (!started) current += word;
+        else if (current.length + 1 + word.length <= wrapWidth) current += ` ${word}`;
+        else {
+          lines.push(current);
+          current = indent + word;
+        }
+        started = true;
+      }
+      lines.push(current);
+      return lines;
+    })
+    .join("\n");
+}
+
+const count = new Intl.NumberFormat("en-US");
+
 async function review(env: NodeJS.ProcessEnv) {
   if (env.GITHUB_EVENT_NAME !== "pull_request") throw new ReviewSkipped("Reviews run only on pull_request events.");
   const event = parseJson(await readFile(env.GITHUB_EVENT_PATH ?? "", "utf8"), "GitHub event");
@@ -73,19 +104,19 @@ async function review(env: NodeJS.ProcessEnv) {
   });
   core.setOutput("input-tokens", answer.input);
   core.setOutput("output-tokens", answer.output);
-  const usage = `${provider} / ${model} · ${answer.input} input tokens · ${answer.output} output tokens`;
+  const usage = `${provider} / ${model} · ${count.format(answer.input)} input tokens · ${count.format(answer.output)} output tokens`;
   if (!answer.complete || !answer.text.trim()) {
     throw new ReviewSkipped(`The provider did not return a complete text review. ${usage}.`);
   }
   const context = quality ? `${quality.findings} Quality findings` : "Diff only";
-  const heading = `## Quality AI review\n\n${pr.headSha.slice(0, 12)} · ${context}\n\n${usage}\n\n`;
-  const escaped = literal(answer.text.trim());
+  const heading = `## Quality AI review\n\n${pr.headSha.slice(0, 12)} · ${context}\n\n`;
+  const text = wrap(answer.text.trim());
+  const escaped = literal(text);
   // The GitHub review body has a 65,536-character limit.
   const body =
     heading +
-    (escaped.length > 60_000
-      ? `${literal(answer.text.slice(0, 9_000))}\n\nReview text truncated for display.`
-      : escaped);
+    (escaped.length > 60_000 ? `${literal(text.slice(0, 9_000))}\n\nReview text truncated for display.` : escaped) +
+    `\n\n<sub>${usage}</sub>`;
   await core.summary.addRaw(body).write();
   if (publish) {
     await request(

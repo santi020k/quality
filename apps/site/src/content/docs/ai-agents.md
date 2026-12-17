@@ -139,6 +139,10 @@ The defaults are 12,000 and 2,048 respectively. The summary and the
 generation usage, which can differ from its preflight count. Each workflow
 rerun has its own limits. [OpenAI token counting](https://developers.openai.com/api/reference/resources/responses/subresources/input_tokens/methods/count) · [Claude token counting](https://platform.claude.com/docs/en/build-with-claude/token-counting) · [Gemini token counting](https://ai.google.dev/api/tokens)
 
+The review is shown as plain text, wrapped at 100 characters, with the
+provider, model, and token usage in small print below it. Links, HTML, and
+mentions in the model's answer stay literal.
+
 By default the review appears in the workflow job summary. To also post a PR
 review, set `publish-review: true` and grant the review job
 `pull-requests: write`. Each completed invocation posts one comment tied to the
