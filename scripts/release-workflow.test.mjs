@@ -27,6 +27,14 @@ function runStep(jobName, stepName) {
     .join("\n");
 }
 
+/** The fake `quality`: it prints a plan, or fails with a message, or fails silently. */
+function fakeQuality(plan) {
+  if (typeof plan === "string") {
+    return `#!/bin/sh\ncat >&2 <<'LOG'\nChecking the release\n\n${plan}\nLOG\nexit 2\n`;
+  }
+  return plan ? `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(plan)}\nJSON\n` : "#!/bin/sh\nexit 1\n";
+}
+
 /** Runs one workflow step in a repository with a fake `quality` and `gh`. */
 function fixture(t, plan) {
   const directory = mkdtempSync(join(tmpdir(), "quality-release-"));
@@ -50,11 +58,7 @@ function fixture(t, plan) {
   const sha = git("rev-parse", "HEAD");
   const outputs = join(directory, "outputs");
   writeFileSync(outputs, "");
-  writeFileSync(
-    join(directory, "target/debug/quality"),
-    plan ? `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(plan)}\nJSON\n` : "#!/bin/sh\nexit 1\n",
-    { mode: 0o755 },
-  );
+  writeFileSync(join(directory, "target/debug/quality"), fakeQuality(plan), { mode: 0o755 });
   writeFileSync(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "$FAKE_TAG_SHA"\n', { mode: 0o755 });
   return {
     directory,
@@ -96,7 +100,9 @@ for (const [version, prerelease, state, publish] of [
   ["2.0.0", false, "earlier", false],
 ]) {
   test(`preparation forwards the plan for ${version} in state ${state}`, (t) => {
-    const f = fixture(t, { packages: [{ version, tag: `v${version}`, prerelease, state, publish }] });
+    const f = fixture(t, {
+      packages: [{ name: "quality", version, tag: `v${version}`, prerelease, state, publish }],
+    });
     const result = f.run("prepare", "Resolve version");
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(f.outputs(), {
@@ -111,9 +117,34 @@ for (const [version, prerelease, state, publish] of [
 
 test("a failed release plan stops before anything else runs", (t) => {
   const f = fixture(t);
-  assert.notEqual(f.run("prepare", "Resolve version").status, 0);
+  const result = f.run("prepare", "Resolve version");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout, /^::error title=No release plan::quality release publish --dry-run failed/m);
   assert.deepEqual(f.outputs(), {});
 });
+
+test("a waiting quality package names the reason in the error", (t) => {
+  const reason = "quality: `quality` waits for the next release: 2.0.0 has pending changes and no notes";
+  const f = fixture(t, reason);
+  const result = f.run("prepare", "Resolve version");
+  assert.notEqual(result.status, 0);
+  assert.ok(result.stdout.includes(`::error title=No release plan::${reason}\n`), result.stdout);
+  assert.match(result.stderr, /Checking the release/);
+  assert.deepEqual(f.outputs(), {});
+});
+
+for (const [description, packages] of [
+  ["no package", []],
+  ["another package", [{ name: "site", version: "1.0.0", tag: null, prerelease: false, state: null, publish: false }]],
+]) {
+  test(`a plan with ${description} fails instead of skipping the release`, (t) => {
+    const f = fixture(t, { packages });
+    const result = f.run("prepare", "Resolve version");
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /^::error title=Unexpected release plan::/m);
+    assert.deepEqual(f.outputs(), {});
+  });
+}
 
 test("direct prepublish invocation supplies every boolean Action input", () => {
   const source = readFileSync("packages/action/src/main.ts", "utf8");

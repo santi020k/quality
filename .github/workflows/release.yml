@@ -39,9 +39,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          target/debug/quality release publish --package quality --dry-run --format json > "$RUNNER_TEMP/plan.json"
+          plan="$RUNNER_TEMP/plan.json"
+          # A `quality` that waits for the next release fails here, and the error says why.
+          if ! target/debug/quality release publish --package quality --dry-run --format json > "$plan" 2> "$RUNNER_TEMP/plan.log"; then
+            cat "$RUNNER_TEMP/plan.log" >&2
+            # The error is the last line that Quality writes.
+            reason="$(grep -v '^[[:space:]]*$' "$RUNNER_TEMP/plan.log" | tail -n 1 || true)"
+            echo "::error title=No release plan::${reason:-quality release publish --dry-run failed; the log above says why}"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/plan.log" >&2
+          # Every later job reads these outputs, so a plan without `quality` must not skip them silently.
+          if ! jq -e '.packages | length == 1 and .[0].name == "quality"' "$plan" > /dev/null; then
+            jq . "$plan" >&2
+            echo "::error title=Unexpected release plan::the plan must hold exactly the quality package; the log above shows it"
+            exit 1
+          fi
           jq -r '.packages[0] | "release=\(.publish)", "state=\(.state)", "tag=\(.tag)", "version=\(.version)", "prerelease=\(.prerelease)"' \
-            "$RUNNER_TEMP/plan.json" >> "$GITHUB_OUTPUT"
+            "$plan" >> "$GITHUB_OUTPUT"
 
   validate:
     name: Validate release candidate

@@ -77,6 +77,22 @@ test("Rust audits reject warnings without giving pull requests write credentials
   assert.match(workflow, /cargo audit --file Cargo\.lock --deny warnings/);
 });
 
+test("the release pull request job gives its token only to the step that pushes", async () => {
+  const workflow = await readFile(".github/workflows/release-pr.yml", "utf8");
+  const steps = workflow.split(/(?=^ {6}- )/m).slice(1);
+  const last = steps.at(-1);
+  assert.match(steps[0], /uses: actions\/checkout@[0-9a-f]{40} .*\n(?: {8}.*\n)*? {10}persist-credentials: false\n/);
+  for (const step of steps.slice(0, -1)) {
+    assert.doesNotMatch(step, /github\.token|secrets\.|GH_TOKEN|GITHUB_TOKEN/);
+  }
+  assert.match(workflow, /run: pnpm install --frozen-lockfile --ignore-scripts\n/);
+  assert.match(steps.at(-2), /run: cargo build --locked --quiet --package quality\n/);
+  assert.match(last, /GH_TOKEN: \$\{\{ github\.token \}\}\n/);
+  assert.match(last, /npm_config_ignore_scripts: "true"\n/);
+  assert.match(last, /gh auth setup-git\n\s+target\/debug\/quality release pr\n/);
+  assert.doesNotMatch(last, /cargo (?:run|build)/);
+});
+
 test("ordinary PRs use their actual base while release and manual CI stay full", async () => {
   const workflow = await readFile(".github/workflows/ci.yml", "utf8");
   assert.match(workflow, /branches: \[main, "release\/v\*"\]/);
