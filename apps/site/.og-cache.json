@@ -27,8 +27,8 @@
     },
     "commands.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "18bf0d07ae377519450af5b1ca6a78572a3ae519b4f06be16985521802040bc0",
-      "fingerprint": "1f9db9b0d9451d8fd8ce0395c3b88c36d930dd3431c85aa328307969fe5412bb",
+      "digest": "310a7b5b67b62f7d9c67b153de1be224081b1b323ab4144df89c3c2d28ec0377",
+      "fingerprint": "c41b67aa49c91d3ea13a1f6b76a91e194496043d99e20cdfbd26d6761bc5c198",
       "output": "commands.webp"
     },
     "compatibility.webp": {

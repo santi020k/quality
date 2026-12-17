@@ -1,7 +1,7 @@
 ---
 
 title: Commands
-description: Command reference for the Quality CLI.
+description: Every Quality CLI command, from init and check to hooks, release, and deploy.
 ---
 
 ## `quality init`
