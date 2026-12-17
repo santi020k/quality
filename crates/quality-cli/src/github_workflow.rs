@@ -166,7 +166,7 @@ pub fn project_setup(project: &Project, install_command: &str) -> String {
             steps.push("      - name: Install dependencies\n        run: npm ci");
         }
         Some("bun") => {
-            steps.push("      - name: Set up Bun\n        uses: oven-sh/setup-bun@v2");
+            steps.push("      - name: Set up Bun\n        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0");
             steps.push(
                 "      - name: Install dependencies\n        run: bun install --frozen-lockfile",
             );
@@ -176,7 +176,7 @@ pub fn project_setup(project: &Project, install_command: &str) -> String {
 
     if project.has_file("AndroidManifest.xml") {
         steps.push(
-            "      - name: Set up Java\n        uses: actions/setup-java@v5\n        with:\n          distribution: temurin\n          java-version: '17'\n          cache: gradle",
+            "      - name: Set up Java\n        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0\n        with:\n          distribution: temurin\n          java-version: '17'\n          cache: gradle",
         );
     }
     if detected_tool(project, "actionlint") {
@@ -309,6 +309,38 @@ mod tests {
         let install = setup.find("santi020k/tilde v").unwrap();
         let languages = setup.find("\"$HOME/.local/bin/tilde\" install").unwrap();
         assert!(install < languages, "{setup}");
+    }
+
+    /// A tag can move to other code, so every action that a generated workflow uses names a
+    /// commit, and Dependabot updates it with the version in the comment.
+    #[test]
+    fn every_setup_action_is_pinned_to_a_commit() {
+        for lockfile in [
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "package-lock.json",
+            "bun.lock",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            for name in [lockfile, "Cargo.toml", "AndroidManifest.xml"] {
+                std::fs::write(temp.path().join(name), "").unwrap();
+            }
+            let setup = project_setup(&Project::discover(temp.path()).unwrap(), "true");
+            let actions: Vec<&str> = setup
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("uses: "))
+                .collect();
+            assert!(actions.len() >= 3, "{setup}");
+            for action in actions {
+                let (_, reference) = action.split_once('@').expect(action);
+                let (commit, comment) = reference.split_once(" # ").expect(action);
+                assert!(
+                    commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{lockfile}: {action}"
+                );
+                assert!(comment.starts_with('v') || comment == "stable", "{action}");
+            }
+        }
     }
 
     /// Repository files, each a name and its contents.

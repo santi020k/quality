@@ -47,6 +47,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Reports read more clearly. Counts use the right singular or plural. `impact plan` and `check --dry-run` print plain command lines and grouped reasons instead of internal values. Hooks, local CI, and repository reports share the colored marks of `check`, long tool names line up, and results are listed by name. A failure caused by findings that `--report-level` hides now says so.
 
+- Generated workflows pin `oven-sh/setup-bun` and `actions/setup-java` to a commit, like every other action they use, so a moved tag cannot change what runs. Dependabot updates them with the version in the comment.
+
 - Project detection skips folders that Git ignores and nested checkouts, such as agent worktrees, so local runs match CI. Output piped into a reader that stops early, such as `head`, ends quietly instead of with a panic.
 
 - PR reviews from `actions/review` read without scrolling sideways. Long lines wrap at 100 characters, and the provider, model, and token usage move to small print below the review, with thousands separators. The model is asked for plain text without Markdown, because the review is shown literally.
