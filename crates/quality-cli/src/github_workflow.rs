@@ -124,12 +124,9 @@ pub fn validate_single_line(name: &str, value: &str) -> Result<()> {
 }
 
 pub fn project_setup(project: &Project, install_command: &str) -> String {
-    // `tilde install` fetches the languages that tilde.toml names beyond the built-in ones, and
-    // does nothing when there are none. Without them, `tilde check` cannot run.
-    let install_tilde = format!(
-        "      - name: Install tilde\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v{version}/install.sh | sh -s -- santi020k/tilde v{version}\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"\n          \"$HOME/.local/bin/tilde\" install",
-        version = crate::presets::TILDE_VERSION
-    );
+    let package_manager = lockfile_package_manager(project);
+    let install_tilde =
+        detected_tool(project, "tilde").then(|| tilde_setup(project, package_manager));
     let mut steps = Vec::new();
     if install_command
         .split_ascii_whitespace()
@@ -142,32 +139,39 @@ pub fn project_setup(project: &Project, install_command: &str) -> String {
         );
     }
 
-    if project.has_file("pnpm-lock.yaml") {
-        steps.push(
-            "      - name: Install pnpm\n        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6\n        with:\n          run_install: false",
-        );
-        steps.push(
-            "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: pnpm",
-        );
-        steps.push(
-            "      - name: Install dependencies\n        run: pnpm install --frozen-lockfile",
-        );
-    } else if project.has_file("yarn.lock") {
-        steps.push(
-            "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: yarn",
-        );
-        steps.push(
-            "      - name: Install dependencies\n        run: |\n          corepack enable\n          yarn install --immutable",
-        );
-    } else if project.has_file("package-lock.json") {
-        steps.push(
-            "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: npm",
-        );
-        steps.push("      - name: Install dependencies\n        run: npm ci");
-    } else if project.has_file("bun.lock") || project.has_file("bun.lockb") {
-        steps.push("      - name: Set up Bun\n        uses: oven-sh/setup-bun@v2");
-        steps
-            .push("      - name: Install dependencies\n        run: bun install --frozen-lockfile");
+    match package_manager {
+        Some("pnpm") => {
+            steps.push(
+                "      - name: Install pnpm\n        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6\n        with:\n          run_install: false",
+            );
+            steps.push(
+                "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: pnpm",
+            );
+            steps.push(
+                "      - name: Install dependencies\n        run: pnpm install --frozen-lockfile",
+            );
+        }
+        Some("yarn") => {
+            steps.push(
+                "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: yarn",
+            );
+            steps.push(
+                "      - name: Install dependencies\n        run: |\n          corepack enable\n          yarn install --immutable",
+            );
+        }
+        Some("npm") => {
+            steps.push(
+                "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: npm",
+            );
+            steps.push("      - name: Install dependencies\n        run: npm ci");
+        }
+        Some("bun") => {
+            steps.push("      - name: Set up Bun\n        uses: oven-sh/setup-bun@v2");
+            steps.push(
+                "      - name: Install dependencies\n        run: bun install --frozen-lockfile",
+            );
+        }
+        _ => {}
     }
 
     if project.has_file("AndroidManifest.xml") {
@@ -180,8 +184,8 @@ pub fn project_setup(project: &Project, install_command: &str) -> String {
             "      - name: Install actionlint\n        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12",
         );
     }
-    if detected_tool(project, "tilde") {
-        steps.push(&install_tilde);
+    if let Some(step) = &install_tilde {
+        steps.push(step);
     }
     if detected_tool(project, "swiftlint") {
         steps.push("      - name: Install SwiftLint\n        run: brew install swiftlint");
@@ -195,6 +199,77 @@ pub fn project_setup(project: &Project, install_command: &str) -> String {
     } else {
         steps.join("\n\n")
     }
+}
+
+/// The package manager whose lockfile the workflow installs dependencies from.
+fn lockfile_package_manager(project: &Project) -> Option<&'static str> {
+    [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("package-lock.json", "npm"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+    ]
+    .into_iter()
+    .find(|(lockfile, _)| project.has_file(lockfile))
+    .map(|(_, manager)| manager)
+}
+
+/// Installs Tilde and the languages that tilde.toml names beyond the built-in ones. `tilde
+/// install` fetches them and does nothing when there are none; without them, `tilde check`
+/// cannot run.
+fn tilde_setup(project: &Project, package_manager: Option<&str>) -> String {
+    // The dependency install already put the package's `tilde` in node_modules/.bin, where
+    // Quality runs it, so downloading another release would add a second version to keep.
+    if let Some(manager) = package_manager.filter(|manager| {
+        links_node_modules(&project.root, manager) && declares_tilde_package(&project.root)
+    }) {
+        let runner = std::iter::once(manager)
+            .chain(crate::config::local_binary_prefix(manager).iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        return format!(
+            "      - name: Install tilde languages\n        run: {runner} tilde install"
+        );
+    }
+    format!(
+        "      - name: Install tilde\n        run: |\n          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v{version}/install.sh | sh -s -- santi020k/tilde v{version}\n          echo \"$HOME/.local/bin\" >> \"$GITHUB_PATH\"\n          \"$HOME/.local/bin/tilde\" install",
+        version = crate::presets::TILDE_VERSION
+    )
+}
+
+/// Whether the root package.json installs `@santi020k/tilde`. Quality runs a package's `tilde`
+/// from the root node_modules/.bin, and a peer dependency is not always installed.
+fn declares_tilde_package(root: &Path) -> bool {
+    std::fs::read_to_string(root.join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|manifest| {
+            ["dependencies", "devDependencies", "optionalDependencies"]
+                .into_iter()
+                .any(|field| {
+                    manifest
+                        .get(field)
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|dependencies| dependencies.contains_key("@santi020k/tilde"))
+                })
+        })
+}
+
+/// Whether the dependency install links packages into node_modules, where Quality looks for
+/// their binaries. Yarn 2 and later use Plug'n'Play, which writes no node_modules/.bin, unless
+/// .yarnrc.yml chooses another linker.
+fn links_node_modules(root: &Path, manager: &str) -> bool {
+    manager != "yarn"
+        || std::fs::read_to_string(root.join(".yarnrc.yml"))
+            .ok()
+            .and_then(|text| yaml_serde::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|settings| {
+                settings
+                    .get("nodeLinker")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|linker| matches!(linker, "node-modules" | "pnpm"))
+            })
 }
 
 fn detected_tool(project: &Project, id: &str) -> bool {
@@ -234,5 +309,105 @@ mod tests {
         let install = setup.find("santi020k/tilde v").unwrap();
         let languages = setup.find("\"$HOME/.local/bin/tilde\" install").unwrap();
         assert!(install < languages, "{setup}");
+    }
+
+    /// Repository files, each a name and its contents.
+    type Files<'a> = &'a [(&'a str, &'a str)];
+
+    fn setup_with(files: Files) -> String {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("tilde.toml"),
+            "languages = [\"en\", \"es\"]\n",
+        )
+        .unwrap();
+        for (name, contents) in files {
+            std::fs::write(temp.path().join(name), contents).unwrap();
+        }
+        let project = Project::discover(temp.path()).unwrap();
+        project_setup(&project, "true")
+    }
+
+    #[test]
+    fn tilde_from_the_package_manager_installs_its_languages_without_a_second_release() {
+        let manifest = (
+            "package.json",
+            r#"{"devDependencies":{"@santi020k/tilde":"1.1.0"}}"#,
+        );
+        let cases: [(Files, &str, &str); 4] = [
+            (
+                &[manifest, ("pnpm-lock.yaml", "")],
+                "pnpm install --frozen-lockfile",
+                "run: pnpm exec tilde install",
+            ),
+            (
+                &[manifest, ("package-lock.json", "")],
+                "npm ci",
+                "run: npm exec --no -- tilde install",
+            ),
+            (
+                &[
+                    manifest,
+                    ("yarn.lock", ""),
+                    (".yarnrc.yml", "nodeLinker: node-modules\n"),
+                ],
+                "yarn install --immutable",
+                "run: yarn exec tilde install",
+            ),
+            (
+                &[manifest, ("bun.lock", "")],
+                "bun install --frozen-lockfile",
+                "run: bun x --no-install tilde install",
+            ),
+        ];
+        for (files, dependencies, languages) in cases {
+            let setup = setup_with(files);
+            assert!(!setup.contains("install.sh"), "{files:?}: {setup}");
+            assert!(!setup.contains(".local/bin"), "{files:?}: {setup}");
+            let installed = setup.find(dependencies).unwrap();
+            let languages = setup.find(languages).unwrap();
+            assert!(installed < languages, "{files:?}: {setup}");
+        }
+    }
+
+    #[test]
+    fn tilde_keeps_its_installer_when_the_package_manager_does_not_install_it() {
+        let version = crate::presets::TILDE_VERSION;
+        let installer = format!("santi020k/tilde/v{version}/install.sh");
+        let manifest = (
+            "package.json",
+            r#"{"devDependencies":{"@santi020k/tilde":"1.1.0"}}"#,
+        );
+        let cases: [Files; 6] = [
+            // No lockfile, so the workflow installs no dependencies.
+            &[manifest],
+            // Yarn's Plug'n'Play, its default, writes no node_modules/.bin for Quality.
+            &[manifest, ("yarn.lock", "")],
+            &[
+                manifest,
+                ("yarn.lock", ""),
+                (".yarnrc.yml", "nodeLinker: pnp\n"),
+            ],
+            // Dependencies are installed, but not Tilde.
+            &[
+                ("package.json", r#"{"devDependencies":{"cspell":"10.0.0"}}"#),
+                ("pnpm-lock.yaml", ""),
+            ],
+            // A peer dependency is not always installed.
+            &[
+                (
+                    "package.json",
+                    r#"{"peerDependencies":{"@santi020k/tilde":"1.1.0"}}"#,
+                ),
+                ("package-lock.json", ""),
+            ],
+            // A lockfile without a manifest at the root.
+            &[("yarn.lock", "")],
+        ];
+        for files in cases {
+            let setup = setup_with(files);
+            assert!(setup.contains(&installer), "{files:?}: {setup}");
+            assert!(!setup.contains("tilde languages"), "{files:?}: {setup}");
+        }
     }
 }

@@ -121,7 +121,8 @@ The generated workflow:
 1. Checks out complete Git history for change detection.
 2. Selects macOS for Swift repositories and Linux otherwise.
 3. Sets up the detected package manager and installs frozen dependencies.
-4. Sets up detected Rust, Java/Gradle, SwiftLint, SwiftFormat, and Actionlint requirements.
+4. Sets up detected Rust, Java/Gradle, SwiftLint, SwiftFormat, Actionlint, and
+   [Tilde](/adapters/#tilde) requirements.
 5. Installs `quality` using the command you supplied.
 6. Runs `quality doctor` to expose environment problems.
 7. Checks pull-request changes against the base branch.

@@ -185,9 +185,15 @@ the lockfile:
 npm install --save-dev @santi020k/tilde
 ```
 
-`quality ci github` and `quality release workflow` add the installation step to
-the workflows they generate. It also runs `tilde install`, which installs the
-languages that `tilde.toml` names and does nothing when there are none. In a
+`quality ci github` and `quality release workflow` set up Tilde in the workflows
+they generate, and run `tilde install`, which installs the languages that
+`tilde.toml` names and does nothing when there are none. When the root
+`package.json` lists `@santi020k/tilde` and the workflow installs dependencies
+from a lockfile, that install provides Tilde, and the workflow runs
+`tilde install` with the package manager, for example `pnpm exec tilde install`.
+Yarn qualifies only when `.yarnrc.yml` sets `nodeLinker` to `node-modules` or
+`pnpm`, because Plug'n'Play writes no `node_modules/.bin` for Quality to run.
+Otherwise the workflow installs Tilde with the installer above first. In a
 workflow you write yourself, run `tilde install` before Quality when `tilde.toml`
 names a language other than English, or use Tilde's Action. With `args` empty, it
 installs Tilde and those languages, caches them, and leaves the check to Quality:
