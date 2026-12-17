@@ -1,9 +1,10 @@
 ---
 /**
  * The homepage's example run: `quality check --changed origin/main` as a person sees it in a
- * terminal. The marks, names, times, and summary come from a real run of Quality 3.0.0 on a demo
- * repository with a Cargo crate, a Swift file, a TypeScript module, and a GitHub Actions workflow.
- * Record it again when the terminal report changes; never edit a number by hand.
+ * terminal. The marks, names, times, and summary come from a real run of Quality 4.0.0 and Tilde
+ * 0.6.0 on a demo repository with a Cargo crate, a Swift file, a TypeScript module, and a GitHub
+ * Actions workflow: the run with the median times of five. Record it again when the terminal
+ * report changes; never edit a number by hand.
  *
  * The bars draw each recorded time on one scale. They are decoration: the times are the text.
  */
@@ -14,15 +15,15 @@ const [program, ...options] = command.split(" --");
 const run = {
   scope: "Changed files: 4 against origin/main",
   tools: [
-    { name: "Actionlint", seconds: 0.06 },
-    { name: "Biome", seconds: 0.29 },
-    { name: "Clippy", seconds: 0.23 },
-    { name: "Cargo fmt", seconds: 0.29 },
-    { name: "CSpell", seconds: 1.95 },
-    { name: "SwiftFormat", seconds: 0.08 },
-    { name: "SwiftLint", seconds: 0.25 },
+    { name: "Actionlint", seconds: 0.03 },
+    { name: "Biome", seconds: 0.06 },
+    { name: "Cargo fmt", seconds: 0.05 },
+    { name: "Clippy", seconds: 0.04 },
+    { name: "SwiftFormat", seconds: 0.01 },
+    { name: "SwiftLint", seconds: 0.06 },
+    { name: "Tilde", seconds: 0.01 },
   ],
-  timing: "Ran 7 tools in 1.95s wall, 3.15s of task time.",
+  timing: "Ran 7 tools in 0.06s wall, 0.25s of task time.",
 };
 const longest = Math.max(...run.tools.map((tool) => tool.seconds));
 ---
