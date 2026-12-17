@@ -31,6 +31,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Read `santi-og audit --json` and `santi-og inspect --json` with the `santi-og-json` parser. A repository task can now report built-site metadata and social image problems with their severity, audit code, and route, and problems on deployed pages with their URL. With `--sitemap`, inspection also reports checks that compare pages and pages that could not be fetched. See [built-in adapters](https://quality.santi020k.com/adapters/#built-in-adapters).
 
+- Check the social and search metadata of live pages with the shared `actions/inspect-metadata` Action. Run it after a deploy or on a schedule. It runs the [`@santi020k/og`](https://og.santi020k.com/docs/) inspector without adding it to your dependencies, can also inspect the pages in each site's sitemap, and fails the job on errors and, by default, warnings. See [inspect production metadata](https://quality.santi020k.com/github-actions/#inspect-production-metadata).
+
 ### Patch Changes
 
 - Bundle `semver` 7.8.6 in the Action to fix a [denial of service in version range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). ([8a9f274](https://github.com/santi020k/quality/commit/8a9f274887e86f80ad0e2c31d743e4df947cbd89))
