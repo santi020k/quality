@@ -62,74 +62,11 @@ pub enum Command {
         format: Option<OutputFormat>,
     },
     /// Run every applicable analyzer.
-    Check {
-        /// Preview the check commands without executing analyzers (text output only).
-        #[arg(long, conflicts_with_all = ["format", "report"])]
-        dry_run: bool,
-        /// Include selection and scope reasons in the preview.
-        #[arg(long, requires = "dry_run")]
-        explain: bool,
-        #[command(flatten)]
-        adapters: AdapterSelection,
-        #[command(flatten)]
-        execution: ExecutionOptions,
-        #[arg(long, value_enum)]
-        format: Option<OutputFormat>,
-        /// Also write a SARIF report without changing console output.
-        #[arg(long, value_name = "PATH")]
-        report: Option<PathBuf>,
-        /// Stop scheduling on failure and finish active checks. With a baseline, evaluate the complete run.
-        #[arg(long)]
-        fail_fast: bool,
-        /// Check files changed since BASE. With no BASE, include local changes since HEAD.
-        #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
-        changed: Option<String>,
-        /// Lowest severity shown in human, GitHub, and SARIF reports.
-        #[arg(long, value_enum, default_value_t = Severity::Info)]
-        report_level: Severity,
-        /// Lowest diagnostic severity that makes the command fail.
-        #[arg(long, value_enum, default_value_t = Severity::Info)]
-        fail_level: Severity,
-        /// Fail when no check adapters are configured, while allowing changed scopes to skip work.
-        #[arg(long)]
-        require_checks: bool,
-        /// Run selected checks without reading or writing the result cache.
-        #[arg(long)]
-        no_cache: bool,
-    },
+    Check(CheckArgs),
     /// Format the project or verify formatting without changing files.
-    Format {
-        #[command(flatten)]
-        adapters: AdapterSelection,
-        #[command(flatten)]
-        execution: ExecutionOptions,
-        /// Only check formatting; do not change files.
-        #[arg(long)]
-        check: bool,
-        #[arg(long, value_enum)]
-        format: Option<OutputFormat>,
-        /// Also write a SARIF report without changing console output.
-        #[arg(long, value_name = "PATH")]
-        report: Option<PathBuf>,
-        /// Format files changed since BASE. With no BASE, include local changes since HEAD.
-        #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
-        changed: Option<String>,
-    },
+    Format(FormatArgs),
     /// Apply safe fixes exposed by configured tools.
-    Fix {
-        #[command(flatten)]
-        adapters: AdapterSelection,
-        #[command(flatten)]
-        execution: ExecutionOptions,
-        #[arg(long, value_enum)]
-        format: Option<OutputFormat>,
-        /// Also write a SARIF report without changing console output.
-        #[arg(long, value_name = "PATH")]
-        report: Option<PathBuf>,
-        /// Fix files changed since BASE. With no BASE, include local changes since HEAD.
-        #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
-        changed: Option<String>,
-    },
+    Fix(FixArgs),
     /// Record existing findings so adoption can focus on new regressions.
     Baseline {
         #[command(subcommand)]
@@ -201,6 +138,78 @@ pub enum Command {
         #[arg(last = true, value_name = "GIT_ARGS")]
         args: Vec<OsString>,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// Preview the check commands without executing analyzers (text output only).
+    #[arg(long, conflicts_with_all = ["format", "report"])]
+    pub dry_run: bool,
+    /// Include selection and scope reasons in the preview.
+    #[arg(long, requires = "dry_run")]
+    pub explain: bool,
+    #[command(flatten)]
+    pub adapters: AdapterSelection,
+    #[command(flatten)]
+    pub execution: ExecutionOptions,
+    #[arg(long, value_enum)]
+    pub format: Option<OutputFormat>,
+    /// Also write a SARIF report without changing console output.
+    #[arg(long, value_name = "PATH")]
+    pub report: Option<PathBuf>,
+    /// Stop scheduling on failure and finish active checks. With a baseline, evaluate the complete run.
+    #[arg(long)]
+    pub fail_fast: bool,
+    /// Check files changed since BASE. With no BASE, include local changes since HEAD.
+    #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
+    pub changed: Option<String>,
+    /// Lowest severity shown in human, GitHub, and SARIF reports.
+    #[arg(long, value_enum, default_value_t = Severity::Info)]
+    pub report_level: Severity,
+    /// Lowest diagnostic severity that makes the command fail.
+    #[arg(long, value_enum, default_value_t = Severity::Info)]
+    pub fail_level: Severity,
+    /// Fail when no check adapters are configured, while allowing changed scopes to skip work.
+    #[arg(long)]
+    pub require_checks: bool,
+    /// Run selected checks without reading or writing the result cache.
+    #[arg(long)]
+    pub no_cache: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct FormatArgs {
+    #[command(flatten)]
+    pub adapters: AdapterSelection,
+    #[command(flatten)]
+    pub execution: ExecutionOptions,
+    /// Only check formatting; do not change files.
+    #[arg(long)]
+    pub check: bool,
+    #[arg(long, value_enum)]
+    pub format: Option<OutputFormat>,
+    /// Also write a SARIF report without changing console output.
+    #[arg(long, value_name = "PATH")]
+    pub report: Option<PathBuf>,
+    /// Format files changed since BASE. With no BASE, include local changes since HEAD.
+    #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
+    pub changed: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct FixArgs {
+    #[command(flatten)]
+    pub adapters: AdapterSelection,
+    #[command(flatten)]
+    pub execution: ExecutionOptions,
+    #[arg(long, value_enum)]
+    pub format: Option<OutputFormat>,
+    /// Also write a SARIF report without changing console output.
+    #[arg(long, value_name = "PATH")]
+    pub report: Option<PathBuf>,
+    /// Fix files changed since BASE. With no BASE, include local changes since HEAD.
+    #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
+    pub changed: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]

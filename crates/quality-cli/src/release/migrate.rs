@@ -445,7 +445,7 @@ pub fn workflow(
         "curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/santi020k/quality/v{version}/install.sh | sh -s -- santi020k/quality v{version}"
     );
     let install = install.unwrap_or(&default_install);
-    crate::validate_single_line("--install", install)?;
+    crate::github_workflow::validate_single_line("--install", install)?;
     let npm = config
         .packages
         .values()
@@ -466,7 +466,7 @@ pub fn workflow(
         .replace("__QUALITY_RELEASE_PERMISSIONS__", &permissions)
         .replace(
             "__QUALITY_PROJECT_SETUP__",
-            &crate::github_project_setup(&project, install),
+            &crate::github_workflow::project_setup(&project, install),
         )
         .replace("__QUALITY_INSTALL_COMMAND__", install);
     crate::atomic::write(&path, workflow.as_bytes())?;

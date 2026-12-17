@@ -18,6 +18,7 @@
     "crates/quality-cli/src/impact.rs",
     "crates/quality-cli/src/cli.rs",
     "crates/quality-cli/src/git.rs",
+    "crates/quality-cli/src/commands.rs",
     "crates/quality-cli/src/main.rs",
     "apps/site/public/",
     "pawl.config.json",
