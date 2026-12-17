@@ -69,7 +69,10 @@ credits leaves a warning, and the other one still reviews.
 Each review reads at most 100,000 input tokens and leaves out generated files, such
 as the Action bundles, lockfiles and site images. To review a large release, set the
 repository variable `QUALITY_REVIEW_MAX_INPUT_TOKENS`, for example to `1000000`, and
-delete it once the release is merged. A pull request from a `release/` branch runs the
+delete it once the release is merged. A model's context window holds its output too, so
+a 1,000,000-token model reviews at most about 984,000 input tokens. If the release is
+larger, set `QUALITY_REVIEW_EXCLUDE` to more patterns to leave out, one per line, such
+as `*.md`, and delete it with the limit. A pull request from a `release/` branch runs the
 reviewer from its own head, so the release tests the reviewer it ships. Other pull
 requests run the reviewer from their base.
 
