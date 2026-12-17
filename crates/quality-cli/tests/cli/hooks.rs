@@ -404,13 +404,29 @@ fn hooks_respect_an_inherited_hooks_path_without_writing_to_it() {
     }
 }
 
+/// A path as a quoted YAML string, whatever its separators and spaces.
+fn yaml_path(path: &std::path::Path) -> String {
+    serde_json::to_string(&path.display().to_string()).unwrap()
+}
+
+fn assert_hook_passed(output: &std::process::Output) {
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn hook_steps_in_a_worktree_leave_its_repository_alone() {
     let temp = tempfile::tempdir().unwrap();
     let main = temp.path().join("main");
-    let worktree = temp.path().join("worktree");
+    let worktree = temp.path().join("work tree");
     let fixture = temp.path().join("fixture");
     fs::create_dir(&main).unwrap();
+    fs::create_dir(&fixture).unwrap();
+    fs::write(fixture.join("file"), "fixture").unwrap();
     initialize_git(&main);
     git(
         &main,
@@ -427,48 +443,87 @@ fn hook_steps_in_a_worktree_leave_its_repository_alone() {
             worktree.to_str().unwrap(),
         ],
     );
-    fs::write(fixture.with_extension("txt"), "fixture").unwrap();
+    // Like a test suite that creates a repository of its own.
     fs::write(
         worktree.join("quality.yml"),
         format!(
-            "version: 1\nhooks:\n  pre-push:\n    steps:\n      - command: git\n        args: [init, --quiet, {fixture}]\n      - command: sh\n        args: [-c, 'cp {fixture}.txt {fixture}/file && git -C {fixture} add file']\n",
-            fixture = fixture.display()
+            "version: 1\nhooks:\n  pre-push:\n    steps:\n      - command: git\n        args: [init, --quiet, {fixture}]\n      - command: git\n        args: [-C, {fixture}, add, file]\n",
+            fixture = yaml_path(&fixture)
         ),
     )
     .unwrap();
-    let index = main.join(".git/worktrees/worktree/index");
+    // Git names the worktree's own directory, so ask it rather than guess.
+    let git_directory = isolated_command("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .output()
+        .unwrap();
+    let git_directory =
+        std::path::PathBuf::from(String::from_utf8_lossy(&git_directory.stdout).trim_end());
+    let index = git_directory.join("index");
     let index_before = fs::read(&index).unwrap();
 
-    // What Git exports to a hook in a linked worktree.
+    // What Git exports to a hook in a linked worktree: its repository and its usual index.
     let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
         .current_dir(&worktree)
         .args(["hooks", "run", "pre-push", "origin", "fixture"])
-        .env("GIT_DIR", main.join(".git/worktrees/worktree"))
+        .env("GIT_DIR", &git_directory)
         .env("GIT_INDEX_FILE", &index)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_hook_passed(&output);
 
     let bare = isolated_command("git")
-        .args([
-            "-C",
-            main.to_str().unwrap(),
-            "config",
-            "--bool",
-            "core.bare",
-        ])
+        .arg("-C")
+        .arg(&main)
+        .args(["config", "--bool", "core.bare"])
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&bare.stdout).trim(), "false");
     assert_eq!(fs::read(&index).unwrap(), index_before);
     let staged = isolated_command("git")
-        .args(["-C", fixture.to_str().unwrap(), "ls-files"])
+        .arg("-C")
+        .arg(&fixture)
+        .arg("ls-files")
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "file");
+}
+
+#[test]
+fn a_pre_commit_step_sees_the_temporary_index_of_the_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("work");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    initialize_git(&root);
+    git(
+        &root,
+        &["commit", "--quiet", "--allow-empty", "-m", "initial"],
+    );
+    fs::write(root.join("staged.txt"), "staged").unwrap();
+    // `git commit -a` and `git commit <paths>` stage into a temporary index and give the hook
+    // its path, relative to the top of the work tree. The usual index never has this file.
+    let index = ".git/next-index-1.lock";
+    let added = isolated_command("git")
+        .current_dir(&root)
+        .env("GIT_INDEX_FILE", index)
+        .args(["add", "staged.txt"])
+        .output()
+        .unwrap();
+    assert_hook_passed(&added);
+    // From a subdirectory, so a relative index path would miss.
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [ls-files, --error-unmatch, ../staged.txt]\n        working_directory: sub\n",
+    )
+    .unwrap();
+
+    let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(&root)
+        .args(["hooks", "run", "pre-commit"])
+        .env("GIT_INDEX_FILE", index)
+        .output()
+        .unwrap();
+    assert_hook_passed(&output);
 }

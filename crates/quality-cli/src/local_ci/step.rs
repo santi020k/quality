@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
@@ -12,6 +12,65 @@ use crate::capture::{OutputReader, Retain};
 use crate::config::HookStepConfig;
 use crate::diagnostics::{self, Diagnostic, StreamCapture, ToolOutput};
 
+/// What a step keeps of the variables with which Git tells a hook where its repository is.
+/// In a linked worktree, Git sets `GIT_DIR`, which would follow a step's Git commands into
+/// other directories: `git init` in a test fixture would mark the repository of the hook bare.
+/// So a step finds the repository from its own directory, as in CI. A commit from a temporary
+/// index, such as `git commit -a` or `git commit <paths>`, is the exception: the step keeps
+/// `GIT_INDEX_FILE`, as an absolute path, so it sees what the commit will contain.
+pub(super) struct HookRepository {
+    temporary_index: Option<PathBuf>,
+}
+
+impl HookRepository {
+    pub(super) fn from_environment(root: &Path) -> Self {
+        let Some(value) = std::env::var_os("GIT_INDEX_FILE").filter(|value| !value.is_empty())
+        else {
+            return Self {
+                temporary_index: None,
+            };
+        };
+        // Git resolves a relative index from the directory that it runs the hook in.
+        let index = std::env::current_dir().map_or_else(
+            |_| PathBuf::from(&value),
+            |directory| directory.join(&value),
+        );
+        // The index that Git uses for `root` without the hook's variables. A path in a linked
+        // worktree is already absolute, and `join` keeps it.
+        let default = crate::git::output(root, &["rev-parse", "--git-path", "index"])
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| root.join(String::from_utf8_lossy(&output.stdout).trim_end()));
+        let temporary = !default.is_some_and(|default| same_file(&default, &index));
+        Self {
+            temporary_index: temporary.then_some(index),
+        }
+    }
+
+    fn apply(&self, command: &mut Command) {
+        for variable in crate::git::REPOSITORY_VARIABLES {
+            command.env_remove(variable);
+        }
+        if let Some(index) = &self.temporary_index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+    }
+}
+
+/// What a step's process takes from the hook: Git's push input, and what it keeps of the
+/// variables that locate the repository of the hook.
+pub(super) struct StepEnvironment {
+    pub(super) input: pre_push::HookInput,
+    pub(super) repository: HookRepository,
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
 pub(super) fn execute_step(
     root: &Path,
     hook_name: &str,
@@ -19,7 +78,7 @@ pub(super) fn execute_step(
     step: &HookStepConfig,
     hook_args: &[OsString],
     max_output_bytes: usize,
-    input: &pre_push::HookInput,
+    environment: &StepEnvironment,
 ) -> LocalCiStepResult {
     let started = Instant::now();
     let directory = step
@@ -38,13 +97,10 @@ pub(super) fn execute_step(
         .env("QUALITY_LOCAL_CI", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // A step runs in its directory under the root, so Git finds the repository from there,
-    // as it does in CI. The repository of the hook must not follow it into other directories.
-    for variable in crate::git::REPOSITORY_VARIABLES {
-        command.env_remove(variable);
-    }
+    environment.repository.apply(&mut command);
 
-    match input
+    match environment
+        .input
         .configure(root, &mut command)
         .and_then(|()| command.spawn())
         .and_then(|child| read_output(child, max_output_bytes))
