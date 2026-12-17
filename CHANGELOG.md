@@ -29,7 +29,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Deploy only what changed in a monorepo with `quality deploy`. It compares each target with its own last successful deployment, so a failed one stays pending. It follows workspace packages, `turbo.json`, and the dependencies each app installs, builds the selected apps in one Turbo run, and runs your deploy commands in order. It can then check that the live site responds and serves the new commit. Turborepo is optional. The plan needs no installed dependencies. See the [deployments guide](https://quality.santi020k.com/deployments/).
 
-- Read `santi-og audit --json` with the `santi-og-json` parser. A repository task can now report built-site metadata and social image problems with their severity, audit code, and route. See [built-in adapters](https://quality.santi020k.com/adapters/#built-in-adapters).
+- Read `santi-og audit --json` and `santi-og inspect --json` with the `santi-og-json` parser. A repository task can now report built-site metadata and social image problems with their severity, audit code, and route, and problems on deployed pages with their URL. With `--sitemap`, inspection also reports checks that compare pages and pages that could not be fetched. See [built-in adapters](https://quality.santi020k.com/adapters/#built-in-adapters).
 
 ### Patch Changes
 

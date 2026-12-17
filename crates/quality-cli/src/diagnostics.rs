@@ -817,14 +817,27 @@ fn parse_santi_og_json(
     output: &str,
 ) -> Option<Vec<Diagnostic>> {
     let result = serde_json::from_str::<serde_json::Value>(output).ok()?;
-    let command = result.get("command").and_then(serde_json::Value::as_str);
-    // `santi-og audit --json` names no command; its audited pages identify it.
-    if command.is_none() && result.get("pages").is_some_and(serde_json::Value::is_array) {
-        return parse_santi_og_audit(tool, root, working_directory, &result);
+    match result.get("command").and_then(serde_json::Value::as_str) {
+        Some("check") => parse_santi_og_check(tool, root, working_directory, &result),
+        Some("audit") => parse_santi_og_audit(tool, root, working_directory, &result),
+        Some("inspect") => parse_santi_og_inspection(tool, &result),
+        Some(_) => None,
+        // Releases before 2.0 name no command in audits and inspections.
+        None if result.get("issues").is_some() => {
+            parse_santi_og_audit(tool, root, working_directory, &result)
+        }
+        None if result.get("checks").is_some() => parse_santi_og_inspection(tool, &result),
+        None => None,
     }
-    if command != Some("check") {
-        return None;
-    }
+}
+
+/// Missing or stale images reported by `santi-og check --json`.
+fn parse_santi_og_check(
+    tool: &str,
+    root: &Path,
+    working_directory: &Path,
+    result: &serde_json::Value,
+) -> Option<Vec<Diagnostic>> {
     let config = result.get("config").and_then(serde_json::Value::as_str);
     let stale = result.get("stale")?.as_array()?;
     Some(
@@ -879,6 +892,75 @@ fn parse_santi_og_audit(
             })
         })
         .collect()
+}
+
+/// Findings of `santi-og inspect --json`, which fetches deployed pages. A page is not
+/// a repository file, so each finding names its URL instead of a path. With
+/// `--sitemap` the report also holds checks that compare pages and pages that could
+/// not be fetched. As in audits, an unreadable check makes the whole report unreadable.
+fn parse_santi_og_inspection(tool: &str, result: &serde_json::Value) -> Option<Vec<Diagnostic>> {
+    let mut diagnostics = Vec::new();
+    let Some(pages) = result.get("pages") else {
+        let url = inspected_url(result)?;
+        push_inspection_checks(tool, Some(url), result.get("checks")?, &mut diagnostics)?;
+        return Some(diagnostics);
+    };
+    for page in pages.as_array()? {
+        let url = inspected_url(page)?;
+        push_inspection_checks(tool, Some(url), page.get("checks")?, &mut diagnostics)?;
+    }
+    push_inspection_checks(tool, None, result.get("checks")?, &mut diagnostics)?;
+    for failure in result.get("failures")?.as_array()? {
+        let text = |name: &str| failure.get(name).and_then(serde_json::Value::as_str);
+        diagnostics.push(Diagnostic {
+            tool: tool.to_owned(),
+            path: None,
+            line: None,
+            column: None,
+            severity: "error".to_owned(),
+            message: format!("{}: {}", text("url")?, text("error")?),
+            rule: Some("inspection-failed".to_owned()),
+        });
+    }
+    Some(diagnostics)
+}
+
+/// The page an inspection describes, after any redirects.
+fn inspected_url(page: &serde_json::Value) -> Option<&str> {
+    page.get("finalUrl")
+        .or_else(|| page.get("requestedUrl"))
+        .and_then(serde_json::Value::as_str)
+}
+
+/// Adds every check that did not pass; passing checks are not findings.
+fn push_inspection_checks(
+    tool: &str,
+    url: Option<&str>,
+    checks: &serde_json::Value,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<()> {
+    for check in checks.as_array()? {
+        let text = |name: &str| check.get(name).and_then(serde_json::Value::as_str);
+        let (code, message) = (text("code")?, text("message")?);
+        let severity = match text("status")? {
+            "pass" => continue,
+            "warning" => "warning",
+            _ => "error",
+        };
+        diagnostics.push(Diagnostic {
+            tool: tool.to_owned(),
+            path: None,
+            line: None,
+            column: None,
+            severity: severity.to_owned(),
+            message: match url {
+                Some(url) => format!("{url}: {message}"),
+                None => message.to_owned(),
+            },
+            rule: Some(code.to_owned()),
+        });
+    }
+    Some(())
 }
 
 fn normalize_path(root: &Path, working_directory: &Path, value: &str) -> String {
@@ -1379,39 +1461,143 @@ mod tests {
 
     #[test]
     fn parses_santi_og_audit_issues_with_their_route_and_code() {
-        let (found, baseline_safe) = parse_diagnostics(
-            DiagnosticParser::SantiOgJson,
-            "og-audit",
-            Path::new("/project/apps/site"),
-            r#"{"directory":"/project/apps/site/dist","errors":1,"issues":[{"code":"missing-image","file":"/project/apps/site/dist/docs/index.html","message":"Missing og:image.","route":"/docs/","severity":"error"},{"code":"long-title","file":"/project/apps/site/dist/index.html","message":"Title is long.","route":"/","severity":"warning"}],"pages":[],"passed":false,"warnings":1}"#,
-            true,
-        );
+        // 2.0 names the command; earlier releases print the same report without it.
+        for command in [r#""command":"audit","#, ""] {
+            let (found, baseline_safe) = parse_diagnostics(
+                DiagnosticParser::SantiOgJson,
+                "og-audit",
+                Path::new("/project/apps/site"),
+                &format!(
+                    r#"{{{command}"directory":"/project/apps/site/dist","errors":1,"issues":[{{"code":"missing-image","file":"/project/apps/site/dist/docs/index.html","message":"Missing og:image.","route":"/docs/","severity":"error"}},{{"code":"long-title","file":"/project/apps/site/dist/index.html","message":"Title is long.","route":"/","severity":"warning"}}],"pages":[],"passed":false,"warnings":1}}"#
+                ),
+                true,
+            );
 
-        assert!(baseline_safe);
-        assert_eq!(found.len(), 2);
-        assert_eq!(
-            found[0].path.as_deref(),
-            Some("apps/site/dist/docs/index.html")
-        );
-        assert_eq!(found[0].severity, "error");
-        assert_eq!(found[0].rule.as_deref(), Some("missing-image"));
-        assert_eq!(found[0].message, "/docs/: Missing og:image.");
-        assert_eq!(found[1].severity, "warning");
+            assert!(baseline_safe, "{command}");
+            assert_eq!(found.len(), 2, "{command}");
+            assert_eq!(
+                found[0].path.as_deref(),
+                Some("apps/site/dist/docs/index.html")
+            );
+            assert_eq!(found[0].severity, "error");
+            assert_eq!(found[0].rule.as_deref(), Some("missing-image"));
+            assert_eq!(found[0].message, "/docs/: Missing og:image.");
+            assert_eq!(found[1].severity, "warning");
+        }
     }
 
     #[test]
     fn an_unreadable_santi_og_audit_issue_is_never_dropped() {
         for issues in [r#"[{"code":"missing-image"}]"#, "null"] {
+            for command in [r#""command":"audit","#, ""] {
+                let parsed = parse_captured(
+                    DiagnosticParser::SantiOgJson,
+                    "og-audit",
+                    Path::new(PROJECT),
+                    &format!(r#"{{{command}"issues":{issues},"pages":[]}}"#),
+                    StreamCapture::Complete,
+                    "",
+                    false,
+                );
+                assert!(parsed.unreadable, "{command}{issues}");
+            }
+        }
+    }
+
+    const SANTI_OG_PAGE: &str = r#"{"checks":[{"code":"title","label":"Title","message":"Title is present.","status":"pass"},{"code":"theme-color","label":"Theme color","message":"\"glowing\" is not a CSS color.","status":"warning"},{"code":"og-image","label":"Open Graph image","message":"Missing og:image.","status":"error"}],"finalUrl":"https://example.com/docs/","requestedUrl":"https://example.com/docs","score":72,"summary":{"error":1,"pass":1,"warning":1}}"#;
+
+    #[test]
+    fn parses_santi_og_inspection_checks_with_their_url() {
+        // 2.0 names the command; 1.x printed the same page without it.
+        for output in [
+            format!(
+                r#"{{"command":"inspect",{}"#,
+                SANTI_OG_PAGE.trim_start_matches('{')
+            ),
+            SANTI_OG_PAGE.to_owned(),
+        ] {
+            let (found, baseline_safe) = parse_diagnostics(
+                DiagnosticParser::SantiOgJson,
+                "og-inspect",
+                Path::new(PROJECT),
+                &output,
+                true,
+            );
+
+            assert!(baseline_safe);
+            // Passing checks are not findings.
+            assert_eq!(found.len(), 2);
+            assert_eq!(found[0].severity, "warning");
+            assert_eq!(found[0].rule.as_deref(), Some("theme-color"));
+            assert_eq!(
+                found[0].message,
+                r#"https://example.com/docs/: "glowing" is not a CSS color."#
+            );
+            assert_eq!(found[1].severity, "error");
+            assert_eq!(found[1].rule.as_deref(), Some("og-image"));
+            // A deployed page is not a repository file.
+            assert_eq!(found[1].path, None);
+        }
+    }
+
+    #[test]
+    fn parses_santi_og_site_inspection_pages_shared_checks_and_failures() {
+        let output = format!(
+            r#"{{"command":"inspect","checks":[{{"code":"duplicate-title","label":"Unique titles","message":"2 pages share the title Home.","status":"error"}}],"failures":[{{"error":"Request timed out.","url":"https://example.com/slow/"}}],"pages":[{SANTI_OG_PAGE}],"score":0,"sitemaps":["https://example.com/sitemap.xml"],"summary":{{"error":3,"pass":1,"warning":1}}}}"#
+        );
+        let (found, baseline_safe) = parse_diagnostics(
+            DiagnosticParser::SantiOgJson,
+            "og-inspect",
+            Path::new(PROJECT),
+            &output,
+            true,
+        );
+
+        assert!(baseline_safe);
+        let rules: Vec<_> = found
+            .iter()
+            .filter_map(|item| item.rule.as_deref())
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                "theme-color",
+                "og-image",
+                "duplicate-title",
+                "inspection-failed"
+            ]
+        );
+        assert_eq!(found[2].message, "2 pages share the title Home.");
+        assert_eq!(found[3].severity, "error");
+        assert_eq!(
+            found[3].message,
+            "https://example.com/slow/: Request timed out."
+        );
+    }
+
+    #[test]
+    fn an_unreadable_santi_og_inspection_is_never_dropped() {
+        for output in [
+            // A check without a status.
+            r#"{"command":"inspect","checks":[{"code":"title","message":"Missing title."}],"finalUrl":"https://example.com/"}"#,
+            // A page without its URL.
+            r#"{"command":"inspect","checks":[]}"#,
+            // A sitemap report that lost its failures.
+            r#"{"command":"inspect","checks":[],"pages":[]}"#,
+            r#"{"command":"inspect","checks":null,"failures":[],"pages":[]}"#,
+            // Another command's report.
+            r#"{"command":"generate","generated":[]}"#,
+        ] {
             let parsed = parse_captured(
                 DiagnosticParser::SantiOgJson,
-                "og-audit",
+                "og-inspect",
                 Path::new(PROJECT),
-                &format!(r#"{{"issues":{issues},"pages":[]}}"#),
+                output,
                 StreamCapture::Complete,
                 "",
                 false,
             );
-            assert!(parsed.unreadable, "{issues}");
+            assert!(parsed.unreadable, "{output}");
         }
     }
 

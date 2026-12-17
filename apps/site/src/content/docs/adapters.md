@@ -60,6 +60,29 @@ Each finding keeps its severity and audit code, and names the route. Build the s
 then run `quality check --only og-audit`. Use `quality check --exclude og-audit` for checks
 that run before the build.
 
+`santi-og inspect` fetches deployed pages, so its results depend on the network and the live
+site. The same parser reads it:
+
+```yaml
+version: 1
+tasks:
+  og-inspect:
+    name: Deployed metadata inspection
+    command: pnpm
+    args: [--silent, exec, santi-og, inspect, https://example.com, --sitemap, --json]
+    required: true
+    parser: santi-og-json
+```
+
+Each check that does not pass becomes a finding with its inspection code, prefixed with the page
+URL. With `--sitemap`, checks that compare pages, such as repeated titles, are reported too, and a
+page that could not be fetched is an `inspection-failed` error. A deployed page is not a repository
+file, so baselines do not record these findings. Run `quality check --only og-inspect` after a
+deployment, and exclude the task from checks that run before one.
+
+The parser reads every `@santi020k/og` release that prints these reports. From 2.0, each report
+names its command.
+
 ## Choosing a JavaScript linter and formatter
 
 ESLint, Prettier, Biome, and Oxlint are detected independently from

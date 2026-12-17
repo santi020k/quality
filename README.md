@@ -389,6 +389,9 @@ Run only this adapter with:
 quality check --only santi-og
 ```
 
+To report built-site audits and deployed-page inspections, add repository tasks
+that run `santi-og audit --json` or `santi-og inspect --json` with the
+`santi-og-json` parser; see [built-in adapters](https://quality.santi020k.com/adapters/).
 See the [`@santi020k/og` package guide](https://og.santi020k.com/docs/) for
 generation, caching, and built-site auditing.
 
