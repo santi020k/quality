@@ -297,6 +297,12 @@ run in order, stop at the first failure, report per-step and total wall time,
 and can receive Git's hook arguments with `pass_hook_args: true`. The timed
 report includes a focused rerun command when a step fails.
 
+Each step finds its repository from its own directory, as it would in CI. In a
+linked worktree, Git tells the hook where its repository is with variables such
+as `GIT_DIR` and `GIT_INDEX_FILE`. Steps don't inherit them, so a step that runs
+Git in another directory, such as a test that creates a repository, can't change
+the repository of the hook.
+
 ## `quality commit check`
 
 Check commit messages against the Conventional Commits rules, without Node.js:

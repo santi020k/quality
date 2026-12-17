@@ -38,6 +38,11 @@ pub(super) fn execute_step(
         .env("QUALITY_LOCAL_CI", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // A step runs in its directory under the root, so Git finds the repository from there,
+    // as it does in CI. The repository of the hook must not follow it into other directories.
+    for variable in crate::git::REPOSITORY_VARIABLES {
+        command.env_remove(variable);
+    }
 
     match input
         .configure(root, &mut command)
