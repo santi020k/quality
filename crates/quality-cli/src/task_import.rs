@@ -459,8 +459,17 @@ pub fn render(plan: &ImportPlan) -> String {
         .count();
     let _ = writeln!(
         output,
-        "\n{ordered} tasks keep the script's order through `depends_on`; {} run in parallel.",
-        plan.tasks.len() - ordered
+        "\n{} the script's order through `depends_on`; {} in parallel.",
+        if ordered == 1 {
+            "1 task keeps".to_owned()
+        } else {
+            format!("{ordered} tasks keep")
+        },
+        if plan.tasks.len() - ordered == 1 {
+            "1 runs".to_owned()
+        } else {
+            format!("{} run", plan.tasks.len() - ordered)
+        }
     );
     output.push_str(
         "Remove a `depends_on` entry only when that step does not need the earlier one's output.\n\

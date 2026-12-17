@@ -114,14 +114,21 @@ pub fn print_history(
             } else {
                 println!("Local CI history");
                 println!();
+                let term = crate::term::terminal();
                 for entry in entries {
+                    // A person gets each run's mark; pipes keep the columns they always had.
+                    let mark = if term.rich {
+                        format!("{} ", term.mark(status_mark(entry.status)))
+                    } else {
+                        String::new()
+                    };
                     println!(
-                        "  {:<22} {:<12} {:<8} {:>8.2}s  {} step(s)",
+                        "  {mark}{:<22} {:<12} {:<8} {:>8.2}s  {}",
                         entry.id,
                         entry.hook,
                         status_label(entry.status),
                         entry.duration_ms as f64 / 1000.0,
-                        entry.steps
+                        crate::term::plural(entry.steps, "step")
                     );
                 }
             }
@@ -440,6 +447,8 @@ fn signed_delta(base: u128, head: u128) -> i128 {
 }
 
 fn print_comparison_pretty(comparison: &LocalCiComparison) {
+    let term = crate::term::terminal();
+    let arrow = if term.rich { term.symbols.arrow } else { "->" };
     println!("Local CI comparison ({})", comparison.head.hook);
     println!();
     println!(
@@ -470,7 +479,7 @@ fn print_comparison_pretty(comparison: &LocalCiComparison) {
             step.duration_delta_ms,
         ) {
             (Some(base), Some(head), Some(delta)) => println!(
-                "  {:<36} {:>7.2}s -> {:>7.2}s  ({:+.2}s)  {} -> {}",
+                "  {:<36} {:>7.2}s {arrow} {:>7.2}s  ({:+.2}s)  {} {arrow} {}",
                 step.name,
                 base as f64 / 1000.0,
                 head as f64 / 1000.0,
@@ -479,7 +488,7 @@ fn print_comparison_pretty(comparison: &LocalCiComparison) {
                 step.head_status.map(status_label).unwrap_or("missing")
             ),
             (Some(base), Some(head), None) => println!(
-                "  {:<36} {:>8} -> {:>8}  (not compared)  {} -> {}",
+                "  {:<36} {:>8} {arrow} {:>8}  (not compared)  {} {arrow} {}",
                 step.name,
                 step_timing(base, step.base_status),
                 step_timing(head, step.head_status),
@@ -510,6 +519,14 @@ fn step_timing(duration_ms: u128, status: Option<LocalCiStatus>) -> String {
         "skipped".to_owned()
     } else {
         format!("{:.2}s", duration_ms as f64 / 1000.0)
+    }
+}
+
+fn status_mark(status: LocalCiStatus) -> crate::term::Mark {
+    match status {
+        LocalCiStatus::Passed => crate::term::Mark::Pass,
+        LocalCiStatus::Failed => crate::term::Mark::Fail,
+        LocalCiStatus::Skipped => crate::term::Mark::Skip,
     }
 }
 

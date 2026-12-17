@@ -342,7 +342,7 @@ fn print_pretty(messages: &[CheckedMessage]) {
         for finding in &message.warnings {
             println!(
                 "  {} {} {}",
-                term.style.yellow("!"),
+                term.style.yellow(term.symbols.warning),
                 finding.message,
                 term.style.dim(&format!("({})", finding.rule))
             );
@@ -357,7 +357,8 @@ fn print_pretty(messages: &[CheckedMessage]) {
             "\nThe message does not follow the commit rules. Example: feat(cli): add a check"
         ),
         (failed, count) => {
-            println!("\n{failed} of {count} commit messages do not follow the commit rules.")
+            let verb = if failed == 1 { "does" } else { "do" };
+            println!("\n{failed} of {count} commit messages {verb} not follow the commit rules.")
         }
     }
 }

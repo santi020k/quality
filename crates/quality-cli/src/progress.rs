@@ -193,7 +193,7 @@ fn render(board: &mut Board, term: &Terminal) -> Vec<String> {
         .map(|entry| crate::term::visible_width(&entry.1))
         .max()
         .unwrap_or(0)
-        .min(28);
+        .min(crate::term::NAME_WIDTH);
     let mut lines = vec![format!(
         "{} {}  {}",
         style.accent(spin),

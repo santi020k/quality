@@ -345,10 +345,10 @@ fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
     let path = output.map_or_else(|| config.baseline_path(root), |path| root.join(path));
     let summary = baseline::create(&report, &path, force)?;
     println!(
-        "Created {} with {} findings ({} occurrences)",
+        "Created {} with {} ({})",
         display_path(&path),
-        summary.findings,
-        summary.occurrences
+        crate::term::plural(summary.findings, "finding"),
+        crate::term::plural(summary.occurrences, "occurrence")
     );
     println!("Commit this file; future checks will report only new findings.");
     Ok(())

@@ -58,8 +58,9 @@ pub(super) fn print_pretty_run(report: &RunReport, report_level: Severity, fail_
     if report.results.is_empty() {
         if let Some((base, files)) = report.scope.as_ref().and_then(changed_scope) {
             println!(
-                "No relevant changed files found against {} ({} changed files inspected).",
-                base, files
+                "No relevant changed files found against {} ({} inspected).",
+                base,
+                plural(files, "changed file")
             );
         } else if let Some(scope) = &report.scope {
             println!(
@@ -88,23 +89,31 @@ pub(super) fn print_pretty_run(report: &RunReport, report_level: Severity, fail_
             println!();
         }
     }
-    for result in &report.results {
+    // Logs keep whole names; the column grows to fit them, up to a point.
+    let width = report
+        .results
+        .iter()
+        .map(|result| crate::term::visible_width(&result.name))
+        .max()
+        .unwrap_or(0)
+        .clamp(14, 40);
+    for result in in_name_order(report) {
         let seconds = result.duration_ms as f64 / 1000.0;
         match result.status {
             Status::Passed => {
                 if result.cached {
-                    println!("  ✓ {:<14} cached", result.name);
+                    println!("  ✓ {:<width$} cached", result.name);
                 } else {
-                    println!("  ✓ {:<14} {:.2}s", result.name, seconds);
+                    println!("  ✓ {:<width$} {:.2}s", result.name, seconds);
                 }
                 // A tool can pass with findings, such as warnings within its budget.
                 print_plain_diagnostics(result, report_level);
             }
             Status::Missing => {
                 if result.guidance.is_some() {
-                    println!("  ✗ {:<14} missing", result.name);
+                    println!("  ✗ {:<width$} missing", result.name);
                 } else {
-                    println!("  – {:<14} missing (optional)", result.name);
+                    println!("  – {:<width$} missing (optional)", result.name);
                 }
                 if let Some(guidance) = &result.guidance {
                     println!("    {guidance}");
@@ -122,7 +131,7 @@ pub(super) fn print_pretty_run(report: &RunReport, report_level: Severity, fail_
                 } else {
                     "!"
                 };
-                println!("  {mark} {:<14} {:.2}s{category}", result.name, seconds);
+                println!("  {mark} {:<width$} {:.2}s{category}", result.name, seconds);
                 print_plain_diagnostics(result, report_level);
                 if result.diagnostics.len() == 1 && result.diagnostics[0].path.is_none() {
                     for line in result.output.lines().skip(1).take(8) {
@@ -144,8 +153,9 @@ pub(super) fn print_pretty_run(report: &RunReport, report_level: Severity, fail_
     }
     if report.suppressed > 0 {
         println!(
-            "  – Baseline       {} existing findings hidden",
-            report.suppressed
+            "  – {:<width$} {} hidden",
+            "Baseline",
+            plural(report.suppressed, "existing finding")
         );
     }
 
@@ -158,21 +168,23 @@ pub(super) fn print_pretty_run(report: &RunReport, report_level: Severity, fail_
     println!("{}", timing_summary(report));
     if !report.skipped.is_empty() {
         println!(
-            "Quality checks are incomplete: {} of {} tools found problems and {} did not run.",
-            failed,
-            report.results.len(),
+            "Quality checks are incomplete: {} found problems and {} did not run.",
+            tools_of(failed, report.results.len()),
             report.skipped.len()
         );
     } else if failed == 0 {
         if optional == 0 {
-            println!("Quality checks passed ({passed} tools).")
+            println!("Quality checks passed ({}).", plural(passed, "tool"))
         } else {
-            println!("Quality checks passed ({passed} tools, {optional} optional unavailable).")
+            println!(
+                "Quality checks passed ({}, {optional} optional unavailable).",
+                plural(passed, "tool")
+            )
         }
     } else {
         println!(
-            "Quality checks found problems ({failed} of {} tools).",
-            report.results.len()
+            "Quality checks found problems ({}).",
+            tools_of(failed, report.results.len())
         );
         if report.summary.diagnostics > 0 {
             let rules = report
@@ -183,17 +195,20 @@ pub(super) fn print_pretty_run(report: &RunReport, report_level: Severity, fail_
                 .collect::<Vec<_>>()
                 .join(", ");
             println!(
-                "Diagnostics: {} errors, {} warnings, {} info across {} files{}",
-                report.summary.errors,
-                report.summary.warnings,
+                "Diagnostics: {}, {}, {} info across {}{}",
+                plural(report.summary.errors, "error"),
+                plural(report.summary.warnings, "warning"),
                 report.summary.info,
-                report.summary.files.len(),
+                plural(report.summary.files.len(), "file"),
                 if rules.is_empty() {
                     String::new()
                 } else {
                     format!("; rules: {rules}")
                 }
             );
+        }
+        if let Some(hidden) = hidden_note(report, report_level) {
+            println!("{hidden}.");
         }
     }
 }
@@ -362,7 +377,7 @@ pub(super) fn print_rich_run(
         .map(crate::term::visible_width)
         .max()
         .unwrap_or(0)
-        .clamp(8, 24);
+        .clamp(8, crate::term::NAME_WIDTH);
     let name = |text: &str| crate::term::pad(&crate::term::truncate(text, width), width);
     let visible_total: usize = report
         .results
@@ -378,7 +393,7 @@ pub(super) fn print_rich_run(
     let frames = visible_total <= FRAME_LIMIT;
     let mut sources: BTreeMap<String, Option<String>> = BTreeMap::new();
 
-    for result in &report.results {
+    for result in in_name_order(report) {
         let seconds = format!("{:.2}s", result.duration_ms as f64 / 1000.0);
         match result.status {
             Status::Passed => {
@@ -463,7 +478,10 @@ pub(super) fn print_rich_run(
             "{} {}  {}",
             style.dim(symbols.skip),
             name("Baseline"),
-            style.dim(&format!("{} existing findings hidden", report.suppressed))
+            style.dim(&format!(
+                "{} hidden",
+                plural(report.suppressed, "existing finding")
+            ))
         );
     }
 
@@ -490,8 +508,8 @@ pub(super) fn print_rich_run(
             "{} {}",
             badge("FAIL"),
             style.bold(&format!(
-                "{failed} of {} tools found problems, and {} did not run.",
-                report.results.len(),
+                "{} found problems, and {} did not run.",
+                tools_of(failed, report.results.len()),
                 report.skipped.len()
             ))
         );
@@ -499,20 +517,20 @@ pub(super) fn print_rich_run(
         let optional = if optional == 0 {
             String::new()
         } else {
-            format!(", {optional} optional ones not installed")
+            format!(", {} not installed", plural(optional, "optional one"))
         };
         println!(
             "{} {}",
             badge("PASS"),
-            style.bold(&format!("{passed} tools passed{optional}."))
+            style.bold(&format!("{} passed{optional}.", plural(passed, "tool")))
         );
     } else {
         println!(
             "{} {}",
             badge("FAIL"),
             style.bold(&format!(
-                "{failed} of {} tools found problems.",
-                report.results.len()
+                "{} found problems.",
+                tools_of(failed, report.results.len())
             ))
         );
     }
@@ -532,6 +550,9 @@ pub(super) fn print_rich_run(
             counts.join(", "),
             plural(report.summary.files.len(), "file")
         );
+        if let Some(hidden) = hidden_note(report, report_level) {
+            println!("  {}", style.dim(&hidden));
+        }
     }
     println!("  {}", style.dim(&rich_timing(report)));
 }
@@ -545,8 +566,57 @@ fn join_and(items: &[&str]) -> String {
     }
 }
 
-fn plural(count: usize, word: &str) -> String {
-    format!("{count} {word}{}", if count == 1 { "" } else { "s" })
+use crate::term::plural;
+
+/// The results as a person scans them: by the name shown, not by the adapter ID.
+fn in_name_order(report: &RunReport) -> Vec<&crate::runner::ToolResult> {
+    let mut results: Vec<_> = report.results.iter().collect();
+    results.sort_by_cached_key(|result| (result.name.to_lowercase(), result.tool.clone()));
+    results
+}
+
+/// What `--report-level` leaves out of the list, so a failure is never left unexplained:
+/// "1 warning hidden by --report-level error".
+fn hidden_note(report: &RunReport, report_level: Severity) -> Option<String> {
+    let mut hidden: BTreeMap<&str, usize> = BTreeMap::new();
+    for diagnostic in report.results.iter().flat_map(|result| &result.diagnostics) {
+        if !report_level.includes(&diagnostic.severity) {
+            *hidden.entry(diagnostic.severity.as_str()).or_default() += 1;
+        }
+    }
+    if hidden.is_empty() {
+        return None;
+    }
+    let counts: Vec<String> = ["error", "warning", "info"]
+        .iter()
+        .filter_map(|severity| {
+            hidden.get(severity).map(|count| {
+                if *severity == "info" {
+                    format!("{count} info")
+                } else {
+                    plural(*count, severity)
+                }
+            })
+        })
+        .collect();
+    let level = match report_level {
+        Severity::Info => "info",
+        Severity::Warning => "warning",
+        Severity::Error => "error",
+    };
+    Some(format!(
+        "{} hidden by --report-level {level}",
+        counts.join(", ")
+    ))
+}
+
+/// "2 of 3 tools", or "1 tool" when there is only the one.
+fn tools_of(count: usize, total: usize) -> String {
+    if total == 1 && count == 1 {
+        "1 tool".to_owned()
+    } else {
+        format!("{count} of {}", plural(total, "tool"))
+    }
 }
 
 /// The doctor's report for a person: each tool with a mark, then the preset.
@@ -568,8 +638,8 @@ pub(super) fn print_rich_doctor(report: &DoctorReport, term: &crate::term::Termi
         .map(|entry| crate::term::visible_width(&entry.name))
         .max()
         .unwrap_or(0)
-        .clamp(8, 24);
-    let name = |text: &str| crate::term::pad(text, width);
+        .clamp(8, crate::term::NAME_WIDTH);
+    let name = |text: &str| crate::term::pad(&crate::term::truncate(text, width), width);
     // A tool installed in the project shows by its path in it, such as node_modules/.bin/cspell.
     let root = format!("{}/", report.root.trim_end_matches('/'));
     let command = |text: &str| text.strip_prefix(root.as_str()).unwrap_or(text).to_owned();

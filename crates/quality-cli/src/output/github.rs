@@ -67,25 +67,32 @@ pub(super) fn print_github_run(
         .count();
     if report.failed_at(fail_level) {
         println!(
-            "::notice title=quality::{} annotations from {} tools; {} passed",
-            annotations, executed, passed
+            "::notice title=quality::{} from {}; {} passed",
+            crate::term::plural(annotations, "annotation"),
+            crate::term::plural(executed, "tool"),
+            passed
         );
     } else {
         let detail = report
             .scope
             .as_ref()
             .and_then(changed_scope)
-            .map(|(_, files)| format!(" for {files} changed files"))
+            .map(|(_, files)| format!(" for {}", crate::term::plural(files, "changed file")))
             .unwrap_or_default();
         println!(
-            "::notice title=quality::All {} quality tools passed{}",
-            executed, detail
+            "::notice title=quality::{} passed{}",
+            if executed == 1 {
+                "The quality tool".to_owned()
+            } else {
+                format!("All {executed} quality tools")
+            },
+            detail
         );
     }
     if report.suppressed > 0 {
         println!(
-            "::notice title=quality baseline::{} existing findings suppressed",
-            report.suppressed
+            "::notice title=quality baseline::{} suppressed",
+            crate::term::plural(report.suppressed, "existing finding")
         );
     }
     write_github_summary(report, report_level, fail_level)?;

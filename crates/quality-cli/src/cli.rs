@@ -152,6 +152,7 @@ pub struct CheckArgs {
     pub adapters: AdapterSelection,
     #[command(flatten)]
     pub execution: ExecutionOptions,
+    /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
     #[arg(long, value_enum)]
     pub format: Option<OutputFormat>,
     /// Also write a SARIF report without changing console output.
@@ -186,6 +187,7 @@ pub struct FormatArgs {
     /// Only check formatting; do not change files.
     #[arg(long)]
     pub check: bool,
+    /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
     #[arg(long, value_enum)]
     pub format: Option<OutputFormat>,
     /// Also write a SARIF report without changing console output.
@@ -202,6 +204,7 @@ pub struct FixArgs {
     pub adapters: AdapterSelection,
     #[command(flatten)]
     pub execution: ExecutionOptions,
+    /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
     #[arg(long, value_enum)]
     pub format: Option<OutputFormat>,
     /// Also write a SARIF report without changing console output.
@@ -470,12 +473,16 @@ pub enum TasksCommand {
 pub enum ImpactCommand {
     /// Plan committed changes without executing commands or reading local source edits.
     Plan {
+        /// Impact configuration that declares the nodes, their inputs, and global inputs.
         #[arg(long, default_value = "quality-impact.json", value_name = "PATH")]
         config: PathBuf,
+        /// Committed revision to compare against, such as `origin/main`. Required unless --full.
         #[arg(long, required_unless_present = "full", value_name = "REF")]
         base: Option<String>,
+        /// Committed revision whose changes are planned.
         #[arg(long, default_value = "HEAD", value_name = "REF")]
         head: String,
+        /// Compare HEAD with its merge base with BASE, or with BASE itself.
         #[arg(long, value_enum, default_value_t = ImpactComparison::MergeBase)]
         comparison: ImpactComparison,
         /// Select every configured node, regardless of changed paths.
@@ -486,12 +493,16 @@ pub enum ImpactCommand {
     },
     /// Plan committed changes, then run the selected nodes in dependency order.
     Run {
+        /// Impact configuration that declares the nodes, their inputs, and global inputs.
         #[arg(long, default_value = "quality-impact.json", value_name = "PATH")]
         config: PathBuf,
+        /// Committed revision to compare against, such as `origin/main`. Required unless --full.
         #[arg(long, required_unless_present = "full", value_name = "REF")]
         base: Option<String>,
+        /// Committed revision whose changes are planned.
         #[arg(long, default_value = "HEAD", value_name = "REF")]
         head: String,
+        /// Compare HEAD with its merge base with BASE, or with BASE itself.
         #[arg(long, value_enum, default_value_t = ImpactComparison::MergeBase)]
         comparison: ImpactComparison,
         /// Select every configured node, regardless of changed paths.
@@ -513,8 +524,10 @@ pub enum ImpactCommand {
     },
     /// Reject missing, stale, malformed, failed, or skipped planned results.
     Verify {
+        /// Plan written by `quality impact run --plan`.
         #[arg(long, value_name = "PATH")]
         plan: PathBuf,
+        /// Results written by `quality impact run --results`.
         #[arg(long, value_name = "PATH")]
         results: PathBuf,
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
@@ -850,13 +863,16 @@ pub enum BaselineCommand {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
+    /// Emit a readable report: colors and live progress in a terminal, plain text in a pipe.
     #[default]
     Pretty,
     /// Emit compact, bounded Markdown for AI coding agents.
     Agent,
     /// Emit `file:line:col: severity: message [rule]` lines for editor problem matchers.
     Editor,
+    /// Emit the complete report as JSON for scripts.
     Json,
+    /// Emit a SARIF 2.1.0 log for code-scanning tools.
     Sarif,
     /// Emit GitHub Actions workflow commands for inline annotations.
     Github,
@@ -889,8 +905,10 @@ fn severity_rank(severity: &str) -> u8 {
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub enum CiOutputFormat {
+    /// Emit a readable summary.
     #[default]
     Pretty,
+    /// Emit the complete result as JSON for scripts.
     Json,
 }
 

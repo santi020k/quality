@@ -1276,7 +1276,10 @@ fn publish_release(
         ])?;
     }
     if !assets.is_empty() {
-        eprintln!("Uploading {} assets to {tag}", assets.len());
+        eprintln!(
+            "Uploading {} to {tag}",
+            crate::term::plural(assets.len(), "asset")
+        );
         let mut args: Vec<&OsStr> = [
             "release",
             "upload",

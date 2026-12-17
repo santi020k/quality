@@ -72,8 +72,18 @@ pub fn status(root: &Path, config: &Config) -> Result<()> {
         println!("No hooks are configured in quality.yml.");
         return Ok(());
     }
+    let term = crate::term::terminal();
     if config.hooks.contains_key("pre-pull") {
-        println!("  pre-pull (run with `quality pull`)");
+        if term.rich {
+            println!(
+                "  {} pre-pull {}",
+                term.mark(crate::term::Mark::Skip),
+                term.style
+                    .dim("(runs with `quality pull`; no launcher needed)")
+            );
+        } else {
+            println!("  pre-pull (run with `quality pull`)");
+        }
     }
     if native_events(config).next().is_none() {
         return Ok(());
@@ -88,17 +98,30 @@ pub fn status(root: &Path, config: &Config) -> Result<()> {
     for event in native_events(config) {
         let path = directory.join(event);
         if !path.exists() || !is_managed(&path)? {
-            println!("  ✗ {event} (not installed)");
+            println!(
+                "  {} {event} (not installed)",
+                term.mark(crate::term::Mark::Fail)
+            );
             missing.push(event);
         } else if !is_executable(&path) {
-            println!("  ✗ {event} (not executable; run `quality hooks install`)");
+            println!(
+                "  {} {event} (not executable; run `quality hooks install`)",
+                term.mark(crate::term::Mark::Fail)
+            );
             missing.push(event);
         } else {
-            println!("  ✓ {event}");
+            println!("  {} {event}", term.mark(crate::term::Mark::Pass));
         }
     }
     if !missing.is_empty() {
-        anyhow::bail!("{} configured hook(s) are inactive", missing.len());
+        anyhow::bail!(
+            "{} inactive",
+            if missing.len() == 1 {
+                "1 configured hook is".to_owned()
+            } else {
+                format!("{} configured hooks are", missing.len())
+            }
+        );
     }
     Ok(())
 }

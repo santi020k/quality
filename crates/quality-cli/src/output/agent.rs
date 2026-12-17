@@ -37,44 +37,48 @@ pub(super) fn render_agent_run(
     let _ = writeln!(output, "- Status: **{status}**");
     let _ = writeln!(
         output,
-        "- Summary: {} tools; {} passed; {} failed; {} missing; {} visible diagnostics",
-        report.summary.tools,
+        "- Summary: {}; {} passed; {} failed; {} missing; {}",
+        crate::term::plural(report.summary.tools, "tool"),
         report.summary.passed,
         report.summary.failed,
         report.summary.missing,
-        report
-            .results
-            .iter()
-            .flat_map(|result| &result.diagnostics)
-            .filter(|diagnostic| report_level.includes(&diagnostic.severity))
-            .count()
+        crate::term::plural(
+            report
+                .results
+                .iter()
+                .flat_map(|result| &result.diagnostics)
+                .filter(|diagnostic| report_level.includes(&diagnostic.severity))
+                .count(),
+            "visible diagnostic"
+        )
     );
     if let Some((base, files)) = report.scope.as_ref().and_then(changed_scope) {
         let _ = writeln!(
             output,
-            "- Scope: {files} changed files against `{}`",
+            "- Scope: {} against `{}`",
+            crate::term::plural(files, "changed file"),
             agent_code(base, 200)
         );
     }
     if report.suppressed > 0 {
         let _ = writeln!(
             output,
-            "- Baseline: {} existing findings suppressed",
-            report.suppressed
+            "- Baseline: {} suppressed",
+            crate::term::plural(report.suppressed, "existing finding")
         );
     }
     if report.cached() > 0 {
         let _ = writeln!(
             output,
-            "- Cache: {} passes reused; `--no-cache` reruns them",
-            report.cached()
+            "- Cache: {} reused; `--no-cache` reruns them",
+            crate::term::plural(report.cached(), "pass")
         );
     }
     if !report.unchanged.is_empty() {
         let _ = writeln!(
             output,
-            "- Unchanged: {} tasks not run because none of their declared inputs changed",
-            report.unchanged.len()
+            "- Unchanged: {} not run because none of their declared inputs changed",
+            crate::term::plural(report.unchanged.len(), "task")
         );
     }
     for skipped in report.skipped.iter().take(AGENT_TOOL_LIMIT) {
@@ -92,7 +96,8 @@ pub(super) fn render_agent_run(
         if let Some((base, files)) = report.scope.as_ref().and_then(changed_scope) {
             let _ = writeln!(
                 output,
-                "No relevant adapters matched the {files} changed files against `{}`.",
+                "No relevant adapters matched the {} against `{}`.",
+                crate::term::plural(files, "changed file"),
                 agent_code(base, 200)
             );
         } else if let Some(scope) = &report.scope {
@@ -659,7 +664,10 @@ fn agent_selection_description(scope: &crate::runner::RunScope) -> String {
     }
     let omitted = scope.only.len() + scope.exclude.len() - included;
     if omitted > 0 {
-        parts.push(format!("{omitted} selections omitted"));
+        parts.push(format!(
+            "{} omitted",
+            crate::term::plural(omitted, "selection")
+        ));
     }
     parts.join("; ")
 }

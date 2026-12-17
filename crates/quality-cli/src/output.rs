@@ -79,6 +79,14 @@ pub fn print_doctor(report: &DoctorReport, format: OutputFormat) -> Result<()> {
             println!("Project: {}", report.root);
             println!("Config:  {}", report.config);
             println!();
+            // Logs keep whole names; the column grows to fit them, up to a point.
+            let width = report
+                .tools
+                .iter()
+                .map(|entry| crate::term::visible_width(&entry.name))
+                .max()
+                .unwrap_or(0)
+                .clamp(14, 40);
             for entry in &report.tools {
                 if !entry.enabled {
                     let reason = if entry.detected {
@@ -86,23 +94,23 @@ pub fn print_doctor(report: &DoctorReport, format: OutputFormat) -> Result<()> {
                     } else {
                         "not detected"
                     };
-                    println!("  – {:<14} {reason}", entry.name);
+                    println!("  – {:<width$} {reason}", entry.name);
                 } else if !entry.check_enabled {
                     let reason = if entry.format_or_fix_available {
                         "check disabled; format/fix available"
                     } else {
                         "check disabled"
                     };
-                    println!("  – {:<14} {reason}", entry.name);
+                    println!("  – {:<width$} {reason}", entry.name);
                 } else if entry.available {
-                    println!("  ✓ {:<14} {}", entry.name, entry.command);
+                    println!("  ✓ {:<width$} {}", entry.name, entry.command);
                 } else if entry.required {
-                    println!("  ✗ {:<14} missing", entry.name);
+                    println!("  ✗ {:<width$} missing", entry.name);
                     if let Some(guidance) = &entry.guidance {
                         println!("    {guidance}");
                     }
                 } else {
-                    println!("  ! {:<14} missing (optional)", entry.name);
+                    println!("  ! {:<width$} missing (optional)", entry.name);
                 }
             }
             if let Some(preset) = &report.preset {
@@ -151,8 +159,8 @@ fn timing_summary(report: &RunReport) -> String {
     let (wall, tasks) = run_seconds(report);
     let cached = report.cached();
     format!(
-        "Time: {wall:.2}s wall, {tasks:.2}s across {} tools{}.",
-        report.results.len(),
+        "Time: {wall:.2}s wall, {tasks:.2}s across {}{}.",
+        crate::term::plural(report.results.len(), "tool"),
         if cached == 0 {
             String::new()
         } else {

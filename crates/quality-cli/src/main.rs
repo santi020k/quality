@@ -37,6 +37,7 @@ use clap::{CommandFactory, FromArgMatches};
 use crate::cli::{Cli, Command, InstructionsFormat};
 
 fn main() {
+    term::exit_quietly_when_the_reader_leaves();
     #[cfg(unix)]
     let _signals = match process::SignalForwarding::install() {
         Ok(signals) => signals,

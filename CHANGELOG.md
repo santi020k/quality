@@ -35,6 +35,10 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Bundle `semver` 7.8.6 in the Action to fix a [denial of service in version range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). ([8a9f274](https://github.com/santi020k/quality/commit/8a9f274887e86f80ad0e2c31d743e4df947cbd89))
 
+- Reports read more clearly. Counts use the right singular or plural. `impact plan` and `check --dry-run` print plain command lines and grouped reasons instead of internal values. Hooks, local CI, and repository reports share the colored marks of `check`, long tool names line up, and results are listed by name. A failure caused by findings that `--report-level` hides now says so.
+
+- Project detection skips folders that Git ignores and nested checkouts, such as agent worktrees, so local runs match CI. Output piped into a reader that stops early, such as `head`, ends quietly instead of with a panic.
+
 ## 3.0.0
 
 ### Major Changes

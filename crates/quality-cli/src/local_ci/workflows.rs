@@ -123,12 +123,13 @@ pub fn print_plan(plan: &LocalCiPlan, format: CiOutputFormat) -> Result<()> {
             } else {
                 println!();
                 println!("Pull-request workflow coverage:");
+                let term = crate::term::terminal();
                 for step in &plan.workflow_steps {
-                    let marker = match step.status {
-                        WorkflowStepStatus::Covered => "✓",
-                        WorkflowStepStatus::GithubOnly => "–",
-                        WorkflowStepStatus::Uncovered => "!",
-                    };
+                    let marker = term.mark(match step.status {
+                        WorkflowStepStatus::Covered => crate::term::Mark::Pass,
+                        WorkflowStepStatus::GithubOnly => crate::term::Mark::Skip,
+                        WorkflowStepStatus::Uncovered => crate::term::Mark::Warn,
+                    });
                     println!(
                         "  {marker} {} / {} / {} — {}",
                         step.workflow, step.job, step.name, step.detail
@@ -137,11 +138,11 @@ pub fn print_plan(plan: &LocalCiPlan, format: CiOutputFormat) -> Result<()> {
             }
             println!();
             println!(
-                "{} covered · {} GitHub-only · {} uncovered · {} local steps",
+                "{} covered · {} GitHub-only · {} uncovered · {}",
                 plan.summary.covered,
                 plan.summary.github_only,
                 plan.summary.uncovered,
-                plan.summary.local_steps
+                crate::term::plural(plan.summary.local_steps, "local step")
             );
         }
     }

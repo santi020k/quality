@@ -39,6 +39,7 @@ words = [
     "filesize",
     "getrandom",
     "ghostty",
+    "gitdir",
     "gitlink",
     "gitlinks",
     "GOPATH",

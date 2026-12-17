@@ -1012,10 +1012,13 @@ pub fn print_check_plan(
         println!("Base: {}", changes.base);
         if explain {
             println!("Changed inputs (including deletions):");
+            if changes.files.is_empty() {
+                println!("  (none)");
+            }
             for path in &changes.files {
                 println!(
-                    "  {:?}{}",
-                    path,
+                    "  {}{}",
+                    path.display(),
                     if changes.is_deleted(path) {
                         " (deleted)"
                     } else {
@@ -1032,11 +1035,31 @@ pub fn print_check_plan(
             .find(|invocation| invocation.id == candidate.id);
         if let Some(invocation) = planned {
             println!("\nRUN {}", invocation.id);
-            println!("  Directory: {:?}", invocation.working_directory);
-            println!("  Executable: {:?}", invocation.command);
-            println!("  Arguments: {:?}", invocation.args);
+            println!(
+                "  Command: {}",
+                crate::term::command_line(&invocation.command.to_string_lossy(), &invocation.args)
+            );
+            let directory = invocation
+                .working_directory
+                .strip_prefix(&project.root)
+                .map_or_else(
+                    |_| invocation.working_directory.display().to_string(),
+                    |relative| {
+                        if relative.as_os_str().is_empty() {
+                            ".".to_owned()
+                        } else {
+                            relative.display().to_string()
+                        }
+                    },
+                );
+            println!("  Directory: {directory}");
             if !invocation.env.is_empty() {
-                println!("  Environment: {:?}", invocation.env);
+                let environment: Vec<String> = invocation
+                    .env
+                    .iter()
+                    .map(|(name, value)| crate::term::command_line(&format!("{name}={value}"), &[]))
+                    .collect();
+                println!("  Environment: {}", environment.join(" "));
             }
             if !invocation.depends_on.is_empty() {
                 println!("  After: {}", invocation.depends_on.join(", "));
@@ -1063,6 +1086,12 @@ pub fn print_check_plan(
                     "Enabled check; full configured scope."
                 } else if invocation.args != candidate.args || invocation.env != candidate.env {
                     "Changed-file scope; arguments or environment restrict the input."
+                } else if config.tasks.get(&invocation.id).is_some_and(|task| {
+                    task.extensions.is_empty()
+                        && task.config_files.is_empty()
+                        && task.inputs.is_empty()
+                }) {
+                    "Runs on every change: the task declares no `inputs`, `extensions`, or `config_files` to match changed paths against."
                 } else {
                     "Applicable changed inputs; full configured scope (project analyzer, configuration change, or command override)."
                 };
@@ -1109,8 +1138,8 @@ pub fn print_check_plan(
         }
     }
     println!(
-        "\n{} check command(s) planned. A preview does not verify tool availability or check results.",
-        selected.len()
+        "\n{} planned. A preview does not verify tool availability or check results.",
+        crate::term::plural(selected.len(), "check command")
     );
     Ok(())
 }

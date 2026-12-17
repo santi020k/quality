@@ -37,7 +37,7 @@ fn baseline_hides_existing_findings_but_not_new_ones() {
 
     let existing = quality(temp.path(), &["check"]);
     assert!(existing.status.success());
-    assert!(String::from_utf8_lossy(&existing.stdout).contains("1 existing findings hidden"));
+    assert!(String::from_utf8_lossy(&existing.stdout).contains("1 existing finding hidden"));
 
     fs::write(
         &fake,

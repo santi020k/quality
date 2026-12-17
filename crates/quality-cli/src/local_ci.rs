@@ -170,15 +170,30 @@ pub fn print_report(report: &LocalCiReport, format: CiOutputFormat) -> Result<()
         CiOutputFormat::Pretty => {
             println!("Local CI ({})", report.hook);
             println!();
+            let term = crate::term::terminal();
             for step in &report.steps {
                 let seconds = step.duration_ms as f64 / 1000.0;
                 match step.status {
                     LocalCiStatus::Passed => {
-                        println!("  ✓ {:<36} {:>8.2}s", step.name, seconds)
+                        println!(
+                            "  {} {:<36} {:>8.2}s",
+                            term.mark(crate::term::Mark::Pass),
+                            step.name,
+                            seconds
+                        )
                     }
-                    LocalCiStatus::Skipped => println!("  – {:<36}  skipped", step.name),
+                    LocalCiStatus::Skipped => println!(
+                        "  {} {:<36}  skipped",
+                        term.mark(crate::term::Mark::Skip),
+                        step.name
+                    ),
                     LocalCiStatus::Failed => {
-                        println!("  ✗ {:<36} {:>8.2}s", step.name, seconds);
+                        println!(
+                            "  {} {:<36} {:>8.2}s",
+                            term.mark(crate::term::Mark::Fail),
+                            step.name,
+                            seconds
+                        );
                         if let Some(failure) = &step.failure {
                             println!("    {failure}");
                         }

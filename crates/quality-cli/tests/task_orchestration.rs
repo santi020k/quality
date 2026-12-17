@@ -663,12 +663,12 @@ fn eslint_uses_a_content_cache_only_when_the_repository_opts_in() {
 
     let cached = plan(json!({"enabled": true, "cache": true}), &[]);
     assert!(
-        cached.contains(r#""--cache", "--cache-location""#),
+        cached.contains("Command: eslint --cache --cache-location "),
         "{cached}"
     );
     assert!(cached.contains(".quality/cache/eslint/"), "{cached}");
     assert!(
-        cached.contains(r#""--cache-strategy", "content", ".", "--format", "json""#),
+        cached.contains("/ --cache-strategy content . --format json\n"),
         "{cached}"
     );
 

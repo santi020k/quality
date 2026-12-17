@@ -18,7 +18,7 @@ fn check_preview_does_not_execute_repository_tasks() {
     );
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("RUN mutate"));
-    assert!(text.contains("Arguments: [\"init\", \"--force\"]"));
+    assert!(text.contains(" init --force\n  Directory: .\n"), "{text}");
     assert!(text.contains("full configured scope"));
     assert_eq!(
         fs::read_to_string(temp.path().join("quality.yml")).unwrap(),
@@ -95,7 +95,7 @@ fn check_preview_tracks_changed_inputs_and_configuration_changes() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("RUN eslint"));
     assert!(text.contains("full configured scope (project analyzer"));
-    assert!(!text.contains("Arguments: [\"--format\", \"json\", \"index.ts\"]"));
+    assert!(!text.contains("--format json index.ts"), "{text}");
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn check_preview_validates_flags_selection_and_empty_policy() {
     assert!(
         String::from_utf8(output.stdout)
             .unwrap()
-            .contains("0 check command(s) planned")
+            .contains("0 check commands planned")
     );
     assert!(!temp.path().join("preview.sarif").exists());
 }
@@ -154,8 +154,14 @@ fn check_preview_preserves_workspace_and_custom_arguments() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("RUN eslint@apps/api") || text.contains("RUN eslint@apps\\api"));
     assert!(text.contains("RUN api-lint"));
-    assert!(text.contains("Arguments: [\"scan\", \"argument with spaces\"]"));
-    assert!(text.contains("Arguments: [\"scan\", \"input.ts\"]"));
+    assert!(
+        text.contains("Command: missing-eslint scan 'argument with spaces'"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Command: missing-custom scan input.ts"),
+        "{text}"
+    );
     git(temp.path(), &["add", "."]);
     git(temp.path(), &["commit", "--quiet", "-m", "Update fixture"]);
     let output = quality(
@@ -166,7 +172,7 @@ fn check_preview_preserves_workspace_and_custom_arguments() {
     assert!(
         String::from_utf8(output.stdout)
             .unwrap()
-            .contains("0 check command(s) planned")
+            .contains("0 check commands planned")
     );
 }
 
@@ -211,8 +217,45 @@ fn check_preview_keeps_forced_analyzers_without_workspace_markers() {
             "{adapter}: {text}"
         );
         assert!(
-            text.contains("1 check command(s) planned"),
+            text.contains("1 check command planned"),
             "{adapter}: {text}"
         );
     }
+}
+
+#[test]
+fn check_preview_explains_tasks_that_run_on_every_change() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntools: {}\ntasks:\n  policy:\n    command: policy-check\n    args: [--all, 'two words']\n  scoped:\n    command: scoped-check\n    extensions: [ts]\n",
+    )
+    .unwrap();
+    fs::write(temp.path().join("notes.md"), "Initial\n").unwrap();
+    initialize_git(temp.path());
+    git(temp.path(), &["add", "."]);
+    git(temp.path(), &["commit", "--quiet", "-m", "Initial fixture"]);
+    fs::write(temp.path().join("notes.md"), "Changed\n").unwrap();
+
+    let output = quality(
+        temp.path(),
+        &["check", "--dry-run", "--explain", "--changed"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("  notes.md\n"), "{text}");
+    assert!(
+        text.contains("RUN policy\n  Command: policy-check --all 'two words'\n  Directory: .\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Reason: Runs on every change: the task declares no `inputs`"),
+        "{text}"
+    );
+    assert!(text.contains("SKIP scoped"), "{text}");
+    assert!(text.contains("\n1 check command planned."), "{text}");
 }

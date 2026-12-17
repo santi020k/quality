@@ -292,8 +292,8 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
                 CiOutputFormat::Pretty => {
                     println!(
-                        "Impact run: {:?} ({} selected, {} skipped by the plan)",
-                        plan.mode,
+                        "Impact run: {} ({} selected, {} skipped by the plan)",
+                        plan.mode.label(),
                         plan.selected.len(),
                         plan.skipped.len()
                     );
@@ -1241,11 +1241,114 @@ fn ensure_clean_source(root: &Path, artifacts: &[&Path]) -> Result<()> {
     Ok(())
 }
 
+impl PlanMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Affected => "affected",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// Why a full plan selects every node, one line per kind of reason. Changed paths of the
+/// same kind share a line, so a large change stays a short list.
+fn full_reason_lines(reasons: &[FullReason]) -> Vec<String> {
+    let paths = |pick: fn(&FullReason) -> Option<&str>| -> Vec<&str> {
+        reasons.iter().filter_map(pick).collect()
+    };
+    let global = paths(|reason| match reason {
+        FullReason::GlobalInput { path } => Some(path),
+        _ => None,
+    });
+    let unclassified = paths(|reason| match reason {
+        FullReason::UnclassifiedInput { path } => Some(path),
+        _ => None,
+    });
+    let mut lines: Vec<String> = reasons
+        .iter()
+        .filter_map(|reason| match reason {
+            FullReason::ExplicitFull => Some("--full was requested".to_owned()),
+            FullReason::HeadUnavailable => {
+                Some("the head revision could not be resolved".to_owned())
+            }
+            FullReason::BaseUnavailable => {
+                Some("the base revision could not be resolved".to_owned())
+            }
+            FullReason::MergeBaseUnavailable => {
+                Some("the base and head revisions share no merge base".to_owned())
+            }
+            FullReason::ComparisonUnavailable => {
+                Some("the base and head revisions could not be compared".to_owned())
+            }
+            FullReason::PolicyChanged => Some("the impact configuration changed".to_owned()),
+            FullReason::GlobalInput { .. } | FullReason::UnclassifiedInput { .. } => None,
+        })
+        .collect();
+    if !global.is_empty() {
+        lines.push(format!(
+            "{} changed: {}",
+            crate::term::plural(global.len(), "global input"),
+            crate::term::sample(&global, 3)
+        ));
+    }
+    if !unclassified.is_empty() {
+        lines.push(format!(
+            "{} no node declares: {}",
+            crate::term::plural(unclassified.len(), "changed path"),
+            crate::term::sample(&unclassified, 3)
+        ));
+    }
+    lines
+}
+
+/// Why a node was selected, in one line.
+fn selection_summary(reasons: &[SelectionReason]) -> String {
+    let inputs: Vec<&str> = reasons
+        .iter()
+        .filter_map(|reason| match reason {
+            SelectionReason::Input { path } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    let nodes = |pick: fn(&SelectionReason) -> Option<&str>| -> Vec<&str> {
+        reasons.iter().filter_map(pick).collect()
+    };
+    let dependencies = nodes(|reason| match reason {
+        SelectionReason::Dependent { node } => Some(node),
+        _ => None,
+    });
+    let dependents = nodes(|reason| match reason {
+        SelectionReason::Prerequisite { node } => Some(node),
+        _ => None,
+    });
+    let mut parts = Vec::new();
+    if reasons.contains(&SelectionReason::Full) {
+        parts.push("full plan".to_owned());
+    }
+    if reasons.contains(&SelectionReason::Always) {
+        parts.push("always runs".to_owned());
+    }
+    if !inputs.is_empty() {
+        parts.push(format!(
+            "{} ({})",
+            crate::term::plural(inputs.len(), "changed input"),
+            crate::term::sample(&inputs, 2)
+        ));
+    }
+    if !dependencies.is_empty() {
+        parts.push(format!("depends on {}", dependencies.join(", ")));
+    }
+    if !dependents.is_empty() {
+        parts.push(format!("needed by {}", dependents.join(", ")));
+    }
+    parts.join("; ")
+}
+
 fn print_plan(plan: &ImpactPlan) {
     println!(
-        "Impact plan: {:?} ({} changed paths, {} selected, {} skipped)",
-        plan.mode,
-        plan.changed_paths.len(),
+        "Impact plan: {} ({}, {} selected, {} skipped)",
+        plan.mode.label(),
+        crate::term::plural(plan.changed_paths.len(), "changed path"),
         plan.selected.len(),
         plan.skipped.len()
     );
@@ -1258,20 +1361,50 @@ fn print_plan(plan: &ImpactPlan) {
             .unwrap_or("unavailable; verification will require a resolved revision")
     );
     println!("Only committed source changes are compared; commands are not executed.");
-    for reason in &plan.reasons {
-        println!("Full selection: {reason:?}");
+    let reasons = full_reason_lines(&plan.reasons);
+    if !reasons.is_empty() {
+        println!();
+        println!("Every node is selected because:");
+        for reason in reasons {
+            println!("  - {reason}");
+        }
     }
-    for (index, batch) in plan.batches.iter().enumerate() {
-        println!("Batch {}: {}", index + 1, batch.join(", "));
+    if !plan.batches.is_empty() {
+        println!();
+        for (index, batch) in plan.batches.iter().enumerate() {
+            println!("Batch {}: {}", index + 1, batch.join(", "));
+        }
     }
-    for node in &plan.selected {
-        println!(
-            "  {}: {} {:?} ({:?})",
-            node.id, node.command, node.args, node.reasons
-        );
+    let width = plan
+        .selected
+        .iter()
+        .map(|node| node.id.as_str())
+        .chain(plan.skipped.iter().map(|node| node.id.as_str()))
+        .map(crate::term::visible_width)
+        .max()
+        .unwrap_or(0);
+    if !plan.selected.is_empty() {
+        println!();
+        println!("Selected:");
+        for node in &plan.selected {
+            println!(
+                "  {}  {}",
+                crate::term::pad(&node.id, width),
+                crate::term::command_line(&node.command, &node.args)
+            );
+            println!(
+                "  {}  {}",
+                " ".repeat(width),
+                selection_summary(&node.reasons)
+            );
+        }
     }
-    for node in &plan.skipped {
-        println!("Skip {}: {}", node.id, node.reason);
+    if !plan.skipped.is_empty() {
+        println!();
+        println!("Skipped:");
+        for node in &plan.skipped {
+            println!("  {}  {}", crate::term::pad(&node.id, width), node.reason);
+        }
     }
 }
 
@@ -1279,6 +1412,53 @@ fn print_plan(plan: &ImpactPlan) {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn plan_reasons_read_as_grouped_sentences() {
+        let path = |path: &str| path.to_owned();
+        let reasons = [
+            FullReason::PolicyChanged,
+            FullReason::GlobalInput {
+                path: path("Cargo.lock"),
+            },
+            FullReason::GlobalInput {
+                path: path("Cargo.toml"),
+            },
+            FullReason::GlobalInput {
+                path: path("biome.json"),
+            },
+            FullReason::GlobalInput {
+                path: path("turbo.json"),
+            },
+            FullReason::UnclassifiedInput {
+                path: path("notes.md"),
+            },
+        ];
+        assert_eq!(
+            full_reason_lines(&reasons),
+            [
+                "the impact configuration changed",
+                "4 global inputs changed: Cargo.lock, Cargo.toml, biome.json, and 1 more",
+                "1 changed path no node declares: notes.md",
+            ]
+        );
+        let selection = [
+            SelectionReason::Always,
+            SelectionReason::Input {
+                path: path("src/a.rs"),
+            },
+            SelectionReason::Dependent {
+                node: path("build"),
+            },
+            SelectionReason::Prerequisite {
+                node: path("deploy"),
+            },
+        ];
+        assert_eq!(
+            selection_summary(&selection),
+            "always runs; 1 changed input (src/a.rs); depends on build; needed by deploy"
+        );
+    }
 
     fn checked_git(root: &Path, args: &[&str]) -> String {
         let output = git(root, args).unwrap();
