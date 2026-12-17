@@ -141,6 +141,11 @@ and uploads it with its results. Manual runs and release branches pass `--full`,
 which covers every part of `pnpm validate` and the browser suite. Pre-push and
 the Release workflow keep running `pnpm validate` itself.
 
+The `rust` node's tests build into `target/tests`. Every Cargo command deletes
+and links `target/debug/quality` again, even when nothing changed, and the
+`analyzers`, `release-contracts` and `playground` nodes run Cargo beside it, so
+tests that started that binary would find it missing.
+
 Root documentation and change files are ignored inputs: the analyzers, the
 dependency audit and the release-reference checks run for every change anyway.
 Set `QUALITY_CI_FULL` to `true` in the workflow to turn selection off.

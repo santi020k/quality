@@ -32,6 +32,17 @@ test("the complete impact graph covers every part of the validation gate", () =>
   assert.ok(commands.includes("pnpm test:site"));
 });
 
+// Every Cargo command deletes and links `target/debug/quality` again, even when
+// nothing changed. The integration tests start that binary throughout their run,
+// and other impact nodes run Cargo beside them, so the tests build their own.
+test("the Rust tests start a binary that no other Cargo command replaces", () => {
+  const cli = JSON.parse(read("crates/quality-cli/package.json")).scripts.test;
+  assert.match(cli, /^cargo test .* --target-dir \.\.\/\.\.\/target\/tests$/);
+  for (const command of [...Object.values(scripts), ...commands]) {
+    assert.doesNotMatch(command, /cargo test/, command);
+  }
+});
+
 test("every declared impact input still exists", () => {
   const inputs = [impact.global_inputs, ...Object.values(impact.nodes).map((node) => node.inputs)].flat();
   for (const path of inputs) assert.ok(existsSync(resolve(repository, path)), path);
