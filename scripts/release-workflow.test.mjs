@@ -284,6 +284,58 @@ test("a failed npm publication stops before @santi020k/quality names the missing
   );
 });
 
+/**
+ * Runs the check that installs the published package, with a fake `npm` that acts like the registry
+ * just after publishing: until attempt `ready`, it installs the launcher without this runner's
+ * binary, and it reuses an install that its cache already has, as npm exec does.
+ */
+function installFromNpm(t, ready) {
+  const f = fixture(t);
+  const attempts = join(f.directory, "attempts");
+  writeFileSync(attempts, "0");
+  writeFileSync(join(f.bin, "sleep"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(
+    join(f.bin, "npm"),
+    [
+      "#!/bin/sh",
+      'cache="$HOME/.npm"',
+      'while [ $# -gt 0 ]; do case "$1" in --cache) cache=$2; shift ;; esac; shift; done',
+      'attempt=$(($(cat "$ATTEMPTS") + 1)); echo "$attempt" > "$ATTEMPTS"',
+      'if [ -e "$cache/_npx/launcher" ] || [ "$attempt" -lt "$READY" ]; then',
+      '  mkdir -p "$cache/_npx"; touch "$cache/_npx/launcher"',
+      '  echo "@santi020k/quality-linux-x64-gnu is not installed" >&2; exit 1',
+      "fi",
+      'echo "quality $VERSION"',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const result = f.run("npm-verify", "Install @santi020k/quality from npm", {
+    VERSION: "4.0.0",
+    ATTEMPTS: attempts,
+    READY: String(ready),
+    HOME: f.directory,
+    TMPDIR: f.directory,
+  });
+
+  return { result, attempts: Number(readFileSync(attempts, "utf8")) };
+}
+
+test("the npm check starts each attempt from an empty cache, so an install without the binary is not reused", (t) => {
+  const { result, attempts } = installFromNpm(t, 3);
+
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(attempts, 3);
+});
+
+test("the npm check fails after 30 attempts if npm never installs the package", (t) => {
+  const { result, attempts } = installFromNpm(t, 100);
+
+  assert.notEqual(result.status, 0);
+  assert.equal(attempts, 30);
+  assert.match(result.stdout, /::error::npm does not install @santi020k\/quality@4\.0\.0\./);
+});
+
 test("npm is published and installable before the GitHub release, and only one job can publish it", () => {
   assert.match(job("npm"), /needs: \[prepare, build\]/);
   assert.match(job("npm-test"), /needs: \[prepare, npm\]/);
