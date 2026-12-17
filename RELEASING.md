@@ -16,6 +16,8 @@ without exposing their values:
   deploy `quality-site`. The site workflow fails closed when either is missing.
 - npm trusts the Release workflow to publish `@santi020k/quality` and its binary
   packages, through the `npm` environment. See [Set up npm](#set-up-npm).
+- crates.io trusts the Release workflow to publish `quality` and `quality-cli`,
+  through the `crates-io` environment. See [Set up crates.io](#set-up-cratesio).
 
 ## Prepare a release
 
@@ -151,21 +153,31 @@ and depends on it with `=X.Y.Z`. Building a crate runs its build scripts, so
 `crates-verify` builds `quality` without a token, and `crates-publish` only
 uploads with `cargo publish --no-verify`.
 
-Trusted publishing cannot create a crate, so the first release of each crate is
-published by hand. Create the `crates-io` environment in the repository settings
-first. Then, after the release pull request merges, publish from the merged
-commit on `main` with a crates.io API token that has the `publish-new` scope:
+Trusted publishing cannot create a crate, so before the first release on
+crates.io each crate gets a `0.0.0` placeholder by hand, and `release.yml` as its
+trusted publisher. Create the `crates-io` environment in the repository settings
+first. Then create a crates.io API token with the `publish-new` and
+`trusted-publishing` scopes, limited to the `quality` and `quality-cli` crates,
+with the shortest expiry. Publishing and adding a trusted publisher both need a
+verified email address on crates.io. With the token in `CARGO_REGISTRY_TOKEN`:
 
 ```bash
-cargo publish --locked --package quality
-cargo publish --locked --package quality-cli
+for crate in quality quality-cli; do
+  directory=$(mktemp -d)
+  mkdir "$directory/src"
+  printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2021"\ndescription = "A placeholder. Install a later version of %s."\nlicense = "MIT"\nrepository = "https://github.com/santi020k/quality"\n' "$crate" "$crate" > "$directory/Cargo.toml"
+  printf '//! A placeholder. Install a later version of `%s`.\n' "$crate" > "$directory/src/lib.rs"
+  cargo publish --manifest-path "$directory/Cargo.toml"
+done
 ```
 
 On crates.io, open each crate's settings and add a trusted publisher for the
 `santi020k/quality` repository, the `release.yml` workflow, and the `crates-io`
-environment. Then revoke the token. If the Release workflow reached
-`crates-publish` first, it fails there; use **Re-run failed jobs** after the
-manual publish.
+environment, or send the same fields to `POST /api/v1/trusted_publishing/github_configs`
+with the token. The fields must match exactly, like npm's. Then revoke the token.
+
+After the release, yank each placeholder on crates.io, or with
+`cargo yank --version 0.0.0 <crate>` and a token that has the `yank` scope.
 
 crates.io keeps every version, like npm: a rerun publishes only the crates that
 crates.io does not have yet, and a defect needs a new version. `cargo yank`

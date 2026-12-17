@@ -643,7 +643,7 @@ jobs:
         run: |
           for crate in $MISSING; do
             cargo publish --locked --no-verify --package "$crate" || {
-              echo "::error::Could not publish $crate. A crate that crates.io does not have yet needs a first manual publish and a trusted publisher. See Set up crates.io in RELEASING.md."
+              echo "::error::Could not publish $crate. A crate that crates.io does not have yet needs a placeholder and a trusted publisher first. See Set up crates.io in RELEASING.md."
               exit 1
             }
           done
