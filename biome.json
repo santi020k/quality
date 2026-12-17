@@ -4,6 +4,7 @@
     "includes": [
       "!target",
       "!apps/site/public/og/manifest.json",
+      "!crates/commit-rules/tests/fixtures/commitlint.json",
       "!playground/fixture",
       "!templates/github-actions.yml",
       "!templates/github-actions-shared.yml",

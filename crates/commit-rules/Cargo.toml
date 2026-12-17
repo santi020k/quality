@@ -1,0 +1,16 @@
+[package]
+name = "commit-rules"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Conventional Commits parsing and Commitlint-compatible rules without Node.js"
+license = "MIT"
+readme = "README.md"
+publish = false
+keywords = ["git", "commit", "commitlint", "conventional-commits", "lint"]
+categories = ["development-tools"]
+repository = "https://github.com/santi020k/quality"
+
+[dependencies]
+regex = "1.11"
+serde_json = "1.0"

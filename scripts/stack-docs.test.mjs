@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const uses = { always: "Every project", javascript: "JavaScript", astro: "Astro", optional: "Where you want it" };
+const uses = { always: "Every project", astro: "Astro" };
 
 test("the stack guide lists the tools and versions that the check uses", () => {
   const { tools } = JSON.parse(read("crates/quality-cli/src/stack.json"));

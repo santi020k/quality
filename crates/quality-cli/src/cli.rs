@@ -165,10 +165,20 @@ pub enum Command {
         #[command(subcommand)]
         command: ImpactCommand,
     },
+    /// Check commit messages against the Conventional Commits rules, without Node.js.
+    Commit {
+        #[command(subcommand)]
+        command: CommitCommand,
+    },
     /// Version, describe, and publish releases from reviewed change files.
     Release {
         #[command(subcommand)]
         command: ReleaseCommand,
+    },
+    /// Deploy only what changed since each target was last deployed.
+    Deploy {
+        #[command(subcommand)]
+        command: DeployCommand,
     },
     /// Manage the repository-defined tasks in quality.yml.
     Tasks {
@@ -233,6 +243,24 @@ pub enum StatusFormat {
     Json,
     /// A preview for a pull request summary.
     Markdown,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CommitCommand {
+    /// Check a message file, some text, or the commits on a branch.
+    Check {
+        /// Message file supplied by Git's commit-msg hook. Use `-` for standard input.
+        #[arg(required_unless_present_any = ["message", "since"])]
+        file: Option<PathBuf>,
+        /// Check this text, such as a pull request title.
+        #[arg(short, long, value_name = "TEXT", conflicts_with_all = ["file", "since"])]
+        message: Option<String>,
+        /// Check every commit after this revision, up to HEAD.
+        #[arg(long, value_name = "REF", conflicts_with = "file")]
+        since: Option<String>,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -344,6 +372,64 @@ pub enum ReleaseCommand {
         /// Promote only this package. Repeat it for several.
         #[arg(short, long, value_name = "NAME")]
         package: Vec<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct DeploySelection {
+    /// Consider only this target. Repeat it for several.
+    #[arg(short, long, value_name = "ID")]
+    pub target: Vec<String>,
+    /// Environment whose last deployments are compared.
+    #[arg(long, value_name = "NAME", default_value = "production")]
+    pub environment: String,
+    /// Compare every target with this commit instead of its last recorded deployment.
+    #[arg(long, value_name = "REF")]
+    pub base: Option<String>,
+    /// Select the targets without comparing anything, for example after changing a secret.
+    #[arg(long, conflicts_with = "base")]
+    pub force: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeployCommand {
+    /// Show which targets need a deployment, and why, without changing anything.
+    Plan {
+        #[command(flatten)]
+        selection: DeploySelection,
+        /// Write `any`, `targets`, and one true or false per target to GITHUB_OUTPUT.
+        #[arg(long)]
+        github_output: bool,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Build the targets that need a deployment in one Turbo run.
+    Build {
+        #[command(flatten)]
+        selection: DeploySelection,
+    },
+    /// Build and deploy the targets that need it, then record each one.
+    Run {
+        #[command(flatten)]
+        selection: DeploySelection,
+        /// Use the files that `quality deploy build` already built.
+        #[arg(long)]
+        skip_build: bool,
+        /// Do not record the deployments on GitHub. The next run repeats them.
+        #[arg(long)]
+        no_record: bool,
+        /// Targets to deploy at the same time. Defaults to the number of cores.
+        #[arg(short, long, value_name = "COUNT")]
+        jobs: Option<NonZeroUsize>,
+    },
+    /// Record that the current commit was deployed by other means.
+    Record {
+        /// Deployed target. Repeat it for several.
+        #[arg(short, long, value_name = "ID", required = true)]
+        target: Vec<String>,
+        /// Environment that received it.
+        #[arg(long, value_name = "NAME", default_value = "production")]
+        environment: String,
     },
 }
 

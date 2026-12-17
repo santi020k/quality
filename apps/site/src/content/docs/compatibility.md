@@ -12,7 +12,7 @@ versions it cannot interpret instead of silently changing their meaning.
 The native JSON produced by `check`, `format`, `fix`, `doctor`, `repositories`,
 `stack check`, `stack list`,
 `ci plan`, `ci local`, `ci history`, `ci show`, `ci compare`, `impact plan`, and
-`impact verify`, and by `release check`, `release status`, and `release publish`,
+`impact verify`, and by `commit check`, `deploy plan`, `release check`, `release status`, and `release publish`,
 includes `schema_version: 1`. Consumers should require a schema
 version they understand. Published schemas validate the exact current producer
 contract. Forward-compatible report readers should validate the fields they
@@ -33,6 +33,8 @@ Published schemas describe the current contract:
 - [`impact plans`](/quality-impact-plan.schema.json)
 - [`impact execution results`](/quality-impact-results.schema.json)
 - [`impact verification reports`](/quality-impact-verification.schema.json)
+- [`commit check` reports](/quality-commit.schema.json)
+- [`deploy plan` reports](/quality-deploy.schema.json)
 - [`release check`, `release status`, and `release publish` reports](/quality-release.schema.json)
 - [`quality.yml`](/quality.schema.json)
 

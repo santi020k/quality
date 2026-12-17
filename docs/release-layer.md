@@ -69,8 +69,8 @@ for a person to decide.
 
 ## Out of scope
 
-- Building, signing, and deploying. The separate `actions/deploy-cloudflare` Action covers
-  the steps that Cloudflare deployments repeat.
+- Building, signing, and deploying. `quality deploy` is separate and does not read the
+  `release` section's packages.
 - Registries other than npm, app stores, and extension marketplaces. Use
   `before_publish` or a workflow step.
-- Storing credentials or deployment state.
+- Storing credentials, or the state of deployments, which `quality deploy` keeps on GitHub.

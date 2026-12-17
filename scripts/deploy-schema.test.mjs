@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import Ajv2020 from "ajv/dist/2020.js";
+
+const ajv = new Ajv2020({ allowUnionTypes: true });
+for (const name of ["quality.schema.json", "quality-deploy.schema.json"]) {
+  ajv.addSchema(JSON.parse(readFileSync(new URL(`../apps/site/public/${name}`, import.meta.url), "utf8")), name);
+}
+const validateConfig = ajv.getSchema("quality.schema.json");
+const validatePlan = ajv.getSchema("quality-deploy.schema.json");
+assert.ok(validateConfig);
+assert.ok(validatePlan);
+
+const steps = [{ command: "wrangler", args: ["deploy"] }];
+
+test("the configuration schema accepts documented deploy sections", () => {
+  for (const deploy of [
+    { targets: { web: { package: "@app/web" } } },
+    { targets: { docs: { inputs: ["manual"], steps } } },
+    { targets: { web: { package: "a", check: { urls: ["https://example.com/"] } } } },
+    { targets: { web: { package: "a", check: { revision_url: "https://example.com/release.json" } } } },
+    {
+      shared: ["brand"],
+      ignore: ["**/*.test.ts"],
+      targets: {
+        api: {
+          package: "@app/api",
+          build: false,
+          steps: [{ name: "Upload", ...steps[0], working_directory: "apps/api" }],
+        },
+        web: { package: "@app/web", inputs: ["content/**"], after: ["api"], build: "bundle" },
+      },
+    },
+  ]) {
+    assert.equal(validateConfig({ version: 1, deploy }), true, JSON.stringify(validateConfig.errors));
+  }
+});
+
+test("the configuration schema rejects invalid deploy sections", () => {
+  for (const deploy of [
+    {},
+    { targets: {} },
+    { targets: { web: {} } },
+    { targets: { docs: { inputs: ["manual"] } } },
+    { targets: { any: { package: "a" } } },
+    { targets: { Web: { package: "a" } } },
+    { targets: { web: { package: "a", build: "a#build" } } },
+    { targets: { web: { package: "a", steps: ["wrangler deploy"] } } },
+    { targets: { web: { package: "a", check: {} } } },
+    { targets: { web: { package: "a", check: { urls: ["http://example.com/"] } } } },
+    { targets: { web: { package: "a", unknown: true } } },
+  ]) {
+    assert.equal(validateConfig({ version: 1, deploy }), false, JSON.stringify(deploy));
+  }
+});
+
+// The plan comes from the CLI, so the schema cannot drift from its output.
+test("the plan schema describes quality deploy plan", () => {
+  const root = mkdtempSync(join(tmpdir(), "quality-deploy-"));
+  const run = (command, args) => {
+    const result = spawnSync(command, args, { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const git = (...args) =>
+    run("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args]);
+  const commit = (message) => {
+    git("add", "--all");
+    git("-c", "commit.gpgsign=false", "-c", "core.hooksPath=", "commit", "--quiet", "--message", message);
+  };
+  const quality = ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "--root", root];
+  const plan = (...args) => run("cargo", [...quality, "deploy", "plan", "--format", "json", ...args]);
+  try {
+    git("init", "--quiet");
+    const config = { version: 1, deploy: { targets: { docs: { inputs: ["manual"], steps } } } };
+    writeFileSync(join(root, "quality.yml"), JSON.stringify(config));
+    commit("Start");
+    writeFileSync(join(root, "manual"), "changed");
+    writeFileSync(join(root, "README.md"), "changed");
+    config.deploy.targets.docs.steps = [{ command: "true" }];
+    writeFileSync(join(root, "quality.yml"), JSON.stringify(config));
+    commit("Change");
+
+    const changed = JSON.parse(plan("--base", "HEAD~1"));
+    assert.equal(validatePlan(changed), true, JSON.stringify(validatePlan.errors));
+    assert.deepEqual(changed.targets[0].causes, [{ kind: "input", path: "manual" }, { kind: "settings" }]);
+    assert.deepEqual(changed.unused, ["README.md"]);
+    assert.equal(validatePlan(JSON.parse(plan("--force"))), true, JSON.stringify(validatePlan.errors));
+    assert.equal(validatePlan({ ...changed, unknown: true }), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

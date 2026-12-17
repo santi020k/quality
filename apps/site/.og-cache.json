@@ -43,6 +43,12 @@
       "fingerprint": "3aba3a57849cae70effd5046824117c9b3f4b79210c5678b45b396a06ba32837",
       "output": "configuration.webp"
     },
+    "deployments.webp": {
+      "baseDirectory": "public/og/pages",
+      "digest": "792385623716253c00cabd959c119e1711b84644096e54110939f0abd1df7d95",
+      "fingerprint": "033c543801bfe27400620677f89492d6a17bc93060724171e983288cf47f5951",
+      "output": "deployments.webp"
+    },
     "getting-started.webp": {
       "baseDirectory": "public/og/pages",
       "digest": "d8b36e86286f8fdf407478d95151807f42620d3ab03989de5b81094cd3c94ee8",

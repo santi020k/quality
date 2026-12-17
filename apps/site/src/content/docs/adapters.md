@@ -42,6 +42,24 @@ only this adapter with `quality check --only santi-og`; see the
 [`@santi020k/og` package guide](https://og.santi020k.com/docs/) for generation,
 caching, and built-site auditing.
 
+`santi-og audit` checks the built site, so it is not part of the adapter. To include its
+findings in a Quality report, add a task that uses the `santi-og-json` parser:
+
+```yaml
+version: 1
+tasks:
+  og-audit:
+    name: Social image and metadata audit
+    command: pnpm
+    args: [--silent, exec, santi-og, audit, --config, og.audit.config.mjs, --json]
+    required: true
+    parser: santi-og-json
+```
+
+Each finding keeps its severity and audit code, and names the route. Build the site first,
+then run `quality check --only og-audit`. Use `quality check --exclude og-audit` for checks
+that run before the build.
+
 ## Choosing a JavaScript linter and formatter
 
 ESLint, Prettier, Biome, and Oxlint are detected independently from
@@ -121,7 +139,7 @@ only one spell checker runs. Existing `cspell:ignore` comments keep working.
 
 ## Pawl integration
 
-Quality 3 can run Pawl 1 as a required repository task and read its version 1 JSON report. Install Pawl and its engines in the project, then add this task to `quality.yml`:
+Quality can run Pawl 1 as a required repository task and read its version 1 JSON report. Install Pawl and its engines in the project, then add this task to `quality.yml`:
 
 ```yaml
 version: 1

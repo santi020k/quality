@@ -33,6 +33,7 @@ use plan::Release;
 pub use semver::Level;
 use semver::Version;
 pub use settings::ReleaseSettings;
+pub use workspace::{globs, manifests as workspace_manifests, package_manager};
 
 const REPORT_SCHEMA_VERSION: u8 = 1;
 const VERSION_PLACEHOLDER: &str = "{version}";
@@ -389,6 +390,18 @@ impl Package {
             ),
         }
     }
+}
+
+/// The repository from the environment, the configuration, or the `origin` remote.
+pub fn github_repository(root: &Path, configured: Option<&str>) -> Result<String> {
+    let repository = std::env::var("GITHUB_REPOSITORY")
+        .ok()
+        .filter(|repository| !repository.is_empty())
+        .or_else(|| configured.map(str::to_owned))
+        .or_else(|| github::origin_repository(root))
+        .context("set release.repository in quality.yml to the GitHub `owner/name`")?;
+    validate_repository(&repository)?;
+    Ok(repository)
 }
 
 fn validate_repository(repository: &str) -> Result<()> {

@@ -817,7 +817,12 @@ fn parse_santi_og_json(
     output: &str,
 ) -> Option<Vec<Diagnostic>> {
     let result = serde_json::from_str::<serde_json::Value>(output).ok()?;
-    if result.get("command").and_then(serde_json::Value::as_str) != Some("check") {
+    let command = result.get("command").and_then(serde_json::Value::as_str);
+    // `santi-og audit --json` names no command; its audited pages identify it.
+    if command.is_none() && result.get("pages").is_some_and(serde_json::Value::is_array) {
+        return parse_santi_og_audit(tool, root, working_directory, &result);
+    }
+    if command != Some("check") {
         return None;
     }
     let config = result.get("config").and_then(serde_json::Value::as_str);
@@ -839,6 +844,41 @@ fn parse_santi_og_json(
             })
             .collect(),
     )
+}
+
+/// Findings of `santi-og audit --json`, which checks the built site. An issue that
+/// cannot be read makes the whole report unreadable instead of disappearing from it.
+fn parse_santi_og_audit(
+    tool: &str,
+    root: &Path,
+    working_directory: &Path,
+    result: &serde_json::Value,
+) -> Option<Vec<Diagnostic>> {
+    result
+        .get("issues")?
+        .as_array()?
+        .iter()
+        .map(|issue| {
+            let text = |name: &str| issue.get(name).and_then(serde_json::Value::as_str);
+            let message = text("message")?;
+            Some(Diagnostic {
+                tool: tool.to_owned(),
+                path: text("file").map(|path| normalize_path(root, working_directory, path)),
+                line: None,
+                column: None,
+                severity: match text("severity")? {
+                    "warning" => "warning",
+                    _ => "error",
+                }
+                .to_owned(),
+                message: match text("route") {
+                    Some(route) => format!("{route}: {message}"),
+                    None => message.to_owned(),
+                },
+                rule: Some(text("code")?.to_owned()),
+            })
+        })
+        .collect()
 }
 
 fn normalize_path(root: &Path, working_directory: &Path, value: &str) -> String {
@@ -1335,6 +1375,44 @@ mod tests {
         assert_eq!(found[0].rule.as_deref(), Some("og-output-stale"));
         assert!(found[0].message.contains("index.webp"));
         assert!(baseline_safe);
+    }
+
+    #[test]
+    fn parses_santi_og_audit_issues_with_their_route_and_code() {
+        let (found, baseline_safe) = parse_diagnostics(
+            DiagnosticParser::SantiOgJson,
+            "og-audit",
+            Path::new("/project/apps/site"),
+            r#"{"directory":"/project/apps/site/dist","errors":1,"issues":[{"code":"missing-image","file":"/project/apps/site/dist/docs/index.html","message":"Missing og:image.","route":"/docs/","severity":"error"},{"code":"long-title","file":"/project/apps/site/dist/index.html","message":"Title is long.","route":"/","severity":"warning"}],"pages":[],"passed":false,"warnings":1}"#,
+            true,
+        );
+
+        assert!(baseline_safe);
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            found[0].path.as_deref(),
+            Some("apps/site/dist/docs/index.html")
+        );
+        assert_eq!(found[0].severity, "error");
+        assert_eq!(found[0].rule.as_deref(), Some("missing-image"));
+        assert_eq!(found[0].message, "/docs/: Missing og:image.");
+        assert_eq!(found[1].severity, "warning");
+    }
+
+    #[test]
+    fn an_unreadable_santi_og_audit_issue_is_never_dropped() {
+        for issues in [r#"[{"code":"missing-image"}]"#, "null"] {
+            let parsed = parse_captured(
+                DiagnosticParser::SantiOgJson,
+                "og-audit",
+                Path::new(PROJECT),
+                &format!(r#"{{"issues":{issues},"pages":[]}}"#),
+                StreamCapture::Complete,
+                "",
+                false,
+            );
+            assert!(parsed.unreadable, "{issues}");
+        }
     }
 
     #[test]

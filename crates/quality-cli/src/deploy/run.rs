@@ -1,0 +1,306 @@
+//! Building and deploying the planned targets.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+
+use super::github::{GitHub, PRODUCTION};
+use super::plan::{DeployPlan, Planner, names};
+use super::settings::{DeploySettings, DeployStep};
+use crate::process::AnalyzerProcess;
+
+/// How long to wait for output after a step ends. A process it left behind can keep the
+/// pipe open for good.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// Builds every selected package in one Turbo run per task, which shares the packages they
+/// have in common and uses all cores.
+pub fn build(
+    root: &Path,
+    settings: &DeploySettings,
+    planner: &Planner,
+    selected: &BTreeSet<String>,
+) -> Result<bool> {
+    let mut tasks: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for id in selected {
+        let target = &settings.targets[id];
+        if let (Some(task), Some(package)) = (planner.build_task(target), &target.package) {
+            tasks.entry(task).or_default().insert(package);
+        }
+    }
+    for (task, packages) in tasks {
+        let turbo = program(root, Path::new("turbo"), root)
+            .context("Turbo is not installed; install the repository's dependencies first")?;
+        let mut args = vec!["run".to_owned(), task];
+        args.extend(packages.iter().map(|package| format!("--filter={package}")));
+        println!("Building: turbo {}", args.join(" "));
+        let mut command = Command::new(turbo);
+        command
+            .args(&args)
+            .current_dir(root)
+            .env("PATH", search_path(root, root)?)
+            .stdin(Stdio::null());
+        let status = AnalyzerProcess::spawn(command)
+            .context("could not start Turbo")?
+            .wait()?;
+        if !status.success() {
+            eprintln!("The build failed with {status}. Nothing was deployed.");
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Clone, Debug)]
+pub enum Outcome {
+    Deployed(Duration),
+    Failed(String),
+    /// A target it comes after was not deployed.
+    Skipped(String),
+}
+
+impl Outcome {
+    pub fn deployed(&self) -> bool {
+        matches!(self, Self::Deployed(_))
+    }
+}
+
+pub struct Deployment<'a> {
+    pub root: &'a Path,
+    pub settings: &'a DeploySettings,
+    pub plan: &'a DeployPlan,
+    /// Records each target as soon as it finishes, so another target's failure does not
+    /// make it deploy again.
+    pub github: Option<GitHub<'a>>,
+    pub jobs: usize,
+}
+
+#[derive(Default)]
+struct Progress {
+    outcomes: BTreeMap<String, Outcome>,
+    running: usize,
+}
+
+impl Deployment<'_> {
+    pub fn run(&self, selected: &BTreeSet<String>) -> BTreeMap<String, Outcome> {
+        let progress = Mutex::new(Progress::default());
+        let moved = Condvar::new();
+        std::thread::scope(|scope| {
+            for id in selected {
+                let (progress, moved) = (&progress, &moved);
+                scope.spawn(move || {
+                    let outcome = match self.wait_turn(id, selected, progress, moved) {
+                        Some(failed) => Outcome::Skipped(failed),
+                        None => {
+                            let outcome = self.deploy(id);
+                            lock(progress).running -= 1;
+                            outcome
+                        }
+                    };
+                    lock(progress).outcomes.insert(id.clone(), outcome);
+                    moved.notify_all();
+                });
+            }
+        });
+        progress
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .outcomes
+    }
+
+    /// Waits for the targets that come first and for a free job. Returns the target that
+    /// was not deployed, if there is one.
+    fn wait_turn(
+        &self,
+        id: &str,
+        selected: &BTreeSet<String>,
+        progress: &Mutex<Progress>,
+        moved: &Condvar,
+    ) -> Option<String> {
+        let first: Vec<&String> = self.settings.targets[id]
+            .after
+            .iter()
+            .filter(|other| selected.contains(*other))
+            .collect();
+        let mut state = lock(progress);
+        loop {
+            let finished: Vec<Option<&Outcome>> = first
+                .iter()
+                .map(|other| state.outcomes.get(*other))
+                .collect();
+            if let Some(index) = finished
+                .iter()
+                .position(|outcome| outcome.is_some_and(|outcome| !outcome.deployed()))
+            {
+                return Some(first[index].clone());
+            }
+            if finished.iter().all(Option::is_some) && state.running < self.jobs {
+                state.running += 1;
+                return None;
+            }
+            state = moved.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn deploy(&self, id: &str) -> Outcome {
+        let started = Instant::now();
+        let target = &self.settings.targets[id];
+        let steps = if target.steps.is_empty() {
+            target
+                .package
+                .iter()
+                .map(|package| deploy_script(self.root, package))
+                .collect()
+        } else {
+            target.steps.clone()
+        };
+        for step in &steps {
+            println!("[{id}] > {}", step.label());
+            if let Err(error) = self.step(id, step) {
+                println!("[{id}] {error:#}");
+                return Outcome::Failed(format!("{}: {error:#}", step.label()));
+            }
+        }
+        if let Some(check) = &target.check {
+            // The URLs are public production addresses, so they say nothing about another
+            // environment.
+            if self.plan.environment == PRODUCTION {
+                let log = |message: &str| println!("[{id}] {message}");
+                if let Err(error) = super::check::run(check, &self.plan.head, log) {
+                    println!("[{id}] {error:#}");
+                    return Outcome::Failed(format!("deployed, but its check failed: {error:#}"));
+                }
+            } else {
+                println!("[{id}] Not checked, because `check` is for {PRODUCTION}.");
+            }
+        }
+        if let Some(github) = &self.github {
+            if let Err(error) = github.record(id, &self.plan.head) {
+                println!("[{id}] {error:#}");
+                return Outcome::Failed(format!(
+                    "deployed, but not recorded, so the next run deploys it again: {error:#}"
+                ));
+            }
+        }
+        Outcome::Deployed(started.elapsed())
+    }
+
+    fn step(&self, id: &str, step: &DeployStep) -> Result<()> {
+        let directory = step
+            .working_directory
+            .as_ref()
+            .map_or_else(|| self.root.to_path_buf(), |path| self.root.join(path));
+        let mut command = Command::new(program(self.root, Path::new(&step.command), &directory)?);
+        command
+            .args(&step.args)
+            .env("PATH", search_path(self.root, &directory)?)
+            .env("QUALITY_DEPLOY_TARGET", id)
+            .env("QUALITY_DEPLOY_ENVIRONMENT", &self.plan.environment)
+            .env("QUALITY_DEPLOY_REVISION", &self.plan.head)
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut process = AnalyzerProcess::spawn(command)
+            .with_context(|| format!("could not start `{}`", step.command))?;
+        let (sender, finished) = mpsc::channel::<()>();
+        if let Some(output) = process.take_stdout() {
+            stream(id, output, sender.clone());
+        }
+        if let Some(output) = process.take_stderr() {
+            stream(id, output, sender.clone());
+        }
+        drop(sender);
+        let status = process.wait()?;
+        // Both readers hold a sender, so this ends early once they reach the end.
+        let _ = finished.recv_timeout(OUTPUT_GRACE);
+        ensure!(status.success(), "failed with {status}");
+        Ok(())
+    }
+}
+
+fn lock(progress: &Mutex<Progress>) -> MutexGuard<'_, Progress> {
+    progress.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Prints output as it arrives, marked with its target, because targets run together.
+fn stream(id: &str, output: impl Read + Send + 'static, finished: mpsc::Sender<()>) {
+    let id = id.to_owned();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(output);
+        let mut line = Vec::new();
+        while reader
+            .read_until(b'\n', &mut line)
+            .is_ok_and(|read| read > 0)
+        {
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim_end_matches(['\n', '\r']);
+            // GitHub reads workflow commands, such as masking a secret, only at the start
+            // of a line.
+            if text.starts_with("::") {
+                println!("{text}");
+            } else {
+                println!("[{id}] {text}");
+            }
+            line.clear();
+        }
+        drop(finished);
+    });
+}
+
+fn deploy_script(root: &Path, package: &str) -> DeployStep {
+    let manager = crate::release::package_manager(root);
+    let args: &[&str] = match manager {
+        "pnpm" => &["--filter", package, "run", "deploy"],
+        "yarn" => &["workspace", package, "run", "deploy"],
+        "bun" => &["run", "--filter", package, "deploy"],
+        _ => &["run", "deploy", "--workspace", package],
+    };
+    DeployStep {
+        name: None,
+        command: manager.to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        working_directory: None,
+    }
+}
+
+/// The repository's own tools come before anything installed globally.
+fn search_path(root: &Path, directory: &Path) -> Result<OsString> {
+    let local = [directory, root].map(|path| path.join("node_modules").join(".bin"));
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(local.into_iter().chain(std::env::split_paths(&inherited)))
+        .context("PATH has an invalid entry")
+}
+
+fn program(root: &Path, command: &Path, directory: &Path) -> Result<PathBuf> {
+    which::which_in(command, Some(search_path(root, directory)?), directory)
+        .with_context(|| format!("could not find `{}`", command.display()))
+}
+
+pub fn print_outcomes(outcomes: &BTreeMap<String, Outcome>) {
+    println!();
+    for (id, outcome) in outcomes {
+        match outcome {
+            Outcome::Deployed(time) => println!("{id}: deployed in {:.1}s", time.as_secs_f64()),
+            Outcome::Failed(reason) => println!("{id}: failed ({reason})"),
+            Outcome::Skipped(other) => println!("{id}: skipped, because {other} was not deployed"),
+        }
+    }
+    let pending: Vec<&String> = outcomes
+        .iter()
+        .filter(|(_, outcome)| !outcome.deployed())
+        .map(|(id, _)| id)
+        .collect();
+    if !pending.is_empty() {
+        println!(
+            "Still to deploy: {}. The next run includes them.",
+            names(pending)
+        );
+    }
+}

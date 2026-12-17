@@ -57,9 +57,7 @@ Reusable pnpm projects can also call
 `.github/workflows/reusable-pnpm-ci.yml` for frozen installs, build or test commands,
 optional task-output and Playwright browser caching, and failure artifacts. Individual jobs can use
 `santi020k/quality/actions/setup-pnpm@<full-commit-sha>` to share setup while keeping deployment
-credentials and migrations project-owned. `actions/deploy-cloudflare` then
-[deploys a built site or Worker](https://quality.santi020k.com/github-actions/#deploy-to-cloudflare)
-and checks that it responds. Pin shared automation to a
+credentials, migrations and smoke checks project-owned. Pin shared automation to a
 reviewed full commit SHA. For a monorepo job that only builds one package, set
 `install-filter: "@scope/site..."` on the reusable workflow or setup action.
 The frozen install includes the selected package and its workspace dependencies.
@@ -154,8 +152,14 @@ quality ci history     # Inspect retained metadata-only runs
 quality ci compare     # Compare recent runs with matching executed steps
 quality hooks install   # Install the Git hooks declared in quality.yml
 quality hooks status    # Verify that every configured hook is installed
+quality commit check --since origin/main # Check commit messages without Node.js
 quality pull -- --ff-only # Run the configured pre-pull gate, then pull
 ```
+
+`quality commit check` enforces Conventional Commits in a hook or in CI. For a guided
+prompt, AI and editor setup, or Commitlint plugins, use
+[Commitprompt](https://commitprompt.santi020k.com).
+[Compare them](https://quality.santi020k.com/overview/#commit-messages).
 
 For quick local feedback, scope checks, formatting, or fixes to Git changes:
 
@@ -483,6 +487,20 @@ In a workspace, `release: { workspace: true }` can be the whole configuration.
 This repository releases itself the same way. See the
 [releases guide](https://quality.santi020k.com/releases/).
 
+### Deployments
+
+`quality deploy` deploys the parts of a monorepo that changed since each one was last
+deployed. It follows the workspace and Turborepo graph, builds the selected apps in one
+Turbo run, and then runs your own deploy commands in order:
+
+```bash
+quality deploy plan   # Show what needs a deployment, and why
+quality deploy run    # Build, deploy, and record it
+```
+
+A failed target stays pending until it succeeds. See the
+[deployments guide](https://quality.santi020k.com/deployments/).
+
 ## Adopt incrementally with a baseline
 
 For an existing repository with many findings, record the current state once:
@@ -597,6 +615,7 @@ The repository keeps the Rust CLI and its website/documentation together:
 
 ```text
 quality/
+├── crates/commit-rules/ # Commit message rules
 ├── crates/quality-cli/  # Rust binary
 ├── apps/site/           # Astro + Starlight website and docs
 ├── Cargo.toml           # Cargo workspace
@@ -648,6 +667,7 @@ playground workflow automatically.
 | ----------------------------------------------------------------------------- | ------------------------------------------------------- |
 | [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/) | Moving a repository from Quality 3.x to 4.0.            |
 | [Releases](https://quality.santi020k.com/releases/)                           | Versioning, tagging, and publishing packages.           |
+| [Deployments](https://quality.santi020k.com/deployments/)                     | Deploying only the apps that changed.                   |
 | [Contributing](CONTRIBUTING.md)                                               | Contributor setup and validation workflow.              |
 | [Security policy](SECURITY.md)                                                | Private vulnerability reporting and support boundaries. |
 

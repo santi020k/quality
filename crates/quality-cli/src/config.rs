@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{GateProfile, OutputFormat};
+use crate::deploy::DeploySettings;
 use crate::project::Project;
 use crate::release::ReleaseSettings;
 
@@ -25,9 +26,22 @@ pub struct Config {
     /// Result-cache policy for tasks that declare `inputs`.
     #[serde(skip_serializing_if = "CacheConfig::is_default")]
     pub cache: CacheConfig,
+    /// Commit message rules for `quality commit check`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<CommitConfig>,
     /// Version files and notes verified by `quality release`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release: Option<ReleaseSettings>,
+    /// What `quality deploy` can deploy, and which files each target is made from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deploy: Option<DeploySettings>,
+}
+
+/// Changes to the conventional commit message rules, in Commitlint's rule format.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CommitConfig {
+    pub rules: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Where and whether `quality check` reuses successful task results.
@@ -66,7 +80,9 @@ impl Default for Config {
             hooks: BTreeMap::new(),
             custom_tools: BTreeMap::new(),
             cache: CacheConfig::default(),
+            commit: None,
             release: None,
+            deploy: None,
         }
     }
 }
@@ -364,6 +380,9 @@ impl Config {
         if let Some(release) = &self.release {
             release.validate()?;
         }
+        if let Some(deploy) = &self.deploy {
+            deploy.validate()?;
+        }
         for (id, tool) in &self.custom_tools {
             if supported.contains(&id.as_str()) {
                 anyhow::bail!(
@@ -504,7 +523,7 @@ fn validate_hook_event(event: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_custom_id(id: &str, kind: &str) -> Result<()> {
+pub(crate) fn validate_custom_id(id: &str, kind: &str) -> Result<()> {
     if !valid_tool_id(id) {
         anyhow::bail!(
             "invalid {kind} ID `{id}`; use lowercase letters, numbers, hyphens, or underscores"
@@ -528,7 +547,7 @@ fn validate_extensions(id: &str, kind: &str, extensions: &[String]) -> Result<()
     Ok(())
 }
 
-fn validate_working_directory(id: &str, directory: &Path) -> Result<()> {
+pub(crate) fn validate_working_directory(id: &str, directory: &Path) -> Result<()> {
     use std::path::Component;
 
     if directory.is_absolute()
@@ -664,6 +683,12 @@ pub fn merge_preset_text_with_gate(
         } else if let Some(task) = detect_typecheck(project) {
             config.tasks.insert("typecheck".to_owned(), task);
         }
+    }
+    if config.commit.is_some() {
+        config
+            .hooks
+            .entry("commit-msg".to_owned())
+            .or_insert_with(commit_check_hook);
     }
     for (event, hook) in detect_repository_hooks(project) {
         config.hooks.entry(event).or_insert(hook);
@@ -985,16 +1010,34 @@ fn local_binary_hook(
     }
 }
 
+fn commit_check_hook() -> HookConfig {
+    HookConfig {
+        expose_push_range: false,
+        steps: vec![HookStepConfig {
+            name: Some("Validate commit message".to_owned()),
+            command: PathBuf::from("quality"),
+            args: vec!["commit".to_owned(), "check".to_owned()],
+            working_directory: None,
+            pass_hook_args: true,
+            covers: Vec::new(),
+            parser: DiagnosticParser::Generic,
+        }],
+    }
+}
+
 fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
+    let mut hooks = BTreeMap::new();
+    if crate::commit::reads_commitlint_file(&project.root) {
+        hooks.insert("commit-msg".to_owned(), commit_check_hook());
+    }
     let path = project.root.join("package.json");
     let Some(manifest) = fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
     else {
-        return BTreeMap::new();
+        return hooks;
     };
     let manager = package_manager(project, &manifest);
-    let mut hooks = BTreeMap::new();
     if declares_dependency(&manifest, "@santi020k/commitprompt") {
         hooks.insert(
             "commit-msg".to_owned(),

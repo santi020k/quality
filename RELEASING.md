@@ -104,6 +104,18 @@ Use the Node version required by the root `package.json` for development and
 site builds. Keep the site manifest and lockfile together. Rebuild the bundled
 Action after dependency changes and run the full validation and browser suites.
 
+### Stack versions
+
+`crates/quality-cli/src/stack.json` records the recommended version of each santi020k
+tool. The presets, documentation, workflows, and this repository's own dependencies
+repeat some of them. Before each release, run `pnpm stack:outdated` to compare the list
+with the published releases. It exits with 1 when a tool has a newer one.
+
+`pnpm stack:update` writes the new versions to every copy, including the exact Biome
+version that Pawl needs. Read the release notes, then run `pnpm install`,
+`pnpm lint:fix`, and `pnpm validate`. A new OG version can also need
+`pnpm --filter @quality/site generate:og`.
+
 ### Security overrides
 
 The bounded overrides in `pnpm-workspace.yaml` keep patched transitive versions
@@ -129,6 +141,12 @@ Two more overrides have their own advisories:
   [GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942), and
   [GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff). Remove
   it once SVGO and its selector engine resolve a patched version.
+
+Astro Doctor 2.0.0 pins ESLint 10.12.0, whose `minimatch` 10 is affected by
+[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) and
+[GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4). The
+override selects ESLint 10.17.0, which uses a patched version. Remove it once Astro
+Doctor requires ESLint 10.15 or later.
 
 ### Audits
 

@@ -80,11 +80,16 @@ fn action_scope_retains_analyzers_and_bundle_freshness() {
 
 #[test]
 fn rust_scope_retains_real_playground_validation() {
-    let plan = plan_for("crates/quality-cli/src/tools.rs");
-    assert_eq!(plan["mode"], "affected");
-    assert!(selected(&plan, "rust"));
-    assert!(selected(&plan, "playground"));
-    assert!(selected(&plan, "analyzers"));
+    for path in [
+        "crates/quality-cli/src/tools.rs",
+        "crates/commit-rules/src/rules.rs",
+    ] {
+        let plan = plan_for(path);
+        assert_eq!(plan["mode"], "affected", "{path}");
+        for id in ["rust", "playground", "analyzers"] {
+            assert!(selected(&plan, id), "{path}: missing {id}");
+        }
+    }
 }
 
 #[test]

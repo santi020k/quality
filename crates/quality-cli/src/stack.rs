@@ -55,7 +55,6 @@ struct Tool {
 #[serde(rename_all = "lowercase")]
 enum UsedBy {
     Always,
-    Javascript,
     Astro,
     /// Checked only where a repository already uses it.
     Optional,
@@ -186,11 +185,10 @@ struct Dependency {
 
 /// Everything the check reads from one repository.
 struct Repository {
-    /// The root manifest's `repository`, which says whether this is a tool's own source.
+    /// The `repository` in the root package.json or Cargo.toml, which says whether this is a tool's own source.
     identity: String,
     /// The packages this repository contains.
     names: BTreeSet<String>,
-    javascript: bool,
     astro: bool,
     dependencies: Vec<Dependency>,
     scripts: BTreeMap<String, Vec<String>>,
@@ -198,6 +196,8 @@ struct Repository {
     config: Option<Value>,
     config_error: Option<String>,
     quality_pin: Option<String>,
+    /// Tilde's configuration file, when there is one.
+    tilde_config: Option<&'static str>,
     /// Workflow paths and their text.
     workflows: Vec<(String, String)>,
 }
@@ -270,6 +270,11 @@ impl Repository {
                 }
             }
         }
+        if identity.is_empty() {
+            identity = read(&root.join("Cargo.toml"))?
+                .and_then(|text| cargo_repository(&text))
+                .unwrap_or_default();
+        }
         let (config, config_error) = match read_yaml(&root.join("quality.yml")) {
             Ok(config) => (config, None),
             Err(error) => (None, Some(format!("{error:#}"))),
@@ -287,7 +292,6 @@ impl Repository {
         Ok(Self {
             identity,
             names,
-            javascript: root.join("package.json").is_file(),
             astro: dependencies.iter().any(|package| package.name == "astro"),
             dependencies,
             scripts,
@@ -295,6 +299,9 @@ impl Repository {
             config_error,
             quality_pin: read(&root.join(".quality-version"))?
                 .map(|text| text.trim_start_matches('\u{feff}').trim().to_owned()),
+            tilde_config: ["tilde.toml", ".tilde.toml"]
+                .into_iter()
+                .find(|name| root.join(name).is_file()),
             workflows,
         })
     }
@@ -307,11 +314,12 @@ impl Repository {
         let found = self.find(tool);
         let expected = match tool.used_by {
             UsedBy::Always => true,
-            UsedBy::Javascript => self.javascript,
             UsedBy::Astro => self.astro,
             UsedBy::Optional => false,
         };
-        if found.is_empty() && !expected {
+        // Quality's own commit check does the job where Commitprompt is not installed.
+        let covered = tool.id == "commitprompt" && self.checks_commits_with_quality();
+        if found.is_empty() && (!expected || covered) {
             return None;
         }
         let issues = self.setup_issues(tool, &found);
@@ -368,7 +376,37 @@ impl Repository {
                 found.insert(entry(None, &version, path));
             }
         }
+        // A local Tilde has no version in the repository, but it is still in use.
+        if tool.id == "tilde" && found.is_empty() {
+            if let Some(source) = self.tilde_source() {
+                found.insert(entry(None, "unknown", source));
+            }
+        }
         found
+    }
+
+    /// The file that shows that Quality runs Tilde.
+    fn tilde_source(&self) -> Option<&'static str> {
+        let config = self.config.as_ref();
+        let enabled = config.and_then(|config| config["tools"]["tilde"]["enabled"].as_bool());
+        let in_task = config.is_some_and(|config| {
+            commands(&config["tasks"], |_| true)
+                .iter()
+                .any(|command| command.split_whitespace().any(|word| word == "tilde"))
+        });
+        if enabled == Some(true) || in_task {
+            return Some("quality.yml");
+        }
+        // Quality turns the adapter on when it finds this file.
+        self.tilde_config.filter(|_| enabled.is_none())
+    }
+
+    fn checks_commits_with_quality(&self) -> bool {
+        self.config.as_ref().is_some_and(|config| {
+            commands(&config["hooks"]["commit-msg"]["steps"], |_| true)
+                .iter()
+                .any(|command| command.contains("quality commit check"))
+        })
     }
 
     fn setup_issues(&self, tool: &Tool, found: &BTreeSet<Found>) -> Vec<String> {
@@ -395,7 +433,10 @@ impl Repository {
             }
             "commitprompt" => {
                 let steps = commands(&config["hooks"]["commit-msg"]["steps"], |_| true);
-                if !self.may_run(steps, "commitprompt") {
+                // Quality can check the messages that Commitprompt helps to write.
+                let checked = self.may_run(steps.clone(), "commitprompt")
+                    || self.may_run(steps, "quality commit check");
+                if !checked {
                     issues.push(
                         "The commit-msg hook in quality.yml does not run Commitprompt.".to_owned(),
                     );
@@ -483,6 +524,18 @@ impl Repository {
         }
         false
     }
+}
+
+/// The `repository` of a Cargo package or workspace.
+fn cargo_repository(manifest: &str) -> Option<String> {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| {
+            Regex::new(r#"(?m)^repository\s*=\s*["']([^"']+)["']"#)
+                .expect("valid Cargo repository regular expression")
+        })
+        .captures(manifest)
+        .map(|captures| captures[1].to_owned())
 }
 
 fn runs_script_file(command: &str) -> bool {
@@ -918,7 +971,9 @@ mod tests {
 
     #[test]
     fn versions_are_classified_against_the_recommendation() {
-        let pawl = tool("pawl");
+        let mut pawl = tool("pawl");
+        pawl.recommended = Some("1.0.0".to_owned());
+        pawl.compatible_from = Some("1.0.0".to_owned());
         for (version, status) in [
             ("1.0.0", Status::Current),
             ("1", Status::Current),

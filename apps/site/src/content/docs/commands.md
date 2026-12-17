@@ -297,6 +297,41 @@ run in order, stop at the first failure, report per-step and total wall time,
 and can receive Git's hook arguments with `pass_hook_args: true`. The timed
 report includes a focused rerun command when a step fails.
 
+## `quality commit check`
+
+Check commit messages against the Conventional Commits rules, without Node.js:
+
+```bash
+quality commit check .git/COMMIT_EDITMSG          # The file that Git passes to commit-msg
+quality commit check --message "feat: add search" # Text, such as a pull request title
+quality commit check --since origin/main          # Every commit on the branch, for CI
+printf 'feat: add search' | quality commit check - # Standard input
+```
+
+For a message file, the comment lines that Git drops and the `git commit --verbose`
+diff are ignored. Comment lines that Git keeps are checked, such as with
+`commit.cleanup=whitespace` or `git commit -m`. Other input is checked exactly as given. Merge, revert, `fixup!`, and
+`squash!` messages that Git writes are accepted. In CI, `--since` needs the
+branch's history, so use a full checkout.
+
+To run it as a hook, add this step and run `quality hooks install`:
+
+```yaml
+hooks:
+  commit-msg:
+    steps:
+      - name: Validate commit message
+        command: quality
+        args: [commit, check]
+        pass_hook_args: true
+```
+
+Results match Commitlint 21.3. The command exits `1` when a message breaks a rule
+and `2` when the configuration or input cannot be read. `--format json` prints a
+[versioned report](/quality-commit.schema.json). See
+[commit message rules](/configuration/#commit-messages) to change them, and
+[when to use Commitprompt](/overview/#commit-messages) for guided commits.
+
 ## `quality pull`
 
 Run the configured `pre-pull` checks and then pull from Git. Pass Git options and a remote after `--`.
@@ -427,6 +462,31 @@ request summary.
 `status --since`, `check`, and `sync --check` exit `1` when they find a problem.
 Invalid configuration, unreadable files, and failed requests exit `2`.
 `quality check` never runs any of these commands.
+
+## `quality deploy`
+
+Deploy only the targets that changed since each one was last deployed. The
+[deployments guide](/deployments/) explains the setup and the GitHub workflow, and the
+[`deploy` section](/configuration/#deployments) configures the targets.
+
+```bash
+quality deploy plan                      # Show which targets need a deployment, and why
+quality deploy plan --base main~5        # Compare with a commit instead of the history
+quality deploy plan --github-output      # Also write the selection for later workflow steps
+quality deploy build                     # Build those targets in one Turbo run
+quality deploy run                       # Build, deploy, and record them
+quality deploy run --skip-build          # Deploy what `build` already built
+quality deploy run --target web --force  # Deploy one target without comparing it
+quality deploy record --target web       # Record a deployment made by other means
+```
+
+Every command accepts a repeatable `--target` and an `--environment`, which defaults to
+`production`. `plan` supports `--format json`. `run` deploys independent targets at the
+same time, and `--jobs` limits how many. `--no-record` leaves the history unchanged, so
+the next run deploys the same targets again.
+
+`build` and `run` exit `1` when a build or a target fails. Invalid configuration and
+failed GitHub requests exit `2`. `quality check` never runs any of these commands.
 
 ## `quality ci github`
 

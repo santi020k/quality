@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main, "release/v*"]
     paths:
+      - "crates/commit-rules/**"
       - "crates/quality-cli/**"
       - "packages/action/**"
       - "actions/review/**"

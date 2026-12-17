@@ -68,13 +68,7 @@ struct GitHub<'a> {
 
 impl<'a> GitHub<'a> {
     fn new(root: &'a Path, config: &ReleaseConfig) -> Result<Self> {
-        let repository = std::env::var("GITHUB_REPOSITORY")
-            .ok()
-            .filter(|repository| !repository.is_empty())
-            .or_else(|| config.repository.clone())
-            .or_else(|| origin_repository(root))
-            .context("set release.repository in quality.yml to the GitHub `owner/name`")?;
-        super::validate_repository(&repository)?;
+        let repository = super::github_repository(root, config.repository.as_deref())?;
         Ok(Self { root, repository })
     }
 

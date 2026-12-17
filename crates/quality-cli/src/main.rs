@@ -3,7 +3,9 @@ mod baseline;
 mod cache;
 mod changes;
 mod cli;
+mod commit;
 mod config;
+mod deploy;
 mod diagnostics;
 mod hooks;
 mod impact;
@@ -128,9 +130,22 @@ fn run() -> Result<()> {
         let config = Config::load_or_default(&root)?;
         return cache::run(&root, &config.cache, command);
     }
+    if let Command::Commit { command } = cli.command {
+        let config = Config::load_or_default(&root)?;
+        if !commit::run(&root, config.commit.as_ref(), command)? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if let Command::Release { command } = cli.command {
         let config = Config::load_or_default(&root)?;
         if !release::run(&root, config.release.as_ref(), command)? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if let Command::Deploy { command } = cli.command {
+        if !deploy::run(&root, &Config::load_or_default(&root)?, command)? {
             std::process::exit(1);
         }
         return Ok(());
@@ -509,7 +524,9 @@ fn run() -> Result<()> {
         }
         Command::Impact { .. } => unreachable!("impact returns before project discovery"),
         Command::Stack { .. } => unreachable!("stack returns before project discovery"),
+        Command::Commit { .. } => unreachable!("commit returns before project discovery"),
         Command::Release { .. } => unreachable!("release returns before project discovery"),
+        Command::Deploy { .. } => unreachable!("deploy returns before project discovery"),
         Command::Cache { .. } => unreachable!("cache returns before project discovery"),
         Command::Tasks {
             command:

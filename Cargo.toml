@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/quality-cli"]
-default-members = ["crates/quality-cli"]
+members = ["crates/commit-rules", "crates/quality-cli"]
+default-members = ["crates/commit-rules", "crates/quality-cli"]
 resolver = "3"
 
 [profile.release]

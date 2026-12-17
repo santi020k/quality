@@ -806,7 +806,7 @@ fn discover(
     (source, paths, reasons)
 }
 
-fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
+pub(crate) fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
     let output = git(
         root,
         &[
@@ -842,7 +842,7 @@ fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
     Ok(paths.into_iter().collect())
 }
 
-fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
+pub(crate) fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
     let revision = format!("{revision}^{{commit}}");
     let value = git_text(
         root,

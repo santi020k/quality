@@ -1,0 +1,298 @@
+---
+
+title: Deployments
+description: Deploy only the apps that changed with quality deploy, using the workspace graph, one Turborepo build, and each target's own commands.
+---
+
+`quality deploy` deploys the parts of a monorepo that changed and skips the rest.
+It replaces scripts that map files to apps, long `paths` filters, and a workflow
+job for every app.
+
+You keep your own deploy commands, credentials, and rollback. Quality decides which
+targets need them, builds those targets once with Turborepo, and runs the commands in
+the right order. Nothing here runs during `quality check`.
+
+## How a target is selected
+
+Each target is compared with the commit of its own last successful deployment, not
+with the previous push. If the API fails to deploy, it stays pending until it
+succeeds, even when the next commit only changes the README.
+
+A target is deployed when one of these changed since then:
+
+- **Its files:** the package, every workspace package it depends on, and its `inputs`.
+- **Files that Turbo reads:** `globalDependencies`, and task `inputs` outside the
+  package, such as `$TURBO_ROOT$/content/**`.
+- **An installed dependency:** Quality reads `pnpm-lock.yaml` package by package, so
+  updating Next.js does not redeploy an API that never uses it. Other lockfiles affect
+  every target that has a package.
+- **The shared setup:** root dependencies, the package manager, `turbo.json`, `.npmrc`,
+  and Node.js version files.
+- **Its entry in `quality.yml`.**
+
+The plan needs only Git and GitHub. It reads `turbo.json` without running Turbo, so a
+workflow can find out that nothing changed before it installs any dependencies.
+
+## Set up a repository
+
+Add a `deploy` section to `quality.yml`. For a package with a `deploy` script, its
+name is enough:
+
+```yaml
+deploy:
+  targets:
+    web:
+      package: "@app/web"
+```
+
+Run `quality deploy plan` without a section to get one for every package that has a
+`deploy` script.
+
+List `steps` when a target needs more than that script. This one migrates the database
+before the new API goes live, and the site waits for the API:
+
+```yaml
+deploy:
+  targets:
+    api:
+      package: "@app/api"
+      steps:
+        - name: Apply migrations
+          command: pnpm
+          args: [--filter, "@app/api", run, "db:migrate:remote"]
+        - name: Deploy the Worker
+          command: wrangler
+          args: [deploy]
+          working_directory: apps/api
+      check:
+        urls: [https://api.example.com/health]
+    web:
+      package: "@app/web"
+      after: [api]
+```
+
+If a step fails, the target's later steps do not run, and targets that come `after` it
+are skipped. Other targets continue. A deployment counts as successful only after its
+last step and its [check](#check-the-live-site).
+
+A repository without Turborepo or a workspace works too. Name the files instead of a
+package, and build in the steps:
+
+```yaml
+deploy:
+  targets:
+    site:
+      inputs: [site]
+      steps:
+        - command: pnpm
+          args: [build]
+          working_directory: site
+        - command: wrangler
+          args: [deploy]
+          working_directory: site
+```
+
+When Turborepo builds the package, do not build again in the steps. If a `deploy` script starts with a build, as in
+`opennextjs-cloudflare build && opennextjs-cloudflare deploy`, either remove that part
+or set `build: false` for the target.
+
+See the [`deploy` settings](/configuration/#deployments) for every option.
+
+## Check the live site
+
+```yaml
+deploy:
+  targets:
+    web:
+      package: "@app/web"
+      steps:
+        - name: Write the revision
+          command: sh
+          args: [-c, 'echo "{\"revision\":\"$QUALITY_DEPLOY_REVISION\"}" > apps/web/dist/release.json']
+        - command: pnpm
+          args: [--filter, "@app/web", run, deploy]
+      check:
+        urls: [https://example.com/, https://example.com/docs/]
+        revision_url: https://example.com/release.json
+```
+
+- **`urls`** must answer with a success status. A redirect to another host, such as a
+  login page, fails.
+- **`revision_url`** is a JSON file whose `revision` must be the deployed commit. An old
+  version of a site also responds, so this is what proves that the new one is live.
+  Write the file in a step, as above. Turborepo can restore a build from an older commit,
+  so a file written during the build may be out of date.
+
+Quality tries for up to one minute. Set `QUALITY_DEPLOY_WAIT_SECONDS` to change that. If
+a check fails, the new version stays live, the job fails, and the target stays pending.
+Checks need `curl`, and run only for the `production` environment. For anything more,
+such as a login or a database check, add a step with your own script.
+
+## Preview a deployment
+
+```bash
+quality deploy plan                # Compare with the last deployments
+quality deploy plan --base main~5  # Compare with a commit, without GitHub
+```
+
+```text
+skip    api: no changes since 4f2a91c07be3
+deploy  web: changed since 91be02d4a6f8
+          apps/web/src/pages/index.astro
+          packages/ui/src/button.tsx
+Changed files that no target uses: README.md
+```
+
+Check the last line when you set up a repository. If a file there does affect a
+target, add it to that target's `inputs`, or to `shared` when it affects all of them.
+
+## Deploy from GitHub Actions
+
+This job installs dependencies only when there is something to deploy, and loads
+production credentials only after the build:
+
+```yaml
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  deployments: write
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Quality
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            https://raw.githubusercontent.com/santi020k/quality/v4.0.0/install.sh \
+            | sh -s -- santi020k/quality v4.0.0
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Find what changed
+        id: plan
+        run: quality deploy plan --github-output
+
+      - uses: santi020k/quality/actions/setup-pnpm@<reviewed-release-commit-sha>
+        if: steps.plan.outputs.any == 'true'
+        with:
+          task-cache-path: .turbo/cache
+          task-cache-key: deploy
+
+      - name: Build
+        if: steps.plan.outputs.any == 'true'
+        run: quality deploy build
+
+      - name: Deploy
+        if: steps.plan.outputs.any == 'true'
+        run: quality deploy run --skip-build
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+```
+
+- **The `if`** keeps a manual run on another branch out of production.
+- **`fetch-depth: 0`** is required, because the last deployed commit can be many
+  commits back. Quality stops with an error when a shallow checkout does not have it.
+- **`deployments: write`** lets Quality record each deployment. `plan` and `build` need
+  only `deployments: read`.
+- **No `paths` filter** is needed. Quality makes that decision, and a filter could hide
+  a target that is still pending.
+- **`concurrency`** keeps two runs from deploying the same target at once.
+
+The plan step has three kinds of outputs: `any`, `targets` as a JSON list, and one
+`true` or `false` for each target. Use them for work that only one target needs, such as
+`if: steps.plan.outputs.api == 'true'` on a database backup.
+
+### Keep your own deploy steps
+
+You can use the plan and leave the rest of a workflow as it is. Then record each target
+after it is live, or the next run deploys it again:
+
+```yaml
+- if: steps.plan.outputs.web == 'true'
+  run: pnpm --filter @app/web run deploy
+
+- if: steps.plan.outputs.web == 'true'
+  run: quality deploy record --target web
+```
+
+## Make it faster
+
+- **Cache Turbo's outputs** with `task-cache-path`, as above, or with
+  [remote caching](https://turborepo.dev/docs/core-concepts/remote-caching). Packages
+  that did not change are then restored instead of built. This needs `outputs` on the
+  `build` task.
+- **Declare build variables** in the task's `env`. Turbo can otherwise restore a build
+  made with other values.
+- **Use `after` only where the order matters.** Targets without it deploy at the same
+  time, up to the number of cores. `--jobs` changes that limit.
+- **Ignore files that never reach production,** such as `ignore: ["**/*.test.ts"]`.
+- **Reuse validation.** Run `quality check` on the pull request, and let this workflow
+  only deploy.
+
+## Where the history is kept
+
+Quality records each finished target as a
+[GitHub deployment](https://docs.github.com/en/rest/deployments/deployments) named after
+the environment and the target, such as `production-web`. The repository needs no state
+file, and the history appears on its Deployments page.
+
+`--environment staging` keeps a separate history. Use it with the same targets and
+different credentials. Steps receive `QUALITY_DEPLOY_TARGET`,
+`QUALITY_DEPLOY_ENVIRONMENT`, and `QUALITY_DEPLOY_REVISION`.
+
+The first run deploys every target, because none has a history. If production is already
+up to date, record it from the deployed commit instead:
+
+```bash
+quality deploy record --target api --target web
+```
+
+A `GH_TOKEN`, or a signed-in GitHub CLI, is needed to read and write the history. When
+GitHub cannot be reached, Quality stops instead of guessing.
+
+## Redeploy and roll back
+
+Changes outside Git, such as a new secret or an edited environment variable, do not
+select a target. Deploy it explicitly:
+
+```bash
+quality deploy run --target web --force
+```
+
+Rerunning an old workflow does not put old code back in production. Quality skips a
+target when a newer commit is already deployed. To go back on purpose, check out the
+older commit and use `--force`. The next commit on `main` is then compared with it.
+
+## Command summary
+
+| Command  | What it does                                   | Writes                         |
+| -------- | ---------------------------------------------- | ------------------------------ |
+| `plan`   | Shows which targets need a deployment, and why | Nothing, or the job's outputs  |
+| `build`  | Builds those targets in one Turbo run          | Build output                   |
+| `run`    | Builds, deploys, and records them              | Production, GitHub deployments |
+| `record` | Records the current commit as deployed         | GitHub deployments             |
+
+`build` and `run` refuse uncommitted changes to tracked files, because a deployment is
+recorded by its commit. They exit `1` when a build or a target fails, and `2` when the
+configuration or the history cannot be read.
+
+See the [plan schema](/quality-deploy.schema.json) for `quality deploy plan --format json`.

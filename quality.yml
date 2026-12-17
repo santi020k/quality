@@ -34,6 +34,18 @@ tasks:
     args: [--silent, exec, pawl, check, --ci, --format, json]
     required: true
     parser: pawl-json
+  astro-doctor:
+    name: Astro Doctor
+    command: pnpm
+    args: [--silent, exec, astro-doctor, --require-files, --format, github, --no-telemetry, --fail-on, warning]
+    working_directory: apps/site
+    required: true
+    extensions: [astro]
+    config_files:
+      - package.json
+      - astro.config.mjs
+      - pnpm-lock.yaml
+    parser: github-annotations
   action-typecheck:
     name: GitHub Action type-check
     command: pnpm
@@ -68,6 +80,9 @@ release:
         - file: apps/site/src/content/docs/commands.md
           pattern: "--tag v{version}"
           every: true
+        - file: apps/site/src/content/docs/deployments.md
+          pattern: "v{version}"
+          every: true
         - file: apps/site/src/content/docs/getting-started.md
           pattern: "v{version}"
           every: true
@@ -78,6 +93,7 @@ release:
           pattern: "v{version}"
           every: true
       paths:
+        - crates/commit-rules
         - crates/quality-cli
         - packages/action
         - actions

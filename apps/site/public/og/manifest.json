@@ -141,6 +141,26 @@
       ],
       "title": "Configuration"
     },
+    "/deployments/": {
+      "alt": "Deployments — Quality by santi020k",
+      "description": "Deploy only the apps that changed with quality deploy, using the workspace graph, one Turborepo build, and each target's own commands.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "deployments.webp",
+          "primary": true,
+          "url": "/og/pages/deployments.webp?v=033c543801bf",
+          "version": "033c543801bf",
+          "width": 1200
+        }
+      ],
+      "pathname": "/deployments/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Deployments"
+    },
     "/getting-started/": {
       "alt": "Getting started — Quality by santi020k",
       "description": "Install Quality and run the first repository check.",

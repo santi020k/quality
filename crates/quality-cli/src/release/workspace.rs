@@ -47,9 +47,19 @@ pub struct Discovery {
     pub root_version: Option<String>,
 }
 
-/// Versioned workspace packages. The root is one when the workspace lists it, or
-/// when there is no workspace.
-pub fn discover(root: &Path) -> Result<Discovery> {
+/// A package.json of the repository.
+pub struct Manifest {
+    path: String,
+    /// With `/` separators. Empty for the repository root.
+    pub directory: String,
+    pub value: Value,
+    /// Whether the workspace has this package. False only for a root outside it.
+    pub included: bool,
+}
+
+/// The root package.json and those of the workspace packages. The root is a package when
+/// the workspace lists it, or when there is no workspace.
+pub fn manifests(root: &Path) -> Result<Vec<Manifest>> {
     let output = crate::changes::git(
         root,
         &[
@@ -67,8 +77,7 @@ pub fn discover(root: &Path) -> Result<Discovery> {
         anyhow::bail!("run this command inside a Git repository");
     }
     let patterns = member_patterns(root)?;
-    let mut discovery = Discovery::default();
-    let mut names = BTreeMap::new();
+    let mut manifests = Vec::new();
     for path in String::from_utf8_lossy(&output.stdout)
         .split('\0')
         .filter(|path| !path.is_empty())
@@ -90,25 +99,45 @@ pub fn discover(root: &Path) -> Result<Discovery> {
         let Ok(text) = std::fs::read_to_string(root.join(path)) else {
             continue;
         };
-        let manifest: Value =
-            serde_json::from_str(&text).with_context(|| format!("could not parse {path}"))?;
+        manifests.push(Manifest {
+            path: path.to_owned(),
+            directory: directory.to_string_lossy().replace('\\', "/"),
+            value: serde_json::from_str(&text)
+                .with_context(|| format!("could not parse {path}"))?,
+            included,
+        });
+    }
+    Ok(manifests)
+}
+
+/// Versioned workspace packages.
+pub fn discover(root: &Path) -> Result<Discovery> {
+    let mut discovery = Discovery::default();
+    let mut names = BTreeMap::new();
+    for Manifest {
+        path,
+        directory,
+        value: manifest,
+        included,
+    } in manifests(root)?
+    {
         let field = |name: &str| manifest.get(name).and_then(Value::as_str);
         let (Some(name), Some(version)) = (field("name"), field("version")) else {
             continue;
         };
-        if at_root && version == "0.0.0" {
+        if directory.is_empty() && version == "0.0.0" {
             continue;
         }
         if !included {
             discovery.root_version = Some(version.to_owned());
             continue;
         }
-        if let Some(other) = names.insert(name.to_owned(), path.to_owned()) {
+        if let Some(other) = names.insert(name.to_owned(), path.clone()) {
             anyhow::bail!("{other} and {path} both name their package `{name}`");
         }
         discovery.members.push(Member {
             name: name.to_owned(),
-            directory: directory.to_owned(),
+            directory: PathBuf::from(directory),
             version: version.to_owned(),
             // Editor extensions are published to a marketplace, not to npm.
             public: manifest.get("private") != Some(&Value::Bool(true))
@@ -219,12 +248,9 @@ fn glob(pattern: &str) -> Result<Regex> {
     Regex::new(&format!("^{expression}$")).with_context(|| format!("invalid pattern `{pattern}`"))
 }
 
-/// The root build script, so npm never receives a package without its built files.
-pub fn build_step(root: &Path) -> Option<Step> {
-    let manifest: Value =
-        serde_json::from_str(&std::fs::read_to_string(root.join("package.json")).ok()?).ok()?;
-    manifest.pointer("/scripts/build")?;
-    let command = [
+/// The package manager whose lockfile the repository has.
+pub fn package_manager(root: &Path) -> &'static str {
+    [
         ("pnpm-lock.yaml", "pnpm"),
         ("yarn.lock", "yarn"),
         ("bun.lock", "bun"),
@@ -232,8 +258,15 @@ pub fn build_step(root: &Path) -> Option<Step> {
     ]
     .into_iter()
     .find(|(lockfile, _)| root.join(lockfile).is_file())
-    .map_or("npm", |(_, command)| command);
-    Some(Step::new(command, &["run", "build"]))
+    .map_or("npm", |(_, command)| command)
+}
+
+/// The root build script, so npm never receives a package without its built files.
+pub fn build_step(root: &Path) -> Option<Step> {
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("package.json")).ok()?).ok()?;
+    manifest.pointer("/scripts/build")?;
+    Some(Step::new(package_manager(root), &["run", "build"]))
 }
 
 /// Commands that keep lockfiles in step with the new versions.

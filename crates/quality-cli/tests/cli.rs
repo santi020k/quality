@@ -4578,6 +4578,10 @@ fn stack_tool<'a>(report: &'a serde_json::Value, id: &str) -> &'a serde_json::Va
 #[test]
 fn stack_check_passes_a_repository_that_follows_the_stack() {
     let repo = tempfile::tempdir().unwrap();
+    let stack: serde_json::Value = serde_json::from_str(include_str!("../src/stack.json")).unwrap();
+    let commitprompt = stack_tool(&stack, "commitprompt")["recommended"]
+        .as_str()
+        .unwrap();
     fs::write(
         repo.path().join(".quality-version"),
         env!("CARGO_PKG_VERSION"),
@@ -4597,7 +4601,8 @@ fn stack_check_passes_a_repository_that_follows_the_stack() {
     // than the declared range starts.
     fs::write(
         repo.path().join("pnpm-lock.yaml"),
-        "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    packageManagerDependencies:\n      pnpm:\n        version: 11.0.0\n\npackages: {}\n---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    devDependencies:\n      '@santi020k/commitprompt':\n        specifier: 'catalog:'\n        version: 1.1.0(typescript@6.0.0)\n\npackages: {}\n",
+        "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    packageManagerDependencies:\n      pnpm:\n        version: 11.0.0\n\npackages: {}\n---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    devDependencies:\n      '@santi020k/commitprompt':\n        specifier: 'catalog:'\n        version: COMMITPROMPT(typescript@6.0.0)\n\npackages: {}\n"
+            .replace("COMMITPROMPT", commitprompt),
     )
     .unwrap();
     fs::write(
@@ -4618,7 +4623,7 @@ fn stack_check_passes_a_repository_that_follows_the_stack() {
     assert_eq!(report["summary"]["ready"], 3);
     assert_eq!(
         stack_tool(&report, "commitprompt")["found"][0]["version"],
-        "1.1.0"
+        commitprompt
     );
     assert!(stack_tool(&report, "astro-doctor").is_null());
 }
@@ -4630,7 +4635,7 @@ fn stack_check_reports_old_versions_and_missing_setup() {
     fs::write(repo.path().join(".quality-version"), "1.0.0\n").unwrap();
     fs::write(
         repo.path().join("package.json"),
-        r#"{"name":"demo","dependencies":{"astro":"7.0.0"},"devDependencies":{"@santi020k/pawl":"1.0.0","@santi020k/commitprompt":"1.1.0","@biomejs/biome":"2.0.0","@santi020k/eslint-config-basic":"^3.8.0","@santi020k/theme":"workspace:*"}}"#,
+        r#"{"name":"demo","dependencies":{"astro":"7.0.0"},"devDependencies":{"@santi020k/pawl":"1.0.0","@santi020k/commitprompt":"1.1.0","@biomejs/biome":"2.0.0","@santi020k/eslint-config-basic":"^3.8.0","@santi020k/lumen-astro":"workspace:*"}}"#,
     )
     .unwrap();
     fs::write(
@@ -4661,7 +4666,8 @@ fn stack_check_reports_old_versions_and_missing_setup() {
     );
     assert_eq!(stack_tool(&report, "eslint-config")["status"], "deprecated");
     assert_eq!(stack_tool(&report, "og")["status"], "missing");
-    assert!(stack_tool(&report, "theme").is_null());
+    // A package built in the repository has no version to compare.
+    assert_eq!(stack_tool(&report, "lumen")["status"], "missing");
 
     let pretty = quality(repo.path(), &["stack", "check"]);
     assert_eq!(pretty.status.code(), Some(1));
@@ -4677,6 +4683,67 @@ fn stack_check_reports_old_versions_and_missing_setup() {
 }
 
 #[test]
+fn stack_check_accepts_the_native_commit_check_beside_commitprompt() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("package.json"),
+        r#"{"name":"demo","scripts":{"check-message":"quality commit check"},"devDependencies":{"@santi020k/commitprompt":"1.1.0"}}"#,
+    )
+    .unwrap();
+    for step in [
+        "command: quality\n        args: [commit, check]",
+        "command: pnpm\n        args: [run, check-message]",
+    ] {
+        fs::write(
+            repo.path().join("quality.yml"),
+            format!("version: 1\nhooks:\n  commit-msg:\n    steps:\n      - {step}\n        pass_hook_args: true\n"),
+        )
+        .unwrap();
+        let (code, report) = stack_report(repo.path());
+        assert_eq!(code, Some(0), "{step}: {report}");
+        assert_eq!(stack_tool(&report, "commitprompt")["status"], "current");
+    }
+}
+
+#[test]
+fn stack_check_covers_a_repository_without_javascript() {
+    let repo = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(repo.path().join(name), text).unwrap();
+    write("Cargo.toml", "[package]\nname = \"demo\"\n");
+    write("quality.yml", "version: 1\n");
+    let (code, report) = stack_report(repo.path());
+    assert_eq!(code, Some(0), "{report:#}");
+    for id in ["pawl", "commitprompt", "tilde", "og", "lumen"] {
+        assert_eq!(stack_tool(&report, id)["status"], "missing", "{id}");
+    }
+    assert!(stack_tool(&report, "astro-doctor").is_null());
+
+    // The native commit check replaces Commitprompt, and a local Tilde names no version.
+    let hook = "version: 1\nhooks:\n  commit-msg:\n    steps:\n      - command: quality\n        args: [commit, check]\n        pass_hook_args: true\n";
+    write("quality.yml", hook);
+    write("tilde.toml", "words = []\n");
+    let (code, report) = stack_report(repo.path());
+    assert_eq!(code, Some(0), "{report:#}");
+    assert!(stack_tool(&report, "commitprompt").is_null());
+    let tilde = stack_tool(&report, "tilde");
+    assert_eq!(tilde["status"], "unknown");
+    assert_eq!(tilde["found"][0]["source"], "tilde.toml");
+
+    for (tools, status) in [
+        ("tools:\n  tilde:\n    enabled: false\n", "missing"),
+        ("tools:\n  tilde:\n    enabled: true\n", "unknown"),
+        (
+            "tasks:\n  spelling:\n    command: tilde\n    args: [check]\n",
+            "unknown",
+        ),
+    ] {
+        write("quality.yml", &format!("version: 1\n{tools}"));
+        let (_, report) = stack_report(repo.path());
+        assert_eq!(stack_tool(&report, "tilde")["status"], status, "{tools}");
+    }
+}
+
+#[test]
 fn stack_check_skips_a_tool_in_its_own_repository() {
     let repo = tempfile::tempdir().unwrap();
     fs::create_dir_all(repo.path().join("packages/pawl")).unwrap();
@@ -4689,4 +4756,15 @@ fn stack_check_skips_a_tool_in_its_own_repository() {
     let (_, report) = stack_report(repo.path());
     assert!(stack_tool(&report, "pawl").is_null());
     assert_eq!(stack_tool(&report, "commitprompt")["status"], "missing");
+
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(
+        repo.path().join("Cargo.toml"),
+        "[package]\nname = \"tilde\"\nrepository = \"https://github.com/santi020k/tilde\"\n",
+    )
+    .unwrap();
+    fs::write(repo.path().join("tilde.toml"), "words = []\n").unwrap();
+    let (_, report) = stack_report(repo.path());
+    assert!(stack_tool(&report, "tilde").is_null());
+    assert_eq!(stack_tool(&report, "pawl")["status"], "missing");
 }

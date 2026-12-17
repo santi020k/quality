@@ -30,7 +30,7 @@
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/action"]
     },
     "rust": {
-      "inputs": ["crates/quality-cli/", "playground/"],
+      "inputs": ["crates/commit-rules/", "crates/quality-cli/", "playground/"],
       "command": "pnpm",
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/cli"]
     },

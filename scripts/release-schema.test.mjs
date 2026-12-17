@@ -6,11 +6,13 @@ import test from "node:test";
 import Ajv2020 from "ajv/dist/2020.js";
 
 const ajv = new Ajv2020({ allowUnionTypes: true });
-for (const name of ["quality.schema.json", "quality-release.schema.json"]) {
+for (const name of ["quality.schema.json", "quality-release.schema.json", "quality-commit.schema.json"]) {
   ajv.addSchema(JSON.parse(readFileSync(new URL(`../apps/site/public/${name}`, import.meta.url), "utf8")), name);
 }
 const validateConfig = ajv.getSchema("quality.schema.json");
 const validateReport = ajv.getSchema("quality-release.schema.json");
+const validateCommitReport = ajv.getSchema("quality-commit.schema.json");
+assert.ok(validateCommitReport);
 assert.ok(validateConfig);
 assert.ok(validateReport);
 
@@ -121,4 +123,46 @@ test("the report schema describes a publish plan", () => {
   assert.equal(validateReport(report), true, JSON.stringify(validateReport.errors));
   report.packages[0].state = "unknown";
   assert.equal(validateReport(report), false);
+});
+
+test("the configuration schema accepts commit message rules", () => {
+  for (const rules of [{}, { "header-max-length": [0] }, { "type-enum": [2, "always", ["feat", "fix"]] }]) {
+    assert.equal(validateConfig({ version: 1, commit: { rules } }), true, JSON.stringify(validateConfig.errors));
+  }
+  for (const commit of [
+    { types: ["feat"] },
+    { rules: { "type-enum": "feat" } },
+    { rules: { "type-enum": [3] } },
+    { rules: { "type-enum": [2, "sometimes", []] } },
+  ]) {
+    assert.equal(validateConfig({ version: 1, commit }), false, JSON.stringify(commit));
+  }
+});
+
+test("the report schema describes commit check", () => {
+  for (const source of [
+    ["--message", "Not conventional"],
+    ["--since", "HEAD"],
+  ]) {
+    const result = spawnSync(
+      "cargo",
+      [
+        "run",
+        "--locked",
+        "--quiet",
+        "--package",
+        "quality-cli",
+        "--",
+        "commit",
+        "check",
+        ...source,
+        "--format",
+        "json",
+      ],
+      { encoding: "utf8" },
+    );
+    const report = JSON.parse(result.stdout);
+    assert.equal(validateCommitReport(report), true, JSON.stringify(validateCommitReport.errors));
+    assert.equal(validateCommitReport({ ...report, unknown: true }), false);
+  }
 });

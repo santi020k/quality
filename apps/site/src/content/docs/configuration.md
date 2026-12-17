@@ -281,6 +281,36 @@ it changes `quality ci plan` coverage only and never changes what is executed.
 command must emit the format selected by the parser. Commands under `covers` must be non-empty single lines. See
 [Local CI and PR gates](/local-ci/) for execution and reporting behavior.
 
+## Commit messages
+
+[`quality commit check`](/commands/#quality-commit-check) starts from the rules of
+`@commitlint/config-conventional`. The optional `commit` section changes them, in
+[Commitlint's rule format](https://commitlint.js.org/reference/rules.html):
+
+```yaml
+commit:
+  rules:
+    type-enum: [2, always, [feat, fix, docs, chore, release]]
+    scope-empty: [2, never]
+    body-max-line-length: [0]
+```
+
+The first value is `0` to disable the rule, `1` to warn, or `2` to fail. Rules you
+leave out keep their conventional setting.
+
+Without a `commit` section, Quality reads the repository's Commitlint
+configuration from `package.json`, `package.yaml`, `.commitlintrc`,
+`.commitlintrc.json`, `.commitlintrc.yaml`, or `.commitlintrc.yml`. Keep the rules
+there when Commitprompt or Commitlint also uses them, because those tools do not
+read `quality.yml`. Setting rules in both places is an error.
+
+Quality does not run JavaScript. A `commitlint.config.js` file, `plugins`,
+`parserPreset`, `ignores`, the `references-empty` and `trailer-exists` rules, and
+`extends` entries other than `@commitlint/config-conventional` stop the command
+with exit code `2`, so a rule is never skipped silently. Move plain rules to
+`.commitlintrc.json`, or validate with
+[Commitprompt](https://commitprompt.santi020k.com).
+
 ## Releases
 
 The optional `release` section configures [`quality release`](/releases/).
@@ -392,6 +422,52 @@ regular expression in `pattern` for other files. Write `{version}`, or one
 capture group, where the version is. A pattern must match once unless `every` is
 set, and `^` and `$` match at line boundaries. Only the version's own characters
 change, so formatting is kept.
+
+Quality 3 rejects this section as an unknown key. Update `.quality-version`, CI,
+and local installations before you add it.
+
+## Deployments
+
+The optional `deploy` section configures [`quality deploy`](/deployments/).
+
+```yaml
+deploy:
+  shared: [brand]
+  ignore: ["**/*.test.ts"]
+  targets:
+    api:
+      package: "@app/api"
+      steps:
+        - name: Deploy the Worker
+          command: wrangler
+          args: [deploy]
+          working_directory: apps/api
+    web:
+      package: "@app/web"
+      inputs: [content]
+      after: [api]
+```
+
+| Setting   | Meaning                                                                              |
+| --------- | ------------------------------------------------------------------------------------ |
+| `targets` | Everything that can be deployed on its own, by ID.                                   |
+| `shared`  | Paths that affect every target, beyond the manifests, lockfiles, and Turbo settings. |
+| `ignore`  | Paths that never cause a deployment, even inside a package or when Turbo lists them. |
+
+A target needs a `package`, or `inputs` and `steps`:
+
+| Target setting | Meaning                                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `package`      | Workspace package to deploy. Its files and those of the workspace packages it depends on are inputs.                  |
+| `inputs`       | More paths that the target is made from.                                                                              |
+| `after`        | Targets that go first when both are deployed in one run. It does not select them.                                     |
+| `build`        | Turbo task that builds the package. Defaults to `build` when `turbo.json` defines it. Use `false` if the steps build. |
+| `steps`        | Commands to run in order. Defaults to the package's `deploy` script.                                                  |
+| `check`        | `urls` that must respond in production, and a `revision_url` that must show the deployed commit. Use either or both.  |
+
+Paths are repository-relative files, directories, or glob patterns. A step has a
+`command`, and optionally `args`, a `name`, and a `working_directory`. It runs without a
+shell and finds tools in `node_modules/.bin` first.
 
 Quality 3 rejects this section as an unknown key. Update `.quality-version`, CI,
 and local installations before you add it.

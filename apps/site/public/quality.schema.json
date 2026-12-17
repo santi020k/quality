@@ -135,8 +135,26 @@
         }
       }
     },
+    "commit": {
+      "description": "Commit message rules for quality commit check. Each rule replaces the conventional one.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "description": "Rules in Commitlint's format, for example header-max-length: [2, always, 72].",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/commitRule"
+          },
+          "default": {}
+        }
+      }
+    },
     "release": {
       "$ref": "#/$defs/release"
+    },
+    "deploy": {
+      "$ref": "#/$defs/deploy"
     },
     "custom": {
       "description": "Custom file-oriented or project-wide analyzer adapters.",
@@ -301,6 +319,23 @@
           "default": false
         }
       }
+    },
+    "commitRule": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "prefixItems": [
+        {
+          "description": "0 disables the rule, 1 warns, and 2 fails.",
+          "enum": [0, 1, 2]
+        },
+        {
+          "enum": ["always", "never"]
+        },
+        {
+          "description": "The limit, name or list that the rule needs."
+        }
+      ]
     },
     "release": {
       "type": "object",
@@ -734,6 +769,131 @@
           "type": "boolean",
           "default": false,
           "description": "Also move the major tag, such as v4, to the newest stable release."
+        }
+      }
+    },
+    "deploy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targets"],
+      "description": "What quality deploy can deploy, and which files each target is made from.",
+      "properties": {
+        "shared": {
+          "description": "Files, directories, or glob patterns that affect every target, beyond the manifests, lockfiles, and Turbo settings that always do.",
+          "$ref": "#/$defs/stringArray"
+        },
+        "ignore": {
+          "description": "Files, directories, or glob patterns that never cause a deployment, even inside a package.",
+          "$ref": "#/$defs/stringArray"
+        },
+        "targets": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/adapterId",
+            "not": {
+              "enum": ["any", "targets"]
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/deployTarget"
+          }
+        }
+      }
+    },
+    "deployTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": ["package"]
+        },
+        {
+          "required": ["inputs", "steps"]
+        }
+      ],
+      "properties": {
+        "package": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace package that is deployed. Its files and those of the workspace packages it depends on are inputs."
+        },
+        "inputs": {
+          "description": "More files, directories, or glob patterns that this target is made from.",
+          "$ref": "#/$defs/stringArray"
+        },
+        "after": {
+          "description": "Targets that must finish first when they are deployed in the same run.",
+          "$ref": "#/$defs/stringArray"
+        },
+        "build": {
+          "type": ["boolean", "string"],
+          "minLength": 1,
+          "pattern": "^[^-# ][^# ]*$",
+          "default": "build",
+          "description": "Turbo task that builds the package before the steps, or false when the steps build it."
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/deployStep"
+          },
+          "description": "Commands to run in order. Defaults to the package's deploy script."
+        },
+        "check": {
+          "$ref": "#/$defs/deployCheck"
+        }
+      }
+    },
+    "deployCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Requests to production after the steps. They must pass before the deployment is recorded.",
+      "anyOf": [
+        {
+          "required": ["urls"]
+        },
+        {
+          "required": ["revision_url"]
+        }
+      ],
+      "properties": {
+        "urls": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/httpsUrl"
+          },
+          "description": "URLs that must answer with a success status. A redirect to another host fails."
+        },
+        "revision_url": {
+          "$ref": "#/$defs/httpsUrl",
+          "description": "JSON file whose revision field must be the deployed commit."
+        }
+      }
+    },
+    "httpsUrl": {
+      "type": "string",
+      "pattern": "^https://[A-Za-z0-9]\\S*$"
+    },
+    "deployStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command"],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "$ref": "#/$defs/stringArray"
+        },
+        "working_directory": {
+          "type": "string",
+          "description": "Relative to the repository root, which is the default."
         }
       }
     }

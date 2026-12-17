@@ -6,9 +6,9 @@ description: Move a repository from Quality 3 to 4, adopt releases and Tilde whe
 
 Most repositories upgrade by changing the version pin. Quality 4 keeps the
 `quality.yml` format, commands, adapter IDs, exit codes, report schemas, and
-GitHub Action inputs from 3.x. It adds three things you can adopt when you are
-ready: [releases](/releases/), the [Tilde spell checker](/adapters/#tilde), and the
-[stack check](/stack/).
+GitHub Action inputs from 3.x. It adds four things you can adopt when you are
+ready: [releases](/releases/), [commit message checks](/overview/#commit-messages),
+the [Tilde spell checker](/adapters/#tilde), and the [stack check](/stack/).
 
 One thing changes: [JavaScript presets now use Pawl](#move-javascript-presets-to-pawl).
 It matters only if the repository has a `.quality-preset.json` that covers
@@ -86,6 +86,45 @@ Follow [Move from Changesets](/releases/#move-from-changesets) for the complete
 change. Commit the `release` section only after every machine runs Quality 4,
 because Quality 3 rejects it as an unknown key.
 
+## Deploy only what changed
+
+`quality deploy` can replace scripts that map changed files to apps, and the `paths`
+filters of deployment workflows. Start with a preview, which changes nothing:
+
+```bash
+quality deploy plan --base main~5
+```
+
+Without a `deploy` section, it prints one to start from. Follow
+[Deployments](/deployments/) for the rest. The section has the same limit as `release`:
+every machine must run Quality 4 first.
+
+## Check commit messages without Node.js
+
+`quality commit check` enforces Conventional Commits from the Quality binary. If
+the repository installs Commitlint or Commitprompt only for its `commit-msg`
+hook, replace that hook step:
+
+```yaml
+hooks:
+  commit-msg:
+    steps:
+      - name: Validate commit message
+        command: quality
+        args: [commit, check]
+        pass_hook_args: true
+```
+
+Rules in `.commitlintrc.json` or another [data file](/configuration/#commit-messages)
+keep working. Convert a `commitlint.config.js` file that only sets rules to
+`.commitlintrc.json`, then run `quality commit check --since HEAD~20` to try the
+rules on recent commits. Keep
+[Commitprompt](https://commitprompt.santi020k.com) if you use its prompt, its
+editor and AI setup, or Commitlint plugins.
+
+Make this change only after every contributor runs Quality 4, because Quality 3
+does not have the command.
+
 ## Check spelling with Tilde
 
 [Tilde](https://github.com/santi020k/tilde) is a spell checker for code and
@@ -119,5 +158,6 @@ It changes no files and is not part of `quality check`. See
 
 Restore the previous `quality.yml`, `.quality-version`, Action pin, and workflow
 files from Git, then reinstall Quality 3. Quality 3 rejects the `release`
-section and the `tilde` adapter. Tags, GitHub Releases, and npm packages that
+and `commit` sections and the `tilde` adapter, and a `commit-msg` hook that runs
+`quality commit check` fails. Tags, GitHub Releases, and npm packages that
 Quality 4 created stay valid, and Changesets can read the remaining change files.

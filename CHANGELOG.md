@@ -21,11 +21,15 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 ### Minor Changes
 
+- Check commit messages without Node.js. `quality commit check` enforces Conventional Commits in a `commit-msg` hook, on a pull request title, or on every commit of a branch. It reads Commitlint rules from JSON and YAML files, or from the new `commit` section of `quality.yml`, and matches Commitlint's results. `quality init` adds the hook when a repository has rules it can read. See [commit messages](https://quality.santi020k.com/overview/#commit-messages).
+
 - Run the [Tilde](https://github.com/santi020k/tilde) spell checker. Quality detects `tilde.toml`, checks changed files, and refuses a report that was cut short. Presets keep an existing Tilde configuration, and generated workflows install it. ([b6ddf90](https://github.com/santi020k/quality/commit/b6ddf906808121d2b9b13f7c21fc9c96800bb007))
 
 - Compare a repository with the recommended santi020k tools using `quality stack check`. It reports outdated, incompatible, and deprecated versions, and tools that are installed but not set up in `quality.yml`. It works offline, changes no files, and also runs where `.quality-version` pins another release. `quality stack list` prints the recommended versions. See [the santi020k stack](https://quality.santi020k.com/stack/).
 
-- Deploy to Cloudflare Pages or Workers with the shared `actions/deploy-cloudflare` Action. It accepts only the production branch, uses the Wrangler version your repository installs, and checks that your URLs respond. It can also confirm that the new commit is live and skip a commit that a newer deployment replaces. Credentials, migrations, and rollback stay in your workflow. See [deploy to Cloudflare](https://quality.santi020k.com/github-actions/#deploy-to-cloudflare).
+- Deploy only what changed in a monorepo with `quality deploy`. It compares each target with its own last successful deployment, so a failed one stays pending. It follows workspace packages, `turbo.json`, and the dependencies each app installs, builds the selected apps in one Turbo run, and runs your deploy commands in order. It can then check that the live site responds and serves the new commit. Turborepo is optional. The plan needs no installed dependencies. See the [deployments guide](https://quality.santi020k.com/deployments/).
+
+- Read `santi-og audit --json` with the `santi-og-json` parser. A repository task can now report built-site metadata and social image problems with their severity, audit code, and route. See [built-in adapters](https://quality.santi020k.com/adapters/#built-in-adapters).
 
 ### Patch Changes
 

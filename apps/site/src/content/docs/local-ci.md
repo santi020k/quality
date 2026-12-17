@@ -104,7 +104,7 @@ hooks:
         args: [run, pre-push]
 ```
 
-`quality init` and presets import root package scripts named `pre-commit`, `pre-pull`, or `pre-push`, including the spellings without hyphens. A declared Commitprompt dependency supplies the commit-message validator. A declared Pawl dependency supplies `pawl check --changed` when the repository has no pre-commit script. In a Git commit hook, Pawl selects the staged paths and reads their working-tree contents. Keep an existing staged-snapshot workflow such as lint-staged when partial staging matters. Presets keep explicitly configured hooks.
+`quality init` and presets import root package scripts named `pre-commit`, `pre-pull`, or `pre-push`, including the spellings without hyphens. A declared Commitprompt dependency supplies the commit-message validator; otherwise, [`quality commit check`](/commands/#quality-commit-check) does when the repository has Commitlint rules that Quality can read. A declared Pawl dependency supplies `pawl check --changed` when the repository has no pre-commit script. In a Git commit hook, Pawl selects the staged paths and reads their working-tree contents. Keep an existing staged-snapshot workflow such as lint-staged when partial staging matters. Presets keep explicitly configured hooks.
 
 ## Use the actual push range with Turbo
 

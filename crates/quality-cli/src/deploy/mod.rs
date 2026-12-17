@@ -1,0 +1,284 @@
+//! Deployments: which targets changed since they were last deployed, one build for all of
+//! them, and each target's own commands.
+//!
+//! Quality decides what to deploy and in which order. The commands, credentials, and
+//! rollback stay in the repository. `quality check` never runs any of this.
+
+mod check;
+mod github;
+mod graph;
+mod lockfile;
+mod plan;
+mod run;
+mod settings;
+mod turbo;
+
+use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::cli::{CiOutputFormat, DeployCommand, DeploySelection};
+use crate::config::Config;
+use github::GitHub;
+use graph::Workspace;
+use plan::{Baselines, DeployPlan, Planner, Reason};
+pub use settings::DeploySettings;
+
+const SHOWN_CAUSES: usize = 3;
+const SHOWN_UNUSED: usize = 5;
+
+/// Returns whether everything that was asked for succeeded.
+pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool> {
+    let Some(settings) = &config.deploy else {
+        bail!(missing_section(root));
+    };
+    let repository = config
+        .release
+        .as_ref()
+        .and_then(|release| release.repository.as_deref());
+    match command {
+        DeployCommand::Plan {
+            selection,
+            github_output,
+            format,
+        } => {
+            let (_, plan) = make_plan(root, settings, repository, &selection)?;
+            if uncommitted(root)? {
+                eprintln!("Warning: uncommitted changes are not part of this plan.");
+            }
+            match format {
+                CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&plan)?),
+                CiOutputFormat::Pretty => print_plan(&plan),
+            }
+            if github_output {
+                write_github_output(&plan)?;
+            }
+            Ok(true)
+        }
+        DeployCommand::Build { selection } => {
+            require_commit(root)?;
+            let (planner, plan) = make_plan(root, settings, repository, &selection)?;
+            print_plan(&plan);
+            run::build(root, settings, &planner, &selected(&plan))
+        }
+        DeployCommand::Run {
+            selection,
+            skip_build,
+            no_record,
+            jobs,
+        } => {
+            // A separate build may have refreshed tracked files, and it checked already.
+            if !skip_build {
+                require_commit(root)?;
+            }
+            let (planner, plan) = make_plan(root, settings, repository, &selection)?;
+            print_plan(&plan);
+            let selected = selected(&plan);
+            if selected.is_empty() {
+                return Ok(true);
+            }
+            // Find out before the first deployment that it could not be recorded.
+            let github = (!no_record)
+                .then(|| GitHub::new(root, repository, &selection.environment))
+                .transpose()?;
+            if !skip_build && !run::build(root, settings, &planner, &selected)? {
+                return Ok(false);
+            }
+            let outcomes = run::Deployment {
+                root,
+                settings,
+                plan: &plan,
+                github,
+                jobs: jobs.map_or_else(default_jobs, usize::from),
+            }
+            .run(&selected);
+            run::print_outcomes(&outcomes);
+            Ok(outcomes.values().all(run::Outcome::deployed))
+        }
+        DeployCommand::Record {
+            target,
+            environment,
+        } => {
+            validate_environment(&environment)?;
+            for id in &target {
+                ensure!(
+                    settings.targets.contains_key(id),
+                    "`{id}` is not a deploy target. Targets: {}",
+                    plan::names(settings.targets.keys())
+                );
+            }
+            let head = crate::impact::resolve_revision(root, "HEAD")?;
+            let github = GitHub::new(root, repository, &environment)?;
+            for id in &target {
+                github.record(id, &head)?;
+                println!("Recorded {id} at {head}.");
+            }
+            Ok(true)
+        }
+    }
+}
+
+fn default_jobs() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+fn make_plan<'a>(
+    root: &'a Path,
+    settings: &'a DeploySettings,
+    repository: Option<&str>,
+    selection: &DeploySelection,
+) -> Result<(Planner<'a>, DeployPlan)> {
+    validate_environment(&selection.environment)?;
+    let planner = Planner::new(root, settings)?;
+    let baselines = if selection.force {
+        Baselines::Forced
+    } else if let Some(base) = &selection.base {
+        Baselines::Commit(base.clone())
+    } else {
+        let targets = settings
+            .targets
+            .keys()
+            .filter(|id| selection.target.is_empty() || selection.target.contains(id));
+        Baselines::Recorded(
+            GitHub::new(root, repository, &selection.environment)?.deployed(targets)?,
+        )
+    };
+    let plan = planner.plan(&selection.environment, &selection.target, &baselines)?;
+    Ok((planner, plan))
+}
+
+fn validate_environment(environment: &str) -> Result<()> {
+    ensure!(
+        !environment.is_empty()
+            && environment
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character)),
+        "`{environment}` is not a valid environment; use letters, numbers, hyphens, underscores, or dots"
+    );
+    Ok(())
+}
+
+fn selected(plan: &DeployPlan) -> BTreeSet<String> {
+    plan.targets
+        .iter()
+        .filter(|target| target.deploy)
+        .map(|target| target.id.clone())
+        .collect()
+}
+
+fn uncommitted(root: &Path) -> Result<bool> {
+    let output = crate::changes::git(root, &["status", "--porcelain", "--untracked-files=no"])?;
+    ensure!(
+        output.status.success(),
+        "run this command inside a Git repository"
+    );
+    Ok(!output.stdout.is_empty())
+}
+
+/// The deployed commit is the next baseline, so it has to be what was deployed.
+fn require_commit(root: &Path) -> Result<()> {
+    ensure!(
+        !uncommitted(root)?,
+        "commit or stash your changes first; a deployment is recorded by its commit"
+    );
+    Ok(())
+}
+
+fn missing_section(root: &Path) -> String {
+    let packages: Vec<String> = Workspace::load(root)
+        .map(|workspace| workspace.members)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, member)| member.has_deploy_script)
+        .map(|(name, _)| name)
+        .collect();
+    let mut message = "quality.yml has no `deploy` section".to_owned();
+    if packages.is_empty() {
+        message.push_str("; add one with at least one target");
+        return message;
+    }
+    message.push_str(
+        ". These packages have a `deploy` script, so you can start with:\n\ndeploy:\n  targets:",
+    );
+    for package in packages {
+        let id = target_id(&package);
+        message.push_str(&format!("\n    {id}:\n      package: \"{package}\""));
+    }
+    message
+}
+
+fn target_id(package: &str) -> String {
+    package
+        .rsplit('/')
+        .next()
+        .unwrap_or(package)
+        .to_ascii_lowercase()
+        .replace('.', "-")
+}
+
+fn print_plan(plan: &DeployPlan) {
+    for target in &plan.targets {
+        let action = if target.deploy { "deploy" } else { "skip  " };
+        let since = target
+            .base
+            .as_ref()
+            .map(|base| base.chars().take(12).collect::<String>())
+            .unwrap_or_default();
+        let reason = match target.reason {
+            Reason::Changed => format!("changed since {since}"),
+            Reason::Unchanged => format!("no changes since {since}"),
+            Reason::FirstDeployment => "no recorded deployment".to_owned(),
+            Reason::BaseMissing => format!("the last deployed commit {since} no longer exists"),
+            Reason::Superseded => format!("newer commit {since} is already deployed"),
+            Reason::Forced => "forced".to_owned(),
+        };
+        println!("{action}  {}: {reason}", target.id);
+        for cause in target.causes.iter().take(SHOWN_CAUSES) {
+            println!("          {cause}");
+        }
+        if target.causes.len() > SHOWN_CAUSES {
+            println!("          and {} more", target.causes.len() - SHOWN_CAUSES);
+        }
+    }
+    if !plan.unused.is_empty() {
+        let shown: Vec<&String> = plan.unused.iter().take(SHOWN_UNUSED).collect();
+        let more = plan.unused.len() - shown.len();
+        let suffix = if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        };
+        println!(
+            "Changed files that no target uses: {}{suffix}",
+            plan::names(shown)
+        );
+    }
+    if plan.targets.iter().all(|target| !target.deploy) {
+        println!("Nothing to deploy to {}.", plan.environment);
+    }
+}
+
+/// `any`, the selected `targets` as JSON, and one true or false per target.
+fn write_github_output(plan: &DeployPlan) -> Result<()> {
+    let path = std::env::var_os("GITHUB_OUTPUT")
+        .filter(|path| !path.is_empty())
+        .context("--github-output needs GITHUB_OUTPUT, which GitHub Actions sets")?;
+    let selected = selected(plan);
+    let mut text = format!(
+        "any={}\ntargets={}\n",
+        !selected.is_empty(),
+        serde_json::to_string(&selected)?
+    );
+    for target in &plan.targets {
+        text.push_str(&format!("{}={}\n", target.id, target.deploy));
+    }
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .context("could not write GITHUB_OUTPUT")
+}

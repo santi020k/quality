@@ -14,7 +14,7 @@
       "purpose": "Lints and formats code, styles, and documentation",
       "docs": "https://pawl.santi020k.com",
       "repository": "santi020k/pawl",
-      "use": "javascript",
+      "use": "always",
       "packages": ["@santi020k/pawl", "@santi020k/pawl-policy"],
       "recommended": "1.0.0",
       "compatible_from": "1.0.0",
@@ -26,29 +26,9 @@
       "purpose": "Writes and validates commit messages",
       "docs": "https://commitprompt.santi020k.com",
       "repository": "santi020k/commitprompt",
-      "use": "javascript",
+      "use": "always",
       "packages": ["@santi020k/commitprompt"],
       "recommended": "1.1.0"
-    },
-    {
-      "id": "astro-doctor",
-      "name": "Astro Doctor",
-      "purpose": "Finds Astro mistakes that a type check misses",
-      "docs": "https://github.com/santi020k/astro-doctor#readme",
-      "repository": "santi020k/astro-doctor",
-      "use": "astro",
-      "packages": ["@santi020k/astro-doctor", "@santi020k/eslint-plugin-astro-doctor"],
-      "recommended": "2.0.0"
-    },
-    {
-      "id": "og",
-      "name": "OG",
-      "purpose": "Generates and checks social images",
-      "docs": "https://og.santi020k.com",
-      "repository": "santi020k/og",
-      "use": "astro",
-      "packages": ["@santi020k/og"],
-      "recommended": "1.2.2"
     },
     {
       "id": "tilde",
@@ -56,8 +36,18 @@
       "purpose": "Checks spelling in code and documentation",
       "docs": "https://github.com/santi020k/tilde#readme",
       "repository": "santi020k/tilde",
-      "use": "optional",
+      "use": "always",
       "recommended": "0.1.0"
+    },
+    {
+      "id": "og",
+      "name": "OG",
+      "purpose": "Generates and checks social images",
+      "docs": "https://og.santi020k.com",
+      "repository": "santi020k/og",
+      "use": "always",
+      "packages": ["@santi020k/og"],
+      "recommended": "1.2.2"
     },
     {
       "id": "lumen",
@@ -65,7 +55,7 @@
       "purpose": "Components for the web",
       "docs": "https://lumen.santi020k.com",
       "repository": "santi020k/lumen",
-      "use": "optional",
+      "use": "always",
       "packages": [
         "@santi020k/lumen",
         "@santi020k/lumen-astro",
@@ -76,39 +66,14 @@
       "recommended": "6.1.0"
     },
     {
-      "id": "lumen-native",
-      "name": "Lumen UI for React Native",
-      "purpose": "Components for mobile apps",
-      "docs": "https://lumen.santi020k.com",
-      "repository": "santi020k/lumen",
-      "use": "optional",
-      "packages": ["@santi020k/lumen-react-native"],
-      "recommended": "6.0.0"
-    },
-    {
-      "id": "theme",
-      "name": "Theme",
-      "purpose": "Design tokens and brand assets",
-      "docs": "https://theme.santi020k.com",
-      "repository": "santi020k/santi020k-theme",
-      "use": "optional",
-      "packages": ["@santi020k/theme"],
-      "recommended": "5.0.1"
-    },
-    {
-      "id": "auth",
-      "name": "Auth",
-      "purpose": "Email code and passkey sign-in",
-      "docs": "https://auth.santi020k.com",
-      "repository": "santi020k/auth",
-      "use": "optional",
-      "packages": [
-        "@santi020k/auth-client",
-        "@santi020k/auth-cloudflare",
-        "@santi020k/auth-email-resend",
-        "@santi020k/auth-migrations"
-      ],
-      "recommended": "0.8.0"
+      "id": "astro-doctor",
+      "name": "Astro Doctor",
+      "purpose": "Finds Astro mistakes that a type check misses",
+      "docs": "https://github.com/santi020k/astro-doctor#readme",
+      "repository": "santi020k/astro-doctor",
+      "use": "astro",
+      "packages": ["@santi020k/astro-doctor", "@santi020k/eslint-plugin-astro-doctor"],
+      "recommended": "2.0.0"
     },
     {
       "id": "eslint-config",
