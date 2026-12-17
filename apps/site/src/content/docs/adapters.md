@@ -60,6 +60,10 @@ Each finding keeps its severity and audit code, and names the route. Build the s
 then run `quality check --only og-audit`. Use `quality check --exclude og-audit` for checks
 that run before the build.
 
+The JSON report lists every page, so a large site can print more than the 1 MiB of output
+that Quality keeps by default; a report cut short cannot be read. A site of about 1,000 pages
+prints around 1.7 MB. Set `max_output_bytes` on the task, such as `4194304` for 4 MiB.
+
 `santi-og inspect` fetches deployed pages, so its results depend on the network and the live
 site. The same parser reads it:
 

@@ -101,7 +101,8 @@ Set `fail-fast: true` under the GitHub Action’s `with` inputs to opt in.
 
 Bound resource use with `--jobs`, configure per-adapter `timeout_seconds`, or
 override all timeouts with `--timeout-seconds`. Each analyzer retains at most
-1 MiB of combined output by default; change it with `--max-output-bytes`.
+1 MiB of combined output by default; change it with `--max-output-bytes`, or
+raise it for one task with `max_output_bytes`.
 CI can use `--require-checks` to prevent an empty policy from passing while
 changed-file runs may still skip every configured adapter when no input applies.
 

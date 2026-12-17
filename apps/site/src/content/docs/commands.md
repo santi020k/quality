@@ -172,7 +172,8 @@ exact execution scope.
 `--jobs` bounds concurrent analyzer processes and defaults to the machine's
 available parallelism. `--timeout-seconds` overrides configured adapter
 timeouts. Analyzer output is drained safely while only the first
-`--max-output-bytes` bytes are retained; JSON reports mark truncated output.
+`--max-output-bytes` bytes are retained, or a task's larger `max_output_bytes`;
+JSON reports mark truncated output.
 Use `--require-checks` in CI to reject an empty policy. Changed-file mode may
 still complete successfully with zero executed tools when configured checks
 exist but none apply to the changed files.
