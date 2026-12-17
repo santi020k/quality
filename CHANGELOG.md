@@ -3,6 +3,12 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.0.1
+
+### Patch Changes
+
+- Hook steps no longer inherit the variables with which Git tells a hook where its repository is, such as `GIT_DIR` and `GIT_INDEX_FILE`. Git sets them in a linked worktree, so a step that ran Git in another directory, such as a test that creates a repository, changed the repository of the hook, and `git init` marked it bare. Each step now finds its repository from its own directory, as in CI. ([8a6ffa1](https://github.com/santi020k/quality/commit/8a6ffa1316d973f089aa5dc5abdd7efb10cd698b))
+
 ## 4.0.0
 
 ### Major Changes

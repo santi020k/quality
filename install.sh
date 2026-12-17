@@ -2,12 +2,12 @@
 # Installs the quality binary for this machine from a GitHub release, after checking its SHA-256
 # checksum. Without a version, it installs the latest release:
 #   curl -fsSL https://quality.santi020k.com/install.sh | sh
-#   curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v4.0.0
+#   curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v4.0.1
 set -eu
 
 usage() {
     echo "Usage: install.sh [OWNER/REPOSITORY] [VERSION]" >&2
-    echo "Example: install.sh v4.0.0" >&2
+    echo "Example: install.sh v4.0.1" >&2
     exit 2
 }
 
