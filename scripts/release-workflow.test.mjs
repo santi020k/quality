@@ -193,6 +193,7 @@ const npmPackages = [
 /**
  * Runs the npm publishing step with the packed packages of `version` and a fake `npm` that logs its
  * arguments, reports `latest` as the npm `latest` tag, and has the packages in `published` already.
+ * Like npm 12, it refuses a tarball path without `./`, which it would read as a GitHub repository.
  */
 function publishToNpm(t, version, { latest = "", published = [], fail = "" } = {}) {
   const f = fixture(t);
@@ -214,6 +215,7 @@ function publishToNpm(t, version, { latest = "", published = [], fail = "" } = {
       'printf "%s\\n" "$*" >> "$NPM_LOG"',
       'if [ "$1" = view ] && [ "$3" = dist-tags.latest ]; then [ -n "$FAKE_LATEST" ] || exit 1; echo "$FAKE_LATEST"; exit 0; fi',
       'if [ "$1" = view ]; then case " $FAKE_PUBLISHED " in *" $2 "*) echo "$VERSION" ;; *) exit 1 ;; esac; exit 0; fi',
+      'if [ "$1" = publish ]; then case "$2" in ./* | ../* | /*) ;; *) echo "npm error Refusing to fetch github:$2" >&2; exit 1 ;; esac; fi',
       'if [ "$1" = publish ] && [ -n "$FAKE_FAIL" ]; then case "$2" in *"$FAKE_FAIL"*) exit 1 ;; esac; fi',
       "",
     ].join("\n"),
@@ -249,7 +251,7 @@ for (const [version, latest, tag] of [
       published,
       npmPackages.map(
         (name) =>
-          `publish packs/santi020k-${name}-${version}.tgz --access public --provenance --tag ${tag} --ignore-scripts`,
+          `publish ./packs/santi020k-${name}-${version}.tgz --access public --provenance --tag ${tag} --ignore-scripts`,
       ),
       "The binaries go first, so @santi020k/quality never names one that npm lacks.",
     );
@@ -266,7 +268,7 @@ test("a rerun publishes only the npm packages that npm does not have", (t) => {
   assert.deepEqual(
     published.map((line) => line.split(" ")[1]),
     ["quality-darwin-x64", "quality-linux-arm64-gnu", "quality-win32-x64", "quality"].map(
-      (name) => `packs/santi020k-${name}-4.0.0.tgz`,
+      (name) => `./packs/santi020k-${name}-4.0.0.tgz`,
     ),
   );
 });
@@ -278,7 +280,7 @@ test("a failed npm publication stops before @santi020k/quality names the missing
   assert.match(result.stdout, /::error::Could not publish @santi020k\/quality-linux-arm64-gnu\./);
   assert.equal(
     published.at(-1),
-    "publish packs/santi020k-quality-linux-arm64-gnu-4.0.0.tgz --access public --provenance --tag latest --ignore-scripts",
+    "publish ./packs/santi020k-quality-linux-arm64-gnu-4.0.0.tgz --access public --provenance --tag latest --ignore-scripts",
   );
 });
 
