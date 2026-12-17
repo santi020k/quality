@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
@@ -37,15 +37,10 @@ impl HookRepository {
         // command that a step runs in it. In another repository, a relative path names a file
         // of that repository, so the step gets the value unchanged. A path in a linked worktree
         // is already absolute, and `join` keeps it.
-        let index = root.join(&value);
-        // The index that Git uses for `root` without the hook's variables.
-        let default = crate::git::output(root, &["rev-parse", "--git-path", "index"])
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| root.join(String::from_utf8_lossy(&output.stdout).trim_end()));
         // Without the usual index to compare with, the index may be the usual one, which must
         // not follow a step into other repositories, so the step loses it like the others.
-        let temporary = default.is_some_and(|default| !same_file(&default, &index));
+        let temporary =
+            usual_index(root).is_some_and(|(top, usual)| !same_file(&usual, &top.join(&value)));
         Self {
             temporary_index: temporary.then_some(value),
         }
@@ -68,10 +63,33 @@ pub(super) struct StepEnvironment {
     pub(super) repository: HookRepository,
 }
 
+/// The top of the work tree at `root`, and the index that Git uses there without the hook's
+/// variables.
+fn usual_index(root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let output = crate::git::output(
+        root,
+        &["rev-parse", "--show-toplevel", "--git-path", "index"],
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    let top = PathBuf::from(lines.next()?);
+    // Git writes the index path relative to the directory it runs in, here `root`.
+    let usual = root.join(lines.next()?);
+    Some((top, usual))
+}
+
 fn same_file(left: &Path, right: &Path) -> bool {
-    match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
+    resolved(left) == resolved(right)
+}
+
+/// The path with its directory resolved, so that `sub/../.git/index` and `.git/index` match
+/// even before Git has written the index.
+fn resolved(path: &Path) -> PathBuf {
+    match (path.parent().map(Path::canonicalize), path.file_name()) {
+        (Some(Ok(directory)), Some(name)) => directory.join(name),
+        _ => path.to_path_buf(),
     }
 }
 
@@ -468,6 +486,21 @@ mod tests {
         assert_eq!(kept_index(temp.path(), ".git/index"), None);
         assert_eq!(
             kept_index(temp.path(), ".git/next-index-1.lock"),
+            Some(OsString::from(".git/next-index-1.lock"))
+        );
+    }
+
+    #[test]
+    fn steps_resolve_the_index_from_the_top_of_the_work_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let init = crate::git::output(temp.path(), &["init", "--quiet"]).unwrap();
+        assert!(init.status.success());
+        let subdirectory = temp.path().join("sub");
+        std::fs::create_dir(&subdirectory).unwrap();
+
+        assert_eq!(kept_index(&subdirectory, ".git/index"), None);
+        assert_eq!(
+            kept_index(&subdirectory, ".git/next-index-1.lock"),
             Some(OsString::from(".git/next-index-1.lock"))
         );
     }
