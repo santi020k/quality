@@ -10,7 +10,7 @@ const logo = "public/favicon.svg";
 const wordmarkPath = "public/logo.svg";
 const wordmark = (await readFile(path.join(root, wordmarkPath), "utf8")).replace(
   "<svg ",
-  '<svg x="804" y="255" width="324" height="96" ',
+  '<svg x="804" y="257" width="324" height="92" ',
 );
 const docsDirectory = path.join(root, "src", "content", "docs");
 

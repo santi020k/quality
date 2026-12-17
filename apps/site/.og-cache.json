@@ -3,104 +3,104 @@
   "entries": {
     "index.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "286879bc78a50764562766fd378934a6674702a51fa1c6cab56cbdc46106354e",
-      "fingerprint": "2ba3b84c12300d00e7afa4f83350f03170aa5fa4cba492bdb35a8482225e2a3a",
+      "digest": "8b7810b0bdb32ab9ed232778332b266a88ad8b01ddbdd8e4f341b1d04b0bdb93",
+      "fingerprint": "0263ef16da34f7ffb036d9c176d536ea572438acf2b4ff3934db604c69cddeaf",
       "output": "index.webp"
     },
     "adapters.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "8c44e2031017b25bcb2cd8bc5fea3f20816e1d9ffdd8a2ab240df1dd2c070fa9",
-      "fingerprint": "00f0f10adbe3a072777dd18a4295e24bd34753240800516ebb87f0c3a95552cd",
+      "digest": "045c4cf66ce4c8308a04598c3d86b1f6c1caf79e45d897bd2ea751cdd7c0fa22",
+      "fingerprint": "50a5f5c99d5c90abea1d6498ed23fa42a1c5b115eafa1ee4eaf572076de30595",
       "output": "adapters.webp"
     },
     "ai-agents.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "c69e432dd38cf7561c4e9068a1a8d6c5a9e6bfc35e63248468c88bbfcb0c6d6d",
-      "fingerprint": "d9c15cca7b2e86624ae75115fc9d540344e6a6163455f262c0fd75f0c84a13dc",
+      "digest": "52a4b394ce9f9c91ae8c1dae9cee65860dbd821587b575aeed4fcc7d3bc36025",
+      "fingerprint": "3cd49a6cf0de1815dcbdb9af6d73a96dee94f5e0c2fb1f73da761e170c22eb1a",
       "output": "ai-agents.webp"
     },
     "changed-files-and-baselines.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "11a131a9bf9546750a4fbbe3bfe2e1bd98116bb12ebf6de7d53e7cde9fba3d42",
-      "fingerprint": "686aa834f95e74058f7fd52616cf3237af47a7be93fd9c2e605237dee7a92997",
+      "digest": "0596d3f4b16965b454909f2ea83cc075ffbae982b87743d11205a845a55b5db4",
+      "fingerprint": "96ea577d889d025889ce7e22f2f8a7528108f7b93d090bffb933a5df9e8414d2",
       "output": "changed-files-and-baselines.webp"
     },
     "commands.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "6db3d89582ced1ef9a1244c8ba62e058e184028ce5438825cb768c7e4edac18d",
-      "fingerprint": "b199a9daf120c062f344fcfb4c495e6812a6097ce6271dafde42a571ba04355f",
+      "digest": "24e4a91a344aa9221a7406af7bb5311415d286fe03601e91584c2ec18938d403",
+      "fingerprint": "c3c79c70b7d6e4700b09578f883d7d80305e1e7a68306b8778fae4e0a8ef95c3",
       "output": "commands.webp"
     },
     "compatibility.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "7a6afd84ded555d12b9319cb8ac5bb2186324d5ccafe8f4faba021146afca84f",
-      "fingerprint": "e1d38a4aed850aeb3913d45e648fd420046682252d11a82b2c29857a2b1632c6",
+      "digest": "20780c35255689904495f5b8088a201b604f2dc6736f17ce141ceb60d90c56c3",
+      "fingerprint": "794498845bda9ff5b40aeb309725897f178028058b2c56aa50389a4ac9e3819a",
       "output": "compatibility.webp"
     },
     "configuration.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "f42fe3c01b5e61cf75ea081ab880bb694ef36aa205eef2c00a10470c32d5e9a0",
-      "fingerprint": "c18dbf4ad9e9e8c95e3d76794c095edcdc08e8f054d226dcbc3458b98cb22969",
+      "digest": "ddd0980f73dfd9f1096bbac23a880b35c3659745f379d63e90662b1f52d23e8a",
+      "fingerprint": "3aba3a57849cae70effd5046824117c9b3f4b79210c5678b45b396a06ba32837",
       "output": "configuration.webp"
     },
     "getting-started.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "1a4ff4a24d7ed4ca343d886ff47802a782afd58ec46212c005d5998ce651b31d",
-      "fingerprint": "28d9993f1ed702f8c067834df984ca60ee611111a28668992a4b2072b1f0984a",
+      "digest": "d8b36e86286f8fdf407478d95151807f42620d3ab03989de5b81094cd3c94ee8",
+      "fingerprint": "8cfc8fe72320cddfcc3bf74bb6b61cdfe63050af0c399cb2afe67edbec59d4ab",
       "output": "getting-started.webp"
     },
     "github-actions.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "e23e4578209b0f43b5a8e9fa15a3d5f28e7a0b16b957f20a987caabc2a199365",
-      "fingerprint": "ab3d7d827584fbeb38f5f32d43450b11cc685ea039e54d6567b424c6194191ba",
+      "digest": "64aa9777b11c4542ba45175a9535f6c3b6e88ac3512b431fd1d1647d05568f7d",
+      "fingerprint": "09ee6e1f08b3b6eb22cfc73eebd146d3ae518590a1b878c9f49b93d15989241d",
       "output": "github-actions.webp"
     },
     "local-ci.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "cb6adf814340beb8bc604fec5b0921416ca922796cd71a3cce718190fe47ca17",
-      "fingerprint": "f4620a8d3b1c48fe19a4902ba3c73e250625f10528e2b6c538ccd842180120bd",
+      "digest": "ed0a1af84f67a45fcbbe69f3c8ad858668dba86b843f7eec7a97728abe36ad4e",
+      "fingerprint": "f3622dae64eacb1cd89658617e09ed354a14603a332e23ba244b53ef68ce94a1",
       "output": "local-ci.webp"
     },
     "migrating-to-faster-gates.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "6169a668024b61b0f3d4515a2a57b3af92709d064b7b77d2b16d074725292e85",
-      "fingerprint": "59eb456de09a39a721af55d491e7b4e1f1715b0e46c56ce9b7f3b3abad1b7b63",
+      "digest": "a8bf59755d51a68e44e51a31b0255ca5cc7e8af1de01518f9b7476f8f08c6116",
+      "fingerprint": "958ea1a80420745f55ba1182b77e9845007d485d87fa6d993d09ae0f9d648e74",
       "output": "migrating-to-faster-gates.webp"
     },
     "overview.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "48e7195296609de8e3f4f6512c5818f7280e5f74de3726483a59e056a0dce36b",
-      "fingerprint": "5ae10ca58432fe2c143fb68ab6727866431698539ce446f9e3232b3feff9b9e3",
+      "digest": "3a42ebe5b2ed2fb3d8e491d736808c9041095af1eb3a2f5d59f855f8fad868b7",
+      "fingerprint": "e0781fe1a8b70e83d22421f14ff902fea80721a8cf0a546b2067ee208aba5af1",
       "output": "overview.webp"
     },
     "presets.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "b83b77252dba0c0f92f30c917dcf2eb7e7eff753d4444dda67d740f9e988de7a",
-      "fingerprint": "979a20f561a3595c6e3e2412d87aaecfe6e2ac1d1a8d45dd14e3645d35f9617f",
+      "digest": "a8172b58b6d79073b053f3cf33033f53c282386ab3ddf1769234ea657e902a79",
+      "fingerprint": "b4880ddc7cd15030d5a68555faaa467c7f552e0967a581d63a9f68f3610c06e7",
       "output": "presets.webp"
     },
     "releases.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "ed27ccab9852a92d01a670cf7b6bcfdfb626eb244cbe3d54a9d6b32137064d9e",
-      "fingerprint": "6ac6a9f288b7716b0e52bb59102aabfb4c789aaf254fdfc532bdaa12e5d308aa",
+      "digest": "7e3a91a84cdbe6060f43ea999fd537deb653b0ca9492007e3e6fa69276211b0c",
+      "fingerprint": "33bcf4d202bcc22f4da2753f9a1413b40496403b8efe60dcf7c4c0f78c14f7f3",
       "output": "releases.webp"
     },
     "stack.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "484e38f5926545973be6c31929e39c38f86a78030986ec3a51085f2c2f9995a1",
-      "fingerprint": "c50ae6834aac36feb34358c0a89f92a0d2ea1a1dcf4107166977e091849f02cf",
+      "digest": "4a140f31b34ec59d9006fee069c6989077918bc4ec89b96c6b9932eeff13689f",
+      "fingerprint": "d02304ef09900de9e4316c147545e134766506883725516f78e046b07669e792",
       "output": "stack.webp"
     },
     "upgrading-to-quality-3.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "ee0303a0eb93ce7015dfb03fd455497469c8a9fb834f6dad709c923f20291dec",
-      "fingerprint": "9dfd5c151b9e3dc0385a5c5b7df38fc08443bf028e77e371ac0756251b0e24b0",
+      "digest": "009d7fec9314fc6da8ad3e5d2795d87f3e1ba1b23d570c423f0de920628d0823",
+      "fingerprint": "23b949bb6ebb1b884965da391dc0ac1c9a8d21c881bed9eb56bea176ac203caf",
       "output": "upgrading-to-quality-3.webp"
     },
     "upgrading-to-quality-4.webp": {
       "baseDirectory": "public/og/pages",
-      "digest": "19f61e4b1978ce80b61a555a538cae8f4aec01da2931dc0554eb7e20b0b89761",
-      "fingerprint": "2352b44f80a0d57f21ca9512e471a8a74f6a1c9d4495583824e2597503375edb",
+      "digest": "6289996b59870745c66a0827682447a1acc643ed3299dbc554fc14d3d4ad8964",
+      "fingerprint": "8c961398fb1b3e810864375f6025418c89d506123e86342bdc2243e8f3ac7f0b",
       "output": "upgrading-to-quality-4.webp"
     }
   },

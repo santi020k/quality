@@ -1,18 +1,21 @@
 # Quality documentation design
 
-The header names the product with the `{*}` icon tile, “Quality”, and a quieter
-“by santi020k”. The homepage opens with its message as the headline, so the
-lowercase Wildcard wordmark appears only in the footer. Serif headings pair with
-Lumen’s self-hosted Inter for interface text. In the wordmark, curved
-braces enclose the name. The asterisk above the `i` stands for every tool in one
-command. The braces close around that asterisk to form the `{*}` icon.
+The header names the product with the plum-tiled Diamond Check icon, “Quality”,
+and a quieter “by santi020k”. The homepage opens with its message as the
+headline, so the full horizontal lockup appears only in the footer. Serif
+headings pair with Lumen’s self-hosted Inter for interface text. In the icon, an
+ivory upper chevron (one command) and a lilac lower checkmark (every tool
+verified) lock into a softened geometric diamond on a deep plum tile
+(`#291027`), matching the rounded-square tile convention across the santi020k
+suite.
 
-The site sets `color-scheme` on the logo image so `public/logo.svg` follows the
-selected theme. Plum (`#291027`) and violet (`#773dc3`) switch to ivory
-(`#faf3eb`) and lilac (`#d9afff`) in dark mode. Keep the fixed light and dark
-SVGs in `docs/assets/readme/` in sync. The wordmark hides its byline at 260px
-and below. The favicon uses simplified paths at 20px and below. The Apple
-touch icon uses the full mark on an opaque lilac square (`#e0baf7`).
+The site sets `color-scheme` on both `.brand-icon` and `.brand-lettering` so
+`public/favicon.svg` and `public/logo.svg` follow the selected theme. Plum ink
+(`#291027`) switches to ivory (`#faf3eb`) in dark mode, and the plum tile gains
+a subtle `#563454` rim for separation on dark surfaces. Keep the fixed light and
+dark SVGs in `docs/assets/readme/` in sync. The lockup hides its byline and
+centers “Quality” at 260px and below. The Apple touch icon uses the full Diamond
+Check mark on an opaque plum square (`#291027`).
 
 ## Shared contracts
 

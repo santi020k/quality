@@ -113,6 +113,10 @@ input {
 .brand-icon {
   flex: none;
   display: block;
+  color-scheme: light;
+}
+[data-theme="dark"] .brand-icon {
+  color-scheme: dark;
 }
 .brand-name {
   font-size: 1.1875rem;
