@@ -59,13 +59,14 @@ open a competing one.
 1. The merged version change on `main` starts the Release workflow. Manual
    dispatch is also limited to `main`; a release branch cannot publish artifacts
    or deploy the site.
-2. The workflow validates the repository, builds and exercises every native
-   archive, installs the Windows archive with `install.ps1`, and verifies the
-   bundled Action against staged assets. It writes `@santi020k/quality` and a
+2. The workflow validates the repository while it builds and exercises every
+   native archive, installs the Windows archive with `install.ps1`, and verifies
+   the bundled Action against staged assets. It writes `@santi020k/quality` and a
    package for each binary with `scripts/npm-packages.mjs`, installs them on
-   every platform, publishes them to npm, and waits until npm installs the new
-   version. It builds the `quality` crate without a token, then publishes
-   `quality` and the `quality-cli` alias to crates.io. Then it publishes checksums and provenance attestations, creates the
+   every platform, and builds the `quality` crate without a token. npm and
+   crates.io keep every version, so only after all of these checks pass does it
+   publish the packages to npm, wait until npm installs the new version, and
+   publish `quality` and the `quality-cli` alias to crates.io. Then it publishes checksums and provenance attestations, creates the
    GitHub release, and tests the published Action. The binary being released runs `quality release publish`
    and, after the smoke test, `quality release promote`. Standard GitHub-hosted macOS runners build Apple
    binaries for this public repository.

@@ -85,9 +85,12 @@ jobs:
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
 
+  # Building has no side effects, so the binaries compile while `validate` runs. Every job that
+  # publishes needs `validate`, and each check that runs before it, so nothing is published until
+  # all of them pass.
   build-intel:
     name: Compile Intel Mac binary
-    needs: [prepare, validate]
+    needs: prepare
     if: needs.prepare.outputs.release == 'true'
     runs-on: xcode-27
     timeout-minutes: 30
@@ -107,7 +110,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    needs: [prepare, validate, build-intel]
+    needs: [prepare, build-intel]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -311,7 +314,7 @@ jobs:
 
   prepublish-smoke:
     name: Verify staged Action and release
-    needs: [prepare, validate, build]
+    needs: [prepare, build]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -494,11 +497,12 @@ jobs:
           if ($output -ne "quality $env:VERSION") { throw "quality --version printed $output" }
 
   # npm comes before the GitHub release: a run that stops here publishes no release, and running it
-  # again publishes only what npm does not have. This job holds the npm publishing token, so it
-  # runs no package code.
+  # again publishes only what npm does not have. A published version cannot be replaced, so npm
+  # waits for every check, crates.io's too. This job holds the npm publishing token, so it runs no
+  # package code.
   npm-publish:
     name: Publish to npm
-    needs: [prepare, npm, npm-test]
+    needs: [prepare, validate, prepublish-smoke, npm, npm-test, crates-verify]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -591,7 +595,7 @@ jobs:
   # crates-publish only uploads it.
   crates-verify:
     name: Build the crates.io crate
-    needs: [prepare, validate]
+    needs: prepare
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -604,14 +608,14 @@ jobs:
       # CI builds it from the workspace, and it only calls `quality::run`.
       - run: cargo package --locked --package quality
 
-  # Like npm, crates.io comes before the GitHub release, and running the release again publishes
-  # only the crates that crates.io does not have. `quality` goes first, because `quality-cli`
-  # starts the `quality` crate of the same version. This job holds the crates.io token, so it runs
-  # no package code: `cargo publish --no-verify` only packages and uploads, and waits until
-  # crates.io serves the crate.
+  # Like npm, crates.io comes before the GitHub release and waits for every check, and running the
+  # release again publishes only the crates that crates.io does not have. `quality` goes first,
+  # because `quality-cli` starts the `quality` crate of the same version. This job holds the
+  # crates.io token, so it runs no package code: `cargo publish --no-verify` only packages and
+  # uploads, and waits until crates.io serves the crate.
   crates-publish:
     name: Publish to crates.io
-    needs: [prepare, prepublish-smoke, crates-verify]
+    needs: [prepare, validate, prepublish-smoke, npm-test, crates-verify]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 15

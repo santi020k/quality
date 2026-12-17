@@ -13,6 +13,13 @@ function job(name) {
   return section;
 }
 
+/** The jobs that a job waits for. */
+function needs(name) {
+  const value = job(name).match(/^ {4}needs: (.+)$/m)?.[1];
+  assert.ok(value, `${name} needs no job`);
+  return value.startsWith("[") ? value.slice(1, -1).split(", ") : [value];
+}
+
 function runStep(jobName, stepName) {
   const section = job(jobName)
     .split(/(?=^ {6}- )/m)
@@ -278,7 +285,14 @@ test("a failed npm publication stops before @santi020k/quality names the missing
 test("npm is published and installable before the GitHub release, and only one job can publish it", () => {
   assert.match(job("npm"), /needs: \[prepare, build\]/);
   assert.match(job("npm-test"), /needs: \[prepare, npm\]/);
-  assert.match(job("npm-publish"), /needs: \[prepare, npm, npm-test\]/);
+  assert.deepEqual(needs("npm-publish"), [
+    "prepare",
+    "validate",
+    "prepublish-smoke",
+    "npm",
+    "npm-test",
+    "crates-verify",
+  ]);
   assert.match(job("npm-verify"), /needs: \[prepare, npm-publish\]/);
   for (const name of ["npm", "npm-test", "npm-publish", "npm-verify"]) {
     assert.match(job(name), /if: needs\.prepare\.outputs\.release == 'true'/);
@@ -299,9 +313,9 @@ test("npm is published and installable before the GitHub release, and only one j
 });
 
 test("crates.io is published before the GitHub release by a job that runs no package code", () => {
-  assert.match(job("crates-verify"), /needs: \[prepare, validate\]/);
+  assert.deepEqual(needs("crates-verify"), ["prepare"]);
   assert.match(job("crates-verify"), /cargo package --locked --package quality\n/);
-  assert.match(job("crates-publish"), /needs: \[prepare, prepublish-smoke, crates-verify\]/);
+  assert.deepEqual(needs("crates-publish"), ["prepare", "validate", "prepublish-smoke", "npm-test", "crates-verify"]);
   for (const name of ["crates-verify", "crates-publish"]) {
     assert.match(job(name), /if: needs\.prepare\.outputs\.release == 'true'/);
   }
@@ -399,6 +413,22 @@ test("an unclear crates.io answer or a failed upload stops the release", (t) => 
   assert.notEqual(result.status, 0);
   assert.match(result.stdout, /::error::Could not publish quality\./);
   assert.deepEqual(published, ["publish --locked --no-verify --package quality"]);
+});
+
+test("the binaries build while the repository is validated, and nothing is published before every check passes", () => {
+  // Building has no side effects, so it does not wait for validate.
+  for (const name of ["build-intel", "build", "prepublish-smoke", "npm", "npm-test", "crates-verify"]) {
+    assert.ok(!needs(name).includes("validate"), `${name} waits for validate`);
+  }
+  // npm and crates.io keep every version, so each publisher waits for every check, the other's too.
+  // The GitHub release waits for both publishers.
+  for (const publisher of ["npm-publish", "crates-publish"]) {
+    for (const check of ["validate", "prepublish-smoke", "npm-test", "crates-verify"]) {
+      assert.ok(needs(publisher).includes(check), `${publisher} does not wait for ${check}`);
+    }
+  }
+  assert.ok(needs("publish").includes("crates-publish"));
+  assert.ok(needs("publish").includes("npm-verify"));
 });
 
 test("the released binary publishes itself, and only a verified stable release is promoted", () => {
