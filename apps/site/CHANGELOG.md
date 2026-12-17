@@ -12,7 +12,7 @@
 
   Migration: existing configuration, commands, and reports work unchanged. Update `.quality-version`, the Action, and CI together before adding a `release` section, because Quality 3 rejects it. Follow [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/).
 
-- Name the product in the header with the `{*}` icon, "Quality", and "by santi020k", and open the homepage with "One command. Every tool." as the headline. The example terminal now shows a recorded run of seven tools with their times. ([f381a23](https://github.com/santi020k/quality/commit/f381a23575280948e8810d95ce0a971676424de7))
+- Name the product in the header with the plum-tiled Diamond Check icon, "Quality", and "by santi020k", and open the homepage with "One command. Every tool." as the headline. The example terminal now shows a recorded run of seven tools with their times. ([f381a23](https://github.com/santi020k/quality/commit/f381a23575280948e8810d95ce0a971676424de7))
 
 - Add "The santi020k way" to the documentation, with the recommended tools and versions and how `quality stack check` compares a repository with them.
 
