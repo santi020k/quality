@@ -5,21 +5,27 @@ use std::process::{Command, Output};
 
 use anyhow::{Context, Result, ensure};
 
+/// The variables with which Git tells a hook where its repository is. In a linked worktree,
+/// Git sets `GIT_DIR`, and `GIT_INDEX_FILE` for `pre-commit`. A process that inherits them
+/// runs every Git command against that repository, even in another directory: `git init`
+/// in a test fixture then marks the repository of the hook bare.
+pub const REPOSITORY_VARIABLES: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+];
+
 /// Git for the repository at `root`. A hook exports the paths of the repository that runs
 /// it, which must not override that root. The caller's Git configuration and credentials
 /// still apply.
 pub fn command(root: &Path) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(root);
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_PREFIX",
-    ] {
+    for variable in REPOSITORY_VARIABLES {
         command.env_remove(variable);
     }
     command

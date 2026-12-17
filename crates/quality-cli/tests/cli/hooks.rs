@@ -403,3 +403,72 @@ fn hooks_respect_an_inherited_hooks_path_without_writing_to_it() {
         assert!(!temp.path().join(".git/hooks/pre-commit").exists());
     }
 }
+
+#[test]
+fn hook_steps_in_a_worktree_leave_its_repository_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = temp.path().join("main");
+    let worktree = temp.path().join("worktree");
+    let fixture = temp.path().join("fixture");
+    fs::create_dir(&main).unwrap();
+    initialize_git(&main);
+    git(
+        &main,
+        &["commit", "--quiet", "--allow-empty", "-m", "initial"],
+    );
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "topic",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    fs::write(fixture.with_extension("txt"), "fixture").unwrap();
+    fs::write(
+        worktree.join("quality.yml"),
+        format!(
+            "version: 1\nhooks:\n  pre-push:\n    steps:\n      - command: git\n        args: [init, --quiet, {fixture}]\n      - command: sh\n        args: [-c, 'cp {fixture}.txt {fixture}/file && git -C {fixture} add file']\n",
+            fixture = fixture.display()
+        ),
+    )
+    .unwrap();
+    let index = main.join(".git/worktrees/worktree/index");
+    let index_before = fs::read(&index).unwrap();
+
+    // What Git exports to a hook in a linked worktree.
+    let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(&worktree)
+        .args(["hooks", "run", "pre-push", "origin", "fixture"])
+        .env("GIT_DIR", main.join(".git/worktrees/worktree"))
+        .env("GIT_INDEX_FILE", &index)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let bare = isolated_command("git")
+        .args([
+            "-C",
+            main.to_str().unwrap(),
+            "config",
+            "--bool",
+            "core.bare",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&bare.stdout).trim(), "false");
+    assert_eq!(fs::read(&index).unwrap(), index_before);
+    let staged = isolated_command("git")
+        .args(["-C", fixture.to_str().unwrap(), "ls-files"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "file");
+}
