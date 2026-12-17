@@ -15,6 +15,10 @@ on:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - ".github/workflows/platform-compatibility.yml"
+      - install.ps1
+      - "npm/**"
+      - "scripts/npm-launcher.test.mjs"
+      - "scripts/install-ps1.test.mjs"
   workflow_dispatch: {}
 
 permissions:
@@ -54,6 +58,8 @@ jobs:
         run: cargo test --locked --package quality-cli --test cross_platform --test runner_processes
       - name: Test GitHub Action logic
         run: pnpm --filter @quality/action test
+      - name: Test the npm launcher and the PowerShell installer
+        run: node --test scripts/npm-launcher.test.mjs scripts/install-ps1.test.mjs
       - name: Type-check GitHub Action
         run: pnpm --filter @quality/action check
       - name: Smoke-test bundled review Action without credentials

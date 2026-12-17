@@ -33,7 +33,7 @@ Website and documentation: <https://quality.santi020k.com>
 > Status: stable. The CLI, configuration, reports, and Action follow the documented
 > [compatibility policy](https://quality.santi020k.com/compatibility/).
 
-**Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install for development](#install-for-development) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
+**Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install](#install) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 
 ## GitHub Action
 
@@ -105,24 +105,44 @@ override all timeouts with `--timeout-seconds`. Each analyzer retains at most
 CI can use `--require-checks` to prevent an empty policy from passing while
 changed-file runs may still skip every configured adapter when no input applies.
 
-## Install for development
+## Install
+
+In a JavaScript project, add it to the development dependencies, so that everyone
+on the project and CI run the same version:
+
+```bash
+pnpm add -D @santi020k/quality
+```
+
+npm installs only the binary for your platform, from an optional dependency, and
+runs no install script.
+
+Anywhere else, the installer downloads the binary for macOS or Linux, verifies its
+SHA-256 checksum, and puts it in `~/.local/bin`:
+
+```bash
+curl -fsSL https://quality.santi020k.com/install.sh | sh
+```
+
+In PowerShell on Windows, it puts it in `%LOCALAPPDATA%\Quality\bin` and adds that
+to your `PATH`:
+
+```powershell
+irm https://quality.santi020k.com/install.ps1 | iex
+```
+
+Both install the latest release. To install a version, pass it to the script, like
+`sh -s -- v4.0.0`, or set `$env:QUALITY_VERSION = "v4.0.0"` before PowerShell runs
+it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
+published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
+x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
+for more options.
+
+When developing the CLI itself, install it from a local checkout:
 
 ```bash
 cargo install --path crates/quality-cli
 ```
-
-Unix users can install a checksum-verified native binary without Rust:
-
-```bash
-curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/santi020k/quality/v4.0.0/install.sh \
-  | sh -s -- santi020k/quality v4.0.0
-```
-
-Omit the version to install the latest release. Native archives are published for
-Intel and Apple Silicon macOS, x86-64 and ARM64 Linux, and x86-64 Windows.
-On [Windows](https://quality.santi020k.com/getting-started/#windows-x86-64),
-verify the ZIP in PowerShell and add the extracted directory to `PATH`.
 
 Then run these commands from any repository:
 
@@ -538,8 +558,9 @@ quality completions fish > ~/.config/fish/completions/quality.fish
 ```
 
 The release workflow builds native archives for Linux, Apple Silicon and Intel
-macOS, and Windows after a prepared version change is merged into `main`. GitHub
-Actions creates the version tag and release after validation; see
+macOS, and Windows after a prepared version change is merged into `main`. It
+installs them from their npm packages on each platform and publishes those to npm.
+Then GitHub Actions creates the version tag and release; see
 [Releasing](RELEASING.md) for the complete process.
 
 Workflow generation requires an explicit installation command, preventing the

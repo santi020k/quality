@@ -30,6 +30,9 @@ Upgrade every place that runs Quality in one change:
   ```
 
   On Windows, follow the [installation steps](/getting-started/#windows-x86-64).
+  In a JavaScript project, Quality 4 can also be a development dependency, so
+  `pnpm install` gives everyone the same version:
+  `pnpm add -D --save-exact @santi020k/quality@4.0.0`.
 
 - The Action: `uses: santi020k/quality@v4.0.0` with `version: v4.0.0`.
 - The reusable pnpm workflow: its commit SHA and `quality-version: v4.0.0`.

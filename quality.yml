@@ -76,7 +76,10 @@ release:
           pattern: "v{version}"
           every: true
         - file: install.sh
-          pattern: "your-org/quality v{version}"
+          pattern: '(?:install\.sh|sh -s --) v{version}'
+          every: true
+        - file: install.ps1
+          pattern: 'QUALITY_VERSION = "v{version}"'
         - file: apps/site/src/content/docs/commands.md
           pattern: "--tag v{version}"
           every: true
@@ -100,6 +103,9 @@ release:
         - action.yml
         - install.sh
         - templates
+        - install.ps1
+        - npm
+        - scripts/npm-packages.mjs
         - .github/workflows/reusable-pnpm-ci.yml
       changelog: CHANGELOG.md
       tag: "v{version}"
@@ -118,13 +124,13 @@ release:
       args: [--filter, "@quality/action", run, build]
 # .github/workflows/deploy-site.yml plans and deploys the site after a verified release.
 deploy:
-  # The site build reads none of these. Turbo lists the root files for the Rust CLI.
+  # The site build reads none of these. Turbo lists the root files for the Rust CLI. The site
+  # serves install.sh and install.ps1, so a change to them deploys it.
   ignore:
     - Cargo.toml
     - Cargo.lock
     - crates/commit-rules
     - templates
-    - install.sh
     - quality-impact.json
     - apps/site/tests
     - apps/site/playwright.config.ts
@@ -145,6 +151,8 @@ deploy:
           - https://quality.santi020k.com/
           - https://quality.santi020k.com/getting-started/
           - https://quality.santi020k.com/quality.schema.json
+          - https://quality.santi020k.com/install.sh
+          - https://quality.santi020k.com/install.ps1
         revision_url: https://quality.santi020k.com/release.json
 hooks:
   pre-commit:

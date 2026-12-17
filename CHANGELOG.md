@@ -33,6 +33,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Check the social and search metadata of live pages with the shared `actions/inspect-metadata` Action. Run it after a deploy or on a schedule. It runs the [`@santi020k/og`](https://og.santi020k.com/docs/) inspector without adding it to your dependencies, can also inspect the pages in each site's sitemap, and fails the job on errors and, by default, warnings. See [inspect production metadata](https://quality.santi020k.com/github-actions/#inspect-production-metadata).
 
+- Install Quality with npm, or with a one-line installer. `pnpm add -D @santi020k/quality` installs the binary for your platform from an optional dependency and runs no install script, so a JavaScript project pins Quality like its other development tools. `curl -fsSL https://quality.santi020k.com/install.sh | sh`, and `irm https://quality.santi020k.com/install.ps1 | iex` on Windows, install the latest release after checking its SHA-256 checksum, or the version you pass. `install.sh` still accepts the repository first, as earlier instructions pass it. See [Getting started](https://quality.santi020k.com/getting-started/).
+
 ### Patch Changes
 
 - Bundle `semver` 7.8.6 in the Action to fix a [denial of service in version range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). ([8a9f274](https://github.com/santi020k/quality/commit/8a9f274887e86f80ad0e2c31d743e4df947cbd89))

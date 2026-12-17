@@ -14,6 +14,8 @@ without exposing their values:
   `/github/deploy-site`, where `CLOUDFLARE_ACCOUNT_ID` and
   `CLOUDFLARE_API_TOKEN` are shared secrets with only the permissions needed to
   deploy `quality-site`. The site workflow fails closed when either is missing.
+- npm trusts the Release workflow to publish `@santi020k/quality` and its binary
+  packages, through the `npm` environment. See [Set up npm](#set-up-npm).
 
 ## Prepare a release
 
@@ -56,15 +58,20 @@ open a competing one.
    dispatch is also limited to `main`; a release branch cannot publish artifacts
    or deploy the site.
 2. The workflow validates the repository, builds and exercises every native
-   archive, verifies the bundled Action against staged assets, publishes
-   checksums and provenance attestations, creates the GitHub release, and tests
-   the published Action. The binary being released runs `quality release publish`
+   archive, installs the Windows archive with `install.ps1`, and verifies the
+   bundled Action against staged assets. It writes `@santi020k/quality` and a
+   package for each binary with `scripts/npm-packages.mjs`, installs them on
+   every platform, publishes them to npm, and waits until npm installs the new
+   version. Then it publishes checksums and provenance attestations, creates the
+   GitHub release, and tests the published Action. The binary being released runs `quality release publish`
    and, after the smoke test, `quality release promote`. Standard GitHub-hosted macOS runners build Apple
    binaries for this public repository.
 3. Confirm `vX.Y.Z`, each distributed artifact, and the moving major Action tag
-   (for example `v4`) resolve to the intended merged commit.
-4. Confirm the checksum-verifying installer, exact-version Action example, and
-   deployed documentation against the published tag. Check homepage, docs,
+   (for example `v4`) resolve to the intended merged commit, that npm serves
+   `@santi020k/quality` and its five binary packages at `X.Y.Z`.
+4. Confirm the checksum-verifying installers, `pnpm add -D @santi020k/quality`,
+   the exact-version Action example, and deployed documentation against the
+   published tag. The site serves `install.sh` and `install.ps1` from `main`. Check homepage, docs,
    mobile navigation, theme changes, code tabs, and internal page transitions.
 5. Only after post-release verification, delete the release branch remotely and
    locally, and return to an up-to-date local `main`. Remote changes require the
@@ -91,6 +98,46 @@ latest release; a backport can advance its own major alias. Equal-precedence
 versions with different commits or build identities fail rather than choosing
 between them. Missing metadata or API failures block promotion. A code fix
 requires a new version; do not move the existing version tag.
+
+### Set up npm
+
+npm publishes through trusted publishing, so no npm token is stored. npm runs
+the `npm-publish` job of `release.yml` in the `npm` environment, which deploys
+from `main` only. The job publishes the binary packages first, so
+`@santi020k/quality` never names one that npm lacks. A stable release goes to
+`latest`, an older line to a tag such as `release-4.0`, and a prerelease to its
+own tag, such as `rc`.
+
+Trusted publishing cannot create a package, so before the first release on npm
+each package gets a `0.0.0` placeholder by hand, and `release.yml` as its trusted
+publisher. Do it right before the release pull request merges: a new trusted
+publisher expires when it has not completed a publish within 2 days, and an
+expired one must be deleted and created again. `npm trust` needs npm 11.15 or
+later, write access to the packages, and two-factor authentication on the npm
+account. npm asks for a one-time password for each placeholder and once for the
+trust commands. npm recommends a pause between trust commands:
+
+```bash
+for package in quality quality-darwin-arm64 quality-darwin-x64 quality-linux-arm64-gnu quality-linux-x64-gnu quality-win32-x64; do
+  directory=$(mktemp -d)
+  printf '{"name":"@santi020k/%s","version":"0.0.0","repository":{"type":"git","url":"git+https://github.com/santi020k/quality.git"}}\n' "$package" > "$directory/package.json"
+  printf '# @santi020k/%s\n\nA placeholder. Install a later version of @santi020k/quality.\n' "$package" > "$directory/README.md"
+  (cd "$directory" && npm publish --access public)
+  npx npm@12 trust github "@santi020k/$package" --repo santi020k/quality --file release.yml --env npm --allow-publish
+  sleep 2
+done
+```
+
+`npx npm@12 trust list @santi020k/<package>` shows each configuration. The
+fields must match exactly: the `santi020k/quality` repository, the `release.yml`
+file name without its folder, and the `npm` environment.
+
+After the release, deprecate each placeholder with
+`npm deprecate @santi020k/<package>@0.0.0 "Placeholder. Install a later version."`
+
+If a release run fails after npm published some packages, use **Re-run failed
+jobs**. npm versions cannot be replaced, so the job publishes only the packages
+that npm does not have yet. A defect in a published package needs a new version.
 
 ## Recovery
 

@@ -13,6 +13,8 @@
     "scripts/",
     "templates/",
     "install.sh",
+    "install.ps1",
+    "npm/",
     "apps/site/public/quality.schema.json",
     "apps/site/public/quality-report.schema.json",
     "crates/quality-cli/src/impact.rs",

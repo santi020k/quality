@@ -33,6 +33,56 @@ fn installer_downloads_verifies_and_installs_a_release_archive() {
 }
 
 #[test]
+fn installer_installs_quality_from_its_own_repository_by_default() {
+    let cases: [(&[&str], &str); 3] = [
+        (&[VERSION], "releases/download/v0.1.0"),
+        (&[], "releases/latest/download"),
+        (&["latest"], "releases/latest/download"),
+    ];
+    for (args, release_path) in cases {
+        let release = Release::publish_at("santi020k/quality", release_path);
+        let Release { digest, asset, .. } = &release;
+        release.write_checksums(&format!("{digest}  {asset}\n"));
+
+        let output = release.run(release.installer("sh").arg(script()).args(args));
+
+        assert_installed(&release, &output, &format!("arguments {args:?}"));
+    }
+}
+
+#[test]
+fn installer_installs_the_latest_release_of_a_named_repository() {
+    let release = Release::publish_at(REPOSITORY, "releases/latest/download");
+    let Release { digest, asset, .. } = &release;
+    release.write_checksums(&format!("{digest}  {asset}\n"));
+
+    let output = release.run(release.installer("sh").arg(script()).arg(REPOSITORY));
+
+    assert_installed(&release, &output, "repository without a version");
+}
+
+#[test]
+fn installer_rejects_unexpected_arguments() {
+    let cases: [&[&str]; 4] = [
+        &[REPOSITORY, VERSION, "extra"],
+        &[VERSION, "extra"],
+        &["", VERSION],
+        &["0.1.0"],
+    ];
+    for args in cases {
+        let release = Release::publish();
+        let Release { digest, asset, .. } = &release;
+        release.write_checksums(&format!("{digest}  {asset}\n"));
+
+        let output = release.run(release.installer("sh").arg(script()).args(args));
+
+        let context = format!("arguments {args:?}\n{}", describe(&output));
+        assert_eq!(output.status.code(), Some(2), "{context}");
+        assert_eq!(release.installed_binary(), None, "{context}");
+    }
+}
+
+#[test]
 fn installer_accepts_standard_entries_for_the_archive_with_each_checksum_utility() {
     for utility in available(&CHECKSUM_UTILITIES) {
         let release = Release::publish();
@@ -162,12 +212,13 @@ struct Release {
 
 impl Release {
     fn publish() -> Self {
+        Self::publish_at(REPOSITORY, &format!("releases/download/{VERSION}"))
+    }
+
+    /// Publishes the archive of this machine below `repository`, at `release_path`.
+    fn publish_at(repository: &str, release_path: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let directory = temp
-            .path()
-            .join(REPOSITORY)
-            .join("releases/download")
-            .join(VERSION);
+        let directory = temp.path().join(repository).join(release_path);
         fs::create_dir_all(&directory).unwrap();
         fs::create_dir(temp.path().join("tmp")).unwrap();
         let asset = format!("quality-{}.tar.gz", current_supported_target());

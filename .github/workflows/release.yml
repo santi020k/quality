@@ -258,6 +258,39 @@ jobs:
           }
           exit 0
 
+      # Runs install.ps1 the way its documentation does, with `irm | iex`, in PowerShell 7 and in
+      # Windows PowerShell 5.1, against the archive that this job built. The server sends it as
+      # text/plain, like the site.
+      - name: Install with PowerShell
+        if: matrix.format == 'zip'
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          served="served/santi020k/quality/releases/download/$TAG"
+          mkdir -p "$served"
+          cp release/quality-x86_64-pc-windows-msvc.zip release/quality-x86_64-pc-windows-msvc.zip.sha256 "$served/"
+          cp install.ps1 served/
+          python - <<'EOF' &
+          import http.server, os
+          os.chdir("served")
+          http.server.SimpleHTTPRequestHandler.extensions_map[".ps1"] = "text/plain; charset=utf-8"
+          http.server.ThreadingHTTPServer(("127.0.0.1", 8765), http.server.SimpleHTTPRequestHandler).serve_forever()
+          EOF
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          for _ in $(seq 1 20); do
+            curl -fsS -o /dev/null http://127.0.0.1:8765/install.ps1 && break
+            sleep 1
+          done
+          export QUALITY_RELEASE_BASE_URL=http://127.0.0.1:8765 QUALITY_VERSION="$TAG"
+          for shell in pwsh powershell; do
+            QUALITY_INSTALL_DIR="$(cygpath -w "$PWD/installed-$shell")" \
+              "$shell" -NoProfile -Command 'irm http://127.0.0.1:8765/install.ps1 | iex'
+            test "$("installed-$shell/quality.exe" --version | tr -d '\r')" = "quality $VERSION"
+          done
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target }}
@@ -342,9 +375,209 @@ jobs:
             kill "$(cat server.pid)" || true
           fi
 
+  npm:
+    name: Pack the npm packages
+    needs: [prepare, build]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+      - name: Pack @santi020k/quality and a package for each binary
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node scripts/npm-packages.mjs release npm-packages
+          test "$(jq -r .version npm-packages/quality/package.json)" = "$VERSION"
+          mkdir packs
+          for directory in npm-packages/*/; do
+            npm pack "$directory" --pack-destination packs --ignore-scripts
+          done
+          test "$(find packs -name '*.tgz' | wc -l)" -eq 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages
+          path: packs/
+          if-no-files-found: error
+          retention-days: 7
+
+  npm-test:
+    name: Install from npm on ${{ matrix.package }}
+    needs: [prepare, npm]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            package: linux-x64-gnu
+          - os: ubuntu-22.04-arm
+            package: linux-arm64-gnu
+          - os: xcode-27
+            package: darwin-arm64
+          - os: macos-15-intel
+            package: darwin-x64
+          - os: windows-2022
+            package: win32-x64
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: packs
+      # The binary packages are not on npm yet, so the one for this machine is installed beside
+      # @santi020k/quality, where its launcher finds it. The checks show that the exit code of
+      # quality reaches the caller through the launcher.
+      - name: Install the packed packages and run quality
+        run: |
+          mkdir project
+          cd project
+          npm init -y > /dev/null
+          npm install --omit=optional --no-audit --no-fund \
+            "../packs/santi020k-quality-$VERSION.tgz" \
+            "../packs/santi020k-quality-${{ matrix.package }}-$VERSION.tgz"
+          # `--` keeps npm from reading quality's arguments as its own, like `--version`.
+          test "$(npm exec --no -- quality --version | tr -d '\r')" = "quality $VERSION"
+          printf '%s\n' \
+            'version: 1' \
+            'output: pretty' \
+            'tools: {}' \
+            'tasks:' \
+            '  smoke:' \
+            '    name: npm smoke test' \
+            '    command: node' \
+            '    args: [--version]' \
+            > quality.yml
+          npm exec --no -- quality check --format json > pass.json
+          jq -e '.schema_version == 1' pass.json > /dev/null
+          sed -i.bak 's/args: \[--version\]/args: [--invalid-npm-smoke-flag]/' quality.yml
+          status=0
+          npm exec --no -- quality check --format json > fail.json || status=$?
+          test "$status" = 1
+          jq -e '.schema_version == 1' fail.json > /dev/null
+      - name: Run quality from PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: project
+        run: |
+          $output = npm exec --no -- quality --version
+          if ($output -ne "quality $env:VERSION") { throw "quality --version printed $output" }
+
+  # npm comes before the GitHub release: a run that stops here publishes no release, and running it
+  # again publishes only what npm does not have. This job holds the npm publishing token, so it
+  # runs no package code.
+  npm-publish:
+    name: Publish to npm
+    needs: [prepare, npm, npm-test]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@santi020k/quality
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      # npm trusted publishing (OIDC) needs a recent npm; no NPM_TOKEN is stored.
+      - name: Install npm with trusted publishing support
+        run: |
+          npm install --global --ignore-scripts npm@12.1.0
+          test "$(npm --version)" = "12.1.0"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: packs
+      - name: Publish the packages that npm does not have
+        run: |
+          main="packs/santi020k-quality-$VERSION.tgz"
+          test -f "$main"
+          # Like `quality release`: a prerelease goes to its own tag, such as `rc`, and an older
+          # line, such as 4.0.1 after 4.1.0, to `release-4.0` instead of `latest`.
+          case "$VERSION" in
+            *-*)
+              tag=${VERSION#*-}
+              tag=${tag%%.*}
+              case "$tag" in *[!0-9]*) ;; *) tag=next ;; esac
+              ;;
+            *)
+              tag=latest
+              latest=$(npm view @santi020k/quality dist-tags.latest 2> /dev/null || true)
+              if [ -n "$latest" ] && [ "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
+                tag="release-$(printf '%s' "$VERSION" | cut -d . -f 1-2)"
+              fi
+              ;;
+          esac
+          echo "Publishing Quality $VERSION to the npm tag $tag."
+          publish() {
+            name=$(tar -xzOf "$1" package/package.json | jq -r .name)
+            if [ "$(npm view "$name@$VERSION" version 2> /dev/null)" = "$VERSION" ]; then
+              echo "$name@$VERSION is already on npm."
+              return
+            fi
+            npm publish "$1" --access public --provenance --tag "$tag" --ignore-scripts || {
+              echo "::error::Could not publish $name. A package that npm does not have yet needs a placeholder and a trusted publisher first. See Set up npm in RELEASING.md."
+              return 1
+            }
+          }
+          # The binaries come first, so that @santi020k/quality never names one that npm lacks.
+          for tarball in packs/*.tgz; do
+            if [ "$tarball" != "$main" ]; then publish "$tarball"; fi
+          done
+          publish "$main"
+
+  npm-verify:
+    name: Install the published npm package
+    needs: [prepare, npm-publish]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - name: Install @santi020k/quality from npm
+        run: |
+          # The registry can take a moment to serve a new version.
+          for _ in $(seq 1 30); do
+            if output=$(npm exec --yes --package "@santi020k/quality@$VERSION" -- quality --version); then
+              test "$output" = "quality $VERSION"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::npm does not install @santi020k/quality@$VERSION."
+          exit 1
+
   publish:
     name: Publish GitHub release
-    needs: [prepare, build, prepublish-smoke]
+    needs: [prepare, build, prepublish-smoke, npm-verify]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10

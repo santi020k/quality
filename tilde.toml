@@ -141,6 +141,11 @@ words = [
     "userconfig",
 ]
 
+# PowerShell and glibc names that the Windows installer and the npm packages use.
+[[overrides]]
+files = ["install.ps1", "npm/", "scripts/npm-*"]
+words = ["libc", "notcontains", "notmatch", "USERPROFILE"]
+
 [files]
 exclude = [
     ".quality-baseline.json",

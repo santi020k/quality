@@ -112,6 +112,8 @@ fn documentation_deploys_the_site_and_source_changes_do_not() {
         "apps/site/scripts/external-links.mjs",
         "apps/site/astro.config.mjs",
         "apps/site/package.json",
+        "install.sh",
+        "install.ps1",
     ] {
         change(root, path);
         assert!(deploys(root, "HEAD~1"), "{path} must deploy the site");
@@ -122,7 +124,6 @@ fn documentation_deploys_the_site_and_source_changes_do_not() {
         "Cargo.toml",
         "Cargo.lock",
         "templates/quality.yml",
-        "install.sh",
         "quality-impact.json",
         "packages/action/src/main.ts",
         "README.md",

@@ -57,6 +57,8 @@ function fixture(t, plan) {
   );
   writeFileSync(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "$FAKE_TAG_SHA"\n', { mode: 0o755 });
   return {
+    directory,
+    bin,
     sha,
     run(jobName, stepName, overrides = {}) {
       return spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", runStep(jobName, stepName)], {
@@ -141,9 +143,133 @@ test("an existing release at this commit remains eligible for smoke on reruns", 
   assert.match(smoke, /ref: refs\/tags\/\$\{\{ needs\.prepare\.outputs\.tag \}\}/);
 });
 
+const npmPackages = [
+  "quality-darwin-arm64",
+  "quality-darwin-x64",
+  "quality-linux-arm64-gnu",
+  "quality-linux-x64-gnu",
+  "quality-win32-x64",
+  "quality",
+];
+
+/**
+ * Runs the npm publishing step with the packed packages of `version` and a fake `npm` that logs its
+ * arguments, reports `latest` as the npm `latest` tag, and has the packages in `published` already.
+ */
+function publishToNpm(t, version, { latest = "", published = [], fail = "" } = {}) {
+  const f = fixture(t);
+  const log = join(f.directory, "npm.log");
+  writeFileSync(log, "");
+  for (const name of npmPackages) {
+    const payload = join(f.directory, "payload", name, "package");
+    mkdirSync(payload, { recursive: true });
+    writeFileSync(join(payload, "package.json"), JSON.stringify({ name: `@santi020k/${name}`, version }));
+    mkdirSync(join(f.directory, "packs"), { recursive: true });
+    execFileSync("tar", ["-czf", join(f.directory, "packs", `santi020k-${name}-${version}.tgz`), "package"], {
+      cwd: join(payload, ".."),
+    });
+  }
+  writeFileSync(
+    join(f.bin, "npm"),
+    [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> "$NPM_LOG"',
+      'if [ "$1" = view ] && [ "$3" = dist-tags.latest ]; then [ -n "$FAKE_LATEST" ] || exit 1; echo "$FAKE_LATEST"; exit 0; fi',
+      'if [ "$1" = view ]; then case " $FAKE_PUBLISHED " in *" $2 "*) echo "$VERSION" ;; *) exit 1 ;; esac; exit 0; fi',
+      'if [ "$1" = publish ] && [ -n "$FAKE_FAIL" ]; then case "$2" in *"$FAKE_FAIL"*) exit 1 ;; esac; fi',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const result = f.run("npm-publish", "Publish the packages that npm does not have", {
+    VERSION: version,
+    NPM_LOG: log,
+    FAKE_LATEST: latest,
+    FAKE_PUBLISHED: published.map((name) => `@santi020k/${name}@${version}`).join(" "),
+    FAKE_FAIL: fail,
+  });
+  const published_ = readFileSync(log, "utf8")
+    .split("\n")
+    .filter((line) => line.startsWith("publish "));
+
+  return { result, published: published_ };
+}
+
+for (const [version, latest, tag] of [
+  ["4.0.0", "", "latest"],
+  ["4.0.0", "3.0.0", "latest"],
+  ["4.0.1", "4.1.0", "release-4.0"],
+  ["4.1.0", "4.0.10", "latest"],
+  ["4.1.0-rc.1", "4.0.0", "rc"],
+  ["4.1.0-0", "4.0.0", "next"],
+]) {
+  test(`npm publishes ${version} under the ${tag} tag when npm's latest is ${latest || "missing"}`, (t) => {
+    const { result, published } = publishToNpm(t, version, { latest });
+
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.deepEqual(
+      published,
+      npmPackages.map(
+        (name) =>
+          `publish packs/santi020k-${name}-${version}.tgz --access public --provenance --tag ${tag} --ignore-scripts`,
+      ),
+      "The binaries go first, so @santi020k/quality never names one that npm lacks.",
+    );
+  });
+}
+
+test("a rerun publishes only the npm packages that npm does not have", (t) => {
+  const { result, published } = publishToNpm(t, "4.0.0", {
+    published: ["quality-darwin-arm64", "quality-linux-x64-gnu"],
+  });
+
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /@santi020k\/quality-darwin-arm64@4\.0\.0 is already on npm\./);
+  assert.deepEqual(
+    published.map((line) => line.split(" ")[1]),
+    ["quality-darwin-x64", "quality-linux-arm64-gnu", "quality-win32-x64", "quality"].map(
+      (name) => `packs/santi020k-${name}-4.0.0.tgz`,
+    ),
+  );
+});
+
+test("a failed npm publication stops before @santi020k/quality names the missing binary", (t) => {
+  const { result, published } = publishToNpm(t, "4.0.0", { fail: "quality-linux-arm64-gnu" });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout, /::error::Could not publish @santi020k\/quality-linux-arm64-gnu\./);
+  assert.equal(
+    published.at(-1),
+    "publish packs/santi020k-quality-linux-arm64-gnu-4.0.0.tgz --access public --provenance --tag latest --ignore-scripts",
+  );
+});
+
+test("npm is published and installable before the GitHub release, and only one job can publish it", () => {
+  assert.match(job("npm"), /needs: \[prepare, build\]/);
+  assert.match(job("npm-test"), /needs: \[prepare, npm\]/);
+  assert.match(job("npm-publish"), /needs: \[prepare, npm, npm-test\]/);
+  assert.match(job("npm-verify"), /needs: \[prepare, npm-publish\]/);
+  for (const name of ["npm", "npm-test", "npm-publish", "npm-verify"]) {
+    assert.match(job(name), /if: needs\.prepare\.outputs\.release == 'true'/);
+  }
+  const publisher = job("npm-publish");
+  assert.match(publisher, /environment:\n {6}name: npm\n/);
+  assert.match(publisher, /permissions:\n {6}contents: read\n {6}id-token: write\n/);
+  // The job that can publish to npm runs no package code: no checkout, no scripts, no installed binary.
+  assert.doesNotMatch(publisher, /actions\/checkout|npm exec|npx |pnpm |node /);
+  for (const command of publisher.match(/npm (?:install|publish) [^\n]*/g) ?? []) {
+    assert.match(command, /--ignore-scripts/);
+  }
+  const jobs = [...workflow.matchAll(/^ {2}([a-z][a-z-]*):\n/gm)].map(([, name]) => name);
+  assert.deepEqual(
+    jobs.filter((name) => /id-token: write/.test(job(name))),
+    ["npm-publish", "publish"],
+  );
+});
+
 test("the released binary publishes itself, and only a verified stable release is promoted", () => {
   const publish = job("publish");
-  assert.match(publish, /needs: \[prepare, build, prepublish-smoke\]/);
+  assert.match(publish, /needs: \[prepare, build, prepublish-smoke, npm-verify\]/);
   assert.match(publish, /release publish --package quality --assets release --no-promote/);
   const promote = job("promote-major-tag");
   assert.match(promote, /release promote --package quality/);
@@ -158,7 +284,18 @@ test("the released binary publishes itself, and only a verified stable release i
     // Dependencies and build scripts never run with a token that can write.
     assert.doesNotMatch(privileged, /\b(?:node|pnpm|npm|cargo) /);
   }
-  for (const name of ["prepare", "validate", "build-intel", "build", "prepublish-smoke", "action-smoke"]) {
+  for (const name of [
+    "prepare",
+    "validate",
+    "build-intel",
+    "build",
+    "prepublish-smoke",
+    "npm",
+    "npm-test",
+    "npm-publish",
+    "npm-verify",
+    "action-smoke",
+  ]) {
     assert.doesNotMatch(job(name), /contents: write/);
   }
 });
