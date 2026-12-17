@@ -1,0 +1,165 @@
+use std::fs;
+
+use crate::support::{git, initialize_git, quality};
+
+#[cfg(unix)]
+#[test]
+fn fail_fast_continues_after_an_optional_missing_tool() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let recorder = temp.path().join("record-success");
+    fs::write(&recorder, "#!/bin/sh\nprintf 'ran\\n' > continued.txt\n").unwrap();
+    fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntasks:\n  a-optional:\n    command: missing-optional-command\n    required: false\n  b-required:\n    command: ./record-success\n",
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["check", "--fail-fast"]);
+
+    assert!(output.status.success());
+    assert_eq!(
+        fs::read_to_string(temp.path().join("continued.txt")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[test]
+fn require_checks_rejects_an_empty_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("quality.yml"), "version: 1\ntools: {}\n").unwrap();
+
+    let output = quality(temp.path(), &["check", "--require-checks"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no configured adapters"));
+}
+
+#[test]
+fn require_checks_allows_a_changed_scope_with_no_relevant_work() {
+    let temp = tempfile::tempdir().unwrap();
+    initialize_git(temp.path());
+    fs::write(temp.path().join("README.md"), "initial\n").unwrap();
+    fs::write(temp.path().join("App.swift"), "struct App {}\n").unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntools:\n  swiftlint:\n    enabled: true\n    required: false\n    command: missing-optional-command\n",
+    )
+    .unwrap();
+    git(temp.path(), &["add", "."]);
+    git(temp.path(), &["commit", "--quiet", "-m", "initial"]);
+    fs::write(temp.path().join("README.md"), "documentation only\n").unwrap();
+
+    let output = quality(
+        temp.path(),
+        &["check", "--changed", "--require-checks", "--format", "json"],
+    );
+
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["summary"]["tools"], 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn jobs_one_runs_tasks_sequentially() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let recorder = temp.path().join("record-order");
+    fs::write(
+        &recorder,
+        "#!/bin/sh\nprintf '%s-start\\n' \"$1\" >> order.txt\nsleep 0.1\nprintf '%s-end\\n' \"$1\" >> order.txt\n",
+    )
+    .unwrap();
+    fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntasks:\n  a:\n    command: ./record-order\n    args: [a]\n  b:\n    command: ./record-order\n    args: [b]\n",
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["check", "--jobs", "1"]);
+
+    assert!(output.status.success());
+    assert_eq!(
+        fs::read_to_string(temp.path().join("order.txt")).unwrap(),
+        "a-start\na-end\nb-start\nb-end\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn configured_timeout_stops_a_long_running_task() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntasks:\n  slow:\n    command: sleep\n    args: [5]\n    timeout_seconds: 1\n",
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["results"][0]["diagnostics"][0]["rule"],
+        "tool-timeout"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn command_line_timeout_overrides_adapter_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntasks:\n  slow:\n    command: sleep\n    args: [5]\n    timeout_seconds: 30\n",
+    )
+    .unwrap();
+
+    let output = quality(
+        temp.path(),
+        &["check", "--format", "json", "--timeout-seconds", "1"],
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["results"][0]["diagnostics"][0]["message"],
+        "tool exceeded its 1-second timeout"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn analyzer_output_is_capped_and_reported_as_truncated() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let noisy = temp.path().join("noisy");
+    fs::write(&noisy, "#!/bin/sh\nprintf 'abcdefghijklmnopqrstuvwxyz'\n").unwrap();
+    fs::set_permissions(&noisy, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntasks:\n  noisy:\n    command: ./noisy\n",
+    )
+    .unwrap();
+
+    let output = quality(
+        temp.path(),
+        &["check", "--format", "json", "--max-output-bytes", "16"],
+    );
+
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["results"][0]["output_truncated"], true);
+    assert!(
+        report["results"][0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("output truncated after 16 bytes")
+    );
+}
