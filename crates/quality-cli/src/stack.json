@@ -28,7 +28,7 @@
       "repository": "santi020k/commitprompt",
       "use": "always",
       "packages": ["@santi020k/commitprompt"],
-      "recommended": "1.1.0"
+      "recommended": "2.0.0"
     },
     {
       "id": "tilde",
@@ -37,7 +37,7 @@
       "docs": "https://github.com/santi020k/tilde#readme",
       "repository": "santi020k/tilde",
       "use": "always",
-      "recommended": "0.1.0"
+      "recommended": "0.2.1"
     },
     {
       "id": "og",

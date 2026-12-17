@@ -119,17 +119,17 @@ code and documentation. Quality runs it when the repository has a `tilde.toml` o
 everything when that configuration changes. A report that was cut short fails
 instead of passing.
 
-Install it on macOS or Linux:
+Install it on macOS, Linux, or Windows. On Windows, run the installer in Git Bash:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.1.0/install.sh \
-  | sh -s -- santi020k/tilde v0.1.0
+curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.2.1/install.sh \
+  | sh -s -- santi020k/tilde v0.2.1
 ```
 
-On Windows, use Cargo:
+With Rust installed, you can use Cargo instead:
 
 ```bash
-cargo install --git https://github.com/santi020k/tilde --tag v0.1.0 --locked
+cargo install --git https://github.com/santi020k/tilde --tag v0.2.1 --locked
 ```
 
 `quality ci github` and `quality release workflow` add the installation step to

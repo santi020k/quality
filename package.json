@@ -44,7 +44,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "@santi020k/commitprompt": "1.1.0",
+    "@santi020k/commitprompt": "2.0.0",
     "@santi020k/pawl": "1.0.0",
     "@santi020k/pawl-policy": "1.0.0",
     "ajv": "8.20.0",

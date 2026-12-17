@@ -42,7 +42,7 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Install tilde
         run: |
-          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.1.0/install.sh | sh -s -- santi020k/tilde v0.1.0
+          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.2.1/install.sh | sh -s -- santi020k/tilde v0.2.1
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Restore Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

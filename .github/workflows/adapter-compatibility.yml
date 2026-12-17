@@ -34,7 +34,7 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Install tilde
         run: |
-          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.1.0/install.sh | sh -s -- santi020k/tilde v0.1.0
+          curl -fsSL https://raw.githubusercontent.com/santi020k/tilde/v0.2.1/install.sh | sh -s -- santi020k/tilde v0.2.1
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - name: Exercise pinned real adapters

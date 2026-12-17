@@ -28,6 +28,8 @@ overrides:
   "@santi020k/astro-doctor>eslint": 10.17.0
 
 minimumReleaseAgeExclude:
+  # Reviewed stable release recommended by the stack list.
+  - "@santi020k/commitprompt@2.0.0"
   # Reviewed stable releases required by the Lumen upgrade.
   - "@santi020k/lumen-astro@6.1.0"
   - "@santi020k/lumen-core@6.1.0"

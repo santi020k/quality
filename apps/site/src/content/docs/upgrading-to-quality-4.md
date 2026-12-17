@@ -6,9 +6,10 @@ description: Move a repository from Quality 3 to 4, adopt releases and Tilde whe
 
 Most repositories upgrade by changing the version pin. Quality 4 keeps the
 `quality.yml` format, commands, adapter IDs, exit codes, report schemas, and
-GitHub Action inputs from 3.x. It adds four things you can adopt when you are
-ready: [releases](/releases/), [commit message checks](/overview/#commit-messages),
-the [Tilde spell checker](/adapters/#tilde), and the [stack check](/stack/).
+GitHub Action inputs from 3.x. It adds five things you can adopt when you are
+ready: [releases](/releases/), [deployments](/deployments/),
+[commit message checks](/overview/#commit-messages), the
+[Tilde spell checker](/adapters/#tilde), and the [stack check](/stack/).
 
 One thing changes: [JavaScript presets now use Pawl](#move-javascript-presets-to-pawl).
 It matters only if the repository has a `.quality-preset.json` that covers
@@ -137,8 +138,8 @@ tilde check
 ```
 
 Then remove the CSpell configuration and dependency, and replace `cspell` with
-`tilde` in `quality.yml`. Tilde is an early release with binaries for macOS and
-Linux; on Windows, install it with Cargo. CSpell, Codespell, and Typos remain
+`tilde` in `quality.yml`. Tilde is an early release with binaries for macOS,
+Linux, and Windows. CSpell, Codespell, and Typos remain
 supported, and presets still choose them unless the repository has a
 `tilde.toml`. With one, `quality preset update` removes the spelling configuration
 that a preset generated and turns its adapter off.
@@ -157,7 +158,7 @@ It changes no files and is not part of `quality check`. See
 ## Roll back
 
 Restore the previous `quality.yml`, `.quality-version`, Action pin, and workflow
-files from Git, then reinstall Quality 3. Quality 3 rejects the `release`
-and `commit` sections and the `tilde` adapter, and a `commit-msg` hook that runs
+files from Git, then reinstall Quality 3. Quality 3 rejects the `release`,
+`deploy`, and `commit` sections and the `tilde` adapter, and a `commit-msg` hook that runs
 `quality commit check` fails. Tags, GitHub Releases, and npm packages that
 Quality 4 created stay valid, and Changesets can read the remaining change files.
