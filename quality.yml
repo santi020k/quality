@@ -116,6 +116,36 @@ release:
       args: [install, --lockfile-only]
     - command: pnpm
       args: [--filter, "@quality/action", run, build]
+# .github/workflows/deploy-site.yml plans and deploys the site after a verified release.
+deploy:
+  # The site build reads none of these. Turbo lists the root files for the Rust CLI.
+  ignore:
+    - Cargo.toml
+    - Cargo.lock
+    - crates/commit-rules
+    - templates
+    - install.sh
+    - quality-impact.json
+    - apps/site/tests
+    - apps/site/playwright.config.ts
+    - apps/site/scripts/*.test.mjs
+  targets:
+    site:
+      package: "@quality/site"
+      steps:
+        # Written at deploy time, so a restored build cannot serve an older revision.
+        - name: Write the deployed revision
+          command: sh
+          args: [-c, 'printf ''{"revision":"%s"}\n'' "$QUALITY_DEPLOY_REVISION" > apps/site/.astro-dist/release.json']
+        - name: Deploy to Cloudflare Workers
+          command: wrangler
+          args: [deploy]
+      check:
+        urls:
+          - https://quality.santi020k.com/
+          - https://quality.santi020k.com/getting-started/
+          - https://quality.santi020k.com/quality.schema.json
+        revision_url: https://quality.santi020k.com/release.json
 hooks:
   pre-commit:
     steps:

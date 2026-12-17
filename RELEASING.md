@@ -74,10 +74,15 @@ Production documentation waits for a published stable release whose immutable
 tag is an ancestor of the selected main revision, with successful published
 Action smoke and stable promotion jobs. Release completion automatically retries
 the site workflow; docs-only main changes can deploy against that verified
-release. The source SHA is checked again before loading deployment secrets. Every main
-push evaluates a deployment candidate so a source-only commit cannot drop an
-older pending documentation update. This may rebuild the site for source-only
-changes until narrower selection is qualified.
+release. After that gate, the site workflow runs `quality deploy`, built from the
+same commit, with the `site` target in `quality.yml`. Every main push runs the
+plan, which compares the site with its last recorded `production-site` GitHub
+deployment, so a source-only commit builds nothing and cannot drop an older
+pending documentation update. Only a selected site is built, without secrets, and
+deployed. The source SHA is checked again before loading deployment secrets, and
+the deploy job checks that the live site serves the deployed commit at
+`/release.json` before recording it. After a change outside Git, such as a
+rotated Cloudflare token, run the workflow manually with `force`.
 
 CI runs `quality release check` on `release/*` branches, which fails while a change
 file is still pending. If publication succeeds but smoke fails, rerun the original release workflow at
