@@ -711,7 +711,7 @@ playground workflow automatically.
 
 ## Generated social images
 
-The site uses `@santi020k/og` 1.2 to generate route cards and a manifest before
+The site uses `@santi020k/og` 2 to generate route cards and a manifest before
 Astro builds. Social metadata reads the manifest's content-versioned WebP URLs so
 copy, asset, renderer, or generator updates invalidate preview caches. Run
 `pnpm --filter @quality/site build` to regenerate cards and audit the built site;

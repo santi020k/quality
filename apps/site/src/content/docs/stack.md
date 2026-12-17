@@ -21,7 +21,7 @@ quality stack check
 | Every project | [Pawl](https://pawl.santi020k.com)                               | 1.0.0                | Lints and formats code, styles, and documentation |
 | Every project | [Commitprompt](https://commitprompt.santi020k.com)               | 2.0.0                | Writes and validates commit messages              |
 | Every project | [Tilde](https://github.com/santi020k/tilde#readme)               | 1.1.0                | Checks spelling in code and documentation         |
-| Every project | [OG](https://og.santi020k.com)                                   | 1.2.2                | Generates and checks social images                |
+| Every project | [OG](https://og.santi020k.com)                                   | 2.0.0                | Generates and checks social images                |
 | Every project | [Lumen UI](https://lumen.santi020k.com)                          | 6.1.0                | Components for the web                            |
 | Astro         | [Astro Doctor](https://github.com/santi020k/astro-doctor#readme) | 2.0.0                | Finds Astro mistakes that a type check misses     |
 

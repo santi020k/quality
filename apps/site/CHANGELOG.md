@@ -16,6 +16,8 @@
 
 - Add "The santi020k way" to the documentation, with the recommended tools and versions and how `quality stack check` compares a repository with them.
 
+- Update OG to 2.0.0. Social cards use its new type and badge, and show each page's whole description.
+
 ## 0.6.0
 
 ### Minor Changes

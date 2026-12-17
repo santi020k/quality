@@ -33,9 +33,8 @@ minimumReleaseAgeExclude:
   # Reviewed stable releases required by the Lumen upgrade.
   - "@santi020k/lumen-astro@6.1.0"
   - "@santi020k/lumen-core@6.1.0"
-  # OG 1.2 pins this reviewed renderer.
-  - "@santi020k/og@1.2.2"
-  - satori@0.36.0
+  # Reviewed stable release recommended by the stack list.
+  - "@santi020k/og@2.0.0"
   - "@santi020k/pawl-policy@1.0.0"
   - "@santi020k/pawl@1.0.0"
   # Reviewed stable release recommended by the stack list, with the binary for each platform.
