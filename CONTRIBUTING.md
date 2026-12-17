@@ -78,6 +78,7 @@ requests run the reviewer from their base.
 
 On same-repository PRs targeting a branch that contains the reviewer, CI sends
 the PR diff and the canonical check's SARIF findings to each configured provider.
-The advisory reviews and token usage appear in the **AI PR review** job summary,
-including when the quality check reports findings. See the [review guide](apps/site/src/content/docs/ai-agents.md#review-pull-requests)
+Each reviewer posts its advisory review and token usage on the PR as a comment,
+once per push, and in the **AI PR review** job summary, including when the quality
+check reports findings. See the [review guide](apps/site/src/content/docs/ai-agents.md#review-pull-requests)
 for token limits and model examples.

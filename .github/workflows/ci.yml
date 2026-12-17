@@ -119,6 +119,7 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
+      pull-requests: write
     steps:
       # Other PRs load the reviewer from their base, so a PR cannot change the code that receives
       # the provider keys. A release PR runs the reviewer it releases, which tests it first.
@@ -135,9 +136,10 @@ jobs:
         with:
           artifact-ids: ${{ needs.ci.outputs.review-artifact }}
           path: review-findings
-      # Each configured reviewer runs on its own. One that fails, for example when its account is
-      # out of credits, leaves a warning and the next one still reviews. The output limit is set
-      # here because the reviewer comes from the PR base, which may still have the old default.
+      # Each configured reviewer runs on its own and posts its review on the PR as a comment. One
+      # that fails, for example when its account is out of credits, leaves a warning and the next
+      # one still reviews. The output limit is set here because the reviewer comes from the PR
+      # base, which may still have the old default.
       # QUALITY_REVIEW_MAX_INPUT_TOKENS raises the input limit for a large release, and
       # QUALITY_REVIEW_EXCLUDE leaves more files out of it, one pattern per line.
       - name: Review with Claude
@@ -150,6 +152,7 @@ jobs:
           sarif: review-findings/quality.sarif
           max-input-tokens: ${{ vars.QUALITY_REVIEW_MAX_INPUT_TOKENS || 100000 }}
           max-output-tokens: 16000
+          publish-review: true
           exclude: |
             apps/site/.og-cache.json
             apps/site/public/og/
@@ -165,6 +168,7 @@ jobs:
           sarif: review-findings/quality.sarif
           max-input-tokens: ${{ vars.QUALITY_REVIEW_MAX_INPUT_TOKENS || 100000 }}
           max-output-tokens: 16000
+          publish-review: true
           exclude: |
             apps/site/.og-cache.json
             apps/site/public/og/
