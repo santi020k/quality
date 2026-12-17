@@ -76,6 +76,10 @@ jobs:
           pnpm --silent run ci:plan "${scope[@]}" --format json > "$RUNNER_TEMP/quality-impact-plan.json"
           browser="$(jq 'any(.selected[]; .id == "site-browser")' "$RUNNER_TEMP/quality-impact-plan.json")"
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
+      # Offline: it compares the repository with the versions this commit of Quality
+      # recommends, so it changes only with this repository.
+      - name: Check santi020k tool versions
+        run: cargo run --locked --quiet --package quality -- stack check
       - name: Install Chromium
         if: steps.plan.outputs.browser == 'true'
         run: pnpm --filter @quality/site exec playwright install --with-deps chromium
