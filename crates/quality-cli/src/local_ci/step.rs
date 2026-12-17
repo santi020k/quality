@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
@@ -17,9 +17,9 @@ use crate::diagnostics::{self, Diagnostic, StreamCapture, ToolOutput};
 /// other directories: `git init` in a test fixture would mark the repository of the hook bare.
 /// So a step finds the repository from its own directory, as in CI. A commit from a temporary
 /// index, such as `git commit -a` or `git commit <paths>`, is the exception: the step keeps
-/// `GIT_INDEX_FILE`, as an absolute path, so it sees what the commit will contain.
+/// `GIT_INDEX_FILE` as Git gave it, so it sees what the commit will contain.
 pub(super) struct HookRepository {
-    temporary_index: Option<PathBuf>,
+    temporary_index: Option<OsString>,
 }
 
 impl HookRepository {
@@ -30,20 +30,19 @@ impl HookRepository {
                 temporary_index: None,
             };
         };
-        // Git resolves a relative index from the directory that it runs the hook in.
-        let index = std::env::current_dir().map_or_else(
-            |_| PathBuf::from(&value),
-            |directory| directory.join(&value),
-        );
-        // The index that Git uses for `root` without the hook's variables. A path in a linked
-        // worktree is already absolute, and `join` keeps it.
+        // Git resolves a relative index from the top of the work tree, and so does every Git
+        // command that a step runs in it. In another repository, a relative path names a file
+        // of that repository, so the step gets the value unchanged. A path in a linked worktree
+        // is already absolute, and `join` keeps it.
+        let index = root.join(&value);
+        // The index that Git uses for `root` without the hook's variables.
         let default = crate::git::output(root, &["rev-parse", "--git-path", "index"])
             .ok()
             .filter(|output| output.status.success())
             .map(|output| root.join(String::from_utf8_lossy(&output.stdout).trim_end()));
         let temporary = !default.is_some_and(|default| same_file(&default, &index));
         Self {
-            temporary_index: temporary.then_some(index),
+            temporary_index: temporary.then_some(value),
         }
     }
 

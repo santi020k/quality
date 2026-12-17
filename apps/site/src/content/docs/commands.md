@@ -303,8 +303,9 @@ sets in a linked worktree. Steps don't inherit them, so a step that runs Git in
 another directory, such as a test that creates a repository, can't change the
 repository of the hook. One exception: for `git commit -a` or
 `git commit <paths>`, Git gives `pre-commit` a temporary index with what the
-commit will contain, and steps keep `GIT_INDEX_FILE` for it. A step that runs Git
-in another repository during such a commit should unset `GIT_INDEX_FILE` itself.
+commit will contain, and steps keep `GIT_INDEX_FILE` as Git gave it. A step
+that runs Git in another repository during such a commit should unset
+`GIT_INDEX_FILE` itself.
 A work tree whose repository is elsewhere, such as a bare repository with a
 separate work tree, needs each step to set `GIT_DIR` and `GIT_WORK_TREE`.
 

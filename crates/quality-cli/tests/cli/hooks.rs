@@ -512,10 +512,10 @@ fn a_pre_commit_step_sees_the_temporary_index_of_the_commit() {
         .output()
         .unwrap();
     assert_hook_passed(&added);
-    // From a subdirectory, so a relative index path would miss.
+    // From a subdirectory: Git resolves the relative index from the top of the work tree.
     fs::write(
         root.join("quality.yml"),
-        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [ls-files, --error-unmatch, ../staged.txt]\n        working_directory: sub\n",
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [cat-file, -e, \":staged.txt\"]\n        working_directory: sub\n",
     )
     .unwrap();
 
