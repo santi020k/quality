@@ -146,6 +146,13 @@ exclude: |
   !dist/install.sh
 ```
 
+The model can't read files the PR doesn't change, so the provider also receives
+the names of the files in the head commit, one folder at a time. The folders of
+changed files and their parent folders come first. The list takes about a tenth
+of `max-input-tokens`, and at most 32 KiB, so a large repository is listed in
+part. A file that a change refers to but doesn't touch, such as a README named in
+a manifest, is then not reported as missing.
+
 Generation runs once if the count fits `max-input-tokens`, with
 `max-output-tokens` passed to the model.
 The defaults are 12,000 and 16,000 respectively. Current models reason before

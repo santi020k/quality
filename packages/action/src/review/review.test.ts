@@ -23,6 +23,8 @@ const head = "a".repeat(40);
 const repository = "example/project";
 const github = "https://api.github.com/repos/example/project";
 const sampleDiff = "diff --git a/main.js b/main.js\n@@ -0,0 +1 @@\n+process.exit(1)";
+const tree = (...paths: string[]) =>
+  Response.json({ sha: head, truncated: false, tree: paths.map((file) => ({ path: file, type: "blob" })) });
 const reviewText = "main.js:1 terminates every invocation. </pre><img>";
 let env: NodeJS.ProcessEnv;
 let workspace: string;
@@ -139,6 +141,7 @@ test.each(providers)("reviews the pinned diff and Quality findings with $provide
   );
   http
     .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
     .mockResolvedValueOnce(Response.json(provider.count))
     .mockResolvedValueOnce(Response.json(provider.generation))
     .mockResolvedValueOnce(Response.json({ id: 1 }));
@@ -146,12 +149,13 @@ test.each(providers)("reviews the pinned diff and Quality findings with $provide
 
   expect(http.mock.calls.map(([url]) => url)).toEqual([
     `${github}/compare/${base}...${head}`,
+    `${github}/git/trees/${head}?recursive=1`,
     provider.countUrl,
     provider.generationUrl,
     `${github}/pulls/5/reviews`,
   ]);
-  const count = http.mock.calls[1]?.[1];
-  const generation = http.mock.calls[2]?.[1];
+  const count = http.mock.calls[2]?.[1];
+  const generation = http.mock.calls[3]?.[1];
   for (const call of [count, generation]) {
     expect(call?.headers).toMatchObject(provider.auth);
     expect(call?.body).toContain("main.js");
@@ -161,7 +165,7 @@ test.each(providers)("reviews the pinned diff and Quality findings with $provide
     expect(call?.headers).not.toHaveProperty("Authorization", "Bearer github-secret");
   }
   expect(JSON.parse(String(generation?.body))).toMatchObject(provider.limit);
-  const posted = JSON.parse(String(http.mock.calls[3]?.[1]?.body));
+  const posted = JSON.parse(String(http.mock.calls[4]?.[1]?.body));
   expect(posted).toMatchObject({
     commit_id: head,
     event: "COMMENT",
@@ -180,6 +184,7 @@ test("wraps long review lines and shows usage below the review", async () => {
   const link = `- https://example.com/${"x".repeat(120)}`;
   http
     .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
     .mockResolvedValueOnce(Response.json({ input_tokens: 20 }))
     .mockResolvedValueOnce(
       Response.json({
@@ -191,7 +196,7 @@ test("wraps long review lines and shows usage below the review", async () => {
     .mockResolvedValueOnce(Response.json({ id: 1 }));
   await runReview(env);
 
-  const { body } = JSON.parse(String(http.mock.calls[3]?.[1]?.body));
+  const { body } = JSON.parse(String(http.mock.calls[4]?.[1]?.body));
   expect(body).toContain(`<pre>1. ${words(19)}\n   ${words(19)}\n   ${words(2)}\n\n${link}</pre>`);
   expect(body.endsWith("</pre>\n\n<sub>openai / example-model · 1,234 input tokens · 17 output tokens</sub>")).toBe(
     true,
@@ -205,6 +210,7 @@ test("names both models and counts every attempt when Claude falls back", async 
   const attempt = { cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   http
     .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
     .mockResolvedValueOnce(Response.json({ input_tokens: 90 }))
     .mockResolvedValueOnce(
       Response.json({
@@ -232,8 +238,8 @@ test("names both models and counts every attempt when Claude falls back", async 
     );
   await runReview(env);
 
-  expect(http.mock.calls[1]?.[1]?.headers).not.toHaveProperty("anthropic-beta");
-  expect(http.mock.calls[2]?.[1]?.headers).toHaveProperty("anthropic-beta", "server-side-fallback-2026-07-01");
+  expect(http.mock.calls[2]?.[1]?.headers).not.toHaveProperty("anthropic-beta");
+  expect(http.mock.calls[3]?.[1]?.headers).toHaveProperty("anthropic-beta", "server-side-fallback-2026-07-01");
   expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
   expect(core.setOutput).toHaveBeenCalledWith("input-tokens", 947);
   expect(core.setOutput).toHaveBeenCalledWith("output-tokens", 1264);
@@ -255,6 +261,7 @@ test.each([
   core.inputs.set("provider", "anthropic");
   http
     .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
     .mockResolvedValueOnce(Response.json({ input_tokens: 90 }))
     .mockResolvedValueOnce(
       Response.json({
@@ -284,9 +291,12 @@ test.each([
   { count: -1, status: "error" },
   { count: null, status: "error" },
 ])("does not generate when count is $count", async ({ count, status }) => {
-  http.mockResolvedValueOnce(new Response(sampleDiff)).mockResolvedValueOnce(Response.json({ input_tokens: count }));
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
+    .mockResolvedValueOnce(Response.json({ input_tokens: count }));
   await runReview(env);
-  expect(http).toHaveBeenCalledTimes(2);
+  expect(http).toHaveBeenCalledTimes(3);
   expect(core.setOutput).toHaveBeenCalledWith("status", status);
   expect(core.setOutput).not.toHaveBeenCalledWith("input-tokens", expect.anything());
 });
@@ -294,12 +304,13 @@ test.each([
 test("keeps HTTP error bodies out of user-visible diagnostics", async () => {
   http
     .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
     .mockResolvedValueOnce(new Response("private error body", { status: 429 }));
   await runReview(env);
   expect(core.setOutput).toHaveBeenCalledWith("status", "error");
   expect(core.warning).toHaveBeenCalledWith(expect.stringContaining("HTTP 429"));
   expect(core.summary.addRaw).not.toHaveBeenCalledWith(expect.stringContaining("private error body"));
-  expect(http).toHaveBeenCalledTimes(2);
+  expect(http).toHaveBeenCalledTimes(3);
 });
 
 test.each([
@@ -315,7 +326,10 @@ test.each([
   },
   { name: "no type that is free text", error: { message: "private error body", type: "<img> private" }, shown: "" },
 ])("names the provider error type without its message for $name", async ({ error, shown }) => {
-  http.mockResolvedValueOnce(new Response(sampleDiff)).mockResolvedValueOnce(Response.json({ error }, { status: 429 }));
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
+    .mockResolvedValueOnce(Response.json({ error }, { status: 429 }));
   await runReview(env);
   expect(core.setOutput).toHaveBeenCalledWith("status", "error");
   expect(core.warning).toHaveBeenCalledWith(`Quality AI review failed. AI provider returned HTTP 429${shown}.`);
@@ -325,6 +339,7 @@ test.each([
 test.each(["completed", "incomplete"])("records usage for a %s summary-only response", async (status) => {
   http
     .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
     .mockResolvedValueOnce(Response.json({ input_tokens: 20 }))
     .mockResolvedValueOnce(
       Response.json({
@@ -334,7 +349,7 @@ test.each(["completed", "incomplete"])("records usage for a %s summary-only resp
       }),
     );
   await runReview(env);
-  expect(http).toHaveBeenCalledTimes(3);
+  expect(http).toHaveBeenCalledTimes(4);
   expect(core.setOutput).toHaveBeenCalledWith("output-tokens", 64);
   expect(core.setOutput).toHaveBeenCalledWith("status", status === "completed" ? "reviewed" : "skipped");
 });
@@ -347,6 +362,7 @@ test("leaves generated files out of the review and names them for the model", as
     "diff --git a/fixtures/big.json b/fixtures/big.json\n--- a/fixtures/big.json\n+++ b/fixtures/big.json\n@@ -1 +1 @@\n+recorded\n";
   http
     .mockResolvedValueOnce(new Response(`${bundle}${sampleDiff}\n${fixture}`))
+    .mockResolvedValueOnce(tree("main.js", "dist/index.js", "fixtures/big.json"))
     .mockResolvedValueOnce(Response.json({ input_tokens: 20 }))
     .mockResolvedValueOnce(
       Response.json({
@@ -357,7 +373,7 @@ test("leaves generated files out of the review and names them for the model", as
     );
   await runReview(env);
 
-  const sent = JSON.parse(String(http.mock.calls[1]?.[1]?.body));
+  const sent = JSON.parse(String(http.mock.calls[2]?.[1]?.body));
   const input = JSON.parse(sent.input);
   expect(input.diff).toBe(`${sampleDiff}\n`);
   expect(input.excludedFiles).toEqual(["dist/index.js", "fixtures/big.json"]);
@@ -393,4 +409,42 @@ test("stops before contacting the provider when a requested report is malformed"
   await runReview(env);
   expect(http).not.toHaveBeenCalled();
   expect(core.setOutput).toHaveBeenCalledWith("status", "error");
+});
+
+test.each([
+  {
+    budget: "100000",
+    files: {
+      complete: true,
+      directories: { "crates/cli": ["Cargo.toml", "README.md"], ".": ["README.md"], "crates/cli/src": ["main.rs"] },
+    },
+  },
+  // 33 bytes of file names, so only the root folder fits.
+  { budget: "100", files: { complete: false, directories: { ".": ["README.md"] } } },
+])("gives the model the files of the head commit within $budget input tokens", async ({ budget, files }) => {
+  core.inputs.set("max-input-tokens", budget);
+  const manifest = "crates/cli/Cargo.toml";
+  http
+    .mockResolvedValueOnce(
+      new Response(
+        `diff --git a/${manifest} b/${manifest}\n--- a/${manifest}\n+++ b/${manifest}\n@@ -1 +1 @@\n+readme = "README.md"\n`,
+      ),
+    )
+    .mockResolvedValueOnce(tree("README.md", manifest, "crates/cli/README.md", "crates/cli/src/main.rs"))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 20 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        status: "completed",
+        output: [{ type: "message", content: [{ type: "output_text", text: reviewText }] }],
+        usage: { input_tokens: 21, output_tokens: 5 },
+      }),
+    );
+  await runReview(env);
+
+  expect(http.mock.calls[1]?.[0]).toBe(`${github}/git/trees/${head}?recursive=1`);
+  expect(http.mock.calls[1]?.[1]?.headers).toMatchObject({ Authorization: "Bearer github-secret" });
+  const sent = JSON.parse(String(http.mock.calls[2]?.[1]?.body));
+  expect(JSON.parse(sent.input).files).toEqual(files);
+  expect(sent.instructions).toContain("Before reporting that a file is missing, look for it there.");
+  expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
 });

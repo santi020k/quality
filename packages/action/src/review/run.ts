@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import * as core from "@actions/core";
 import { object, parseJson, ReviewSkipped, readBody, readFindings, request, string } from "./data.js";
 import { filterDiff, generatedFiles } from "./diff.js";
+import { fileListBudget, listFiles } from "./files.js";
 import { generateReview } from "./providers.js";
 
 function positiveInteger(name: string): number {
@@ -82,6 +83,8 @@ function listInput(name: string): string[] {
 const diffLimit = 32 * 1024 * 1024;
 // Below the request size limits of the providers.
 const inputLimit = 16 * 1024 * 1024;
+// GitHub stops a recursive tree at 100,000 entries, about 25 MiB of JSON.
+const treeLimit = 32 * 1024 * 1024;
 
 async function review(env: NodeJS.ProcessEnv) {
   if (env.GITHUB_EVENT_NAME !== "pull_request") throw new ReviewSkipped("Reviews run only on pull_request events.");
@@ -112,8 +115,25 @@ async function review(env: NodeJS.ProcessEnv) {
   if (!reviewed.diff.trim()) {
     throw new ReviewSkipped("The pull request changes only generated files, such as builds and lockfiles.");
   }
+  // The diff shows only what changed, so the model also gets the files of the head commit. Without
+  // them, a file that the diff refers to but does not change looks missing.
+  const treeResponse = await request(
+    `${repoUrl}/git/trees/${pr.headSha}?recursive=1`,
+    { headers: { ...headers, Accept: "application/vnd.github+json" } },
+    "GitHub tree",
+  );
+  const files = listFiles(
+    parseJson(await readBody(treeResponse, treeLimit, "GitHub tree"), "GitHub tree"),
+    reviewed.reviewed,
+    fileListBudget(maxInput),
+  );
   // The model gets the names of the files left out, so it neither reviews nor guesses at them.
-  const input = JSON.stringify({ diff: reviewed.diff, quality, excludedFiles: reviewed.excluded.slice(0, 500) });
+  const input = JSON.stringify({
+    diff: reviewed.diff,
+    quality,
+    excludedFiles: reviewed.excluded.slice(0, 500),
+    files,
+  });
   if (Buffer.byteLength(input) > inputLimit) {
     throw new ReviewSkipped(`The diff to review exceeds ${inputLimit / 1024 / 1024} MiB.`);
   }

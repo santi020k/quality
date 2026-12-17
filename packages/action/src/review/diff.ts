@@ -121,10 +121,16 @@ function changedPath(section: string): string | undefined {
   return Number.isInteger(length) && length > 2 ? names.slice(2, length) : undefined;
 }
 
-export function filterDiff(diff: string, patterns: readonly string[]): { diff: string; excluded: string[] } {
+// The diff without the files that the patterns leave out, the paths it left out, and the paths it
+// kept for review.
+export function filterDiff(
+  diff: string,
+  patterns: readonly string[],
+): { diff: string; excluded: string[]; reviewed: string[] } {
   const rules = patterns.map(rule).filter((item) => item !== undefined);
   const kept: string[] = [];
   const excluded: string[] = [];
+  const reviewed: string[] = [];
   for (const section of diff.split(/^(?=diff --git )/mu)) {
     const path = section.startsWith("diff --git ") ? changedPath(section) : undefined;
     const name = path?.slice(path.lastIndexOf("/") + 1);
@@ -135,7 +141,10 @@ export function filterDiff(diff: string, patterns: readonly string[]): { diff: s
       }
     }
     if (leave && path !== undefined) excluded.push(path);
-    else kept.push(section);
+    else {
+      kept.push(section);
+      if (path !== undefined) reviewed.push(path);
+    }
   }
-  return { diff: kept.join(""), excluded };
+  return { diff: kept.join(""), excluded, reviewed };
 }
