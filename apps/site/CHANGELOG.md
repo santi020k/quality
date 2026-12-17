@@ -18,6 +18,8 @@
 
 - Update OG to 2.0.0. Social cards use its new type and badge, and show each page's whole description.
 
+- Recommend Tilde as the spell checker. The homepage's example run and agent replay are recorded again with Tilde in place of CSpell, and the adapter guide compares the two on the 9,310 files of the Lumen repository: 0.34 seconds for Tilde and 15.2 seconds for CSpell.
+
 ## 0.6.0
 
 ### Minor Changes
