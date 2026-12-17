@@ -65,8 +65,9 @@ open a competing one.
    package for each binary with `scripts/npm-packages.mjs`, installs them on
    every platform, and builds the `quality` crate without a token. npm and
    crates.io keep every version, so only after all of these checks pass does it
-   publish the packages to npm, wait until npm installs the new version, and
-   publish `quality` and the `quality-cli` alias to crates.io. Then it publishes checksums and provenance attestations, creates the
+   publish the packages to npm and, at the same time, `quality` and the
+   `quality-cli` alias to crates.io. Once both are published and npm installs the
+   new version, it publishes checksums and provenance attestations, creates the
    GitHub release, and tests the published Action. The binary being released runs `quality release publish`
    and, after the smoke test, `quality release promote`. Standard GitHub-hosted macOS runners build Apple
    binaries for this public repository.

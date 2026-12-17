@@ -16,7 +16,7 @@ mod step;
 mod workflows;
 
 pub use history::{print_comparison, print_history, print_history_run, retain_report};
-use step::{execute_step, skipped_step, step_name};
+use step::{HookRepository, StepEnvironment, execute_step, skipped_step, step_name};
 pub use workflows::{plan, print_plan};
 
 const REPORT_SCHEMA_VERSION: u8 = 1;
@@ -111,7 +111,10 @@ pub fn execute(
     let started = Instant::now();
     let mut failed = false;
     let mut results = Vec::with_capacity(hook.steps.len());
-    let input = pre_push::HookInput::prepare(hook_name, hook, &mode)?;
+    let environment = StepEnvironment {
+        input: pre_push::HookInput::prepare(hook_name, hook, &mode)?,
+        repository: HookRepository::from_environment(root),
+    };
 
     for (index, step) in hook.steps.iter().enumerate() {
         let number = index + 1;
@@ -138,7 +141,7 @@ pub fn execute(
             step,
             hook_args,
             max_output_bytes,
-            &input,
+            &environment,
         );
         failed = result.status == LocalCiStatus::Failed;
         results.push(result);

@@ -297,6 +297,19 @@ run in order, stop at the first failure, report per-step and total wall time,
 and can receive Git's hook arguments with `pass_hook_args: true`. The timed
 report includes a focused rerun command when a step fails.
 
+Each step finds its repository from its own directory, as it would in CI. Git
+tells a hook where its repository is with variables such as `GIT_DIR`, which it
+sets in a linked worktree. Steps don't inherit them, so a step that runs Git in
+another directory, such as a test that creates a repository, can't change the
+repository of the hook. One exception: for `git commit -a` or
+`git commit <paths>`, Git gives `pre-commit` a temporary index with what the
+commit will contain, and steps keep `GIT_INDEX_FILE` as Git gave it. A step
+that runs Git in another repository during such a commit should unset
+`GIT_INDEX_FILE` itself.
+A work tree whose repository is elsewhere, such as a bare repository with a
+separate work tree, needs each step's command, such as a script, to set
+`GIT_DIR` and `GIT_WORK_TREE` itself.
+
 ## `quality commit check`
 
 Check commit messages against the Conventional Commits rules, without Node.js:
@@ -498,7 +511,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.0.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.0.1 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

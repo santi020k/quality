@@ -581,9 +581,12 @@ jobs:
           node-version: 24
       - name: Install @santi020k/quality from npm
         run: |
-          # The registry can take a moment to serve a new version.
+          # The registry can take a moment to serve a new version, and until it serves this
+          # runner's binary, npm installs the launcher without it, because the binary is an
+          # optional dependency. npm exec would then reuse that install, so each attempt starts
+          # from an empty cache.
           for _ in $(seq 1 30); do
-            if output=$(npm exec --yes --package "@santi020k/quality@$VERSION" -- quality --version); then
+            if output=$(npm exec --cache "$(mktemp -d)" --yes --package "@santi020k/quality@$VERSION" -- quality --version); then
               test "$output" = "quality $VERSION"
               exit 0
             fi

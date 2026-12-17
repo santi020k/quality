@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
@@ -12,6 +12,87 @@ use crate::capture::{OutputReader, Retain};
 use crate::config::HookStepConfig;
 use crate::diagnostics::{self, Diagnostic, StreamCapture, ToolOutput};
 
+/// What a step keeps of the variables with which Git tells a hook where its repository is.
+/// In a linked worktree, Git sets `GIT_DIR`, which would follow a step's Git commands into
+/// other directories: `git init` in a test fixture would mark the repository of the hook bare.
+/// So a step finds the repository from its own directory, as in CI. A commit from a temporary
+/// index, such as `git commit -a` or `git commit <paths>`, is the exception: the step keeps
+/// `GIT_INDEX_FILE` as Git gave it, so it sees what the commit will contain.
+pub(super) struct HookRepository {
+    temporary_index: Option<OsString>,
+}
+
+impl HookRepository {
+    pub(super) fn from_environment(root: &Path) -> Self {
+        Self::new(root, std::env::var_os("GIT_INDEX_FILE"))
+    }
+
+    fn new(root: &Path, index: Option<OsString>) -> Self {
+        let Some(value) = index.filter(|value| !value.is_empty()) else {
+            return Self {
+                temporary_index: None,
+            };
+        };
+        // Git resolves a relative index from the top of the work tree, and so does every Git
+        // command that a step runs in it. In another repository, a relative path names a file
+        // of that repository, so the step gets the value unchanged. A path in a linked worktree
+        // is already absolute, and `join` keeps it.
+        // Without the usual index to compare with, the index may be the usual one, which must
+        // not follow a step into other repositories, so the step loses it like the others.
+        let temporary =
+            usual_index(root).is_some_and(|(top, usual)| !same_file(&usual, &top.join(&value)));
+        Self {
+            temporary_index: temporary.then_some(value),
+        }
+    }
+
+    fn apply(&self, command: &mut Command) {
+        for variable in crate::git::REPOSITORY_VARIABLES {
+            command.env_remove(variable);
+        }
+        if let Some(index) = &self.temporary_index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+    }
+}
+
+/// What a step's process takes from the hook: Git's push input, and what it keeps of the
+/// variables that locate the repository of the hook.
+pub(super) struct StepEnvironment {
+    pub(super) input: pre_push::HookInput,
+    pub(super) repository: HookRepository,
+}
+
+/// The top of the work tree at `root`, and the index that Git uses there without the hook's
+/// variables.
+fn usual_index(root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let output = crate::git::output(
+        root,
+        &["rev-parse", "--show-toplevel", "--git-path", "index"],
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    let top = PathBuf::from(lines.next()?);
+    // Git writes the index path relative to the directory it runs in, here `root`.
+    let usual = root.join(lines.next()?);
+    Some((top, usual))
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    resolved(left) == resolved(right)
+}
+
+/// The path with its directory resolved, so that `sub/../.git/index` and `.git/index` match
+/// even before Git has written the index.
+fn resolved(path: &Path) -> PathBuf {
+    match (path.parent().map(Path::canonicalize), path.file_name()) {
+        (Some(Ok(directory)), Some(name)) => directory.join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 pub(super) fn execute_step(
     root: &Path,
     hook_name: &str,
@@ -19,7 +100,7 @@ pub(super) fn execute_step(
     step: &HookStepConfig,
     hook_args: &[OsString],
     max_output_bytes: usize,
-    input: &pre_push::HookInput,
+    environment: &StepEnvironment,
 ) -> LocalCiStepResult {
     let started = Instant::now();
     let directory = step
@@ -38,8 +119,10 @@ pub(super) fn execute_step(
         .env("QUALITY_LOCAL_CI", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    environment.repository.apply(&mut command);
 
-    match input
+    match environment
+        .input
         .configure(root, &mut command)
         .and_then(|()| command.spawn())
         .and_then(|child| read_output(child, max_output_bytes))
@@ -389,6 +472,46 @@ fn retained_tail(captured: &CapturedOutput, keep: usize) -> &[u8] {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    fn kept_index(root: &Path, index: &str) -> Option<OsString> {
+        HookRepository::new(root, Some(OsString::from(index))).temporary_index
+    }
+
+    #[test]
+    fn steps_keep_only_an_index_other_than_the_usual_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let init = crate::git::output(temp.path(), &["init", "--quiet"]).unwrap();
+        assert!(init.status.success());
+
+        assert_eq!(kept_index(temp.path(), ".git/index"), None);
+        assert_eq!(
+            kept_index(temp.path(), ".git/next-index-1.lock"),
+            Some(OsString::from(".git/next-index-1.lock"))
+        );
+    }
+
+    #[test]
+    fn steps_resolve_the_index_from_the_top_of_the_work_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let init = crate::git::output(temp.path(), &["init", "--quiet"]).unwrap();
+        assert!(init.status.success());
+        let subdirectory = temp.path().join("sub");
+        std::fs::create_dir(&subdirectory).unwrap();
+
+        assert_eq!(kept_index(&subdirectory, ".git/index"), None);
+        assert_eq!(
+            kept_index(&subdirectory, ".git/next-index-1.lock"),
+            Some(OsString::from(".git/next-index-1.lock"))
+        );
+    }
+
+    #[test]
+    fn steps_drop_the_index_when_git_cannot_name_the_usual_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("not-a-repository");
+
+        assert_eq!(kept_index(&missing, ".git/next-index-1.lock"), None);
+    }
 
     fn captured(bytes: &[u8], dropped_mid_line: bool) -> CapturedOutput {
         CapturedOutput {

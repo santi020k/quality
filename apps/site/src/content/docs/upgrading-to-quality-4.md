@@ -17,7 +17,8 @@ JavaScript.
 
 ## Change the version
 
-Upgrade every place that runs Quality in one change:
+Upgrade every place that runs Quality in one change. Use 4.0.1 or later: in
+4.0.0, a hook step in a linked worktree could change the repository of the hook.
 
 - `.quality-version` in the repository root. Quality refuses to run when this
   file names another version, so tell contributors to upgrade too. On macOS or
@@ -25,17 +26,17 @@ Upgrade every place that runs Quality in one change:
 
   ```bash
   curl --proto '=https' --tlsv1.2 -fsSL \
-    https://raw.githubusercontent.com/santi020k/quality/v4.0.0/install.sh \
-    | sh -s -- santi020k/quality v4.0.0
+    https://raw.githubusercontent.com/santi020k/quality/v4.0.1/install.sh \
+    | sh -s -- santi020k/quality v4.0.1
   ```
 
   On Windows, follow the [installation steps](/getting-started/#windows-x86-64).
   In a JavaScript project, Quality 4 can also be a development dependency, so
   `pnpm install` gives everyone the same version:
-  `pnpm add -D --save-exact @santi020k/quality@4.0.0`.
+  `pnpm add -D --save-exact @santi020k/quality@4.0.1`.
 
-- The Action: `uses: santi020k/quality@v4.0.0` with `version: v4.0.0`.
-- The reusable pnpm workflow: its commit SHA and `quality-version: v4.0.0`.
+- The Action: `uses: santi020k/quality@v4.0.1` with `version: v4.0.1`.
+- The reusable pnpm workflow: its commit SHA and `quality-version: v4.0.1`.
 - Install commands in CI images, containers, and onboarding scripts.
 
 Then run the full gate:
