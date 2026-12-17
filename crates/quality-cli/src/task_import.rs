@@ -233,6 +233,7 @@ fn plan_tasks(
                 && task.required
                 && task.parser == DiagnosticParser::Generic
                 && task.timeout_seconds.is_none()
+                && task.max_output_bytes.is_none()
                 && task.depends_on.is_empty()
                 && task.extensions.is_empty()
                 && task.config_files.is_empty()
@@ -314,6 +315,7 @@ fn plan_steps(
                     config_files: Vec::new(),
                     parser: DiagnosticParser::Generic,
                     timeout_seconds: None,
+                    max_output_bytes: None,
                     depends_on,
                     inputs: Vec::new(),
                     cache: None,

@@ -34,6 +34,8 @@ pub struct Invocation {
     pub required: bool,
     pub install_hint: String,
     pub timeout_seconds: Option<u64>,
+    /// Most bytes of output to keep, when more than the run's limit.
+    pub max_output_bytes: Option<usize>,
     /// Invocation IDs that must pass first; IDs absent from a run are ignored.
     pub depends_on: Vec<String>,
     /// Present only when the invocation declares what decides its result.
@@ -239,6 +241,7 @@ impl Tool {
             required: config.required.unwrap_or(true),
             install_hint: self.install_hint.to_owned(),
             timeout_seconds: config.timeout_seconds,
+            max_output_bytes: None,
             depends_on: Vec::new(),
             cache: None,
         })
@@ -712,6 +715,7 @@ pub fn task_invocation(
             "Install or configure the `{id}` command declared under `tasks` in quality.yml."
         ),
         timeout_seconds: config.timeout_seconds,
+        max_output_bytes: config.max_output_bytes,
         depends_on: config.depends_on.clone(),
         cache: config.cacheable().then(|| {
             // The root policy selects every task. Hash it like any other
@@ -804,6 +808,7 @@ pub fn external_invocation(
             )
         }),
         timeout_seconds: config.timeout_seconds,
+        max_output_bytes: config.max_output_bytes,
         depends_on: Vec::new(),
         cache: None,
     })

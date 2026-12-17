@@ -995,6 +995,7 @@ mod tests {
             required: true,
             install_hint: String::new(),
             timeout_seconds: None,
+            max_output_bytes: None,
             depends_on: Vec::new(),
             cache: Some(CacheSpec {
                 inputs: inputs.iter().map(|input| (*input).to_owned()).collect(),

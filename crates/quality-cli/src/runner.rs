@@ -1234,6 +1234,13 @@ fn run_one_with_readers(
     let started = Instant::now();
     let command_display = format_command(&invocation);
     let timeout = settings.timeout_seconds.or(invocation.timeout_seconds);
+    // A task's own limit raises the run's limit and never lowers it, so neither
+    // cuts short the output that the other leaves room for.
+    let limit = invocation
+        .max_output_bytes
+        .map_or(settings.max_output_bytes, |limit| {
+            limit.max(settings.max_output_bytes)
+        });
     let mut command = Command::new(&invocation.command);
     // Pawl, run by a task or an adapter, prints one `file:line:col: severity: message [rule]`
     // line per finding, which the generic parser reads as a diagnostic. A value the user or
@@ -1252,7 +1259,7 @@ fn run_one_with_readers(
 
     match child {
         Ok(mut child) => {
-            let (stdout, stderr) = match start_readers(&mut child, settings.max_output_bytes) {
+            let (stdout, stderr) = match start_readers(&mut child, limit) {
                 Ok(readers) => readers,
                 Err(error) => {
                     // An unread pipe can block the child. Stop it before waiting.
@@ -1284,7 +1291,6 @@ fn run_one_with_readers(
             };
             let stdout = stdout.map(Reader::collect).unwrap_or_default();
             let stderr = stderr.map(Reader::collect).unwrap_or_default();
-            let limit = settings.max_output_bytes;
             let (combined, output_truncated) = combine_limited_output(&stdout, &stderr, limit);
             if timed_out {
                 let seconds = timeout.unwrap_or_default();
@@ -1633,6 +1639,7 @@ mod tests {
             required: true,
             install_hint: String::new(),
             timeout_seconds: None,
+            max_output_bytes: None,
             depends_on: Vec::new(),
             cache: None,
         };

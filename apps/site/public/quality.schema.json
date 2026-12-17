@@ -516,6 +516,11 @@
           "type": "integer",
           "minimum": 1
         },
+        "max_output_bytes": {
+          "description": "Most bytes of output to keep, when more than --max-output-bytes. Quality keeps the larger of the two, so a structured report that grows with the repository is not cut short.",
+          "type": "integer",
+          "minimum": 1
+        },
         "depends_on": {
           "description": "Tasks that must pass before this one starts. A failed or skipped dependency skips this task and fails the run.",
           "type": "array",
@@ -602,6 +607,11 @@
           "type": "string"
         },
         "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_output_bytes": {
+          "description": "Most bytes of output to keep, when more than --max-output-bytes. Quality keeps the larger of the two, so a structured report that grows with the repository is not cut short.",
           "type": "integer",
           "minimum": 1
         }
