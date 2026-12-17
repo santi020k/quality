@@ -1,6 +1,8 @@
 [workspace]
-members = ["crates/commit-rules", "crates/quality-cli"]
-default-members = ["crates/commit-rules", "crates/quality-cli"]
+members = ["crates/quality-cli", "crates/quality-cli-alias"]
+# The alias builds a second `quality` binary. Building both packages at once would write both
+# to the same path, so a plain `cargo build` builds only the main crate.
+default-members = ["crates/quality-cli"]
 resolver = "3"
 
 [profile.release]

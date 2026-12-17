@@ -1,6 +1,6 @@
 // Records what Commitlint reports, so that the Rust rules can be compared with it.
 //
-//   node generate.mjs <directory with @commitlint/lint and config-conventional> [messages.json] > out.json
+//   node commitlint.mjs <directory with @commitlint/lint and config-conventional> [messages.json] > out.json
 //
 // Without messages.json, it uses the messages below and writes the committed fixtures.
 import { existsSync, readFileSync } from "node:fs";

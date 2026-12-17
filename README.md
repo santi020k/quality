@@ -138,6 +138,15 @@ published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, 
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
 for more options.
 
+With Rust, install it from crates.io. The `quality` and `quality-cli` crates install
+the same `quality` command, so pick one:
+
+```bash
+cargo install quality --locked
+```
+
+`cargo binstall quality` downloads the release binary instead of building it.
+
 When developing the CLI itself, install it from a local checkout:
 
 ```bash
@@ -642,10 +651,10 @@ The repository keeps the Rust CLI and its website/documentation together:
 
 ```text
 quality/
-├── crates/commit-rules/ # Commit message rules
-├── crates/quality-cli/  # Rust binary
-├── apps/site/           # Astro + Starlight website and docs
-├── Cargo.toml           # Cargo workspace
+├── crates/quality-cli/       # The `quality` crate and binary
+├── crates/quality-cli-alias/ # The `quality-cli` crate, which installs the same binary
+├── apps/site/                # Astro + Starlight website and docs
+├── Cargo.toml                # Cargo workspace
 ├── pnpm-workspace.yaml
 └── turbo.json
 ```

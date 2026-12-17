@@ -120,10 +120,10 @@ fn documentation_deploys_the_site_and_source_changes_do_not() {
     }
     for path in [
         "crates/quality-cli/src/main.rs",
-        "crates/commit-rules/src/lib.rs",
+        "crates/quality-cli-alias/src/main.rs",
         "Cargo.toml",
         "Cargo.lock",
-        "templates/quality.yml",
+        "crates/quality-cli/templates/github-actions.yml",
         "quality-impact.json",
         "packages/action/src/main.ts",
         "README.md",

@@ -73,7 +73,7 @@ test("the plan schema describes quality deploy plan", () => {
     git("add", "--all");
     git("-c", "commit.gpgsign=false", "-c", "core.hooksPath=", "commit", "--quiet", "--message", message);
   };
-  const quality = ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "--root", root];
+  const quality = ["run", "--locked", "--quiet", "--package", "quality", "--", "--root", root];
   const plan = (...args) => run("cargo", [...quality, "deploy", "plan", "--format", "json", ...args]);
   try {
     git("init", "--quiet");

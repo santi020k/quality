@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::text::{ANY, SPACE, is_space};
+use super::text::{ANY, SPACE, is_space};
 
 /// The messages that Git and hosting services write themselves.
 static GENERATED: LazyLock<Regex> = LazyLock::new(|| {

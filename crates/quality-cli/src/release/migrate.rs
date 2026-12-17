@@ -462,7 +462,7 @@ pub fn workflow(
         );
     }
     let project = Project::discover(root)?;
-    let workflow = include_str!("../../../../templates/github-release.yml")
+    let workflow = include_str!("../../templates/github-release.yml")
         .replace("__QUALITY_RELEASE_PERMISSIONS__", &permissions)
         .replace(
             "__QUALITY_PROJECT_SETUP__",

@@ -126,7 +126,8 @@ fn an_unclassified_path_selects_complete_gate() {
 fn rust_scope_retains_real_playground_validation() {
     for path in [
         "crates/quality-cli/src/tools.rs",
-        "crates/commit-rules/src/rules.rs",
+        "crates/quality-cli/src/commit_rules/rules.rs",
+        "crates/quality-cli-alias/src/main.rs",
     ] {
         let plan = plan_for(path);
         assert_eq!(plan["mode"], "affected", "{path}");

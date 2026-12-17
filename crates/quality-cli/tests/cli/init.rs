@@ -320,25 +320,24 @@ fn init_generates_local_companion_hooks_without_package_scripts() {
 
 #[test]
 fn init_does_not_import_a_recursive_quality_script() {
-    let temp = tempfile::tempdir().unwrap();
-    fs::write(
-        temp.path().join("package.json"),
-        r#"{
-            "scripts":{
-                "validate":"pnpm run check",
-                "check":"cargo run --package quality-cli -- check"
-            },
-            "devDependencies":{"eslint":"9.0.0"}
-        }"#,
-    )
-    .unwrap();
+    for check in [
+        "cargo run --package quality-cli -- check",
+        "cargo run --package quality --locked -- check",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let manifest = serde_json::json!({
+            "scripts": {"validate": "pnpm run check", "check": check},
+            "devDependencies": {"eslint": "9.0.0"}
+        });
+        fs::write(temp.path().join("package.json"), manifest.to_string()).unwrap();
 
-    let output = quality(temp.path(), &["init"]);
+        let output = quality(temp.path(), &["init"]);
 
-    assert!(output.status.success());
-    let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
-    assert!(!config.contains("repository-check:"));
-    assert!(!config.contains("check: false"));
+        assert!(output.status.success(), "{check}");
+        let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
+        assert!(!config.contains("repository-check:"), "{check}");
+        assert!(!config.contains("check: false"), "{check}");
+    }
 }
 
 #[test]

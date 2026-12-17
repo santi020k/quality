@@ -145,14 +145,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
-name = "commit-rules"
-version = "0.1.0"
-dependencies = [
- "regex",
- "serde_json",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -271,13 +263,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "quality-cli"
+name = "quality"
 version = "4.0.0"
 dependencies = [
  "anyhow",
  "clap",
  "clap_complete",
- "commit-rules",
  "libc",
  "regex",
  "serde",
@@ -289,6 +280,13 @@ dependencies = [
  "walkdir",
  "which",
  "yaml_serde",
+]
+
+[[package]]
+name = "quality-cli"
+version = "4.0.0"
+dependencies = [
+ "quality",
 ]
 
 [[package]]

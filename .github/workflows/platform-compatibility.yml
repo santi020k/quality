@@ -4,8 +4,8 @@ on:
   pull_request:
     branches: [main, "release/v*"]
     paths:
-      - "crates/commit-rules/**"
       - "crates/quality-cli/**"
+      - "crates/quality-cli-alias/**"
       - "packages/action/**"
       - "actions/review/**"
       - action.yml
@@ -55,7 +55,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - name: Test portable CLI behavior
-        run: cargo test --locked --package quality-cli --test cross_platform --test runner_processes
+        run: cargo test --locked --package quality --test cross_platform --test runner_processes
       - name: Test GitHub Action logic
         run: pnpm --filter @quality/action test
       - name: Test the npm launcher and the PowerShell installer

@@ -57,7 +57,7 @@ jobs:
           node-version: 24
       - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
       - name: Build quality
-        run: cargo build --locked --package quality-cli
+        run: cargo build --locked --package quality
       - name: Create fixture and install pinned preset tools
         shell: bash
         run: |
@@ -84,7 +84,7 @@ jobs:
           python-version: "3.13"
       - name: Build quality and install the pinned adapter
         run: |
-          cargo build --locked --package quality-cli
+          cargo build --locked --package quality
           python -m pip install codespell==2.4.3
       - name: Create fixture
         run: |
@@ -107,7 +107,7 @@ jobs:
         run: brew install swiftformat swiftlint typos-cli
       - name: Build quality and create fixture
         run: |
-          cargo build --locked --package quality-cli
+          cargo build --locked --package quality
           mkdir -p compatibility/swift
           printf '%s\n' 'struct Example {}' > compatibility/swift/Example.swift
           target/debug/quality --root compatibility/swift preset apply recommended --only swift

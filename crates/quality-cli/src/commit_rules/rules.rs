@@ -6,10 +6,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::case::Case;
-use crate::parser::Commit;
-use crate::policy::PolicyError;
-use crate::text::{ANY, SPACE, is_space, length, lines};
+use super::case::Case;
+use super::parser::Commit;
+use super::policy::PolicyError;
+use super::text::{ANY, SPACE, is_space, length, lines};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Severity {

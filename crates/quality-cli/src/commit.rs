@@ -5,11 +5,11 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use commit_rules::{Comments, Policy, PolicyError, Report, strip_git_comments};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::cli::{CiOutputFormat, CommitCommand};
+use crate::commit_rules::{Comments, Policy, PolicyError, Report, strip_git_comments};
 use crate::config::CommitConfig;
 use crate::term;
 
@@ -296,7 +296,7 @@ fn check(policy: &Policy, message: Message) -> CheckedMessage {
     let report = policy.check(&message.text);
     let valid = report.valid();
     let Report { errors, warnings } = report;
-    let findings = |problems: Vec<commit_rules::Problem>| {
+    let findings = |problems: Vec<crate::commit_rules::Problem>| {
         problems
             .into_iter()
             .map(|problem| Finding {

@@ -59,11 +59,11 @@ jobs:
           HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           if [[ "$HEAD_BRANCH" == release/* ]]; then
-            cargo run --locked --quiet --package quality-cli -- release check
+            cargo run --locked --quiet --package quality -- release check
           fi
           # Quality starts this workflow on its release branch, which has no base.
           if [[ -n "$QUALITY_CI_BASE" ]]; then
-            cargo run --locked --quiet --package quality-cli -- \
+            cargo run --locked --quiet --package quality -- \
               release status --since "$QUALITY_CI_BASE" --format markdown >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Restore Turborepo cache

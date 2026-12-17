@@ -10,7 +10,7 @@ Quality is one native binary for Apple Silicon and Intel macOS, ARM64 and
 x86-64 Linux with glibc, and x86-64 Windows. Install it with
 [npm](#in-a-javascript-project) in a JavaScript project, with the installer
 for [macOS and Linux](#macos-and-linux) or [Windows](#windows-x86-64)
-anywhere else.
+anywhere else, or with [Cargo](#with-cargo).
 
 ### In a JavaScript project
 
@@ -86,6 +86,19 @@ the checksum before extracting the CLI.
 This updates `PATH` for the current session. For new terminals, add
 `%LOCALAPPDATA%\Quality\bin` to your user `Path` in **Environment Variables**.
 Open a new PowerShell window and run `quality --version` to verify the installation.
+
+### With Cargo
+
+The `quality` crate on crates.io builds the same command. `quality-cli` is
+an alias that installs it too, so install only one of them:
+
+```bash
+cargo install quality --locked
+```
+
+With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall),
+`cargo binstall quality` downloads the release binary instead of building it.
+Add `--version` to either command to install a specific release.
 
 ### Build from source
 

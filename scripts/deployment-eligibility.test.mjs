@@ -185,7 +185,7 @@ test("the plan selects the site from its inputs, and the deploy job only carries
   const plan = jobs.plan;
   const steps = [
     "node scripts/deployment-eligibility.mjs",
-    "cargo build --locked --package quality-cli",
+    "cargo build --locked --package quality",
     "deploy plan --target site --github-output",
   ];
   const positions = steps.map((text) => plan.indexOf(text));

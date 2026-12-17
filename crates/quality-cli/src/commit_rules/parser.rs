@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::text::{ANY, SPACE, lines};
+use super::text::{ANY, SPACE, lines};
 
 /// Which header and note syntax a configuration reads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

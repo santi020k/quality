@@ -11,7 +11,7 @@
     "Cargo.lock",
     ".github/",
     "scripts/",
-    "templates/",
+    "crates/quality-cli/templates/",
     "install.sh",
     "install.ps1",
     "npm/",
@@ -22,6 +22,7 @@
     "crates/quality-cli/src/git.rs",
     "crates/quality-cli/src/commands.rs",
     "crates/quality-cli/src/main.rs",
+    "crates/quality-cli/src/lib.rs",
     "apps/site/public/",
     "pawl.config.json",
     "biome.json"
@@ -34,7 +35,7 @@
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/action"]
     },
     "rust": {
-      "inputs": ["crates/commit-rules/", "crates/quality-cli/", "playground/"],
+      "inputs": ["crates/quality-cli/", "crates/quality-cli-alias/", "playground/"],
       "command": "pnpm",
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/cli"]
     },

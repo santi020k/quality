@@ -263,13 +263,116 @@ test("npm is published and installable before the GitHub release, and only one j
   const jobs = [...workflow.matchAll(/^ {2}([a-z][a-z-]*):\n/gm)].map(([, name]) => name);
   assert.deepEqual(
     jobs.filter((name) => /id-token: write/.test(job(name))),
-    ["npm-publish", "publish"],
+    ["npm-publish", "crates-publish", "publish"],
   );
+});
+
+test("crates.io is published before the GitHub release by a job that runs no package code", () => {
+  assert.match(job("crates-verify"), /needs: \[prepare, validate\]/);
+  assert.match(job("crates-verify"), /cargo package --locked --package quality\n/);
+  assert.match(job("crates-publish"), /needs: \[prepare, prepublish-smoke, crates-verify\]/);
+  for (const name of ["crates-verify", "crates-publish"]) {
+    assert.match(job(name), /if: needs\.prepare\.outputs\.release == 'true'/);
+  }
+  const publisher = job("crates-publish");
+  assert.match(publisher, /environment:\n {6}name: crates-io\n/);
+  assert.match(publisher, /permissions:\n {6}contents: read\n {6}id-token: write\n/);
+  assert.match(publisher, /persist-credentials: false/);
+  // Building a crate runs its build scripts, so the job with the token only uploads.
+  assert.deepEqual(publisher.match(/\bcargo [a-z]+[^\n]*/g), [
+    'cargo publish --locked --no-verify --package "$crate" || {',
+  ]);
+  assert.match(
+    runStep("crates-publish", "Find the crates that crates.io does not have"),
+    /for crate in quality quality-cli;/,
+  );
+});
+
+/** Runs the crates.io steps with a fake `curl` and `cargo`; `published` lists what crates.io has. */
+function publishToCrates(t, { published = [], status = "", fail = "" } = {}) {
+  const f = fixture(t);
+  const log = join(f.directory, "cargo.log");
+  writeFileSync(log, "");
+  writeFileSync(
+    join(f.bin, "curl"),
+    [
+      "#!/bin/sh",
+      "for argument; do url=$argument; done",
+      // https://crates.io/api/v1/crates/<crate>/<version>
+      'crate=$(printf %s "$url" | cut -d / -f 7)',
+      'if [ -n "$FAKE_STATUS" ]; then printf %s "$FAKE_STATUS"; exit 0; fi',
+      'case " $FAKE_PUBLISHED " in *" $crate "*) printf 200 ;; *) printf 404 ;; esac',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(f.bin, "cargo"),
+    [
+      "#!/bin/sh",
+      'printf "%s\\n" "$*" >> "$CARGO_LOG"',
+      'case "$*" in *"--package $FAKE_FAIL") exit 1 ;; esac',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const environment = {
+    VERSION: "4.0.0",
+    CARGO_LOG: log,
+    FAKE_PUBLISHED: published.join(" "),
+    FAKE_STATUS: status,
+    FAKE_FAIL: fail,
+  };
+  const found = f.run("crates-publish", "Find the crates that crates.io does not have", environment);
+  const missing = f.outputs().missing ?? "";
+  const result =
+    found.status === 0 && missing
+      ? f.run("crates-publish", "Publish the crates that crates.io does not have", { ...environment, MISSING: missing })
+      : undefined;
+  const published_ = readFileSync(log, "utf8").split("\n").filter(Boolean);
+  return { found, missing, result, published: published_ };
+}
+
+test("crates.io gets quality before the quality-cli alias that starts it", (t) => {
+  const { found, missing, result, published } = publishToCrates(t);
+
+  assert.equal(found.status, 0, found.stderr + found.stdout);
+  assert.equal(missing, "quality quality-cli");
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(published, [
+    "publish --locked --no-verify --package quality",
+    "publish --locked --no-verify --package quality-cli",
+  ]);
+});
+
+test("a rerun publishes only the crates that crates.io does not have", (t) => {
+  const { found, missing, published } = publishToCrates(t, { published: ["quality"] });
+
+  assert.equal(found.status, 0, found.stderr + found.stdout);
+  assert.match(found.stdout, /quality 4\.0\.0 is already on crates\.io\./);
+  assert.equal(missing, "quality-cli");
+  assert.deepEqual(published, ["publish --locked --no-verify --package quality-cli"]);
+
+  const done = publishToCrates(t, { published: ["quality", "quality-cli"] });
+  assert.equal(done.found.status, 0);
+  assert.equal(done.missing, "");
+  assert.deepEqual(done.published, []);
+});
+
+test("an unclear crates.io answer or a failed upload stops the release", (t) => {
+  const unclear = publishToCrates(t, { status: "503" });
+  assert.notEqual(unclear.found.status, 0);
+  assert.match(unclear.found.stdout, /::error::Could not check whether crates\.io has quality 4\.0\.0 \(HTTP 503\)\./);
+
+  const { result, published } = publishToCrates(t, { fail: "quality" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout, /::error::Could not publish quality\./);
+  assert.deepEqual(published, ["publish --locked --no-verify --package quality"]);
 });
 
 test("the released binary publishes itself, and only a verified stable release is promoted", () => {
   const publish = job("publish");
-  assert.match(publish, /needs: \[prepare, build, prepublish-smoke, npm-verify\]/);
+  assert.match(publish, /needs: \[prepare, build, prepublish-smoke, npm-verify, crates-publish\]/);
   assert.match(publish, /release publish --package quality --assets release --no-promote/);
   const promote = job("promote-major-tag");
   assert.match(promote, /release promote --package quality/);
@@ -294,6 +397,8 @@ test("the released binary publishes itself, and only a verified stable release i
     "npm-test",
     "npm-publish",
     "npm-verify",
+    "crates-verify",
+    "crates-publish",
     "action-smoke",
   ]) {
     assert.doesNotMatch(job(name), /contents: write/);

@@ -2,10 +2,10 @@ use std::fmt;
 
 use serde_json::{Map, Value, json};
 
-use crate::ignored::is_ignored;
-use crate::parser::{Syntax, parse};
-use crate::rules::{Rule, Severity};
-use crate::text::is_space;
+use super::ignored::is_ignored;
+use super::parser::{Syntax, parse};
+use super::rules::{Rule, Severity};
+use super::text::is_space;
 
 const CONVENTIONAL: &str = "@commitlint/config-conventional";
 

@@ -4,11 +4,11 @@
     "includes": [
       "!target",
       "!apps/site/public/og/manifest.json",
-      "!crates/commit-rules/tests/fixtures/commitlint.json",
+      "!crates/quality-cli/tests/fixtures/commitlint.json",
       "!playground/fixture",
-      "!templates/github-actions.yml",
-      "!templates/github-actions-shared.yml",
-      "!templates/github-release.yml"
+      "!crates/quality-cli/templates/github-actions.yml",
+      "!crates/quality-cli/templates/github-actions-shared.yml",
+      "!crates/quality-cli/templates/github-release.yml"
     ]
   },
   "vcs": {

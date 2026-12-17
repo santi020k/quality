@@ -1,6 +1,6 @@
 * @santi020k
 
 /.github/ @santi020k
-/crates/commit-rules/ @santi020k
+/crates/quality-cli-alias/ @santi020k
 /crates/quality-cli/ @santi020k
 /packages/action/ @santi020k

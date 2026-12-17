@@ -1,4 +1,4 @@
-use crate::text::{is_space, lines};
+use super::text::{is_space, lines};
 
 const SCISSORS: &str = "------------------------ >8 ------------------------";
 

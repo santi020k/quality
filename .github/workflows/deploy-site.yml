@@ -75,7 +75,7 @@ jobs:
           restore-keys: deploy-site-rust-${{ runner.os }}-
       - name: Build Quality
         if: steps.release.outputs.eligible == 'true'
-        run: cargo build --locked --package quality-cli
+        run: cargo build --locked --package quality
       - name: Find what changed since the last deployment
         id: plan
         if: steps.release.outputs.eligible == 'true'

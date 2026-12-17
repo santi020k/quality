@@ -1157,11 +1157,19 @@ fn invokes_quality_check(command: &str) -> bool {
         {
             return true;
         }
+        let mut args = &words[index + 1..];
+        // `cargo run --package quality [options] -- check` passes what follows `--`.
+        if index > 0 && matches!(words[index - 1], "-p" | "--package") {
+            args = args
+                .iter()
+                .position(|word| *word == "--")
+                .map_or(&[][..], |separator| &args[separator + 1..]);
+        }
         Path::new(word)
             .file_name()
             .is_some_and(|name| name == "quality" || name == "quality-cli")
             && matches!(
-                &words[index + 1..],
+                args,
                 ["check", ..]
                     | ["--root=." | "--root=./", "check", ..]
                     | ["--root", "." | "./", "check", ..]
@@ -1365,6 +1373,7 @@ mod tests {
             r"quality --root /tmp/my\ repo pull",
             "quality --root=. pull -- --ff-only",
             "cargo run -q -p quality-cli -- --root . pull",
+            "cargo run -q -p quality -- --root . pull",
             "quality --root . ci local",
             r#"concurrently "quality --root '/tmp/my repo' pull" "echo done""#,
             "npm test && quality hooks run pre-push",

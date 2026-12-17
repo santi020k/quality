@@ -41,7 +41,7 @@ pub fn generate(root: &Path, options: GithubWorkflowOptions) -> Result<PathBuf> 
             "ubuntu-latest"
         };
         let setup = project_setup(&project, install_command);
-        include_str!("../../../templates/github-actions.yml")
+        include_str!("../templates/github-actions.yml")
             .replace("__QUALITY_RUNNER__", runner)
             .replace("__QUALITY_PROJECT_SETUP__", &setup)
             .replace("__QUALITY_INSTALL_COMMAND__", install_command)
@@ -76,7 +76,7 @@ fn render_shared(
     } else {
         "      pnpm-version: \"11.22.0\""
     };
-    let mut workflow = include_str!("../../../templates/github-actions-shared.yml")
+    let mut workflow = include_str!("../templates/github-actions-shared.yml")
         .replace("__QUALITY_SHARED_REF__", reference)
         .replace("__QUALITY_NODE_INPUT__", node_input)
         .replace("__QUALITY_PNPM_INPUT__", pnpm_input)

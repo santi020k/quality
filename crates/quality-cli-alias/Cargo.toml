@@ -1,0 +1,32 @@
+# `cargo install quality-cli` installs the same `quality` command as `cargo install quality`:
+# this crate only starts the `quality` crate of the same version, in crates/quality-cli.
+[package]
+name = "quality-cli"
+version = "4.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Installs the quality command: one fast code-quality workflow for multi-platform projects"
+license = "MIT"
+readme = "README.md"
+keywords = ["lint", "swift", "kotlin", "android", "ci"]
+categories = ["command-line-utilities", "development-tools"]
+repository = "https://github.com/santi020k/quality"
+homepage = "https://quality.santi020k.com"
+include = ["/src/main.rs", "/LICENSE", "/README.md"]
+
+# `cargo binstall quality-cli` downloads the same release binary as `cargo binstall quality`.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/quality-{ target }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/quality-{ target }.zip"
+pkg-fmt = "zip"
+
+[[bin]]
+name = "quality"
+path = "src/main.rs"
+
+[dependencies]
+quality = { path = "../quality-cli", version = "=4.0.0" }

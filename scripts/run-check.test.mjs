@@ -44,7 +44,7 @@ process.exitCode = 7;
     });
     assert.equal(result.status, 7, result.stderr);
     assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), {
-      args: ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "check", ...args, ...expected],
+      args: ["run", "--locked", "--quiet", "--package", "quality", "--", "check", ...args, ...expected],
       salt: { inherited: "upstream-runtime", node: process.version },
     });
   }

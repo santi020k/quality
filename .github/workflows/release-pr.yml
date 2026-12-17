@@ -37,4 +37,4 @@ jobs:
       - name: Prepare versions and update the pull request
         env:
           GH_TOKEN: ${{ github.token }}
-        run: cargo run --locked --quiet --package quality-cli -- release pr
+        run: cargo run --locked --quiet --package quality -- release pr

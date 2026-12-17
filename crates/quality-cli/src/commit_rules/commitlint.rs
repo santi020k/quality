@@ -1,11 +1,12 @@
 //! Compares every result with the one recorded from Commitlint itself.
 //!
-//! `COMMIT_RULES_FIXTURES` can name a larger file written by `fixtures/generate.mjs`.
+//! `COMMIT_RULES_FIXTURES` can name a larger file written by `tests/fixtures/commitlint.mjs`.
 
 use std::{env, fs};
 
-use commit_rules::{Policy, Problem, Report};
 use serde_json::Value;
+
+use super::{Policy, Problem, Report};
 
 const FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -43,7 +44,7 @@ fn results_match_commitlint() {
             compared += 1;
             if actual != expected {
                 differences.push(format!(
-                    "{}\n{message:?}\n  commitlint: {expected:?}\n  commit-rules: {actual:?}",
+                    "{}\n{message:?}\n  commitlint: {expected:?}\n  quality: {actual:?}",
                     suite["configuration"]
                 ));
             }

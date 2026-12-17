@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::text::is_space;
+use super::text::is_space;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Case {

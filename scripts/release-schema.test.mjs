@@ -91,7 +91,7 @@ for (const command of ["check", "status"]) {
   test(`the report schema describes release ${command}`, () => {
     const result = spawnSync(
       "cargo",
-      ["run", "--locked", "--quiet", "--package", "quality-cli", "--", "release", command, "--format", "json"],
+      ["run", "--locked", "--quiet", "--package", "quality", "--", "release", command, "--format", "json"],
       { encoding: "utf8" },
     );
     const report = JSON.parse(result.stdout);
@@ -146,19 +146,7 @@ test("the report schema describes commit check", () => {
   ]) {
     const result = spawnSync(
       "cargo",
-      [
-        "run",
-        "--locked",
-        "--quiet",
-        "--package",
-        "quality-cli",
-        "--",
-        "commit",
-        "check",
-        ...source,
-        "--format",
-        "json",
-      ],
+      ["run", "--locked", "--quiet", "--package", "quality", "--", "commit", "check", ...source, "--format", "json"],
       { encoding: "utf8" },
     );
     const report = JSON.parse(result.stdout);

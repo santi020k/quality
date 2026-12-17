@@ -72,6 +72,11 @@ release:
         - file: packages/action/package.json
         - file: crates/quality-cli/Cargo.toml
           pattern: '^version = "{version}"$'
+        # The quality-cli alias on crates.io starts the quality crate of the same version.
+        - file: crates/quality-cli-alias/Cargo.toml
+          pattern: '^version = "{version}"$'
+        - file: crates/quality-cli-alias/Cargo.toml
+          pattern: '^quality = \{ path = "\.\./quality-cli", version = "={version}" \}$'
         - file: README.md
           pattern: "v{version}"
           every: true
@@ -96,13 +101,12 @@ release:
           pattern: "v{version}"
           every: true
       paths:
-        - crates/commit-rules
         - crates/quality-cli
+        - crates/quality-cli-alias
         - packages/action
         - actions
         - action.yml
         - install.sh
-        - templates
         - install.ps1
         - npm
         - scripts/npm-packages.mjs
@@ -129,8 +133,7 @@ deploy:
   ignore:
     - Cargo.toml
     - Cargo.lock
-    - crates/commit-rules
-    - templates
+    - crates/quality-cli-alias
     - quality-impact.json
     - apps/site/tests
     - apps/site/playwright.config.ts

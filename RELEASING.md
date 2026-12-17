@@ -62,15 +62,17 @@ open a competing one.
    bundled Action against staged assets. It writes `@santi020k/quality` and a
    package for each binary with `scripts/npm-packages.mjs`, installs them on
    every platform, publishes them to npm, and waits until npm installs the new
-   version. Then it publishes checksums and provenance attestations, creates the
+   version. It builds the `quality` crate without a token, then publishes
+   `quality` and the `quality-cli` alias to crates.io. Then it publishes checksums and provenance attestations, creates the
    GitHub release, and tests the published Action. The binary being released runs `quality release publish`
    and, after the smoke test, `quality release promote`. Standard GitHub-hosted macOS runners build Apple
    binaries for this public repository.
 3. Confirm `vX.Y.Z`, each distributed artifact, and the moving major Action tag
    (for example `v4`) resolve to the intended merged commit, that npm serves
-   `@santi020k/quality` and its five binary packages at `X.Y.Z`.
+   `@santi020k/quality` and its five binary packages at `X.Y.Z`, and that
+   crates.io serves `quality` and `quality-cli` at `X.Y.Z`.
 4. Confirm the checksum-verifying installers, `pnpm add -D @santi020k/quality`,
-   the exact-version Action example, and deployed documentation against the
+   `cargo install quality --locked`, the exact-version Action example, and deployed documentation against the
    published tag. The site serves `install.sh` and `install.ps1` from `main`. Check homepage, docs,
    mobile navigation, theme changes, code tabs, and internal page transitions.
 5. Only after post-release verification, delete the release branch remotely and
@@ -138,6 +140,36 @@ After the release, deprecate each placeholder with
 If a release run fails after npm published some packages, use **Re-run failed
 jobs**. npm versions cannot be replaced, so the job publishes only the packages
 that npm does not have yet. A defect in a published package needs a new version.
+
+### Set up crates.io
+
+crates.io also publishes through trusted publishing, so no crates.io token is
+stored. The `crates-publish` job of `release.yml` runs in the `crates-io`
+environment, which deploys from `main` only, like `npm`. It publishes `quality`
+first, because `quality-cli` only starts the `quality` crate of the same version
+and depends on it with `=X.Y.Z`. Building a crate runs its build scripts, so
+`crates-verify` builds `quality` without a token, and `crates-publish` only
+uploads with `cargo publish --no-verify`.
+
+Trusted publishing cannot create a crate, so the first release of each crate is
+published by hand. Create the `crates-io` environment in the repository settings
+first. Then, after the release pull request merges, publish from the merged
+commit on `main` with a crates.io API token that has the `publish-new` scope:
+
+```bash
+cargo publish --locked --package quality
+cargo publish --locked --package quality-cli
+```
+
+On crates.io, open each crate's settings and add a trusted publisher for the
+`santi020k/quality` repository, the `release.yml` workflow, and the `crates-io`
+environment. Then revoke the token. If the Release workflow reached
+`crates-publish` first, it fails there; use **Re-run failed jobs** after the
+manual publish.
+
+crates.io keeps every version, like npm: a rerun publishes only the crates that
+crates.io does not have yet, and a defect needs a new version. `cargo yank`
+only stops new projects from choosing a version.
 
 ## Recovery
 
