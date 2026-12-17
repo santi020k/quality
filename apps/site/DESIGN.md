@@ -53,6 +53,14 @@ Check mark on an opaque plum square (`#291027`).
   links stay identical.
 - The existing Satteri Markdown processor applies protected external links at
   build time. Internal routes, fragments, and downloads keep native navigation.
+- `scripts/diagrams.mjs` draws guide diagrams from Markdown directives.
+  `:::flow[Caption]` wraps an ordered list of stages, each starting with a bold
+  title, with nested steps and a blockquote for a branch. `:::history[Caption]`
+  wraps a table of commits and deploy targets. Each becomes a captioned figure
+  that `global.css` draws in both themes; the list or table inside stays the
+  text alternative and what the Markdown endpoints, search, and language-model
+  files read. Leave a blank line before the closing `:::`, so the formatter
+  keeps it out of the table or quote. An unknown name or shape fails the build.
 
 ## Verification
 

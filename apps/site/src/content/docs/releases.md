@@ -13,11 +13,38 @@ repository without a `release` section is unaffected.
 
 ## How a release happens
 
-1. A pull request that users will notice adds a change file.
-2. When it merges, Quality opens a release pull request with the next versions
-   and changelogs, and updates it as more changes land.
-3. Merging that pull request publishes: npm packages first, then the tag and the
-   GitHub Release.
+:::flow[From a change file to a published release]
+
+1. **Change file** in a pull request
+
+   A pull request that users will notice adds one with `quality release add`. Its
+   check shows what merging it would release.
+
+2. **Release pull request** from `quality release pr`
+
+   After each merge, the workflow prepares the next versions and changelogs on
+   `release/next`, and updates its pull request as more changes land.
+
+3. **Merge** the release pull request
+
+   The workflow then runs `quality release publish` on the merged commit.
+
+4. **Publish** each unreleased version, dependencies first
+   1. npm packages
+   2. Wait until npm serves them
+   3. Annotated tag
+   4. Draft GitHub Release with assets
+   5. Make it public
+
+5. **Promote** the new version
+
+   The latest release mark, and the major tag when `major_tag` is on, move to it.
+   They only ever move forward.
+
+   > **With `--no-promote`**, `publish` stops after step 4. Test the published
+   > files, then run `quality release promote`. Quality releases itself this way.
+
+:::
 
 Running the same step again is safe. Quality reads what already exists before it
 writes, so a finished release changes nothing and an interrupted one continues.
@@ -238,6 +265,21 @@ earlier commit. Quality publishes itself this way. See its
 Run the failed workflow again on the same commit. Quality finds the tag or draft
 and continues from there. Never move a version tag. If the code needs a fix,
 release a new version.
+
+Before it writes, `publish` reads the tag and the GitHub Release of each version,
+and skips npm versions that are already published. This is what a run does in each
+state:
+
+| Version tag                                 | GitHub Release  | What `publish` does                         |
+| ------------------------------------------- | --------------- | ------------------------------------------- |
+| Missing                                     | Missing         | Creates an annotated tag, then the release  |
+| On this commit                              | Missing         | Creates the release                         |
+| On this commit                              | Draft           | Uploads the files, then makes it public     |
+| On this commit                              | Public          | Nothing if the files match, otherwise fails |
+| On another commit that declares the version | Any             | Nothing: an earlier commit released it      |
+| On another commit that does not             | Any             | Fails                                       |
+| Missing                                     | Draft or public | Fails: the release has no tag to verify     |
+| Cannot be read                              | Any             | Fails without writing                       |
 
 Releases created with the default workflow token do not start other workflows.
 If one must react to a new tag, use `RELEASE_TOKEN` or call it directly.

@@ -41,3 +41,10 @@ test("a heading Astro did not render fails the build instead of linking nowhere"
 test("plain text keeps identifiers and drops Markdown syntax", () => {
   assert.equal(plainText("**Use** [`quality.yml`](/configuration/) | `fail_level` |"), "Use quality.yml fail_level");
 });
+
+test("plain text keeps a diagram's caption and its content, without the directive", () => {
+  assert.equal(
+    plainText(":::flow[From a change file to a release]\n1. **Change file** in a pull request\n:::"),
+    "From a change file to a release 1. Change file in a pull request",
+  );
+});

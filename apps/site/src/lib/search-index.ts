@@ -23,6 +23,7 @@ const fence = /^\s*(```|~~~)/;
 export const plainText = (markdown: string) =>
   markdown
     .replace(/^\s*(```|~~~).*$/gm, " ")
+    .replace(/^\s*:{3,}[\w-]*(?:\[(.*)\])?.*$/gm, " $1 ")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/<[^>]+>/g, " ")

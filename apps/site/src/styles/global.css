@@ -504,6 +504,288 @@ input {
   border: 0;
   border-top: 1px solid hsl(var(--line));
 }
+
+/*
+ * Guide diagrams from `scripts/diagrams.mjs`. Each one is a captioned list or table, so its text
+ * is the text alternative; these rules only draw the rails, nodes, and connectors around it.
+ * Rules for the same element run from the least to the most specific.
+ */
+.docs-diagram {
+  container: diagram / inline-size;
+  margin: 2rem 0 2.25rem;
+  border: 1px solid hsl(var(--line));
+  border-top: 3px solid hsl(var(--brand));
+  border-radius: 1rem;
+  background: hsl(var(--surface));
+  padding: 1.25rem 1.5rem 1.5rem;
+}
+.docs-diagram figcaption {
+  margin: 0 0 1.35rem;
+  color: hsl(var(--brand));
+  font: 600 0.8125rem / 1.6 var(--ui-font-mono);
+}
+.docs-diagram figcaption code {
+  font-weight: 500;
+}
+.docs-flow ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.docs-flow li + li {
+  margin-top: 0;
+}
+/* Each stage hangs from a rail: a numbered node, then a line down to the next stage. */
+.docs-flow > ol {
+  display: grid;
+  gap: 1.6rem;
+  counter-reset: stage;
+}
+.docs-flow > ol > li {
+  position: relative;
+  counter-increment: stage;
+  padding: 0.2rem 0 0 3rem;
+}
+.docs-flow > ol > li::before {
+  content: counter(stage);
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid hsl(var(--brand));
+  border-radius: 50%;
+  background: hsl(var(--brand-soft));
+  color: hsl(var(--ink));
+  font: 600 0.8125rem / 1 var(--ui-font-mono);
+}
+.docs-flow > ol > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 2.4rem;
+  bottom: -1.2rem;
+  left: calc(1rem - 1px);
+  border-left: 2px solid hsl(var(--line));
+}
+/* A branch or a note leaves the main path. */
+.docs-flow li > blockquote {
+  margin: 0.85rem 0 0;
+  border: 1px dashed hsl(var(--brand));
+  border-radius: 0.75rem;
+  background: hsl(var(--brand-soft) / 0.35);
+  padding: 0.65rem 0.95rem;
+}
+.docs-flow li > blockquote p {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.65;
+}
+.docs-flow > ol > li > p {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.7;
+}
+.docs-flow > ol > li > p + p {
+  margin-top: 0.35rem;
+}
+.docs-flow-title {
+  margin-right: 0.15rem;
+  font-size: 1rem;
+}
+/* Steps inside a stage: a short rail of dots, which becomes a row of boxes when there is room. */
+.docs-flow li > ol {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+  border: 1px solid hsl(var(--line));
+  border-radius: 0.75rem;
+  background: hsl(var(--surface-muted));
+  padding: 0.85rem 1rem;
+}
+.docs-flow li > ol > li {
+  position: relative;
+  padding-left: 1.25rem;
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+.docs-flow li > ol > li::before {
+  content: "";
+  position: absolute;
+  top: 0.5em;
+  left: 0.1rem;
+  width: 0.6em;
+  height: 0.6em;
+  border-radius: 50%;
+  background: hsl(var(--brand));
+}
+.docs-flow li > ol > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 1.1em;
+  bottom: calc(-0.5rem - 0.5em);
+  left: calc(0.1rem + 0.3em - 0.5px);
+  border-left: 1px solid hsl(var(--brand) / 0.55);
+}
+@container diagram (min-width: 38rem) {
+  .docs-flow li > ol {
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: 1.4rem;
+    padding: 0.75rem;
+  }
+  .docs-flow li > ol > li {
+    display: grid;
+    place-items: center;
+    border: 1px solid hsl(var(--line));
+    border-radius: 0.6rem;
+    background: hsl(var(--surface));
+    padding: 0.55rem 0.5rem;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    overflow-wrap: break-word;
+    text-align: center;
+  }
+  .docs-flow li > ol > li::before {
+    display: none;
+  }
+  .docs-flow li > ol > li:not(:last-child)::after {
+    content: "→" / "";
+    top: 50%;
+    right: -1.4rem;
+    bottom: auto;
+    left: auto;
+    width: 1.4rem;
+    border: 0;
+    color: hsl(var(--ink-muted));
+    line-height: 1;
+    text-align: center;
+    transform: translateY(-50%);
+  }
+}
+
+/* A commit history: a rail of commits, a state for each target, and the commits it is compared across. */
+.docs-history table {
+  --cell-start: 1.5rem;
+  --cell-end: 0.65rem;
+  --state-dot: 0.55rem;
+  display: table;
+  overflow: visible;
+  /* Columns stay apart, so two shaded targets never read as one; rows meet to keep each band whole. */
+  border-spacing: 0.4rem 0;
+  border-collapse: separate;
+  table-layout: fixed;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.docs-history :is(th, td) {
+  /* Markers sit on the middle of a cell's first line, however its text wraps. */
+  --first-line: calc(0.6rem + 0.75em);
+  position: relative;
+  min-width: 0;
+  border-bottom: 0;
+  padding: 0.6rem var(--cell-end) 0.6rem var(--cell-start);
+  overflow-wrap: break-word;
+  vertical-align: top;
+}
+.docs-history thead th {
+  border-bottom: 1px solid hsl(var(--line));
+  vertical-align: bottom;
+}
+.docs-history th:first-child {
+  width: 44%;
+}
+.docs-history td[data-state] {
+  color: hsl(var(--ink));
+}
+.docs-history td[data-range] {
+  background: hsl(var(--brand-soft) / 0.6);
+}
+.docs-history td[data-range="base"] {
+  border-radius: 0.6rem 0.6rem 0 0;
+}
+.docs-history td[data-range="current"] {
+  border-radius: 0 0 0.6rem 0.6rem;
+}
+.docs-history td[data-state]::before {
+  content: "";
+  position: absolute;
+  top: var(--first-line);
+  left: var(--state-dot);
+  width: 0.6rem;
+  height: 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  transform: translateY(-50%);
+}
+.docs-history td[data-state="deployed"]::before {
+  background: hsl(var(--success));
+}
+.docs-history td[data-state="deploy"]::before {
+  background: hsl(var(--brand));
+}
+.docs-history td[data-state="failed"]::before {
+  background: hsl(var(--danger));
+}
+.docs-history td[data-state="skipped"]::before,
+.docs-history td[data-state="skip"]::before {
+  border-color: hsl(var(--ink-muted));
+}
+.docs-history tbody td:first-child {
+  color: hsl(var(--ink));
+}
+.docs-history tbody td:first-child::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: var(--first-line);
+  left: 0.3rem;
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 2px solid hsl(var(--brand));
+  border-radius: 50%;
+  background: hsl(var(--surface));
+  transform: translateY(-50%);
+}
+.docs-history tbody td:first-child::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(0.65rem - 1px);
+  border-left: 2px solid hsl(var(--line));
+}
+.docs-history tbody tr:first-child td:first-child::after {
+  top: var(--first-line);
+}
+.docs-history tbody tr:last-child td:first-child::after {
+  bottom: auto;
+  height: var(--first-line);
+}
+.docs-history tr[data-current] td:first-child {
+  font-weight: 600;
+}
+.docs-history tr[data-current] td:first-child::before {
+  background: hsl(var(--brand));
+}
+@container diagram (max-width: 26rem) {
+  .docs-history table {
+    --cell-start: 1.35rem;
+    --cell-end: 0.35rem;
+    --state-dot: 0.45rem;
+    border-spacing: 0.25rem 0;
+    font-size: 0.75rem;
+  }
+  .docs-history th:first-child {
+    width: 38%;
+  }
+}
+@media (max-width: 36rem) {
+  .docs-diagram {
+    padding: 1.1rem 1rem 1.25rem;
+  }
+}
 [data-theme="dark"] .astro-code,
 [data-theme="dark"] .astro-code span {
   color: var(--shiki-dark) !important;

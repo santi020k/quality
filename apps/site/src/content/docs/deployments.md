@@ -12,11 +12,57 @@ You keep your own deploy commands, credentials, and rollback. Quality decides wh
 targets need them, builds those targets once with Turborepo, and runs the commands in
 the right order. Nothing here runs during `quality check`.
 
+:::flow[One deployment run]
+
+1. **Plan** with `quality deploy plan`
+
+   Compares each target with its own last successful deployment. It needs only Git
+   and GitHub, so a workflow can stop before it installs anything.
+
+2. **Build** with `quality deploy build`
+
+   One Turborepo run builds every selected target. `run` builds too, unless you pass
+   `--skip-build`.
+
+3. **Run** with `quality deploy run`
+
+   Each target runs its steps in order. A target waits for the targets in its `after`
+   list, and the others deploy at the same time.
+
+4. **Check** the live site
+
+   When the target has a `check`, its `urls` must answer and its `revision_url` must
+   name the deployed commit.
+
+5. **Record** a GitHub deployment
+
+   Named after the environment and the target, such as `production-web`. The next
+   plan compares the target with this commit.
+
+   > **If a step or a check fails,** nothing is recorded. The target stays pending,
+   > and the next run deploys it again.
+
+:::
+
 ## How a target is selected
 
 Each target is compared with the commit of its own last successful deployment, not
 with the previous push. If the API fails to deploy, it stays pending until it
 succeeds, even when the next commit only changes the README.
+
+:::history[What the fourth push deploys. Each column is shaded from that target's last successful deployment.]
+
+| Commit on `main`                 | `api`                          | `web`                           |
+| -------------------------------- | ------------------------------ | ------------------------------- |
+| `a1` Change the API and the site | Deployed                       | Deployed                        |
+| `b2` Change the site             | Skipped                        | Deployed                        |
+| `c3` Change the API              | Failed                         | Skipped                         |
+| `d4` Edit the README, this push  | **Deploy**: changed since `a1` | **Skip**: no changes since `b2` |
+
+:::
+
+Compared with the previous push, `d4` changes only the README, and the API change in
+`c3` would never go out.
 
 A target is deployed when one of these changed since then:
 
