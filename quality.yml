@@ -167,12 +167,8 @@ hooks:
   commit-msg:
     steps:
       - name: Validate commit message
-        command: pnpm
-        args:
-          - exec
-          - commitprompt
-          - validate
-          - --input
+        command: quality
+        args: [commit, check]
         pass_hook_args: true
   pre-pull:
     steps:

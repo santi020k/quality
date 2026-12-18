@@ -83,15 +83,15 @@
     },
     "/commands/": {
       "alt": "Commands — Quality by santi020k",
-      "description": "Command reference for the Quality CLI.",
+      "description": "Every Quality CLI command, from init and check to hooks, release, and deploy.",
       "images": [
         {
           "format": "webp",
           "height": 630,
           "output": "commands.webp",
           "primary": true,
-          "url": "/og/pages/commands.webp?v=1f9db9b0d945",
-          "version": "1f9db9b0d945",
+          "url": "/og/pages/commands.webp?v=c41b67aa49c9",
+          "version": "c41b67aa49c9",
           "width": 1200
         }
       ],
