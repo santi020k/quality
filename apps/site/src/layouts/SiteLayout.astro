@@ -105,8 +105,10 @@ const site = defineSite({
   siteUrl: publicSiteUrl,
   twitter: { creator: "@santi020k", site: "@santi020k" },
 });
+// Documentation pages change with every release and have no publication date, so Open Graph
+// calls them websites: an Open Graph article needs article:published_time. Their structured
+// data above still describes them as TechArticle pages.
 const page = site.page({
-  ...(pageType === "article" ? { article: { section: "Documentation" } } : {}),
   authors: ["quality contributors"],
   canonical,
   description,
@@ -114,7 +116,7 @@ const page = site.page({
   pathname: Astro.url.pathname,
   robots: { index: true, maxImagePreview: "large", maxSnippet: -1, maxVideoPreview: -1 },
   title,
-  type: pageType,
+  type: "website",
 });
 ---
 

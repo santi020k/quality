@@ -152,10 +152,10 @@ test("deployment checks, artifacts, and secrets remain bound to an eligible main
   assert.match(workflow, /workflow_run:\n {4}workflows: \[Release\]\n {4}types: \[completed\]\n {4}branches: \[main\]/);
   assert.match(workflow, /github.event.workflow_run.conclusion == 'success'/);
   assert.match(workflow, /github.event.workflow_run.head_repository.full_name == github.repository/);
-  assert.equal(workflow.match(/ref: \$\{\{ needs.plan.outputs.sha \}\}/g)?.length, 3);
+  assert.equal(workflow.match(/ref: \$\{\{ needs.plan.outputs.sha \}\}/g)?.length, 4);
   assert.equal(workflow.match(/if: steps.current.outputs.ready == 'true'/g)?.length, 2);
   assert.match(workflow, /group: deploy-site-production\n {2}cancel-in-progress: false/);
-  assert.deepEqual(Object.keys(jobs), ["plan", "build", "prepare-deploy-toolchain", "deploy"]);
+  assert.deepEqual(Object.keys(jobs), ["plan", "build", "prepare-deploy-toolchain", "deploy", "inspect"]);
   for (const name of ["build", "prepare-deploy-toolchain"]) {
     assert.match(jobs[name], /^ {4}if: github\.ref == 'refs\/heads\/main' && needs\.plan\.outputs\.deploy == 'true'$/m);
   }
@@ -166,7 +166,7 @@ test("only the verified-release plan job reads workflow runs, and only the deplo
   assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
   assert.match(jobs.plan, /permissions:\n {6}contents: read\n {6}actions: read\n {6}deployments: read\n/);
   assert.match(jobs.deploy, /permissions:\n {6}contents: read\n {6}deployments: write\n {6}id-token: write\n/);
-  for (const name of ["plan", "build", "prepare-deploy-toolchain"]) {
+  for (const name of ["plan", "build", "prepare-deploy-toolchain", "inspect"]) {
     assert.doesNotMatch(jobs[name], /id-token|secrets\.|Infisical|deployments: write/, name);
   }
   // The build runs repository code, so it gets no token that could reach the secrets.
@@ -178,6 +178,20 @@ test("only the verified-release plan job reads workflow runs, and only the deplo
     positions.join(),
   );
   assert.match(jobs.deploy, /test -n "\$CLOUDFLARE_ACCOUNT_ID"\n {10}test -n "\$CLOUDFLARE_API_TOKEN"\n/);
+});
+
+test("the live metadata check runs after a deployment, without secrets", () => {
+  const { jobs } = workflowJobs();
+  assert.match(jobs.deploy, /outputs:\n {6}deployed: \$\{\{ steps\.current\.outputs\.ready \}\}\n/);
+  assert.match(jobs.inspect, /^ {4}needs: \[plan, deploy\]$/m);
+  // A deploy job that a newer commit superseded deploys nothing, so there is nothing to inspect.
+  assert.match(jobs.inspect, /^ {4}if: needs\.deploy\.outputs\.deployed == 'true'$/m);
+  assert.match(jobs.inspect, /permissions:\n {6}contents: read\n {4}steps:/);
+  assert.match(jobs.inspect, /sparse-checkout: \/actions\/inspect-metadata\//);
+  assert.match(
+    jobs.inspect,
+    /uses: \.\/actions\/inspect-metadata\n {8}with:\n {10}urls: https:\/\/quality\.santi020k\.com\/\n {10}sitemap: true\n/,
+  );
 });
 
 test("the plan selects the site from its inputs, and the deploy job only carries it out", () => {
