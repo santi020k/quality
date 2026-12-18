@@ -30,10 +30,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v4.0.1
+      - uses: santi020k/quality@v4.1.0
         id: quality
         with:
-          version: v4.0.1
+          version: v4.1.0
           changed-only: true
           report-level: warning
           fail-level: warning
@@ -50,7 +50,7 @@ jobs:
 
 Omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v4.0.1`);
+(for example `v4.1.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
 to follow the latest release. Downloaded and cached exact-version binaries are
 checked with `quality --version` before checks run.
@@ -82,7 +82,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v4.0.1
+- uses: santi020k/quality@v4.1.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -113,7 +113,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.0.1 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.1.0 --locked'
 ```
 
 The generated workflow:
@@ -255,7 +255,7 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v4.0.1
+      quality-version: v4.1.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       quality-cache: true

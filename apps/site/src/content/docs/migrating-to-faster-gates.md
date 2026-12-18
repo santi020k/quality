@@ -24,13 +24,13 @@ you commit a configuration that uses them**, in one change:
 
   ```bash
   curl --proto '=https' --tlsv1.2 -fsSL \
-    https://raw.githubusercontent.com/santi020k/quality/v4.0.1/install.sh \
-    | sh -s -- santi020k/quality v4.0.1
+    https://raw.githubusercontent.com/santi020k/quality/v4.1.0/install.sh \
+    | sh -s -- santi020k/quality v4.1.0
   ```
 
-- The Action reference and its `version` input (`santi020k/quality@v4.0.1`).
+- The Action reference and its `version` input (`santi020k/quality@v4.1.0`).
 - If the reusable pnpm workflow installs Quality, update its commit SHA and set
-  `quality-version` to `v4.0.1`.
+  `quality-version` to `v4.1.0`.
 - If you use `setup-pnpm` directly, update its commit SHA and upgrade the
   separate step that installs Quality. Only the reusable workflow accepts
   `quality-version`.
@@ -116,7 +116,7 @@ jobs:
     uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@<reviewed-release-commit-sha>
     with:
       fetch-depth: 0
-      quality-version: v4.0.1
+      quality-version: v4.1.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       quality-cache: true

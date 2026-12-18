@@ -39,12 +39,12 @@ curl -fsSL https://quality.santi020k.com/install.sh | sh
 It installs the latest release. To install a version, pass it to the script:
 
 ```bash
-curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v4.0.1
+curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v4.1.0
 ```
 
 Set `QUALITY_INSTALL_DIR` to use another directory. To run the installer from
 the release itself, as `.quality-version` mismatch messages do, download it from
-`https://raw.githubusercontent.com/santi020k/quality/v4.0.1/install.sh`.
+`https://raw.githubusercontent.com/santi020k/quality/v4.1.0/install.sh`.
 
 ### Windows x86-64
 
@@ -57,13 +57,13 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 It installs the latest release. To install a version, set it first, like
-`$env:QUALITY_VERSION = "v4.0.1"`. Set `QUALITY_INSTALL_DIR` to use another
+`$env:QUALITY_VERSION = "v4.1.0"`. Set `QUALITY_INSTALL_DIR` to use another
 folder, or `QUALITY_NO_MODIFY_PATH=1` to leave `Path` as it is. Terminals that
 were already open need a restart to see the new `Path`.
 
 To install by hand, download `quality-x86_64-pc-windows-msvc.zip` and its
 matching `.zip.sha256` file from
-[the v4.0.1 release](https://github.com/santi020k/quality/releases/tag/v4.0.1).
+[the v4.1.0 release](https://github.com/santi020k/quality/releases/tag/v4.1.0).
 Open PowerShell in the download folder and run the whole block to verify
 the checksum before extracting the CLI.
 

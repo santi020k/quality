@@ -1,5 +1,13 @@
 # @quality/site
 
+## 0.7.1
+
+### Patch Changes
+
+- Document `max_output_bytes`, which raises the output limit for one task, and how much output `santi-og audit --json` prints on a large site. ([#82](https://github.com/santi020k/quality/pull/82))
+
+- Documentation pages use the Open Graph type `website` instead of `article`, because they have no publication date, and the commands page has a longer description. Their structured data still describes them as `TechArticle` pages. ([#81](https://github.com/santi020k/quality/pull/81))
+
 ## 0.7.0
 
 ### Minor Changes
