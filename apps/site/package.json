@@ -25,7 +25,7 @@
     "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.66.0",
     "@santi020k/astro-doctor": "2.0.0",
-    "@santi020k/og": "2.0.0",
+    "@santi020k/og": "2.0.1",
     "github-slugger": "2.0.0",
     "typescript": "^6.0.3"
   }
