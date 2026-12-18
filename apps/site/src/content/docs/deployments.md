@@ -230,8 +230,8 @@ jobs:
       - name: Install Quality
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
-            https://raw.githubusercontent.com/santi020k/quality/v4.0.1/install.sh \
-            | sh -s -- santi020k/quality v4.0.1
+            https://raw.githubusercontent.com/santi020k/quality/v4.1.0/install.sh \
+            | sh -s -- santi020k/quality v4.1.0
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Find what changed

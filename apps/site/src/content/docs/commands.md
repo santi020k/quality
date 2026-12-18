@@ -512,7 +512,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.0.1 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.1.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

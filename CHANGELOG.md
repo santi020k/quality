@@ -3,6 +3,16 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.1.0
+
+### Minor Changes
+
+- Raise the output limit for one task or custom adapter with `max_output_bytes`. Quality keeps the larger of it and `--max-output-bytes`, so a structured report that grows with the repository, such as `santi-og audit --json` on a large site, is not cut short. See [tasks](https://quality.santi020k.com/configuration/#repository-tasks). ([#82](https://github.com/santi020k/quality/pull/82))
+
+### Patch Changes
+
+- `quality stack check` recommends OG 2.0.1, which measures WebP social images correctly, so a project on OG 2.0.1 is no longer reported as newer than the tested version. ([#84](https://github.com/santi020k/quality/pull/84))
+
 ## 4.0.1
 
 ### Patch Changes

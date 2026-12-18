@@ -42,9 +42,9 @@ Website and documentation: <https://quality.santi020k.com>
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v4.0.1
+- uses: santi020k/quality@v4.1.0
   with:
-    version: v4.0.1
+    version: v4.1.0
     changed-only: true
     fail-fast: true
     report-level: warning
@@ -133,7 +133,7 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v4.0.1`, or set `$env:QUALITY_VERSION = "v4.0.1"` before PowerShell runs
+`sh -s -- v4.1.0`, or set `$env:QUALITY_VERSION = "v4.1.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
@@ -584,7 +584,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.0.1 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.1.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:
