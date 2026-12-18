@@ -54,7 +54,8 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             PR_TITLE=$(gh pr view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
           fi
-          if ! npm exec --yes --package @santi020k/quality@4 -- quality commit check --message "$PR_TITLE"; then
+          # `--message=` keeps a title that starts with "-" from being read as an option.
+          if ! npm exec --yes --package @santi020k/quality@4 -- quality commit check --message="$PR_TITLE"; then
             echo "::error::Use a Conventional Commit title, for example: feat: add repository-aware checks"
             exit 1
           fi
