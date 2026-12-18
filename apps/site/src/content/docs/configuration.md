@@ -87,6 +87,20 @@ direct child only. Output collection is bounded even when another process keeps
 an inherited pipe open. If tree cleanup fails, the report includes recovery
 guidance and the check remains failed.
 
+Each analyzer keeps at most `--max-output-bytes` of output, 1 MiB by default. A
+structured report cut short cannot be parsed, so a task or custom adapter whose
+report grows with the repository can set `max_output_bytes` to the bytes it
+needs. Quality keeps the larger of that and `--max-output-bytes`:
+
+```yaml
+tasks:
+  og-audit:
+    command: pnpm
+    args: [--silent, exec, santi-og, audit, --json]
+    parser: santi-og-json
+    max_output_bytes: 4194304 # 4 MiB
+```
+
 ### Order, inputs, and the result cache
 
 A gate split into several tasks runs them in parallel. Declare `depends_on` when

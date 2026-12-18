@@ -163,3 +163,58 @@ fn analyzer_output_is_capped_and_reported_as_truncated() {
             .contains("output truncated after 16 bytes")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_task_output_limit_raises_the_run_limit_for_that_task_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let noisy = temp.path().join("noisy");
+    fs::write(&noisy, "#!/bin/sh\nprintf 'abcdefghijklmnopqrstuvwxyz'\n").unwrap();
+    fs::set_permissions(&noisy, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        concat!(
+            "version: 1\ntasks:\n",
+            "  roomy:\n    command: ./noisy\n    max_output_bytes: 64\n",
+            "  capped:\n    command: ./noisy\n",
+            "  small:\n    command: ./noisy\n    max_output_bytes: 8\n",
+        ),
+    )
+    .unwrap();
+
+    let output = quality(
+        temp.path(),
+        &["check", "--format", "json", "--max-output-bytes", "16"],
+    );
+
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = |tool: &str| {
+        report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|result| result["tool"] == tool)
+            .unwrap()
+            .clone()
+    };
+    // The report leaves out `output_truncated` when the output is whole.
+    assert!(result("roomy").get("output_truncated").is_none());
+    assert!(
+        result("roomy")["output"]
+            .as_str()
+            .unwrap()
+            .contains("abcdefghijklmnopqrstuvwxyz")
+    );
+    assert_eq!(result("capped")["output_truncated"], true);
+    // A smaller limit on a task never lowers the run's limit.
+    assert_eq!(result("small")["output_truncated"], true);
+    assert!(
+        result("small")["output"]
+            .as_str()
+            .unwrap()
+            .contains("output truncated after 16 bytes")
+    );
+}

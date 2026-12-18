@@ -174,6 +174,9 @@ pub struct ExternalToolConfig {
     pub install_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// Most bytes of output to keep, when more than `--max-output-bytes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_bytes: Option<usize>,
 }
 
 /// A repository-defined quality gate. Tasks run for `quality check` only and
@@ -198,6 +201,11 @@ pub struct TaskConfig {
     pub parser: DiagnosticParser,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// Most bytes of output to keep, when more than `--max-output-bytes`. A
+    /// structured report cut short cannot be parsed, so a task whose report
+    /// grows with the repository sets the limit it needs here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_bytes: Option<usize>,
     /// Tasks that must pass before this one starts. A failed or skipped
     /// dependency skips this task.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -352,6 +360,7 @@ impl Config {
             }
             validate_extensions(id, "task", &task.extensions)?;
             validate_timeout(id, task.timeout_seconds)?;
+            validate_max_output_bytes(id, task.max_output_bytes)?;
             for dependency in &task.depends_on {
                 if dependency == id {
                     anyhow::bail!("task `{id}` cannot depend on itself");
@@ -399,6 +408,7 @@ impl Config {
             }
             validate_extensions(id, "custom tool", &tool.extensions)?;
             validate_timeout(id, tool.timeout_seconds)?;
+            validate_max_output_bytes(id, tool.max_output_bytes)?;
         }
         for (event, hook) in &self.hooks {
             validate_hook_event(event)?;
@@ -566,6 +576,13 @@ pub(crate) fn validate_working_directory(id: &str, directory: &Path) -> Result<(
 fn validate_timeout(id: &str, timeout_seconds: Option<u64>) -> Result<()> {
     if timeout_seconds == Some(0) {
         anyhow::bail!("timeout_seconds for `{id}` must be greater than zero");
+    }
+    Ok(())
+}
+
+fn validate_max_output_bytes(id: &str, max_output_bytes: Option<usize>) -> Result<()> {
+    if max_output_bytes == Some(0) {
+        anyhow::bail!("max_output_bytes for `{id}` must be greater than zero");
     }
     Ok(())
 }
@@ -837,6 +854,7 @@ fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskC
         config_files: Vec::new(),
         parser: DiagnosticParser::Generic,
         timeout_seconds: None,
+        max_output_bytes: None,
         depends_on: Vec::new(),
         inputs: Vec::new(),
         cache: None,
@@ -911,6 +929,7 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
         ],
         parser: DiagnosticParser::Generic,
         timeout_seconds: None,
+        max_output_bytes: None,
         depends_on: Vec::new(),
         inputs: Vec::new(),
         cache: None,
@@ -962,6 +981,7 @@ fn pawl_task(manager: &str) -> TaskConfig {
         config_files: Vec::new(),
         parser: DiagnosticParser::PawlJson,
         timeout_seconds: None,
+        max_output_bytes: None,
         depends_on: Vec::new(),
         inputs: Vec::new(),
         cache: None,
@@ -1465,6 +1485,31 @@ hooks:
             assert!(
                 Config::load_or_default(directory.path()).is_err(),
                 "must reject {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_limits_must_be_greater_than_zero() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("quality.yml");
+        for (text, id) in [
+            (
+                "version: 1\ntasks:\n  report:\n    command: report\n    max_output_bytes: 0\n",
+                "report",
+            ),
+            (
+                "version: 1\ncustom:\n  scanner:\n    command: scanner\n    max_output_bytes: 0\n",
+                "scanner",
+            ),
+        ] {
+            fs::write(&path, text).unwrap();
+            let error = Config::load_or_default(directory.path()).unwrap_err();
+            assert!(
+                format!("{error:#}").contains(&format!(
+                    "max_output_bytes for `{id}` must be greater than zero"
+                )),
+                "{error:#}"
             );
         }
     }

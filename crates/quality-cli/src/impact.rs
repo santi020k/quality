@@ -381,6 +381,7 @@ fn execute_plan(
                     node.command, plan.config_path
                 ),
                 timeout_seconds: None,
+                max_output_bytes: None,
                 depends_on: node.depends_on.clone(),
                 cache: cacheable.then(|| CacheSpec {
                     inputs: declared
