@@ -73,8 +73,8 @@ importers:
         specifier: 2.0.0
         version: 2.0.0(supports-color@10.2.2)
       '@santi020k/og':
-        specifier: 2.0.0
-        version: 2.0.0(@types/node@26.6.6)
+        specifier: 2.0.1
+        version: 2.0.1(@types/node@26.6.6)
       github-slugger:
         specifier: 2.0.0
         version: 2.0.0
@@ -1427,8 +1427,8 @@ packages:
       '@rive-app/canvas':
         optional: true
 
-  '@santi020k/og@2.0.0':
-    resolution: {integrity: sha512-Q+BVMcRi8yDFIUxYAmfRueQx7Gdmnm7fcLZDB7hSYwLWicqel811SeM5QbETbksxv7qZu/nL7wYLDSSOAs8Rig==}
+  '@santi020k/og@2.0.1':
+    resolution: {integrity: sha512-YkXGcVV0JJ4/bk47GllTGsp5yAiNXtWiEyS/eYEJtFEGHuEr84aWRPnU9LmUfz6b0iMwQsNJUrl4Z2Jcc2DlBg==}
     engines: {node: '>=22.18.0'}
     hasBin: true
     peerDependencies:
@@ -4664,7 +4664,7 @@ snapshots:
       '@lucide/icons': 1.90.0
       libphonenumber-js: 1.13.18
 
-  '@santi020k/og@2.0.0(@types/node@26.6.6)':
+  '@santi020k/og@2.0.1(@types/node@26.6.6)':
     dependencies:
       '@fontsource-variable/inter': 5.3.2
       '@fontsource-variable/jetbrains-mono': 5.3.1

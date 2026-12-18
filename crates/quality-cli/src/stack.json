@@ -48,7 +48,7 @@
       "repository": "santi020k/og",
       "use": "always",
       "packages": ["@santi020k/og"],
-      "recommended": "2.0.0"
+      "recommended": "2.0.1"
     },
     {
       "id": "lumen",

@@ -1,5 +1,5 @@
 {
-  "generatorVersion": "2.0.0",
+  "generatorVersion": "2.0.1",
   "routes": {
     "/": {
       "alt": "One command. Every tool. — Quality by santi020k",
@@ -10,8 +10,8 @@
           "height": 630,
           "output": "index.webp",
           "primary": true,
-          "url": "/og/pages/index.webp?v=b56259d0cb84",
-          "version": "b56259d0cb84",
+          "url": "/og/pages/index.webp?v=aa7f406bfe5e",
+          "version": "aa7f406bfe5e",
           "width": 1200
         }
       ],
@@ -30,8 +30,8 @@
           "height": 630,
           "output": "adapters.webp",
           "primary": true,
-          "url": "/og/pages/adapters.webp?v=ae64aab82e14",
-          "version": "ae64aab82e14",
+          "url": "/og/pages/adapters.webp?v=a092116afa3b",
+          "version": "a092116afa3b",
           "width": 1200
         }
       ],
@@ -50,8 +50,8 @@
           "height": 630,
           "output": "ai-agents.webp",
           "primary": true,
-          "url": "/og/pages/ai-agents.webp?v=4c78731a812e",
-          "version": "4c78731a812e",
+          "url": "/og/pages/ai-agents.webp?v=2d68155006e8",
+          "version": "2d68155006e8",
           "width": 1200
         }
       ],
@@ -70,8 +70,8 @@
           "height": 630,
           "output": "changed-files-and-baselines.webp",
           "primary": true,
-          "url": "/og/pages/changed-files-and-baselines.webp?v=77ce6f29ed45",
-          "version": "77ce6f29ed45",
+          "url": "/og/pages/changed-files-and-baselines.webp?v=4996a0bd104e",
+          "version": "4996a0bd104e",
           "width": 1200
         }
       ],
@@ -90,8 +90,8 @@
           "height": 630,
           "output": "commands.webp",
           "primary": true,
-          "url": "/og/pages/commands.webp?v=c41b67aa49c9",
-          "version": "c41b67aa49c9",
+          "url": "/og/pages/commands.webp?v=dfb0c220c3ac",
+          "version": "dfb0c220c3ac",
           "width": 1200
         }
       ],
@@ -110,8 +110,8 @@
           "height": 630,
           "output": "compatibility.webp",
           "primary": true,
-          "url": "/og/pages/compatibility.webp?v=06ef6f11df22",
-          "version": "06ef6f11df22",
+          "url": "/og/pages/compatibility.webp?v=bc5db1d6c5a9",
+          "version": "bc5db1d6c5a9",
           "width": 1200
         }
       ],
@@ -130,8 +130,8 @@
           "height": 630,
           "output": "configuration.webp",
           "primary": true,
-          "url": "/og/pages/configuration.webp?v=06afb87ee77d",
-          "version": "06afb87ee77d",
+          "url": "/og/pages/configuration.webp?v=6f0d186c3eda",
+          "version": "6f0d186c3eda",
           "width": 1200
         }
       ],
@@ -150,8 +150,8 @@
           "height": 630,
           "output": "deployments.webp",
           "primary": true,
-          "url": "/og/pages/deployments.webp?v=87d5d4bc331f",
-          "version": "87d5d4bc331f",
+          "url": "/og/pages/deployments.webp?v=8e39d1a02802",
+          "version": "8e39d1a02802",
           "width": 1200
         }
       ],
@@ -170,8 +170,8 @@
           "height": 630,
           "output": "getting-started.webp",
           "primary": true,
-          "url": "/og/pages/getting-started.webp?v=acdb60a142d0",
-          "version": "acdb60a142d0",
+          "url": "/og/pages/getting-started.webp?v=9749854d6eee",
+          "version": "9749854d6eee",
           "width": 1200
         }
       ],
@@ -190,8 +190,8 @@
           "height": 630,
           "output": "github-actions.webp",
           "primary": true,
-          "url": "/og/pages/github-actions.webp?v=a5efa4a60b5f",
-          "version": "a5efa4a60b5f",
+          "url": "/og/pages/github-actions.webp?v=edaf47eb4b82",
+          "version": "edaf47eb4b82",
           "width": 1200
         }
       ],
@@ -210,8 +210,8 @@
           "height": 630,
           "output": "local-ci.webp",
           "primary": true,
-          "url": "/og/pages/local-ci.webp?v=c29c1fc5a8b2",
-          "version": "c29c1fc5a8b2",
+          "url": "/og/pages/local-ci.webp?v=22d591e190f6",
+          "version": "22d591e190f6",
           "width": 1200
         }
       ],
@@ -230,8 +230,8 @@
           "height": 630,
           "output": "migrating-to-faster-gates.webp",
           "primary": true,
-          "url": "/og/pages/migrating-to-faster-gates.webp?v=c5809b506d15",
-          "version": "c5809b506d15",
+          "url": "/og/pages/migrating-to-faster-gates.webp?v=b4249a6a2254",
+          "version": "b4249a6a2254",
           "width": 1200
         }
       ],
@@ -250,8 +250,8 @@
           "height": 630,
           "output": "overview.webp",
           "primary": true,
-          "url": "/og/pages/overview.webp?v=44e127503ae1",
-          "version": "44e127503ae1",
+          "url": "/og/pages/overview.webp?v=5fda8f38facc",
+          "version": "5fda8f38facc",
           "width": 1200
         }
       ],
@@ -270,8 +270,8 @@
           "height": 630,
           "output": "presets.webp",
           "primary": true,
-          "url": "/og/pages/presets.webp?v=993e316dc1c8",
-          "version": "993e316dc1c8",
+          "url": "/og/pages/presets.webp?v=d975eba70158",
+          "version": "d975eba70158",
           "width": 1200
         }
       ],
@@ -290,8 +290,8 @@
           "height": 630,
           "output": "releases.webp",
           "primary": true,
-          "url": "/og/pages/releases.webp?v=9642ce52054b",
-          "version": "9642ce52054b",
+          "url": "/og/pages/releases.webp?v=47737d2dd29f",
+          "version": "47737d2dd29f",
           "width": 1200
         }
       ],
@@ -310,8 +310,8 @@
           "height": 630,
           "output": "stack.webp",
           "primary": true,
-          "url": "/og/pages/stack.webp?v=69641810d54d",
-          "version": "69641810d54d",
+          "url": "/og/pages/stack.webp?v=9dbb35674b1a",
+          "version": "9dbb35674b1a",
           "width": 1200
         }
       ],
@@ -330,8 +330,8 @@
           "height": 630,
           "output": "upgrading-to-quality-3.webp",
           "primary": true,
-          "url": "/og/pages/upgrading-to-quality-3.webp?v=e5480d93c2c7",
-          "version": "e5480d93c2c7",
+          "url": "/og/pages/upgrading-to-quality-3.webp?v=50ccd3e2b290",
+          "version": "50ccd3e2b290",
           "width": 1200
         }
       ],
@@ -350,8 +350,8 @@
           "height": 630,
           "output": "upgrading-to-quality-4.webp",
           "primary": true,
-          "url": "/og/pages/upgrading-to-quality-4.webp?v=a14467f7a138",
-          "version": "a14467f7a138",
+          "url": "/og/pages/upgrading-to-quality-4.webp?v=0b24be94ca8b",
+          "version": "0b24be94ca8b",
           "width": 1200
         }
       ],
