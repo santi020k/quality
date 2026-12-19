@@ -644,13 +644,7 @@ pub(super) fn print_rich_doctor(report: &DoctorReport, term: &crate::term::Termi
     let root = format!("{}/", report.root.trim_end_matches('/'));
     let command = |text: &str| text.strip_prefix(root.as_str()).unwrap_or(text).to_owned();
     // In a repo pawl manages, Quality leaves the JavaScript engines to pawl on purpose.
-    let left_to_pawl = |entry: &crate::runner::DoctorEntry| {
-        report.pawl
-            && matches!(
-                entry.tool.as_str(),
-                "biome" | "oxlint" | "eslint" | "prettier"
-            )
-    };
+    let left_to_pawl = |entry: &crate::runner::DoctorEntry| report.left_to_pawl(entry);
     let pawl: Vec<&str> = report
         .tools
         .iter()
@@ -729,6 +723,15 @@ pub(super) fn print_rich_doctor(report: &DoctorReport, term: &crate::term::Termi
             let mark = if index == 0 { symbols.skip } else { " " };
             println!("  {} {}", style.dim(mark), style.dim(line));
         }
+    }
+    if let Some(notice) = report.hooks_notice() {
+        println!();
+        println!("{}", style.bold("Hooks"));
+        println!(
+            "  {} {}",
+            style.yellow(symbols.warning),
+            style.yellow(&notice)
+        );
     }
     if let Some(preset) = &report.preset {
         println!();

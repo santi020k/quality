@@ -82,6 +82,12 @@ quality doctor --format agent
 The agent format summarizes required action and the checks available for the
 next run. Doctor retains the same exit status in every output format.
 
+Doctor also warns when `quality.yml` configures Git hooks that are not
+installed, and names `quality hooks install`. The warning does not change the
+exit status, and doctor leaves it out when `CI=true`, because CI does not
+install hooks. In a repository that Pawl manages, Biome, Oxlint, ESLint, and
+Prettier show as run by Pawl rather than not detected.
+
 ## `quality check`
 
 Run all applicable analyzers concurrently and normalize their diagnostics.

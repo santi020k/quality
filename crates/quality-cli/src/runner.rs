@@ -313,6 +313,33 @@ pub struct DoctorReport {
     /// Pawl manages the JavaScript engines here, so Quality leaves them to it.
     #[serde(skip)]
     pub pawl: bool,
+    /// Hooks that quality.yml configures but Git would not run. They do not block
+    /// the report: CI never installs hooks.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inactive_hooks: Vec<String>,
+}
+
+impl DoctorReport {
+    /// What to say about hooks that quality.yml configures and Git would not run.
+    pub fn hooks_notice(&self) -> Option<String> {
+        if self.inactive_hooks.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Git hooks are not installed: {}. Run `quality hooks install`.",
+            self.inactive_hooks.join(", ")
+        ))
+    }
+
+    /// A tool that Quality leaves to Pawl, which runs it with its own baseline.
+    pub fn left_to_pawl(&self, entry: &DoctorEntry) -> bool {
+        self.pawl
+            && !entry.enabled
+            && matches!(
+                entry.tool.as_str(),
+                "biome" | "oxlint" | "eslint" | "prettier"
+            )
+    }
 }
 
 impl DoctorReport {
@@ -450,6 +477,12 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         tools: entries,
         preset: crate::presets::doctor_status(project),
         pawl: crate::tools::detects_pawl(project),
+        // CI runs the gates itself and never installs hooks.
+        inactive_hooks: if std::env::var_os("CI").is_some_and(|value| value == "true") {
+            Vec::new()
+        } else {
+            crate::hooks::inactive(&project.root, config).unwrap_or_default()
+        },
     }
 }
 

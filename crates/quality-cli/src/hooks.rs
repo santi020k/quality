@@ -126,6 +126,27 @@ pub fn status(root: &Path, config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// The configured Git hooks that Git would not run through a managed launcher,
+/// or `None` when this is not a Git repository or there is nothing to check.
+pub fn inactive(root: &Path, config: &Config) -> Option<Vec<String>> {
+    native_events(config).next()?;
+    let all = || native_events(config).cloned().collect();
+    // Git ignores the hooks directory when another manager set core.hooksPath.
+    if configured_hooks_path(root).ok()?.is_some() {
+        return Some(all());
+    }
+    let directory = hooks_directory(root).ok()?;
+    Some(
+        native_events(config)
+            .filter(|event| {
+                let path = directory.join(event);
+                !(path.exists() && is_managed(&path).unwrap_or(false) && is_executable(&path))
+            })
+            .cloned()
+            .collect(),
+    )
+}
+
 pub fn uninstall(root: &Path, config: &Config) -> Result<()> {
     if native_events(config).next().is_none() {
         return Ok(());

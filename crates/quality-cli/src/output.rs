@@ -89,7 +89,9 @@ pub fn print_doctor(report: &DoctorReport, format: OutputFormat) -> Result<()> {
                 .clamp(14, 40);
             for entry in &report.tools {
                 if !entry.enabled {
-                    let reason = if entry.detected {
+                    let reason = if report.left_to_pawl(entry) {
+                        "run by Pawl"
+                    } else if entry.detected {
                         "disabled"
                     } else {
                         "not detected"
@@ -112,6 +114,10 @@ pub fn print_doctor(report: &DoctorReport, format: OutputFormat) -> Result<()> {
                 } else {
                     println!("  ! {:<width$} missing (optional)", entry.name);
                 }
+            }
+            if let Some(notice) = report.hooks_notice() {
+                println!();
+                println!("  ! {notice}");
             }
             if let Some(preset) = &report.preset {
                 println!();

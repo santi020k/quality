@@ -212,6 +212,12 @@ pub(super) fn print_github_doctor(report: &DoctorReport) {
             );
         }
     }
+    if let Some(notice) = report.hooks_notice() {
+        println!(
+            "::warning title=quality doctor::{}",
+            escape_github_data(&notice)
+        );
+    }
     if missing == 0 {
         println!("::notice title=quality doctor::All required tools are available");
     }

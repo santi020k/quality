@@ -383,6 +383,10 @@ pub(super) fn render_agent_doctor(report: &DoctorReport) -> String {
         "- Summary: {available} available; {required_missing} required missing; {optional_missing} optional missing"
     );
 
+    if let Some(notice) = report.hooks_notice() {
+        let _ = writeln!(output, "- Hooks: {notice}");
+    }
+
     let missing_total = report
         .tools
         .iter()
