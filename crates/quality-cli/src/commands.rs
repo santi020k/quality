@@ -429,6 +429,15 @@ fn pull(root: &Path, args: &[OsString]) -> Result<bool> {
 }
 
 fn run_hook(root: &Path, config: &Config, event: &str, args: &[OsString]) -> Result<bool> {
+    // Git shares one hooks directory between every worktree, so an older branch or
+    // worktree whose quality.yml does not configure this event still runs the launcher.
+    if !config.hooks.contains_key(event) {
+        eprintln!(
+            "quality: skipped the {event} hook, which quality.yml in {} does not configure",
+            root.display()
+        );
+        return Ok(true);
+    }
     let report = local_ci::execute(
         root,
         config,

@@ -527,3 +527,48 @@ fn a_pre_commit_step_sees_the_temporary_index_of_the_commit() {
         .unwrap();
     assert_hook_passed(&output);
 }
+
+#[test]
+fn a_hook_that_quality_yml_does_not_configure_is_skipped_with_a_note() {
+    let temp = tempfile::tempdir().unwrap();
+    initialize_git(temp.path());
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\nhooks:\n  commit-msg:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["hooks", "run", "pre-commit"]);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("skipped the pre-commit hook, which quality.yml"),
+        "{stderr}"
+    );
+
+    // A worktree of an older branch may have no quality.yml at all.
+    fs::remove_file(temp.path().join("quality.yml")).unwrap();
+    let output = quality(temp.path(), &["hooks", "run", "commit-msg", "message.txt"]);
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn hooks_run_under_a_newer_cli_than_the_pin() {
+    let temp = tempfile::tempdir().unwrap();
+    initialize_git(temp.path());
+    fs::write(temp.path().join(".quality-version"), "0.1.0\n").unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["hooks", "run", "pre-commit"]);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("pins quality 0.1.0"), "{stderr}");
+
+    // Other commands keep refusing a pin from an older major version.
+    let output = quality(temp.path(), &["doctor"]);
+    assert!(!output.status.success());
+}

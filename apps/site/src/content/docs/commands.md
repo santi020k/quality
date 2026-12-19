@@ -298,6 +298,11 @@ run in order, stop at the first failure, report per-step and total wall time,
 and can receive Git's hook arguments with `pass_hook_args: true`. The timed
 report includes a focused rerun command when a step fails.
 
+Git shares one hooks directory between all worktrees of a repository. When the
+checkout that Git runs a launcher in has no `quality.yml`, or its `quality.yml`
+does not configure that event, as on an older branch, the hook prints a note and
+passes.
+
 Each step finds its repository from its own directory, as it would in CI. Git
 tells a hook where its repository is with variables such as `GIT_DIR`, which it
 sets in a linked worktree. Steps don't inherit them, so a step that runs Git in
