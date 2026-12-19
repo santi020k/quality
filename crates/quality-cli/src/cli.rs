@@ -500,6 +500,9 @@ pub enum ImpactCommand {
         full: bool,
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
         format: CiOutputFormat,
+        /// Also write `any`, `nodes`, and one true or false per node to GITHUB_OUTPUT.
+        #[arg(long)]
+        github_output: bool,
     },
     /// Plan committed changes, then run the selected nodes in dependency order.
     Run {

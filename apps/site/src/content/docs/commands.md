@@ -451,11 +451,16 @@ Quality 2 plans committed-source validation graphs without executing commands:
 quality impact plan --base origin/main --head HEAD --format json > plan.json
 quality impact plan --base LAST_DELIVERED_SHA --comparison direct --format json
 quality impact plan --full --format json
+quality impact plan --base origin/main --github-output
 quality impact verify --plan plan.json --results results.json --format json
 ```
 
 Declare nodes and their inputs, dependencies, and commands in
-`quality-impact.json`. Match exact paths or directory prefixes ending in `/`.
+`quality-impact.json`. It may start with `"$schema":
+"https://quality.santi020k.com/quality-impact.schema.json"` for editors. Match
+exact paths or directory prefixes ending in `/`. `--github-output` also writes
+`any`, `nodes` (a JSON array of the selected nodes), and one `true` or `false`
+per node to `GITHUB_OUTPUT`, so a job can run only when its node is selected.
 Unknown inputs and unavailable comparisons select the full configured graph;
 invalid configuration fails. Independent execution batches are included in the
 plan for a trusted workflow to schedule. Turbo and native tools retain their

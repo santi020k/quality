@@ -25,7 +25,9 @@ edits are not evidence for a CI revision. Use `quality check --changed` for
 local source checks.
 
 The configuration has `schema_version: 1`, `global_inputs`, `ignored_inputs`,
-and a map of `nodes`. Each node declares `inputs`, `depends_on`, `always`,
+and a map of `nodes`, and may name its schema with `$schema` for editors.
+`ignored_inputs` lists paths, such as `artifacts/` or root Markdown files, that
+never select a node and never make the plan full. Each node declares `inputs`, `depends_on`, `always`,
 `command`, `args`, and an optional `working_directory`. Inputs are exact paths
 or directory prefixes ending in `/`; they are not glob patterns.
 
