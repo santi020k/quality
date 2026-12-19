@@ -71,7 +71,7 @@ pub(super) fn render_agent_run(
         let _ = writeln!(
             output,
             "- Cache: {} reused; `--no-cache` reruns them",
-            crate::term::plural(report.cached(), "pass")
+            crate::term::plural(report.cached(), "result")
         );
     }
     if !report.unchanged.is_empty() {

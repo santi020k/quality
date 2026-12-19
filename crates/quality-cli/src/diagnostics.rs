@@ -185,6 +185,12 @@ pub(crate) fn parse_output(
         let Some(captures) = pattern.captures(line.trim()) else {
             continue;
         };
+        if captures
+            .name("path")
+            .is_some_and(|path| ends_with_clock_hour(path.as_str()))
+        {
+            continue;
+        }
         // Positions are one-based; tools print 0 for findings without a location.
         let position = |name: &str| {
             captures
@@ -352,7 +358,7 @@ fn unreadable_output_diagnostic(
     let format = parser_name(parser);
     let message = match capture {
         StreamCapture::Truncated(limit) => format!(
-            "{format} output exceeded the {limit}-byte capture limit, so its findings could not be read; rerun with a larger --max-output-bytes"
+            "{format} output exceeded the {limit}-byte capture limit, so its findings could not be read; set a larger `max_output_bytes` on the task in quality.yml, or rerun with a larger --max-output-bytes"
         ),
         StreamCapture::Unfinished => format!(
             "{format} output capture did not finish, so its findings could not be read; make sure no background process keeps standard output open"
@@ -413,6 +419,27 @@ fn rust_pointer_pattern() -> &'static Regex {
         Regex::new(r"^-->\s+(?P<path>.+?):(?P<line>\d+):(?P<column>\d+)$")
             .expect("valid Rust pointer regular expression")
     })
+}
+
+/// Whether `path` is the hour of a time such as `13:42:02` or `2026-12-17 20:16:27`,
+/// which the generic pattern would otherwise read as `path:line:column`. Build and
+/// test logs print such times, and a file named only with one or two digits is rare.
+fn ends_with_clock_hour(path: &str) -> bool {
+    let digits = |text: &str| {
+        (1..=2).contains(&text.len()) && text.chars().all(|character| character.is_ascii_digit())
+    };
+    let word = path.rsplit(char::is_whitespace).next().unwrap_or(path);
+    // An ISO 8601 date and time: `2026-12-17T20`.
+    let hour = word
+        .rsplit_once('T')
+        .filter(|(date, _)| {
+            date.len() == 10
+                && date
+                    .chars()
+                    .all(|character| character.is_ascii_digit() || character == '-')
+        })
+        .map_or(word, |(_, hour)| hour);
+    digits(hour)
 }
 
 fn diagnostic_pattern() -> &'static Regex {
@@ -1508,6 +1535,23 @@ mod tests {
         // A dictionary update that changes the suggestions keeps the baseline fingerprint.
         let updated = parse(&report(r#""receive","relieve""#));
         assert_eq!(updated[0].message, found[0].message);
+    }
+
+    #[test]
+    fn generic_output_does_not_read_times_as_locations() {
+        let output = "@app/desktop:test: Test Suite 'All tests' passed at 2026-12-17 20:16:27.955.\n13:42:02 [build] output: \"static\"\n Start at 13:41:57\nsrc/app.ts:3:5: error: Broken (rule)\n2026-12-17T20:16:27Z done\n";
+        let (found, _) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "workspace",
+            Path::new("/project"),
+            output,
+            true,
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].path.as_deref(), Some("src/app.ts"));
+        assert!(!ends_with_clock_hour("src/a.ts"));
+        assert!(!ends_with_clock_hour("1.ts"));
+        assert!(!ends_with_clock_hour("PART2"));
     }
 
     #[test]
