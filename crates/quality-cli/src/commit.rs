@@ -195,7 +195,15 @@ fn read_messages(
 fn read_commits(root: &Path, since: &str) -> Result<Vec<Message>> {
     let revision =
         crate::git::resolve_revision(crate::git::command(root), since).with_context(|| {
-            format!("could not find the revision `{since}`; CI may need a full clone")
+            let shallow = crate::git::output(root, &["rev-parse", "--is-shallow-repository"])
+                .is_ok_and(|output| output.stdout.starts_with(b"true"));
+            if shallow {
+                format!(
+                    "could not find the revision `{since}` in this shallow clone; fetch more history, or set `fetch-depth: 0` on actions/checkout"
+                )
+            } else {
+                format!("could not find the revision `{since}` in this repository")
+            }
         })?;
     let range = format!("{}..HEAD", revision);
     let log = git(
