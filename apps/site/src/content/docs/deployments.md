@@ -181,7 +181,11 @@ pages' social and search metadata, add the
 ```bash
 quality deploy plan                # Compare with the last deployments
 quality deploy plan --base main~5  # Compare with a commit, without GitHub
+quality deploy plan --base 71f3b01~1 --head 71f3b01  # What would this commit deploy?
 ```
+
+`--head` plans for another commit than `HEAD`, without a checkout. The commits come from
+Git, but `quality.yml` and the workspace come from the work tree.
 
 ```text
 skip    api: no changes since 4f2a91c07be3
@@ -307,11 +311,13 @@ file, and the history appears on its Deployments page.
 different credentials. Steps receive `QUALITY_DEPLOY_TARGET`,
 `QUALITY_DEPLOY_ENVIRONMENT`, and `QUALITY_DEPLOY_REVISION`.
 
-The first run deploys every target, because none has a history. If production is already
-up to date, record it from the deployed commit instead:
+The first run deploys every target, because none has a history; the plan says
+`no recorded deployment, so this is its first deployment`. If production is already up to
+date, record the commit it serves instead:
 
 ```bash
-quality deploy record --target api --target web
+quality deploy record --target api --target web                # HEAD
+quality deploy record --target web --revision 4f2a91c07be3      # An earlier commit
 ```
 
 A `GH_TOKEN`, or a signed-in GitHub CLI, is needed to read and write the history. When

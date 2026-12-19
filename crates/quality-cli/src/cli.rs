@@ -409,6 +409,10 @@ pub enum DeployCommand {
     Plan {
         #[command(flatten)]
         selection: DeploySelection,
+        /// Plan for this commit instead of HEAD, such as a past commit under review.
+        /// quality.yml and the workspace still come from the work tree.
+        #[arg(long, value_name = "REF")]
+        head: Option<String>,
         /// Write `any`, `targets`, and one true or false per target to GITHUB_OUTPUT.
         #[arg(long)]
         github_output: bool,
@@ -439,6 +443,9 @@ pub enum DeployCommand {
         /// Deployed target. Repeat it for several.
         #[arg(short, long, value_name = "ID", required = true)]
         target: Vec<String>,
+        /// Record this commit instead of HEAD, such as the one production already serves.
+        #[arg(long, value_name = "REF")]
+        revision: Option<String>,
         /// Environment that received it.
         #[arg(long, value_name = "NAME", default_value = "production")]
         environment: String,

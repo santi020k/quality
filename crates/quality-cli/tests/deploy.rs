@@ -220,6 +220,49 @@ fn selects_the_targets_that_a_change_reaches() {
 }
 
 #[test]
+fn plans_a_past_commit_with_head() {
+    let repository = fixture();
+    let root = repository.path();
+    write(root, "manual/index.md", "changed");
+    let docs = commit(root, "docs");
+    write(root, "README.md", "changed");
+    commit(root, "readme");
+    let output = command(
+        root,
+        &[
+            "plan",
+            "--base",
+            &format!("{docs}~1"),
+            "--head",
+            &docs,
+            "--format",
+            "json",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["head"], docs);
+    let deployed: Vec<_> = plan["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|target| target["deploy"] == true)
+        .map(|target| target["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(deployed, ["docs"]);
+    assert!(
+        error(
+            &command(root, &["plan", "--force", "--head", "missing"])
+                .output()
+                .unwrap()
+        )
+        .contains("not a commit in this checkout")
+    );
+}
+
+#[test]
 fn compares_root_manifests_by_what_they_change() {
     let repository = fixture();
     let root = repository.path();
@@ -514,6 +557,24 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
             remote
                 .ok(&["plan", "--environment", "staging"])
                 .contains("no recorded deployment")
+        );
+    }
+
+    #[test]
+    fn records_a_deployment_of_an_earlier_commit() {
+        let remote = Remote::new();
+        let served = git(remote.root(), &["rev-parse", "HEAD"]);
+        remote.change("apps/web/index.ts");
+        let output = remote.ok(&["record", "--target", "web", "--revision", &served]);
+        assert!(
+            output.contains(&format!("Recorded web at {served}.")),
+            "{output}"
+        );
+        // The next plan compares with the commit that production serves.
+        let plan = remote.ok(&["plan", "--target", "web"]);
+        assert!(
+            plan.contains(&format!("deploy  web: changed since {}", &served[..12])),
+            "{plan}"
         );
     }
 

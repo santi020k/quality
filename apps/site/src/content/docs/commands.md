@@ -497,12 +497,14 @@ Deploy only the targets that changed since each one was last deployed. The
 ```bash
 quality deploy plan                      # Show which targets need a deployment, and why
 quality deploy plan --base main~5        # Compare with a commit instead of the history
+quality deploy plan --base A --head B    # Plan for commit B instead of HEAD
 quality deploy plan --github-output      # Also write the selection for later workflow steps
 quality deploy build                     # Build those targets in one Turbo run
 quality deploy run                       # Build, deploy, and record them
 quality deploy run --skip-build          # Deploy what `build` already built
 quality deploy run --target web --force  # Deploy one target without comparing it
 quality deploy record --target web       # Record a deployment made by other means
+quality deploy record --target web --revision <sha>  # Record an earlier commit
 ```
 
 Every command accepts a repeatable `--target` and an `--environment`, which defaults to
