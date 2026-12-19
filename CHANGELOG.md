@@ -21,7 +21,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Add reusable workflows for the pull request title, CodeQL, dependency review and the Infisical OIDC check, so repositories call them instead of keeping copies.
 
-- The new `santi020k/quality/actions/setup-quality` action installs the release that `.quality-version` pins, checks its SHA-256 checksum and its `--version`, and works on Linux, macOS, and Windows runners. Projects that copied a `setup-quality` action into `.github/actions` can use the shared one instead. See [Install the pinned Quality](https://quality.santi020k.com/github-actions/#install-the-pinned-quality).
+- The new `santi020k/quality/actions/setup-quality` action installs the release that `.quality-version` pins, prereleases included, checks its SHA-256 checksum and its `--version`, and works on Linux, macOS, and Windows runners. Projects that copied a `setup-quality` action into `.github/actions` can use the shared one instead. See [Install the pinned Quality](https://quality.santi020k.com/github-actions/#install-the-pinned-quality).
 
 - `quality stack check` lists every tool it considered. A tool's own source repository, a package built in the workspace (`workspace:*`), and Commitprompt covered by `quality commit check` show as ready with a note that says why, instead of disappearing from the list and the counts. A task or hook that runs Commitprompt, Pawl, `santi-og`, or Astro Doctor without a package counts as a use with an unknown version, instead of "not used". A repository without a `package.json`, such as a Homebrew tap, no longer gets Pawl, Commitprompt, OG, and Lumen UI recommended.
 
@@ -43,7 +43,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - The `santi-og` adapter runs only in a workspace that configures `@santi020k/og`, with an `og.config.*` file, `scripts/og.config.mjs`, `scripts/generate-og-images.mjs`, or a `santi-og` key in `package.json`. A workspace that only imports the library no longer fails `quality check` with "no config".
 
-- `quality ci github --shared-ref` now passes `quality-version` to the reusable pnpm workflow, from `.quality-version` or else the running release, so the generated caller installs Quality instead of running without it. A commit reference gets its release as a comment, which `quality stack check` reads.
+- `quality ci github --shared-ref` now passes `quality-version` to the reusable pnpm workflow, from `.quality-version` or else the running release, so the generated caller installs Quality instead of running without it. The reusable workflow accepts a prerelease such as `v4.3.0-rc.1`, like `.quality-version`. A commit reference gets its release as a comment, which `quality stack check` reads.
 
 - `quality commit check --since` suggests fetching more history only in a shallow clone. In a full clone, a revision that does not exist, such as `HEAD~80` on a short branch, is reported as missing from the repository.
 

@@ -214,6 +214,25 @@ fn shared_ci_generates_turbo_cache_and_an_event_specific_command_on_request() {
     assert!(text.contains("reusable-pnpm-ci.yml@v3.0.0\n"), "{text}");
     let workflow: serde_json::Value = yaml_serde::from_str(&text).unwrap();
     assert_eq!(workflow["jobs"]["ci"]["with"]["quality-version"], "v4.0.1");
+
+    // A prerelease pin installs its own release tag.
+    fs::write(root.join(".quality-version"), "4.1.0-rc.1\n").unwrap();
+    assert!(quality(root, &forced).status.success());
+    let workflow: serde_json::Value = yaml_serde::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        workflow["jobs"]["ci"]["with"]["quality-version"],
+        "v4.1.0-rc.1"
+    );
+
+    // A pin that names no release fails before it reaches CI.
+    fs::write(root.join(".quality-version"), "4.3\n").unwrap();
+    let output = quality(root, &forced);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid version `4.3` in .quality-version"),
+        "{stderr}"
+    );
 }
 
 #[test]

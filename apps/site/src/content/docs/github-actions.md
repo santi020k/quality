@@ -392,8 +392,8 @@ release that `.quality-version` pins, so the version lives in one file:
 ```
 
 The action downloads the release for the runner, checks its SHA-256 checksum, and
-fails unless `quality --version` reports that release. Set `version: 4.2.0` to
-install another release, or `version-file` to read another file. It runs on Linux,
+fails unless `quality --version` reports that release. A prerelease pin, such as
+`4.3.0-rc.1`, installs that prerelease. Set `version: 4.2.0` to install another release, or `version-file` to read another file. It runs on Linux,
 macOS, and Windows runners, and its `version` output names the release.
 
 ## Inspect production metadata

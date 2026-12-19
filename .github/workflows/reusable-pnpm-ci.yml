@@ -12,7 +12,7 @@ on:
         default: ""
         type: string
       quality-version:
-        description: Exact Quality release tag to install before the command, such as v2.1.0. Leave empty when the repository provides quality itself.
+        description: Exact Quality release tag to install before the command, such as v4.2.0 or the prerelease v4.3.0-rc.1. Leave empty when the repository provides quality itself.
         default: ""
         type: string
       pnpm-version:
@@ -267,8 +267,8 @@ jobs:
           QUALITY_VERSION: ${{ inputs.quality-version }}
         shell: bash
         run: |
-          if [[ ! "$QUALITY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::quality-version must be an exact release tag such as v2.1.0."
+          if [[ ! "$QUALITY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::quality-version must be an exact release tag such as v4.2.0 or v4.3.0-rc.1."
             exit 1
           fi
           curl --proto '=https' --tlsv1.2 -fsSL \
@@ -282,8 +282,8 @@ jobs:
           QUALITY_VERSION: ${{ inputs.quality-version }}
         shell: pwsh
         run: |
-          if (-not [Regex]::IsMatch($env:QUALITY_VERSION, '^v[0-9]+\.[0-9]+\.[0-9]+$')) {
-            throw 'quality-version must be an exact release tag such as v2.1.0.'
+          if (-not [Regex]::IsMatch($env:QUALITY_VERSION, '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$')) {
+            throw 'quality-version must be an exact release tag such as v4.2.0 or v4.3.0-rc.1.'
           }
           $asset = 'quality-x86_64-pc-windows-msvc.zip'
           $base = "https://github.com/santi020k/quality/releases/download/$env:QUALITY_VERSION"

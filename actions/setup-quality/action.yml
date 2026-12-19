@@ -4,7 +4,7 @@ author: quality contributors
 
 inputs:
   version:
-    description: Exact release, such as 4.2.0 or v4.2.0. Leave empty to read version-file.
+    description: Exact release, such as 4.2.0, v4.2.0, or the prerelease 4.3.0-rc.1. Leave empty to read version-file.
     default: ""
   version-file:
     description: Repository-relative file that names the release. Quality's hooks read the same file.
@@ -34,8 +34,8 @@ runs:
           version="$(tr -d '[:space:]' < "$VERSION_FILE")"
         fi
         version="${version#v}"
-        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-          echo "::error::The Quality version must name one release, such as 4.2.0, not '$version'."
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+          echo "::error::The Quality version must name one release, such as 4.2.0 or 4.3.0-rc.1, not '$version'."
           exit 1
         fi
         echo "version=$version" >> "$GITHUB_OUTPUT"
