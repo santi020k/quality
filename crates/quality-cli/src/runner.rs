@@ -1291,6 +1291,10 @@ pub fn print_check_plan(
     }
     if explain {
         for tool in tools::catalog() {
+            // A task with this ID replaces the disabled adapter.
+            if config.tasks.contains_key(tool.id) {
+                continue;
+            }
             let policy = config.tool(tool.id);
             let reason = if policy.enabled == Some(false) {
                 Some("Disabled in configuration.")

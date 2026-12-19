@@ -148,6 +148,10 @@ cache:
   findings the baseline suppresses counts as passed. Cycles, unknown
   IDs, and self-references are rejected when the configuration loads. `--only`
   and `--exclude` limit the tasks available for dependency ordering.
+- A task ID cannot be a built-in adapter's ID, such as `knip`, unless
+  `tools.<id>.enabled: false` turns the adapter off. The task then replaces it,
+  which keeps `--only knip` and baseline entries working when a project runs the
+  tool its own way.
 - `inputs` are repository-relative files, directories, or glob patterns
   (`src/**/*.ts`), resolved from the repository root. Git lists them, so ignored
   build output never counts. Deleted and new files change the result.

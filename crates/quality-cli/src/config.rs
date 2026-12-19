@@ -354,8 +354,18 @@ impl Config {
             validate_timeout(id, tool.timeout_seconds)?;
         }
         for (id, task) in &self.tasks {
-            if supported.contains(&id.as_str()) || self.custom_tools.contains_key(id) {
-                anyhow::bail!("task `{id}` conflicts with another configured adapter");
+            if self.custom_tools.contains_key(id) {
+                anyhow::bail!(
+                    "task `{id}` has the same ID as the custom tool `custom.{id}`; rename one of them"
+                );
+            }
+            // A disabled built-in never runs, so its ID is free for a task that replaces it.
+            if supported.contains(&id.as_str())
+                && self.tools.get(id).and_then(|tool| tool.enabled) != Some(false)
+            {
+                anyhow::bail!(
+                    "task `{id}` has the same ID as the built-in `{id}` adapter; rename the task, for example to `{id}-task`, or set `tools.{id}.enabled: false` so the task replaces the adapter"
+                );
             }
             validate_custom_id(id, "task")?;
             if task.command.as_os_str().is_empty() {

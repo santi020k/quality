@@ -272,3 +272,35 @@ fn tasks_and_hook_steps_receive_their_environment() {
         "{hook:?}"
     );
 }
+
+#[test]
+fn a_task_replaces_a_disabled_adapter_with_the_same_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = "tasks:\n  knip:\n    command: sh\n    args: [-c, 'echo replaced']\n";
+    fs::write(
+        temp.path().join("quality.yml"),
+        format!("version: 1\ntools: {{}}\n{task}"),
+    )
+    .unwrap();
+    let refused = quality(temp.path(), &["check"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("set `tools.knip.enabled: false`"),
+        "{refused:?}"
+    );
+
+    fs::write(
+        temp.path().join("quality.yml"),
+        format!("version: 1\ntools:\n  knip:\n    enabled: false\n{task}"),
+    )
+    .unwrap();
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["results"][0]["output"], "replaced\n");
+    let plan = quality(temp.path(), &["check", "--explain"]);
+    assert!(
+        !String::from_utf8_lossy(&plan.stdout).contains("SKIP knip"),
+        "{plan:?}"
+    );
+}
