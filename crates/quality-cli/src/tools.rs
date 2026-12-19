@@ -47,6 +47,13 @@ impl Tool {
         (self.detector)(project)
     }
 
+    /// Whether a missing executable fails the check when quality.yml does not say.
+    /// Actionlint found only because the repository has workflows is optional: it
+    /// runs where it is installed, and stays out of the way where it is not.
+    pub fn default_required(&self, project: &Project) -> bool {
+        self.id != "actionlint" || actionlint_configured(project)
+    }
+
     pub fn supports_format_or_fix(&self) -> bool {
         self.format_args.is_some() || self.fix_args.is_some()
     }
@@ -238,7 +245,9 @@ impl Tool {
                 "biome" | "oxlint" | "knip" => DiagnosticParser::GithubAnnotations,
                 _ => DiagnosticParser::Generic,
             },
-            required: config.required.unwrap_or(true),
+            required: config
+                .required
+                .unwrap_or_else(|| self.default_required(project)),
             install_hint: self.install_hint.to_owned(),
             timeout_seconds: config.timeout_seconds,
             max_output_bytes: None,
@@ -1360,6 +1369,15 @@ fn detects_knip(project: &Project) -> bool {
 }
 
 fn detects_actionlint(project: &Project) -> bool {
+    actionlint_configured(project)
+        || project
+            .paths_with_extension("yml")
+            .chain(project.paths_with_extension("yaml"))
+            .any(|path| path.starts_with(Path::new(".github/workflows")))
+}
+
+/// An actionlint configuration, or a workflow that runs actionlint.
+fn actionlint_configured(project: &Project) -> bool {
     [
         "actionlint.yaml",
         "actionlint.yml",
@@ -1710,6 +1728,30 @@ mod tests {
         assert!(detected.contains(&"tilde"));
         assert!(detected.contains(&"knip"));
         assert!(detected.contains(&"actionlint"));
+    }
+
+    #[test]
+    fn any_workflow_enables_actionlint_as_an_optional_check() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join(".github/workflows")).unwrap();
+        std::fs::write(
+            temp.path().join(".github/workflows/ci.yml"),
+            "on: push
+jobs: {}
+",
+        )
+        .unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let actionlint = catalog()
+            .into_iter()
+            .find(|tool| tool.id == "actionlint")
+            .unwrap();
+        assert!(actionlint.detect(&project));
+        assert!(!actionlint.default_required(&project));
+
+        std::fs::write(temp.path().join(".github/actionlint.yaml"), "{}\n").unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        assert!(actionlint.default_required(&project));
     }
 
     #[test]

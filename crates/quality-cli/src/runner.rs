@@ -359,7 +359,9 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
             let enabled = tool_config.enabled.unwrap_or(detected);
             let check_enabled = enabled && tool_config.check != Some(false);
             let format_or_fix_available = enabled && tool.supports_format_or_fix();
-            let required = tool_config.required.unwrap_or(true);
+            let required = tool_config
+                .required
+                .unwrap_or_else(|| tool.default_required(project));
             let invocations = tool.invocations(project, &tool_config, Operation::Check, None);
             if invocations.is_empty() {
                 return vec![DoctorEntry {

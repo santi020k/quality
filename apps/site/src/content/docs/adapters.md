@@ -38,6 +38,11 @@ with its file, position, severity, and issue type, such as `knip/unused-dependen
 findings can be baselined. It needs a Knip release with that reporter, such as Knip 6. With
 an older Knip, disable the adapter and run Knip from a task.
 
+Actionlint runs in every repository with a workflow in `.github/workflows`. Found that way,
+it is optional: it checks the workflows where actionlint is installed, and a machine without it
+shows it as missing without failing. An actionlint configuration file, or a workflow that runs
+actionlint, makes it required, as does `required: true` under `tools.actionlint`.
+
 The `santi-og` adapter is enabled when a workspace declares
 `@santi020k/og`. It runs `santi-og check --json`, converts every missing or
 stale generated asset into a normalized diagnostic, and leaves regeneration to

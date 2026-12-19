@@ -760,7 +760,7 @@ fn policy_text_with_tools(
                 ToolConfig {
                     enabled: Some(true),
                     check: canonical_script_detected.then_some(false),
-                    required: Some(true),
+                    required: Some(tool.default_required(project)),
                     timeout_seconds: None,
                     ..ToolConfig::default()
                 },
