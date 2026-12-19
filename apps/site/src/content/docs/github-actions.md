@@ -332,7 +332,8 @@ jobs:
   `cache-save: default-branch` saves the store only on the default branch, for
   its exact lockfile. Every other ref restores the matching store, or the newest
   default-branch store when its lockfile changed, and saves nothing. The first
-  run with this setting starts with an empty store.
+  run with this setting starts with an empty store. The step fails when
+  `cache-dependency-path` matches no file, because the key would never change.
 - **Task-output cache** (`task-cache-path`): the key ends in the commit, with
   restore prefixes for the same lockfile and task-runner configuration.
   `task-cache-save: default-branch` saves only on the default branch and makes

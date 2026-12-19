@@ -128,7 +128,14 @@ runs:
       if: inputs.cache == 'true' && inputs.cache-save == 'default-branch'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+      env:
+        LOCKFILE_HASH: ${{ hashFiles(inputs.cache-dependency-path) }}
       run: |
+        # Without a lockfile hash the store key never changes, so the default branch would never save a new store.
+        if [[ -z "${LOCKFILE_HASH:-}" ]]; then
+          echo "::error::cache-dependency-path matches no file, so the pnpm store cache key would never change."
+          exit 1
+        fi
         store="$(pnpm store path --silent)"
         if [[ -z "$store" || "$store" == *$'\n'* || "$store" == *$'\r'* ]]; then
           echo "::error::Could not resolve a single-line pnpm store path."

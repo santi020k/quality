@@ -516,6 +516,7 @@ test("shared pnpm automation can save the pnpm store only on the default branch"
 
     const resolve = step("Resolve pnpm store path");
     assert.ok(resolve.includes(`if: ${enabled}inputs.cache-save == 'default-branch'\n`));
+    assert.ok(resolve.includes(`LOCKFILE_HASH: \${{ hashFiles(inputs.cache-dependency-path) }}`));
     assert.ok(resolve.includes(`working-directory: \${{ inputs.working-directory }}`));
 
     // The default branch saves an exact lockfile key and never restores an older store into it.
@@ -548,13 +549,14 @@ test("shared pnpm automation can save the pnpm store only on the default branch"
   await mkdir(bin);
   await writeFile(join(bin, "pnpm"), '#!/bin/sh\nprintf "%b" "$FAKE_PNPM_STORE"\n');
   await chmod(join(bin, "pnpm"), 0o755);
-  const run = async (store) => {
+  const run = async (store, lockfileHash = "4f2a") => {
     await writeFile(output, "");
     const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], {
       env: {
         ...process.env,
         FAKE_PNPM_STORE: store,
         GITHUB_OUTPUT: output,
+        LOCKFILE_HASH: lockfileHash,
         PATH: `${bin}${delimiter}${process.env.PATH}`,
       },
       encoding: "utf8",
@@ -573,4 +575,10 @@ test("shared pnpm automation can save the pnpm store only on the default branch"
     assert.match(refused.stdout, /::error::Could not resolve a single-line pnpm store path\./);
     assert.equal(refused.output, "");
   }
+
+  // A cache-dependency-path that matches no file would give every run the same store key.
+  const missingLockfile = await run("/store", "");
+  assert.equal(missingLockfile.status, 1);
+  assert.match(missingLockfile.stdout, /::error::cache-dependency-path matches no file/);
+  assert.equal(missingLockfile.output, "");
 });
