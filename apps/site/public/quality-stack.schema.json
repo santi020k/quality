@@ -40,7 +40,11 @@
         "recommended": { "type": "string" },
         "replaced_by": { "type": "string" },
         "found": { "type": "array", "items": { "$ref": "#/$defs/found" } },
-        "issues": { "type": "array", "items": { "type": "string" } }
+        "issues": { "type": "array", "items": { "type": "string" } },
+        "note": {
+          "description": "Why a tool without a version to compare counts as ready: its own source repository, a package built in the workspace, or the commit check that covers Commitprompt.",
+          "type": "string"
+        }
       }
     },
     "found": {

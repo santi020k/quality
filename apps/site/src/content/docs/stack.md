@@ -60,6 +60,20 @@ It then checks the setup in `quality.yml`:
 - A task, hook, or workflow runs Astro Doctor.
 - The `santi-og` check is on, or something else runs it.
 
+A tool with no version to compare is still listed, with a `note` that says why it
+counts as `current`:
+
+- In the tool's own source repository: `source repository; not checked`.
+- When a manifest takes it from the workspace, such as `workspace:*`: `built in this
+  workspace`.
+- When the `commit-msg` hook runs `quality commit check` and Commitprompt is not
+  installed: `covered by quality commit check`.
+
+A task or hook that runs `pawl`, `commitprompt`, `santi-og`, or `astro-doctor` with no
+package that installs it counts as a use with an `unknown` version. Pawl, Commitprompt, OG,
+and Lumen UI are Node.js packages, so a repository without a `package.json` does not list
+them.
+
 The check follows package scripts to find these commands. It cannot see inside a script
 file such as `node scripts/check.mjs`, so it reports nothing about a command that runs one.
 
