@@ -303,7 +303,7 @@ pub enum ReleaseCommand {
     },
     /// Show the versions that the pending changes would produce.
     Status {
-        /// Fail when a package changed since this revision without a change file.
+        /// Fail when packages changed since this revision and no change file was added.
         #[arg(long, value_name = "REF")]
         since: Option<String>,
         #[arg(long, value_enum, default_value_t = StatusFormat::Pretty)]

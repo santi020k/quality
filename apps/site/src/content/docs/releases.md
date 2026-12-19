@@ -156,8 +156,10 @@ Export reports as CSV.
 
 On each pull request, the generated workflow writes a summary of what merging it
 releases: the packages, their versions, and where they are published. It fails when
-a package's files changed and no change file was added or updated. To do the same
-in your own workflow, use the full Git history:
+a package's files changed and the pull request adds or updates no change file at
+all. As with Changesets, one change file passes the check, even when other changed
+packages are not named in it, so review the summary for those. To do the same in
+your own workflow, use the full Git history:
 
 ```bash
 quality release status --since "origin/$GITHUB_BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
@@ -215,6 +217,10 @@ quality release publish --dry-run   # Read the remote state only
 quality release publish
 ```
 
+With `--format json`, `published` says whether the run published anything, or in a
+dry run whether it would, so a workflow that gates later steps on it should also
+check `dry_run`.
+
 For each package whose version is not released yet, `publish`:
 
 1. Publishes its npm packages, each one after the packages it depends on. An older
@@ -257,6 +263,11 @@ The generated workflow asks for `id-token: write` when a package goes to npm, so
 you can use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers)
 instead of a stored token. Add the repository and `release.yml` as a trusted
 publisher for each package. Publish the first version of a new package by hand.
+
+Quality publishes with `pnpm publish` in a pnpm repository and `npm publish`
+otherwise. Trusted publishing needs npm 11.5.1 or later; pnpm before 11 hands the
+upload to the npm on the PATH, so install a recent npm in the job, for example
+`npm install --global npm@11`, unless the job uses pnpm 11 or later.
 
 ### Attach binaries
 

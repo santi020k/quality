@@ -142,6 +142,13 @@ When Turborepo builds the package, do not build again in the steps. If a `deploy
 `opennextjs-cloudflare build && opennextjs-cloudflare deploy`, either remove that part
 or set `build: false` for the target.
 
+Steps run their command directly, without a shell, so `$VARIABLE` in `args` stays as
+written. Steps inherit the job's environment, so a tool that reads a variable itself,
+such as `CLOUDFLARE_ACCOUNT_ID`, needs nothing more; run `sh -c` when an argument
+needs expansion. Knip reads `package.json` scripts but not `quality.yml`, so a host
+CLI, such as `wrangler`, that only deploy steps run looks unused to it; list it in
+Knip's `ignoreDependencies`.
+
 See the [`deploy` settings](/configuration/#deployments) for every option.
 
 ## Check the live site
@@ -167,7 +174,9 @@ deploy:
 - **`revision_url`** is a JSON file whose `revision` must be the deployed commit. An old
   version of a site also responds, so this is what proves that the new one is live.
   Write the file in a step, as above. Turborepo can restore a build from an older commit,
-  so a file written during the build may be out of date.
+  so a file written during the build may be out of date. Serve it uncached, for example
+  with `Cache-Control: no-store` in Cloudflare's `_headers` or Vercel's `headers`, or a
+  CDN may answer with the previous revision until the check gives up.
 
 Quality tries for up to one minute. Set `QUALITY_DEPLOY_WAIT_SECONDS` to change that. If
 a check fails, the new version stays live, the job fails, and the target stays pending.
@@ -296,7 +305,8 @@ after it is live, or the next run deploys it again:
   made with other values.
 - **Use `after` only where the order matters.** Targets without it deploy at the same
   time, up to the number of cores. `--jobs` changes that limit.
-- **Ignore files that never reach production,** such as `ignore: ["**/*.test.ts"]`.
+- **Ignore files that never reach production,** such as
+  `ignore: ["**/*.test.ts", "**/*.md"]` for tests and package READMEs.
 - **Reuse validation.** Run `quality check` on the pull request, and let this workflow
   only deploy.
 

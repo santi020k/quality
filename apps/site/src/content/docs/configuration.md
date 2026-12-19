@@ -90,7 +90,10 @@ guidance and the check remains failed.
 Each analyzer keeps at most `--max-output-bytes` of output, 1 MiB by default. A
 structured report cut short cannot be parsed, so a task or custom adapter whose
 report grows with the repository can set `max_output_bytes` to the bytes it
-needs. Quality keeps the larger of that and `--max-output-bytes`:
+needs. Quality keeps the larger of that and `--max-output-bytes`. The setting
+needs Quality 4.1 or later. As a guide, `santi-og audit --json` prints about 1 to
+2 KB per page, so 1 MiB covers several hundred pages, and `--compact` makes the
+report much smaller:
 
 ```yaml
 tasks:
@@ -164,6 +167,11 @@ cache:
 - If a declared input, configuration file, or pin is a tracked symlink,
   `--changed` checks for edits to its target inside the project and for removed
   or replaced links. A directory link can select tasks reading files below it.
+- Task `inputs` with `quality check --changed` are the way to skip unaffected
+  checks, locally and in CI. Use `quality impact` only when CI must prove which
+  commands ran for a commit, with a plan that `quality impact verify` checks; it
+  reads its own `quality-impact.json`, so the two lists must agree. Most projects
+  need only task `inputs`.
 - A task **without `inputs` is never cached**. Set `cache: false` to run a task
   every time it is selected. Its changed-file filters still apply.
 - Reports distinguish `unchanged` (outside the selected changes), `cached`
