@@ -102,7 +102,10 @@ pub fn create(report: &RunReport, path: &Path, force: bool) -> Result<BaselineSu
         fs::create_dir_all(parent)
             .with_context(|| format!("could not create baseline directory {}", parent.display()))?;
     }
-    crate::atomic::write(path, &serde_json::to_vec_pretty(&baseline)?)
+    // End with a newline, as formatters and `.editorconfig` expect of a committed file.
+    let mut contents = serde_json::to_vec_pretty(&baseline)?;
+    contents.push(b'\n');
+    crate::atomic::write(path, &contents)
         .with_context(|| format!("could not write baseline to {}", path.display()))?;
     Ok(BaselineSummary {
         findings: baseline.findings.len(),
