@@ -47,7 +47,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - `quality commit check --since` suggests fetching more history only in a shallow clone. In a full clone, a revision that does not exist, such as `HEAD~80` on a short branch, is reported as missing from the repository.
 
-- A managed hook passes with a note when the checkout it runs in does not configure that event in `quality.yml`, or has no `quality.yml`. Git shares one hooks directory between all worktrees, so a commit in a worktree of an older branch no longer fails with "hook is not configured".
+- A managed hook passes with a note when the checkout it runs in does not configure that event in `quality.yml`, or has no `quality.yml`. Git shares one hooks directory between all worktrees, so a commit in a worktree of an older branch no longer fails with "hook is not configured". Called directly, such as from CI, `quality hooks run` still fails for an unconfigured or misspelled event and lists the configured ones. Launchers from `quality hooks install` now name their event, and older launchers keep working.
 
 - When `core.hooksPath` blocks `quality hooks install` or `quality hooks status`, the error names `git config --unset core.hooksPath`, and says when the folder no longer exists, as after removing Husky, so Git runs no hooks at all.
 

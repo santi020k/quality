@@ -318,7 +318,10 @@ report includes a focused rerun command when a step fails.
 Git shares one hooks directory between all worktrees of a repository. When the
 checkout that Git runs a launcher in has no `quality.yml`, or its `quality.yml`
 does not configure that event, as on an older branch, the hook prints a note and
-passes.
+passes. A launcher marks the event it runs with `QUALITY_HOOK`; one that Quality
+4.1 or another hook manager installed counts when Git runs it. Run directly, such
+as from CI, `quality hooks run` fails for an event that `quality.yml` does not
+configure and lists the configured ones, so a misspelled event cannot pass.
 
 Each step finds its repository from its own directory, as it would in CI. Git
 tells a hook where its repository is with variables such as `GIT_DIR`, which it

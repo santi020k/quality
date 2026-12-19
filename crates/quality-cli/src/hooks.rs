@@ -7,6 +7,20 @@ use crate::config::Config;
 
 const MARKER: &str = "# Managed by quality. Do not edit.";
 
+/// The variable a managed launcher sets to the event that Git runs.
+pub const HOOK_VARIABLE: &str = "QUALITY_HOOK";
+
+/// Whether Git runs `quality hooks run <event>` through a managed launcher. A launcher
+/// sets [`HOOK_VARIABLE`] to its event. Launchers that Quality 4.1 and earlier
+/// installed do not, so without the variable any process that Git starts counts,
+/// which Git marks with `GIT_EXEC_PATH`.
+pub fn launched_by_git(event: &str) -> bool {
+    match std::env::var_os(HOOK_VARIABLE) {
+        Some(launched) => launched == event,
+        None => std::env::var_os("GIT_EXEC_PATH").is_some(),
+    }
+}
+
 // Git only invokes its native events. Quality dispatches pre-pull itself.
 fn native_events(config: &Config) -> impl Iterator<Item = &String> {
     config.hooks.keys().filter(|event| *event != "pre-pull")
@@ -224,7 +238,7 @@ fn is_executable(path: &Path) -> bool {
 
 fn write_launcher(path: &Path, event: &str) -> Result<()> {
     let script = format!(
-        "#!/bin/sh\n{MARKER}\nexec quality --root \"$(git rev-parse --show-toplevel)\" hooks run {event} \"$@\"\n"
+        "#!/bin/sh\n{MARKER}\nexport {HOOK_VARIABLE}={event}\nexec quality --root \"$(git rev-parse --show-toplevel)\" hooks run {event} \"$@\"\n"
     );
     crate::atomic::write_executable(path, script.as_bytes())
         .with_context(|| format!("could not write {}", path.display()))

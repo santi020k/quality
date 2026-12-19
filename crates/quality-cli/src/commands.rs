@@ -444,14 +444,34 @@ fn pull(root: &Path, args: &[OsString]) -> Result<bool> {
 }
 
 fn run_hook(root: &Path, config: &Config, event: &str, args: &[OsString]) -> Result<bool> {
-    // Git shares one hooks directory between every worktree, so an older branch or
-    // worktree whose quality.yml does not configure this event still runs the launcher.
     if !config.hooks.contains_key(event) {
-        eprintln!(
-            "quality: skipped the {event} hook, which quality.yml in {} does not configure",
+        // Git shares one hooks directory between every worktree, so an older branch or
+        // worktree whose quality.yml does not configure this event still runs the launcher.
+        if event != "pre-pull" && config::is_hook_event(event) && hooks::launched_by_git(event) {
+            eprintln!(
+                "quality: skipped the {event} hook, which quality.yml in {} does not configure",
+                root.display()
+            );
+            return Ok(true);
+        }
+        // A direct call, such as from CI or a typing mistake, names a gate that must run.
+        let mut configured: Vec<&str> = config.hooks.keys().map(String::as_str).collect();
+        configured.sort_unstable();
+        let configured = if configured.is_empty() {
+            "none".to_owned()
+        } else {
+            configured.join(", ")
+        };
+        if !config::is_hook_event(event) {
+            anyhow::bail!(
+                "`{event}` is not a Git hook; quality.yml in {} configures: {configured}",
+                root.display()
+            );
+        }
+        anyhow::bail!(
+            "quality.yml in {} does not configure the `{event}` hook; it configures: {configured}. Add `hooks.{event}` or run a configured hook",
             root.display()
         );
-        return Ok(true);
     }
     let report = local_ci::execute(
         root,

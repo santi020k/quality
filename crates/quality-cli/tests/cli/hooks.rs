@@ -552,8 +552,21 @@ fn a_hook_that_quality_yml_does_not_configure_is_skipped_with_a_note() {
         "version: 1\nhooks:\n  commit-msg:\n    steps:\n      - command: git\n        args: [--version]\n",
     )
     .unwrap();
+    let hook = |event: &str, variables: &[(&str, &str)], args: &[&str]| {
+        let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
+        command
+            .arg("--root")
+            .arg(temp.path())
+            .args(["hooks", "run", event])
+            .args(args);
+        for (name, value) in variables {
+            command.env(name, value);
+        }
+        command.output().unwrap()
+    };
 
-    let output = quality(temp.path(), &["hooks", "run", "pre-commit"]);
+    // A launcher that Quality installs names its event.
+    let output = hook("pre-commit", &[("QUALITY_HOOK", "pre-commit")], &[]);
     assert!(output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -561,10 +574,95 @@ fn a_hook_that_quality_yml_does_not_configure_is_skipped_with_a_note() {
         "{stderr}"
     );
 
+    // A launcher from Quality 4.1 or another hook manager runs under Git alone.
+    let output = hook(
+        "pre-commit",
+        &[("GIT_EXEC_PATH", "/usr/libexec/git-core")],
+        &[],
+    );
+    assert!(output.status.success(), "{output:?}");
+
+    // A direct call, such as from CI, fails and lists the configured hooks.
+    let output = hook("pre-commit", &[], &[]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("does not configure the `pre-commit` hook; it configures: commit-msg"),
+        "{stderr}"
+    );
+
+    // An event that Git does not have fails even inside a hook.
+    let output = hook(
+        "pre-commit-msg",
+        &[("GIT_EXEC_PATH", "/usr/libexec/git-core")],
+        &[],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("`pre-commit-msg` is not a Git hook"),
+        "{stderr}"
+    );
+
+    // A step of one hook that calls another, unconfigured hook fails.
+    let output = hook(
+        "pre-commit",
+        &[
+            ("QUALITY_HOOK", "pre-push"),
+            ("GIT_EXEC_PATH", "/usr/libexec/git-core"),
+        ],
+        &[],
+    );
+    assert!(!output.status.success());
+
     // A worktree of an older branch may have no quality.yml at all.
     fs::remove_file(temp.path().join("quality.yml")).unwrap();
-    let output = quality(temp.path(), &["hooks", "run", "commit-msg", "message.txt"]);
+    let output = hook(
+        "commit-msg",
+        &[("QUALITY_HOOK", "commit-msg")],
+        &["message.txt"],
+    );
     assert!(output.status.success(), "{output:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_installed_launcher_skips_a_hook_the_checkout_does_not_configure() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+    assert!(quality(root, &["hooks", "install"]).status.success());
+    let script = fs::read_to_string(root.join(".git/hooks/pre-commit")).unwrap();
+    assert!(
+        script.contains("export QUALITY_HOOK=pre-commit\n"),
+        "{script}"
+    );
+
+    // As in a worktree of an older branch, quality.yml no longer configures the event.
+    fs::write(root.join("quality.yml"), "version: 1\n").unwrap();
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_quality"))
+        .parent()
+        .unwrap();
+    let path = std::env::join_paths(std::iter::once(bin.to_owned()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let committed = isolated_command("git")
+        .current_dir(root)
+        .args(["commit", "-q", "--allow-empty", "-m", "older branch"])
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(committed.status.success(), "{committed:?}");
+    assert!(
+        String::from_utf8_lossy(&committed.stderr).contains("skipped the pre-commit hook"),
+        "{committed:?}"
+    );
 }
 
 #[test]

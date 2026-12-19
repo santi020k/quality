@@ -518,6 +518,14 @@ pub(crate) fn validate_input(id: &str, input: &str) -> Result<()> {
 }
 
 fn validate_hook_event(event: &str) -> Result<()> {
+    if !is_hook_event(event) {
+        anyhow::bail!("unsupported Git hook `{event}`");
+    }
+    Ok(())
+}
+
+/// Whether `event` names a Git hook, or `pre-pull`, which `quality pull` runs.
+pub(crate) fn is_hook_event(event: &str) -> bool {
     const EVENTS: &[&str] = &[
         "applypatch-msg",
         "commit-msg",
@@ -544,10 +552,7 @@ fn validate_hook_event(event: &str) -> Result<()> {
         "sendemail-validate",
         "update",
     ];
-    if !EVENTS.contains(&event) {
-        anyhow::bail!("unsupported Git hook `{event}`");
-    }
-    Ok(())
+    EVENTS.contains(&event)
 }
 
 pub(crate) fn validate_custom_id(id: &str, kind: &str) -> Result<()> {
