@@ -127,10 +127,14 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-When the active CLI differs, Quality stops before executing project commands.
-It prints the checksum-verified installation command on macOS and Linux and the
-matching archive and checksum location on Windows. Older binaries ignore this
-file. A nested project selected with `--root` needs its own pin.
+When the active CLI is older, or belongs to another major version, Quality
+stops before executing project commands. It prints the checksum-verified
+installation command on macOS and Linux and the matching archive and checksum
+location on Windows. A newer release of the same major version runs with a
+warning that shows how to update the pin, so you can inspect and upgrade a
+project with the newer CLI. Hooks accept any newer release with that warning,
+so a merge or the commit that updates the pin is not blocked. Older binaries
+ignore this file. A nested project selected with `--root` needs its own pin.
 
 ## Initialize a repository
 

@@ -21,7 +21,18 @@ use crate::{
 pub fn run(root: &Path, command: Command) -> Result<bool> {
     // The stack check reports an old pin, so it must also run where another version is pinned.
     if !matches!(command, Command::Stack { .. }) {
-        version_pin::enforce(root)?;
+        // A hook must not block the merge or the commit that moves the pin forward.
+        let leniency = if matches!(
+            command,
+            Command::Hooks {
+                command: HooksCommand::Run { .. }
+            }
+        ) {
+            version_pin::Leniency::AnyNewer
+        } else {
+            version_pin::Leniency::SameMajor
+        };
+        version_pin::enforce(root, leniency)?;
     }
     let config = || Config::load_or_default(root);
     let project = || Project::discover(root);

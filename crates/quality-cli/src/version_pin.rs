@@ -7,14 +7,28 @@ use regex::Regex;
 
 const VERSION_FILE: &str = ".quality-version";
 
-pub fn enforce(root: &Path) -> Result<()> {
-    check(root, env!("CARGO_PKG_VERSION"))
+/// How a newer binary treats an older pin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Leniency {
+    /// A newer release of the same major version runs with a warning.
+    SameMajor,
+    /// Any newer release runs with a warning. Hooks use this, so that a merge or the
+    /// commit that updates the pin is not blocked by the pin it replaces.
+    AnyNewer,
 }
 
-fn check(root: &Path, actual: &str) -> Result<()> {
+pub fn enforce(root: &Path, leniency: Leniency) -> Result<()> {
+    if let Some(warning) = check(root, env!("CARGO_PKG_VERSION"), leniency)? {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
+}
+
+/// Returns a warning when an older pin is accepted.
+fn check(root: &Path, actual: &str, leniency: Leniency) -> Result<Option<String>> {
     let path = root.join(VERSION_FILE);
     if !path.is_file() {
-        return Ok(());
+        return Ok(None);
     }
     let required =
         fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
@@ -30,13 +44,63 @@ fn check(root: &Path, actual: &str) -> Result<()> {
             "invalid version `{required}` in {VERSION_FILE}; use `MAJOR.MINOR.PATCH` with optional prerelease or build metadata"
         );
     }
-    if required != actual {
-        anyhow::bail!(
-            "this project requires quality {required} from {VERSION_FILE}, but quality {actual} is running\n{}",
-            install_guidance(required)
-        );
+    if required == actual {
+        return Ok(None);
     }
-    Ok(())
+    let newer = newer_than(actual, required);
+    let same_major = major(actual) == major(required);
+    if newer && (same_major || leniency == Leniency::AnyNewer) {
+        return Ok(Some(format!(
+            "this project pins quality {required} in {VERSION_FILE}, and quality {actual} is running; update the pin when the project is ready: {}",
+            pin_command(actual)
+        )));
+    }
+    let mut message = format!(
+        "this project requires quality {required} from {VERSION_FILE}, but quality {actual} is running\n{}",
+        install_guidance(required)
+    );
+    if newer {
+        message.push_str(&format!(
+            "\nOr move the project to quality {actual}: {}",
+            pin_command(actual)
+        ));
+    }
+    anyhow::bail!(message)
+}
+
+fn pin_command(version: &str) -> String {
+    format!("printf '%s\\n' {version} > {VERSION_FILE}")
+}
+
+/// The numbers of a version and whether it is a prerelease, ignoring build metadata.
+fn parts(version: &str) -> (Vec<u64>, bool) {
+    let version = version.split('+').next().unwrap_or(version);
+    let (core, prerelease) = match version.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (version, false),
+    };
+    (
+        core.split('.')
+            .filter_map(|part| part.parse().ok())
+            .collect(),
+        prerelease,
+    )
+}
+
+fn major(version: &str) -> Option<u64> {
+    parts(version).0.first().copied()
+}
+
+/// Whether `version` is a later release than `other`. A prerelease is never newer
+/// than its own release, and two prereleases of one version are not ordered.
+fn newer_than(version: &str, other: &str) -> bool {
+    let (numbers, prerelease) = parts(version);
+    let (other_numbers, other_prerelease) = parts(other);
+    match numbers.cmp(&other_numbers) {
+        std::cmp::Ordering::Greater => !prerelease,
+        std::cmp::Ordering::Equal => !prerelease && other_prerelease,
+        std::cmp::Ordering::Less => false,
+    }
 }
 
 #[cfg(not(windows))]
@@ -72,29 +136,74 @@ mod tests {
     #[test]
     fn accepts_a_matching_version_and_an_absent_pin() {
         let temporary = tempfile::tempdir().unwrap();
-        check(temporary.path(), "1.2.0").unwrap();
+        let strict = Leniency::SameMajor;
+        assert!(check(temporary.path(), "1.2.0", strict).unwrap().is_none());
         fs::write(temporary.path().join(VERSION_FILE), "\u{feff}2.0.0\r\n").unwrap();
-        check(temporary.path(), "2.0.0").unwrap();
+        assert!(check(temporary.path(), "2.0.0", strict).unwrap().is_none());
         fs::write(temporary.path().join(VERSION_FILE), "1.2.0\n").unwrap();
-        check(temporary.path(), "1.2.0").unwrap();
+        assert!(check(temporary.path(), "1.2.0", strict).unwrap().is_none());
     }
 
     #[test]
     fn rejects_mismatched_and_invalid_versions_with_recovery_guidance() {
         let temporary = tempfile::tempdir().unwrap();
         fs::write(temporary.path().join(VERSION_FILE), "1.3.0\n").unwrap();
-        let mismatch = check(temporary.path(), "1.2.0").unwrap_err().to_string();
+        let mismatch = check(temporary.path(), "1.2.0", Leniency::AnyNewer)
+            .unwrap_err()
+            .to_string();
         assert!(mismatch.contains("requires quality 1.3.0"));
         assert!(mismatch.contains("v1.3.0"));
+        assert!(!mismatch.contains("Or move"));
 
         fs::write(temporary.path().join(VERSION_FILE), "v1.3.0\n").unwrap();
-        assert!(check(temporary.path(), "1.2.0").is_err());
+        assert!(check(temporary.path(), "1.2.0", Leniency::SameMajor).is_err());
 
         fs::write(
             temporary.path().join(VERSION_FILE),
             "1.3.0-beta.1+build.4\n",
         )
         .unwrap();
-        check(temporary.path(), "1.3.0-beta.1+build.4").unwrap();
+        assert!(
+            check(
+                temporary.path(),
+                "1.3.0-beta.1+build.4",
+                Leniency::SameMajor
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_newer_release_warns_within_its_major_and_hooks_accept_any_newer_one() {
+        let temporary = tempfile::tempdir().unwrap();
+        fs::write(temporary.path().join(VERSION_FILE), "4.0.1\n").unwrap();
+        let warning = check(temporary.path(), "4.1.0", Leniency::SameMajor)
+            .unwrap()
+            .unwrap();
+        assert!(warning.contains("pins quality 4.0.1"));
+        assert!(warning.contains("printf '%s\\n' 4.1.0 > .quality-version"));
+
+        fs::write(temporary.path().join(VERSION_FILE), "3.5.0\n").unwrap();
+        let refused = check(temporary.path(), "4.1.0", Leniency::SameMajor)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("requires quality 3.5.0"));
+        assert!(refused.contains("Or move the project to quality 4.1.0"));
+        assert!(
+            check(temporary.path(), "4.1.0", Leniency::AnyNewer)
+                .unwrap()
+                .is_some()
+        );
+
+        // A prerelease of the next version is not a release of it.
+        fs::write(temporary.path().join(VERSION_FILE), "4.1.0\n").unwrap();
+        assert!(check(temporary.path(), "4.1.0-rc.1", Leniency::AnyNewer).is_err());
+        fs::write(temporary.path().join(VERSION_FILE), "4.1.0-rc.1\n").unwrap();
+        assert!(
+            check(temporary.path(), "4.1.0", Leniency::SameMajor)
+                .unwrap()
+                .is_some()
+        );
     }
 }

@@ -21,8 +21,10 @@ Upgrade every place that runs Quality in one change. Use 4.0.1 or later: in
 4.0.0, a hook step in a linked worktree could change the repository of the hook.
 
 - `.quality-version` in the repository root. Quality refuses to run when this
-  file names another version, so tell contributors to upgrade too. On macOS or
-  Linux, run:
+  file names a newer version or another major version, so tell contributors to
+  upgrade too. From Quality 4.2, a newer CLI runs with a warning while the pin
+  names an older release of its major version, and hooks run under any newer
+  CLI, so you can merge and commit before the pin moves. On macOS or Linux, run:
 
   ```bash
   curl --proto '=https' --tlsv1.2 -fsSL \
