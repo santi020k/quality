@@ -1,0 +1,90 @@
+name: Set up Quality
+description: Install the checksum-verified Quality CLI release that .quality-version pins.
+author: quality contributors
+
+inputs:
+  version:
+    description: Exact release, such as 4.2.0 or v4.2.0. Leave empty to read version-file.
+    default: ""
+  version-file:
+    description: Repository-relative file that names the release. Quality's hooks read the same file.
+    default: .quality-version
+
+outputs:
+  version:
+    description: The installed release, without its v prefix.
+    value: ${{ steps.version.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the Quality release
+      id: version
+      shell: bash
+      env:
+        REQUESTED_VERSION: ${{ inputs.version }}
+        VERSION_FILE: ${{ inputs.version-file }}
+      run: |
+        version="$REQUESTED_VERSION"
+        if [[ -z "$version" ]]; then
+          if [[ ! -f "$VERSION_FILE" ]]; then
+            echo "::error::$VERSION_FILE does not exist; create it with the release, such as 4.2.0, or set the version input."
+            exit 1
+          fi
+          version="$(tr -d '[:space:]' < "$VERSION_FILE")"
+        fi
+        version="${version#v}"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::The Quality version must name one release, such as 4.2.0, not '$version'."
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Install Quality
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        QUALITY_VERSION: ${{ steps.version.outputs.version }}
+        QUALITY_INSTALL_DIR: ${{ runner.temp }}/quality-bin
+      run: |
+        # The installer verifies the release archive against its published SHA-256 file.
+        curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+          "https://raw.githubusercontent.com/santi020k/quality/v${QUALITY_VERSION}/install.sh" \
+          --output "$RUNNER_TEMP/install-quality.sh"
+        sh "$RUNNER_TEMP/install-quality.sh" santi020k/quality "v${QUALITY_VERSION}"
+        installed="$("$QUALITY_INSTALL_DIR/quality" --version)"
+        if [[ "$installed" != "quality ${QUALITY_VERSION}" ]]; then
+          echo "::error::Expected quality ${QUALITY_VERSION}, installed ${installed}."
+          exit 1
+        fi
+        echo "$QUALITY_INSTALL_DIR" >> "$GITHUB_PATH"
+
+    - name: Install Quality on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        QUALITY_VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        $asset = 'quality-x86_64-pc-windows-msvc.zip'
+        $base = "https://github.com/santi020k/quality/releases/download/v$env:QUALITY_VERSION"
+        $temp = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $temp | Out-Null
+        $archive = Join-Path $temp $asset
+        $checksums = "$archive.sha256"
+        Invoke-WebRequest -Uri "$base/$asset" -OutFile $archive
+        Invoke-WebRequest -Uri "$base/$asset.sha256" -OutFile $checksums
+        $pattern = '^([0-9A-Fa-f]{64}) (?: |\*)?' + [Regex]::Escape($asset) + '$'
+        $digests = @(Get-Content -LiteralPath $checksums | ForEach-Object {
+          $entry = [Regex]::Match($_, $pattern)
+          if ($entry.Success) { $entry.Groups[1].Value }
+        })
+        if ($digests.Count -ne 1 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $digests[0]) {
+          throw "Could not verify the SHA-256 checksum of $asset."
+        }
+        $install = Join-Path $temp 'bin'
+        Expand-Archive -LiteralPath $archive -DestinationPath $install
+        $installed = & (Join-Path $install 'quality.exe') --version
+        if ($installed -ne "quality $env:QUALITY_VERSION") {
+          throw "Expected quality $env:QUALITY_VERSION, installed $installed."
+        }
+        Add-Content -LiteralPath $env:GITHUB_PATH -Value $install -Encoding utf8

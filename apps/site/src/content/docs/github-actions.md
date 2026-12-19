@@ -327,6 +327,21 @@ It exposes `task-cache-hit`, `quality-cache-hit`, `playwright-version`, and
 and declare task `inputs`; a single opaque `pnpm run verify` task has nothing
 for these caches to reuse.
 
+## Install the pinned Quality
+
+A job that runs `quality` itself, such as a deploy or release job, can install the
+release that `.quality-version` pins, so the version lives in one file:
+
+```yaml
+- uses: santi020k/quality/actions/setup-quality@<reviewed-release-commit-sha>
+- run: quality deploy plan --base "$BASE" --github-output
+```
+
+The action downloads the release for the runner, checks its SHA-256 checksum, and
+fails unless `quality --version` reports that release. Set `version: 4.2.0` to
+install another release, or `version-file` to read another file. It runs on Linux,
+macOS, and Windows runners, and its `version` output names the release.
+
 ## Inspect production metadata
 
 `actions/inspect-metadata` checks the metadata of live pages with the

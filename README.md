@@ -59,7 +59,9 @@ optional task-output and Playwright browser caching, and failure artifacts. Indi
 `santi020k/quality/actions/setup-pnpm@<full-commit-sha>` to share setup while keeping deployment
 credentials, migrations and smoke checks project-owned. Pin shared automation to a
 reviewed full commit SHA. For a monorepo job that only builds one package, set
-`install-filter: "@scope/site..."` on the reusable workflow or setup action.
+`install-filter: "@scope/site..."` on the reusable workflow or setup action. A job that runs
+`quality` can use `santi020k/quality/actions/setup-quality@<full-commit-sha>`, which installs
+the checksum-verified release that `.quality-version` pins.
 The frozen install includes the selected package and its workspace dependencies.
 Use the full install for jobs that also need tools from the workspace root.
 After a deploy, `santi020k/quality/actions/inspect-metadata@<full-commit-sha>` checks
