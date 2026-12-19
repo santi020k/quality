@@ -316,6 +316,7 @@ jobs:
       quality-version: v4.2.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
+      cache-save: default-branch
       quality-cache: true
       task-cache-path: .turbo/cache
       task-cache-save: default-branch
@@ -324,7 +325,14 @@ jobs:
 
 - **Concurrency** belongs to the caller. Cancel in-progress runs for pull
   requests; let default-branch runs finish so they can save caches.
-- **pnpm store**: `actions/setup-node` caches it from the lockfile.
+- **pnpm store**: keyed by the lockfile. With the default, `cache-save: always`,
+  `actions/setup-node` restores and saves it on every ref. A cache saved by a
+  pull request is visible to that pull request alone, and a large store from
+  each one can push the default branch's caches out of the repository's limit.
+  `cache-save: default-branch` saves the store only on the default branch, for
+  its exact lockfile. Every other ref restores the matching store, or the newest
+  default-branch store when its lockfile changed, and saves nothing. The first
+  run with this setting starts with an empty store.
 - **Task-output cache** (`task-cache-path`): the key ends in the commit, with
   restore prefixes for the same lockfile and task-runner configuration.
   `task-cache-save: default-branch` saves only on the default branch and makes
@@ -365,6 +373,7 @@ Jobs that keep their own steps get the same caches from the composite action:
 - uses: santi020k/quality/actions/setup-pnpm@<reviewed-release-commit-sha>
   with:
     node-version-file: .node-version
+    cache-save: default-branch
     task-cache-path: .turbo/cache
     task-cache-save: default-branch
     quality-cache: "true"
