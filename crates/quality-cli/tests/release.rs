@@ -646,6 +646,14 @@ fn init_converts_changesets_and_detects_tags() {
     );
     assert!(release.contains("gh auth setup-git\n          quality release pr\n"));
     assert!(fails(root, &["workflow"], 2).contains("--force"));
+
+    // The pin decides the release, and a release job installs no analyzers.
+    write(root, ".quality-version", "4.0.1\n");
+    write(root, ".github/workflows/ci.yml", "on: push\n");
+    succeeds(root, &["workflow", "--force"]);
+    let workflow = read(root, ".github/workflows/release.yml");
+    assert!(workflow.contains("santi020k/quality v4.0.1"), "{workflow}");
+    assert!(!workflow.contains("actionlint"), "{workflow}");
 }
 
 /// Two public packages that release together, like `@santi020k/pawl` and its policy.

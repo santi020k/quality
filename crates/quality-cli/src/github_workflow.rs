@@ -143,10 +143,37 @@ pub fn validate_single_line(name: &str, value: &str) -> Result<()> {
 }
 
 pub fn project_setup(project: &Project, install_command: &str) -> String {
+    setup(project, install_command, true)
+}
+
+/// The toolchain that a release job needs to version, build and publish, without the
+/// analyzers that only `quality check` runs.
+pub fn release_setup(project: &Project, install_command: &str) -> String {
+    setup(project, install_command, false)
+}
+
+/// The Node.js version input: the project's version file, or the current LTS.
+fn node_version(project: &Project) -> String {
+    [".node-version", ".nvmrc"]
+        .into_iter()
+        .find(|name| project.root.join(name).is_file())
+        .map_or_else(
+            || "node-version: lts/*".to_owned(),
+            |name| format!("node-version-file: {name}"),
+        )
+}
+
+fn setup(project: &Project, install_command: &str, checks: bool) -> String {
     let package_manager = lockfile_package_manager(project);
     let install_tilde =
-        detected_tool(project, "tilde").then(|| tilde_setup(project, package_manager));
-    let mut steps = Vec::new();
+        (checks && detected_tool(project, "tilde")).then(|| tilde_setup(project, package_manager));
+    let node = node_version(project);
+    let setup_node = |cache: &str| {
+        format!(
+            "      - name: Set up Node.js\n        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          {node}\n          cache: {cache}"
+        )
+    };
+    let mut steps: Vec<String> = Vec::new();
     if install_command
         .split_ascii_whitespace()
         .next()
@@ -154,40 +181,36 @@ pub fn project_setup(project: &Project, install_command: &str) -> String {
         || project.has_file("Cargo.toml")
     {
         steps.push(
-            "      - name: Install Rust\n        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable",
+            "      - name: Install Rust\n        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable".to_owned(),
         );
     }
 
     match package_manager {
         Some("pnpm") => {
             steps.push(
-                "      - name: Install pnpm\n        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6\n        with:\n          run_install: false",
+                "      - name: Install pnpm\n        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1\n        with:\n          run_install: false".to_owned(),
             );
+            steps.push(setup_node("pnpm"));
             steps.push(
-                "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: pnpm",
-            );
-            steps.push(
-                "      - name: Install dependencies\n        run: pnpm install --frozen-lockfile",
+                "      - name: Install dependencies\n        run: pnpm install --frozen-lockfile"
+                    .to_owned(),
             );
         }
         Some("yarn") => {
+            steps.push(setup_node("yarn"));
             steps.push(
-                "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: yarn",
-            );
-            steps.push(
-                "      - name: Install dependencies\n        run: |\n          corepack enable\n          yarn install --immutable",
+                "      - name: Install dependencies\n        run: |\n          corepack enable\n          yarn install --immutable".to_owned(),
             );
         }
         Some("npm") => {
-            steps.push(
-                "      - name: Set up Node.js\n        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7\n        with:\n          node-version: lts/*\n          cache: npm",
-            );
-            steps.push("      - name: Install dependencies\n        run: npm ci");
+            steps.push(setup_node("npm"));
+            steps.push("      - name: Install dependencies\n        run: npm ci".to_owned());
         }
         Some("bun") => {
-            steps.push("      - name: Set up Bun\n        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0");
+            steps.push("      - name: Set up Bun\n        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0".to_owned());
             steps.push(
-                "      - name: Install dependencies\n        run: bun install --frozen-lockfile",
+                "      - name: Install dependencies\n        run: bun install --frozen-lockfile"
+                    .to_owned(),
             );
         }
         _ => {}
@@ -195,22 +218,26 @@ pub fn project_setup(project: &Project, install_command: &str) -> String {
 
     if project.has_file("AndroidManifest.xml") {
         steps.push(
-            "      - name: Set up Java\n        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0\n        with:\n          distribution: temurin\n          java-version: '17'\n          cache: gradle",
+            "      - name: Set up Java\n        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0\n        with:\n          distribution: temurin\n          java-version: '17'\n          cache: gradle".to_owned(),
         );
     }
-    if detected_tool(project, "actionlint") {
+    if checks && detected_tool(project, "actionlint") {
         steps.push(
-            "      - name: Install actionlint\n        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12",
+            "      - name: Install actionlint\n        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12".to_owned(),
         );
     }
-    if let Some(step) = &install_tilde {
+    if let Some(step) = install_tilde {
         steps.push(step);
     }
-    if detected_tool(project, "swiftlint") {
-        steps.push("      - name: Install SwiftLint\n        run: brew install swiftlint");
+    if checks && detected_tool(project, "swiftlint") {
+        steps.push(
+            "      - name: Install SwiftLint\n        run: brew install swiftlint".to_owned(),
+        );
     }
-    if detected_tool(project, "swiftformat") {
-        steps.push("      - name: Install SwiftFormat\n        run: brew install swiftformat");
+    if checks && detected_tool(project, "swiftformat") {
+        steps.push(
+            "      - name: Install SwiftFormat\n        run: brew install swiftformat".to_owned(),
+        );
     }
 
     if steps.is_empty() {
@@ -377,6 +404,37 @@ mod tests {
         }
         let project = Project::discover(temp.path()).unwrap();
         project_setup(&project, "true")
+    }
+
+    /// Generated workflows use the action commits that `setup-pnpm` uses, so one Quality
+    /// release does not pin two commits of the same action.
+    #[test]
+    fn setup_matches_the_shared_pnpm_action_and_reads_the_node_version() {
+        let shared = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../actions/setup-pnpm/action.yml"
+        ))
+        .unwrap();
+        let setup = setup_with(&[("pnpm-lock.yaml", ""), (".node-version", "24\n")]);
+        for line in setup
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("uses: "))
+        {
+            let (action, _) = line.split_once('@').unwrap();
+            let pinned = shared
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("uses: "))
+                .find(|shared| shared.starts_with(&format!("{action}@")));
+            if let Some(pinned) = pinned {
+                let commit = |text: &str| text.split(' ').next().unwrap().to_owned();
+                assert_eq!(commit(line), commit(pinned), "{action}");
+            }
+        }
+        assert!(
+            setup.contains("node-version-file: .node-version"),
+            "{setup}"
+        );
+        assert!(setup_with(&[("pnpm-lock.yaml", "")]).contains("node-version: lts/*"));
     }
 
     #[test]

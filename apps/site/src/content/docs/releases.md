@@ -61,6 +61,11 @@ quality release workflow         # Create .github/workflows/release.yml
 quality release status           # Show what would be released
 ```
 
+`workflow` installs the Quality release that `.quality-version` pins, or else the
+running one, and sets up only what a release needs: the package manager, Node.js
+from `.node-version` or `.nvmrc`, and Rust or Java when the project uses them. It
+leaves out analyzers such as actionlint, SwiftLint, and Tilde's languages.
+
 `init` follows the tags the repository already uses and converts
 `.changeset/config.json` when there is one. It prints every package it found and
 where each one is published, so review that list before you commit the section.

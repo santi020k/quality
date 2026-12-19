@@ -120,7 +120,9 @@ The generated workflow:
 
 1. Checks out complete Git history for change detection.
 2. Selects macOS for Swift repositories and Linux otherwise.
-3. Sets up the detected package manager and installs frozen dependencies.
+3. Sets up the detected package manager, Node.js from `.node-version` or `.nvmrc`
+   when the repository has one, and installs frozen dependencies. Its actions use
+   the same commits as `setup-pnpm`.
 4. Sets up detected Rust, Java/Gradle, SwiftLint, SwiftFormat, Actionlint, and
    [Tilde](/adapters/#tilde) requirements.
 5. Installs `quality` using the command you supplied.
