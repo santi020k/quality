@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: read
     if: ${{ !contains(github.event.pull_request.labels.*.name, inputs.skip-label) }}
     steps:
