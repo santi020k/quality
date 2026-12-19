@@ -142,12 +142,15 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// Preview the check commands without executing analyzers (text output only).
-    #[arg(long, conflicts_with_all = ["format", "report"])]
+    /// Preview the check commands without executing analyzers. Text, or `--format json`.
+    #[arg(long, conflicts_with = "report")]
     pub dry_run: bool,
-    /// Include selection and scope reasons in the preview.
-    #[arg(long, requires = "dry_run")]
+    /// Include selection and scope reasons in the preview. Implies --dry-run.
+    #[arg(long, conflicts_with_all = ["report", "format"])]
     pub explain: bool,
+    /// With --dry-run, write `any`, `checks`, and one true or false per check to GITHUB_OUTPUT.
+    #[arg(long, requires = "dry_run", conflicts_with_all = ["format", "explain"])]
+    pub github_output: bool,
     #[command(flatten)]
     pub adapters: AdapterSelection,
     #[command(flatten)]

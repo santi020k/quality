@@ -64,6 +64,10 @@ impl ChangeSet {
         self.deleted.contains(path)
     }
 
+    pub fn has_deletions(&self) -> bool {
+        !self.deleted.is_empty()
+    }
+
     /// Aliases can select a check or its configuration, but only actual Git
     /// paths belong in adapter arguments and the changed-file count.
     pub fn selection_paths(&self) -> impl Iterator<Item = &Path> {

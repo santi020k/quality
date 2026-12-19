@@ -103,8 +103,9 @@ fn check_preview_validates_flags_selection_and_empty_policy() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("quality.yml"), "version: 1\ntools: {}\n").unwrap();
     for args in [
-        vec!["check", "--explain"],
-        vec!["check", "--dry-run", "--format", "json"],
+        vec!["check", "--github-output"],
+        vec!["check", "--dry-run", "--format", "sarif"],
+        vec!["check", "--explain", "--format", "json"],
         vec!["check", "--dry-run", "--report", "preview.sarif"],
         vec!["check", "--dry-run", "--only", "unknown"],
         vec!["check", "--dry-run", "--require-checks"],
@@ -258,4 +259,68 @@ fn check_preview_explains_tasks_that_run_on_every_change() {
     );
     assert!(text.contains("SKIP scoped"), "{text}");
     assert!(text.contains("\n1 check command planned."), "{text}");
+}
+
+#[test]
+fn check_preview_writes_json_and_github_outputs() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntools: {}\ntasks:\n  web:\n    command: pnpm\n    args: [run, test]\n    extensions: [ts]\n  lint:\n    command: pnpm\n    args: [run, lint]\n    depends_on: [web]\n",
+    )
+    .unwrap();
+    let output = quality(temp.path(), &["check", "--dry-run", "--format", "json"]);
+    assert!(output.status.success(), "{output:?}");
+    let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["selected"], serde_json::json!(["lint", "web"]));
+    assert_eq!(plan["checks"][0]["depends_on"], serde_json::json!(["web"]));
+    assert_eq!(
+        plan["checks"][1]["args"],
+        serde_json::json!(["run", "test"])
+    );
+    assert_eq!(plan["checks"][1]["working_directory"], ".");
+
+    // `--explain` alone previews the plan.
+    let explained = quality(temp.path(), &["check", "--explain"]);
+    assert!(explained.status.success(), "{explained:?}");
+    assert!(String::from_utf8_lossy(&explained.stdout).contains("RUN web"));
+
+    let github_output = temp.path().join("github-output");
+    let output = crate::support::isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .arg("--root")
+        .arg(temp.path())
+        .args(["check", "--dry-run", "--github-output", "--only", "web"])
+        .env("GITHUB_OUTPUT", &github_output)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let written = fs::read_to_string(&github_output).unwrap();
+    assert!(
+        written.contains("any=true\nchecks=[\"web\"]\n"),
+        "{written}"
+    );
+    assert!(written.contains("lint=false\n"), "{written}");
+    assert!(written.contains("web=true\n"), "{written}");
+}
+
+#[test]
+fn skip_reasons_mention_deletions_only_when_there_are_some() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntools: {}\ntasks:\n  web:\n    command: pnpm\n    extensions: [ts]\n",
+    )
+    .unwrap();
+    fs::write(temp.path().join("README.md"), "hello\n").unwrap();
+    initialize_git(temp.path());
+    git(temp.path(), &["add", "."]);
+    git(temp.path(), &["commit", "--quiet", "-m", "Initial fixture"]);
+    fs::write(temp.path().join("README.md"), "changed\n").unwrap();
+    let output = quality(temp.path(), &["check", "--explain", "--changed"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("Reason: No applicable changed inputs.\n"),
+        "{text}"
+    );
+    assert!(!text.contains("deleted source files"), "{text}");
 }

@@ -113,8 +113,19 @@ Use `quality doctor` and `quality check` for verification. `--require-checks`
 retains its normal policy: no configured selected checks is an error, but a
 changed-file run can legitimately skip every configured check.
 
-`--explain` requires `--dry-run`. Preview output is text only and conflicts with
-`--format` and `--report`; existing JSON and SARIF run contracts are unchanged.
+`--explain` implies `--dry-run`. The text preview conflicts with `--report`. For a
+script or a workflow, print the plan as JSON, or write it to `GITHUB_OUTPUT`:
+
+```bash
+quality check --dry-run --format json      # selected and skipped IDs, and each command
+quality check --changed "$BASE" --dry-run --github-output
+```
+
+`--github-output` writes `any`, `checks` (a JSON array of the selected IDs), and one
+`true` or `false` per check, so a later step can, for example, install a browser only
+when the `web` task runs: `if: steps.plan.outputs.web == 'true'`. The JSON plan lists
+`selected` and `skipped` check IDs and, for each selected check, its command, arguments,
+working directory, `depends_on`, and whether it is required.
 
 ```bash
 quality check --format github --report quality.sarif

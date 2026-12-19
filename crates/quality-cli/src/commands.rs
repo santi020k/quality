@@ -151,7 +151,22 @@ fn check(root: &Path, args: CheckArgs) -> Result<bool> {
     if let Some(changes) = &mut changes {
         changes.include_link_targets(root)?;
     }
-    if args.dry_run {
+    if args.github_output || matches!(args.format, Some(cli::OutputFormat::Json)) && args.dry_run {
+        runner::write_check_plan(
+            &Project::discover(root)?,
+            &config,
+            changes.as_ref(),
+            &adapters,
+            args.require_checks,
+            !args.no_cache,
+            args.github_output,
+        )?;
+        return Ok(true);
+    }
+    if args.dry_run && args.format.is_some() {
+        anyhow::bail!("`--dry-run` prints text, or JSON with `--format json`");
+    }
+    if args.dry_run || args.explain {
         runner::print_check_plan(
             &Project::discover(root)?,
             &config,

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::cache::{CacheEntry, TaskCache};
@@ -993,19 +993,21 @@ fn cached_result(invocation: Invocation, entry: &CacheEntry) -> ToolResult {
     }
 }
 
-/// Build a read-only preview through the same invocation builder used by execution.
-pub fn print_check_plan(
+/// The checks that a run would start, and every check it could start without a
+/// change filter or selection.
+struct CheckSelection {
+    candidates: Vec<Invocation>,
+    selected: Vec<Invocation>,
+}
+
+fn select_checks(
     project: &Project,
     config: &Config,
     changes: Option<&ChangeSet>,
     selection: &AdapterSelection,
     require_checks: bool,
-    explain: bool,
-    use_cache: bool,
-) -> Result<()> {
-    let cache_directory = (use_cache && config.cache.enabled)
-        .then(|| crate::cache::resolve_directory(&project.root, &config.cache));
-    let cache_directory = cache_directory.as_deref();
+    cache_directory: Option<&std::path::Path>,
+) -> Result<CheckSelection> {
     let candidates = collect_invocations(
         project,
         config,
@@ -1042,6 +1044,148 @@ pub fn print_check_plan(
         );
         include_related(&mut selected, complete);
     }
+    Ok(CheckSelection {
+        candidates,
+        selected,
+    })
+}
+
+/// A planned check in `quality check --dry-run --format json`.
+#[derive(Serialize)]
+struct PlannedCheck<'a> {
+    id: &'a str,
+    name: &'a str,
+    command: String,
+    args: &'a [String],
+    working_directory: String,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    depends_on: &'a [String],
+    required: bool,
+}
+
+/// What `quality check --dry-run --format json` prints.
+#[derive(Serialize)]
+struct CheckPlanReport<'a> {
+    schema_version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<&'a str>,
+    /// Selected check IDs, in run order.
+    selected: Vec<&'a str>,
+    /// Checks that could run but this selection or change set leaves out.
+    skipped: Vec<&'a str>,
+    checks: Vec<PlannedCheck<'a>>,
+}
+
+/// Prints the plan as JSON, or writes `any`, `checks`, and one true or false per check
+/// to GITHUB_OUTPUT, so a workflow can prepare only what the selected checks need.
+pub fn write_check_plan(
+    project: &Project,
+    config: &Config,
+    changes: Option<&ChangeSet>,
+    selection: &AdapterSelection,
+    require_checks: bool,
+    use_cache: bool,
+    github_output: bool,
+) -> Result<()> {
+    let cache_directory = (use_cache && config.cache.enabled)
+        .then(|| crate::cache::resolve_directory(&project.root, &config.cache));
+    let CheckSelection {
+        candidates,
+        selected,
+    } = select_checks(
+        project,
+        config,
+        changes,
+        selection,
+        require_checks,
+        cache_directory.as_deref(),
+    )?;
+    let relative = |path: &std::path::Path| {
+        let relative = path.strip_prefix(&project.root).unwrap_or(path);
+        if relative.as_os_str().is_empty() {
+            ".".to_owned()
+        } else {
+            relative.display().to_string()
+        }
+    };
+    let report = CheckPlanReport {
+        schema_version: REPORT_SCHEMA_VERSION,
+        base: changes.map(|changes| changes.base.as_str()),
+        selected: selected.iter().map(|check| check.id.as_str()).collect(),
+        skipped: candidates
+            .iter()
+            .filter(|candidate| !selected.iter().any(|check| check.id == candidate.id))
+            .map(|candidate| candidate.id.as_str())
+            .collect(),
+        checks: selected
+            .iter()
+            .map(|check| PlannedCheck {
+                id: &check.id,
+                name: &check.name,
+                command: check.command.display().to_string(),
+                args: &check.args,
+                working_directory: relative(&check.working_directory),
+                depends_on: &check.depends_on,
+                required: check.required,
+            })
+            .collect(),
+    };
+    if !github_output {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    let path = std::env::var_os("GITHUB_OUTPUT")
+        .filter(|path| !path.is_empty())
+        .context("--github-output needs GITHUB_OUTPUT, which GitHub Actions sets")?;
+    let mut text = format!(
+        "any={}\nchecks={}\n",
+        !report.selected.is_empty(),
+        serde_json::to_string(&report.selected)?
+    );
+    let mut ids: Vec<&str> = report
+        .selected
+        .iter()
+        .chain(&report.skipped)
+        .copied()
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    for id in ids {
+        text.push_str(&format!("{id}={}\n", report.selected.contains(&id)));
+    }
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .context("could not write GITHUB_OUTPUT")
+}
+
+/// Build a read-only preview through the same invocation builder used by execution.
+pub fn print_check_plan(
+    project: &Project,
+    config: &Config,
+    changes: Option<&ChangeSet>,
+    selection: &AdapterSelection,
+    require_checks: bool,
+    explain: bool,
+    use_cache: bool,
+) -> Result<()> {
+    let cache_directory = (use_cache && config.cache.enabled)
+        .then(|| crate::cache::resolve_directory(&project.root, &config.cache));
+    let cache_directory = cache_directory.as_deref();
+    let CheckSelection {
+        candidates,
+        selected,
+    } = select_checks(
+        project,
+        config,
+        changes,
+        selection,
+        require_checks,
+        cache_directory,
+    )?;
     println!("Check plan (preview only; analyzers are not executed)");
     if let Some(changes) = changes {
         println!("Base: {}", changes.base);
@@ -1137,8 +1281,10 @@ pub fn print_check_plan(
                 "Excluded by --exclude."
             } else if !selection.includes(adapter) {
                 "Not selected by --only."
-            } else {
+            } else if changes.is_some_and(|changes| changes.has_deletions()) {
                 "No applicable changed inputs; deleted source files are not passed to file-scoped tools."
+            } else {
+                "No applicable changed inputs."
             };
             println!("\nSKIP {}\n  Reason: {reason}", candidate.id);
         }
