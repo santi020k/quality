@@ -150,6 +150,7 @@ test("shared pnpm automation restores caches without letting other refs save the
 
   for (const contents of [action, reusableWorkflow]) {
     for (const input of [
+      "cache-save",
       "task-cache-save",
       "quality-cache",
       "quality-cache-path",
@@ -159,7 +160,7 @@ test("shared pnpm automation restores caches without letting other refs save the
     ]) {
       assert.match(contents, new RegExp(`^\\s+${input}:$`, "m"));
     }
-    assert.equal(contents.match(/uses: actions\/cache\/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/g)?.length, 2);
+    assert.equal(contents.match(/uses: actions\/cache\/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/g)?.length, 3);
     assert.ok(contents.includes(`inputs.task-cache-save == 'default-branch' && !(${defaultBranch})`));
     assert.ok(contents.includes(`inputs.quality-cache-save != 'always' && !(${defaultBranch})`));
     assert.match(contents, /pnpm exec playwright --version/);
@@ -463,4 +464,121 @@ test("the reusable workflow scopes the Quality cache by installed Node.js and sh
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, `${expected}\n`);
   }
+});
+
+test("shared pnpm automation can save the pnpm store only on the default branch", async (t) => {
+  const [action, reusableWorkflow] = await Promise.all([
+    readFile(actionPath, "utf8"),
+    readFile(reusableWorkflowPath, "utf8"),
+  ]);
+  const defaultBranch = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)";
+  const prefix = `pnpm-store-\${{ runner.os }}-\${{ runner.arch }}-`;
+  const key = `${prefix}\${{ hashFiles(inputs.cache-dependency-path) }}`;
+
+  // The default keeps actions/setup-node saving the store on every ref, as before.
+  assert.match(action, /^ {2}cache-save:\n {4}description: .+\n {4}default: always$/m);
+  assert.match(reusableWorkflow, /^ {6}cache-save:\n {8}description: .+\n {8}default: always\n {8}type: string$/m);
+
+  // With default-branch, actions/setup-node must not cache: it would save the store from every ref.
+  const actionNodeSteps = action
+    .split(/(?=^ {4}- name: )/m)
+    .filter((step) => step.includes("uses: actions/setup-node@"));
+  assert.equal(actionNodeSteps.length, 4);
+  for (const step of actionNodeSteps) {
+    if (step.includes("cache: pnpm")) {
+      assert.ok(step.includes("inputs.cache == 'true' && inputs.cache-save != 'default-branch'\n"), step);
+    } else {
+      assert.ok(step.includes("(inputs.cache != 'true' || inputs.cache-save == 'default-branch')\n"), step);
+    }
+  }
+  assert.doesNotMatch(reusableWorkflow, /^\s+cache: pnpm$/m);
+  assert.equal(
+    reusableWorkflow.match(/^ {10}cache: \$\{\{ inputs\.cache-save != 'default-branch' && 'pnpm' \|\| '' \}\}$/gm)
+      ?.length,
+    2,
+  );
+
+  for (const [contents, indent, enabled] of [
+    [action, "    ", "inputs.cache == 'true' && "],
+    [reusableWorkflow, "      ", ""],
+  ]) {
+    const steps = contents.split(new RegExp(`(?=^${indent}- name: )`, "m"));
+    const step = (name) => {
+      const found = steps.find((part) => part.startsWith(`${indent}- name: ${name}\n`));
+      assert.ok(found, `Missing ${name} step`);
+      return found;
+    };
+    const names = steps.map((part) => part.slice(indent.length + 8, part.indexOf("\n")));
+    assert.ok(
+      names.indexOf("Restore pnpm store") < names.indexOf("Install frozen workspace dependencies"),
+      "the store must be restored before the install",
+    );
+
+    const resolve = step("Resolve pnpm store path");
+    assert.ok(resolve.includes(`if: ${enabled}inputs.cache-save == 'default-branch'\n`));
+    assert.ok(resolve.includes(`LOCKFILE_HASH: \${{ hashFiles(inputs.cache-dependency-path) }}`));
+    assert.ok(resolve.includes(`working-directory: \${{ inputs.working-directory }}`));
+
+    // The default branch saves an exact lockfile key and never restores an older store into it.
+    const save = step("Restore and save pnpm store");
+    assert.ok(save.includes(`if: ${enabled}inputs.cache-save == 'default-branch' && ${defaultBranch}\n`));
+    assert.match(save, /uses: actions\/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/);
+    assert.equal(save.match(/^\s+key: (.+)$/m)?.[1], key);
+    assert.doesNotMatch(save, /restore-keys/);
+
+    // Other refs restore, falling back to the newest default-branch store, and never save.
+    const restore = step("Restore pnpm store");
+    assert.ok(restore.includes(`if: ${enabled}inputs.cache-save == 'default-branch' && !(${defaultBranch})\n`));
+    assert.match(restore, /uses: actions\/cache\/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/);
+    assert.equal(restore.match(/^\s+key: (.+)$/m)?.[1], key);
+    assert.equal(restore.split("restore-keys: |\n")[1]?.trim(), prefix);
+    for (const cacheStep of [save, restore]) {
+      assert.ok(cacheStep.includes(`path: \${{ steps.pnpm-store.outputs.path }}`));
+    }
+  }
+
+  const resolve = action
+    .split(/(?=^ {4}- name: )/m)
+    .find((step) => step.startsWith("    - name: Resolve pnpm store path\n"));
+  const script = resolve?.split("      run: |\n")[1];
+  assert.ok(script, "Missing shell script");
+  const directory = await mkdtemp(join(tmpdir(), "setup-pnpm-store-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const bin = join(directory, "bin");
+  const output = join(directory, "output");
+  await mkdir(bin);
+  await writeFile(join(bin, "pnpm"), '#!/bin/sh\nprintf "%b" "$FAKE_PNPM_STORE"\n');
+  await chmod(join(bin, "pnpm"), 0o755);
+  const run = async (store, lockfileHash = "4f2a") => {
+    await writeFile(output, "");
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], {
+      env: {
+        ...process.env,
+        FAKE_PNPM_STORE: store,
+        GITHUB_OUTPUT: output,
+        LOCKFILE_HASH: lockfileHash,
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+      },
+      encoding: "utf8",
+    });
+    return { ...result, output: await readFile(output, "utf8") };
+  };
+
+  const resolved = await run("/home/runner/.local/share/pnpm/store/v10\\n");
+  assert.equal(resolved.status, 0, resolved.stderr);
+  assert.equal(resolved.output, "path=/home/runner/.local/share/pnpm/store/v10\n");
+
+  // An empty or multi-line answer must not forge extra GITHUB_OUTPUT entries.
+  for (const store of ["", "/store\\nforged=output\\n", "/store\\rforged=output"]) {
+    const refused = await run(store);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stdout, /::error::Could not resolve a single-line pnpm store path\./);
+    assert.equal(refused.output, "");
+  }
+
+  // A cache-dependency-path that matches no file would give every run the same store key.
+  const missingLockfile = await run("/store", "");
+  assert.equal(missingLockfile.status, 1);
+  assert.match(missingLockfile.stdout, /::error::cache-dependency-path matches no file/);
+  assert.equal(missingLockfile.output, "");
 });

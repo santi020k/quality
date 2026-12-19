@@ -30,10 +30,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v4.2.0
+      - uses: santi020k/quality@v4.3.0
         id: quality
         with:
-          version: v4.2.0
+          version: v4.3.0
           changed-only: true
           report-level: warning
           fail-level: warning
@@ -50,7 +50,7 @@ jobs:
 
 Omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v4.2.0`);
+(for example `v4.3.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
 to follow the latest release. Downloaded and cached exact-version binaries are
 checked with `quality --version` before checks run.
@@ -82,7 +82,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v4.2.0
+- uses: santi020k/quality@v4.3.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -113,7 +113,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.2.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.3.0 --locked'
 ```
 
 The generated workflow:
@@ -313,9 +313,10 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v4.2.0
+      quality-version: v4.3.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
+      cache-save: default-branch
       quality-cache: true
       task-cache-path: .turbo/cache
       task-cache-save: default-branch
@@ -324,7 +325,15 @@ jobs:
 
 - **Concurrency** belongs to the caller. Cancel in-progress runs for pull
   requests; let default-branch runs finish so they can save caches.
-- **pnpm store**: `actions/setup-node` caches it from the lockfile.
+- **pnpm store**: keyed by the lockfile. With the default, `cache-save: always`,
+  `actions/setup-node` restores and saves it on every ref. A cache saved by a
+  pull request is visible to that pull request alone, and a large store from
+  each one can push the default branch's caches out of the repository's limit.
+  `cache-save: default-branch` saves the store only on the default branch, for
+  its exact lockfile. Every other ref restores the matching store, or the newest
+  default-branch store when its lockfile changed, and saves nothing. The first
+  run with this setting starts with an empty store. The step fails when
+  `cache-dependency-path` matches no file, because the key would never change.
 - **Task-output cache** (`task-cache-path`): the key ends in the commit, with
   restore prefixes for the same lockfile and task-runner configuration.
   `task-cache-save: default-branch` saves only on the default branch and makes
@@ -365,6 +374,7 @@ Jobs that keep their own steps get the same caches from the composite action:
 - uses: santi020k/quality/actions/setup-pnpm@<reviewed-release-commit-sha>
   with:
     node-version-file: .node-version
+    cache-save: default-branch
     task-cache-path: .turbo/cache
     task-cache-save: default-branch
     quality-cache: "true"

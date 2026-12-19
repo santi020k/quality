@@ -75,6 +75,9 @@ fn agent_instructions_are_generated_without_project_discovery() {
     assert!(stdout.starts_with("## Code quality\n"));
     assert!(stdout.contains("`quality check` before handoff"));
     assert!(stdout.contains("Do not bypass configured checks"));
+    assert!(stdout.contains("\n## Pull requests\n"));
+    assert!(stdout.contains("`quality impact plan --base origin/main`"));
+    assert!(stdout.contains("`quality release status --since origin/main`"));
 }
 
 #[cfg(unix)]

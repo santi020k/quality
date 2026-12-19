@@ -7,6 +7,9 @@
 - Run `pnpm test:site` against the production build after documentation UI changes.
 - Keep the CLI deterministic. AI features may consume normalized reports, but
   must not become part of the checking path.
+- `tsc` in the GitHub Action is TypeScript 7 (`typescript-7` in `packages/action`). It has no
+  JavaScript API, so `typescript` resolves to Microsoft's TypeScript 6 package for ncc, and the site
+  keeps TypeScript 6 for `astro check`. Drop the alias once those tools support 7.
 
 <!-- santi020k-quality-policy:start -->
 ## ESLint and TypeScript quality policy

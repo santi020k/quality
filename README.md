@@ -42,9 +42,9 @@ Website and documentation: <https://quality.santi020k.com>
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v4.2.0
+- uses: santi020k/quality@v4.3.0
   with:
-    version: v4.2.0
+    version: v4.3.0
     changed-only: true
     fail-fast: true
     report-level: warning
@@ -135,7 +135,7 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v4.2.0`, or set `$env:QUALITY_VERSION = "v4.2.0"` before PowerShell runs
+`sh -s -- v4.3.0`, or set `$env:QUALITY_VERSION = "v4.3.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
@@ -179,7 +179,7 @@ quality format --check  # Check formatting without modifying files
 quality fix             # Apply fixes supported by the configured tools
 quality baseline create # Record existing findings and block new regressions
 quality completions zsh # Generate native shell completions
-quality instructions --format agents # Print a section for a repository AGENTS.md
+quality instructions --format agents # Print sections for a repository AGENTS.md
 quality ci github --install '…' # Generate a runnable GitHub Actions workflow
 quality ci plan        # Compare PR workflow steps with the local pre-push gate
 quality ci local       # Run and time the local pre-push gate
@@ -586,7 +586,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.2.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.3.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:
