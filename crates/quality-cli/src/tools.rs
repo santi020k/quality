@@ -1401,7 +1401,41 @@ fn actionlint_configured(project: &Project) -> bool {
 }
 
 fn detects_santi_og(project: &Project) -> bool {
-    package_manifest_uses(project, "@santi020k/og")
+    !santi_og_roots(project).is_empty()
+}
+
+/// The configuration files that `santi-og check` reads, in its own order.
+const SANTI_OG_CONFIGS: [&str; 5] = [
+    "og.config.mjs",
+    "og.config.js",
+    "og.config.ts",
+    "scripts/og.config.mjs",
+    "scripts/generate-og-images.mjs",
+];
+
+/// Workspaces that declare `@santi020k/og` and configure its cards. A workspace
+/// that only imports the library, for example its Astro integration with inline
+/// options, has nothing for `santi-og check` to read.
+fn santi_og_roots(project: &Project) -> Vec<PathBuf> {
+    project
+        .paths_named("package.json")
+        .filter(|path| {
+            let manifest = project.root.join(path);
+            let Some(directory) = manifest.parent() else {
+                return false;
+            };
+            package_json_uses(&manifest, "@santi020k/og")
+                && (SANTI_OG_CONFIGS
+                    .iter()
+                    .any(|name| directory.join(name).is_file())
+                    || std::fs::read_to_string(&manifest)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                        .is_some_and(|manifest| manifest.get("santi-og").is_some()))
+        })
+        .filter_map(Path::parent)
+        .map(Path::to_path_buf)
+        .collect()
 }
 
 fn package_manifest_uses(project: &Project, tool: &str) -> bool {
@@ -1559,13 +1593,7 @@ fn astro_workspaces(project: &Project) -> Vec<PathBuf> {
 }
 
 fn santi_og_workspaces(project: &Project) -> Vec<PathBuf> {
-    unique_workspaces(
-        project
-            .paths_named("package.json")
-            .filter(|path| package_json_uses(&project.root.join(path), "@santi020k/og"))
-            .filter_map(Path::parent)
-            .map(Path::to_path_buf),
-    )
+    unique_workspaces(santi_og_roots(project))
 }
 
 fn unique_workspaces(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
@@ -1757,7 +1785,7 @@ jobs: {}
     #[test]
     fn detects_santi_og_and_runs_each_declaring_workspace() {
         let temp = tempfile::tempdir().unwrap();
-        for workspace in ["apps/docs", "apps/store"] {
+        for workspace in ["apps/docs", "apps/store", "apps/blog"] {
             std::fs::create_dir_all(temp.path().join(workspace)).unwrap();
             std::fs::write(
                 temp.path().join(workspace).join("package.json"),
@@ -1765,6 +1793,19 @@ jobs: {}
             )
             .unwrap();
         }
+        std::fs::write(
+            temp.path().join("apps/docs/og.config.mjs"),
+            "export default {}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(temp.path().join("apps/store/scripts")).unwrap();
+        std::fs::write(
+            temp.path()
+                .join("apps/store/scripts/generate-og-images.mjs"),
+            "export default {}\n",
+        )
+        .unwrap();
+        // `apps/blog` only imports the library, so it has nothing to check.
         std::fs::write(temp.path().join("package.json"), r#"{"private":true}"#).unwrap();
         let project = Project::discover(temp.path()).unwrap();
         let tool = catalog()
@@ -1789,6 +1830,18 @@ jobs: {}
             invocations[0].parser,
             DiagnosticParser::SantiOgJson
         ));
+
+        // A dependency alone does not enable the adapter; a `santi-og` key does.
+        let library = tempfile::tempdir().unwrap();
+        let manifest = library.path().join("package.json");
+        std::fs::write(&manifest, r#"{"dependencies":{"@santi020k/og":"1.0.0"}}"#).unwrap();
+        assert!(!tool.detect(&Project::discover(library.path()).unwrap()));
+        std::fs::write(
+            &manifest,
+            r#"{"dependencies":{"@santi020k/og":"1.0.0"},"santi-og":"cards.mjs"}"#,
+        )
+        .unwrap();
+        assert!(tool.detect(&Project::discover(library.path()).unwrap()));
     }
 
     #[test]
@@ -1799,6 +1852,7 @@ jobs: {}
             r#"{"devDependencies":{"@santi020k/og":"1.0.0"}}"#,
         )
         .unwrap();
+        std::fs::write(temp.path().join("og.config.mjs"), "export default {}\n").unwrap();
         std::fs::write(temp.path().join("article.md"), "# Article\n").unwrap();
         let project = Project::discover(temp.path()).unwrap();
         let changes = ChangeSet {

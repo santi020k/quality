@@ -44,7 +44,10 @@ shows it as missing without failing. An actionlint configuration file, or a work
 actionlint, makes it required, as does `required: true` under `tools.actionlint`.
 
 The `santi-og` adapter is enabled when a workspace declares
-`@santi020k/og`. It runs `santi-og check --json`, converts every missing or
+`@santi020k/og` and configures it: with `og.config.mjs`, `og.config.js`,
+`og.config.ts`, `scripts/og.config.mjs`, `scripts/generate-og-images.mjs`, or a
+`santi-og` key in `package.json`. A workspace that only imports the library, for
+example its Astro integration with inline options, is left alone. It runs `santi-og check --json`, converts every missing or
 stale generated asset into a normalized diagnostic, and leaves regeneration to
 the explicit `santi-og generate` command. In changed-file mode, any change in
 that workspace triggers the package's fast, content-aware integrity check. Run
