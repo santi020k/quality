@@ -14,49 +14,9 @@ concurrency:
 permissions: {}
 
 jobs:
+  # The latest published 4.x checks the title, because this job builds nothing.
+  # Every 4.x release has `commit check --message`.
   title:
-    name: Lint PR title
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
       pull-requests: read
-    steps:
-      # The commit rules live in these files. They come from the base branch, so a pull
-      # request cannot loosen the rules for its own title, and no code from it runs.
-      # quality.yml is left out: the published release rejects settings newer than itself,
-      # so keep commit rules out of it (scripts/setup-pnpm-action.test.mjs checks this).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: >-
-          !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
-        with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
-          persist-credentials: false
-          sparse-checkout: |
-            /package.json
-            /.commitlintrc*
-          sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        if: >-
-          !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
-        with:
-          node-version: 24
-      # The squash commit takes the title, so it follows the same rules as `quality commit check`
-      # in the commit-msg hook. The latest published 4.x checks it, because this job builds
-      # nothing. Every 4.x release has `commit check --message`. An exact version would break
-      # the release pull request, which names a version npm does not have yet.
-      - name: Validate pull request title
-        if: >-
-          !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
-        shell: bash
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            PR_TITLE=$(gh pr view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
-          fi
-          # `--message=` keeps a title that starts with "-" from being read as an option.
-          if ! npm exec --yes --package @santi020k/quality@4 -- quality commit check --message="$PR_TITLE"; then
-            echo "::error::Use a Conventional Commit title, for example: feat: add repository-aware checks"
-            exit 1
-          fi
+    uses: ./.github/workflows/reusable-pr-title.yml

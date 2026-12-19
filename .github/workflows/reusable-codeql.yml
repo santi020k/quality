@@ -1,0 +1,51 @@
+name: Reusable CodeQL
+
+# Runs CodeQL for each language. The caller grants `security-events: write`,
+# `actions: read` and `contents: read`, and chooses the triggers.
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: JSON array of CodeQL languages, such as ["javascript-typescript", "actions"].
+        default: '["javascript-typescript"]'
+        type: string
+      build-mode:
+        description: CodeQL build mode for every language. Use none for interpreted languages and Rust, or autobuild.
+        default: none
+        type: string
+      runs-on:
+        description: Runner label, such as macos-latest for Swift.
+        default: ubuntu-latest
+        type: string
+      timeout-minutes:
+        description: Timeout for each language.
+        default: 30
+        type: number
+
+permissions: {}
+
+jobs:
+  analyze:
+    name: Analyze ${{ matrix.language }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(inputs.languages) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ inputs.build-mode }}
+      - if: inputs.build-mode == 'autobuild'
+        uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

@@ -175,6 +175,53 @@ to remove repeated setup steps, and [`quality deploy`](/deployments/) to deploy 
 what changed. Package-release jobs can pass `registry-url`; authentication tokens
 remain scoped to the consuming workflow's environment.
 
+## Reuse repository checks
+
+Four more workflows hold the checks most repositories copy by hand. Call each one from a
+short workflow that keeps its own triggers, and pin it to a reviewed release commit:
+
+| Workflow                            | Checks                                                                                   | The caller grants                                           |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `reusable-pr-title.yml`             | The pull request title with `quality commit check`, using the base branch's commit rules | `pull-requests: read`                                       |
+| `reusable-codeql.yml`               | CodeQL for each language in the `languages` JSON array                                   | `actions: read`, `contents: read`, `security-events: write` |
+| `reusable-dependency-review.yml`    | New dependencies at or above `fail-on-severity` (needs the Dependency graph)             | `contents: read`                                            |
+| `reusable-infisical-connection.yml` | The `INFISICAL_IDENTITY_ID`/`INFISICAL_PROJECT_SLUG` OIDC identity against `env-slug`    | `contents: read`, `id-token: write`                         |
+
+```yaml
+name: PR Title
+
+on:
+  pull_request:
+    types: [edited, opened, reopened, synchronize]
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  title:
+    permissions:
+      pull-requests: read
+    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v4.2.0
+```
+
+For CodeQL, pass the languages your repository has:
+
+```yaml
+jobs:
+  analyze:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v4.2.0
+    with:
+      languages: '["javascript-typescript", "actions"]'
+```
+
+Repositories that check `ci-scope` or affected packages with their own script can use
+`quality impact plan --github-output` or `quality check --changed "$BASE" --dry-run --github-output`
+instead. [Commands](/commands/)
+
 ### Migrate an existing pnpm job
 
 Replace separate pnpm, Node.js and frozen-install steps with the composite action.

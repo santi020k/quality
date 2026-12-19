@@ -118,7 +118,7 @@ test("the workflows that Quality starts on its release pull request accept it", 
 
 test("the PR title check gets the commit rules without the rest of quality.yml", async () => {
   const [workflow, config] = await Promise.all([
-    readFile(".github/workflows/pr-title.yml", "utf8"),
+    readFile(".github/workflows/reusable-pr-title.yml", "utf8"),
     readFile("quality.yml", "utf8"),
   ]);
   // The latest published release checks the title, and it rejects a quality.yml with settings
@@ -127,6 +127,10 @@ test("the PR title check gets the commit rules without the rest of quality.yml",
   assert.doesNotMatch(workflow, /quality\.yml\n/);
   assert.doesNotMatch(config, /^commit:/m, "Move commit rules to .commitlintrc.json so the PR title check reads them.");
   assert.match(workflow, /quality commit check --message="\$PR_TITLE"/);
+  assert.match(
+    await readFile(".github/workflows/pr-title.yml", "utf8"),
+    /uses: \.\/\.github\/workflows\/reusable-pr-title\.yml/,
+  );
 });
 
 test("CodeQL refreshes the default branch baseline after merges", async () => {

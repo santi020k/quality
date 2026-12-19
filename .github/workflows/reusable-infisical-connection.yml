@@ -1,0 +1,49 @@
+name: Reusable Infisical connection check
+
+# Proves the repository's Infisical OIDC identity can read one environment. It reads
+# the INFISICAL_IDENTITY_ID and INFISICAL_PROJECT_SLUG repository variables, and the
+# caller grants `id-token: write`.
+
+on:
+  workflow_call:
+    inputs:
+      env-slug:
+        description: Infisical environment to read, such as dev or prod.
+        default: dev
+        type: string
+      secret-path:
+        description: Infisical folder to read.
+        default: /
+        type: string
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify Infisical OIDC
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Require the Infisical repository variables
+        shell: bash
+        env:
+          IDENTITY_ID: ${{ vars.INFISICAL_IDENTITY_ID }}
+          PROJECT_SLUG: ${{ vars.INFISICAL_PROJECT_SLUG }}
+        run: |
+          if [[ -z "$IDENTITY_ID" || -z "$PROJECT_SLUG" ]]; then
+            echo "::error::Set the INFISICAL_IDENTITY_ID and INFISICAL_PROJECT_SLUG repository variables."
+            exit 1
+          fi
+      - name: Authenticate and fetch secrets
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ vars.INFISICAL_IDENTITY_ID }}
+          project-slug: ${{ vars.INFISICAL_PROJECT_SLUG }}
+          env-slug: ${{ inputs.env-slug }}
+          secret-path: ${{ inputs.secret-path }}
+          recursive: true
+      - run: echo "Infisical OIDC authentication completed successfully."
