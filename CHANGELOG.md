@@ -39,7 +39,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Generated workflows fit the repository better. `quality ci github --install` and `quality release workflow` use the same `pnpm/action-setup` and `actions/setup-node` commits as `setup-pnpm`, and read Node.js from `.node-version` or `.nvmrc`. `quality release workflow` installs the Quality that `.quality-version` pins and no longer installs analyzers, such as actionlint, SwiftLint, or Tilde's languages, that a release job never runs.
 
-- The Knip adapter reads Knip's annotation report, so each finding has its file, line, severity, and issue type, such as `knip/unused-dependencies`, and `quality baseline create` accepts it. Before, Quality parsed Knip's default table, put the package name into the path and the column into the message, and refused to baseline Knip.
+- The Knip adapter reads Knip's annotation report, so each finding has its file, line, severity, and issue type, such as `knip/unused-dependencies`, and `quality baseline create` accepts it. Before, Quality parsed Knip's default table, put the package name into the path and the column into the message, and refused to baseline Knip. The reporter needs Knip 5.64.0 or later; with an older Knip the adapter runs plain `knip` as before.
 
 - The `santi-og` adapter runs only in a workspace that configures `@santi020k/og`, with an `og.config.*` file, `scripts/og.config.mjs`, `scripts/generate-og-images.mjs`, or a `santi-og` key in `package.json`. A workspace that only imports the library no longer fails `quality check` with "no config".
 

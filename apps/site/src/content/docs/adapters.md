@@ -35,8 +35,10 @@ repository root.
 
 The Knip adapter runs `knip --reporter github-actions --no-progress` and reads each finding
 with its file, position, severity, and issue type, such as `knip/unused-dependencies`, so its
-findings can be baselined. It needs a Knip release with that reporter, such as Knip 6. With
-an older Knip, disable the adapter and run Knip from a task.
+findings can be baselined. Knip added that reporter in 5.64.0. When the Knip in
+`node_modules` is older, the adapter runs plain `knip` as Quality 4.1 did: its exit status
+still decides the check, but its findings are not read reliably and cannot be baselined, so
+update Knip to 5.64.0 or later.
 
 Actionlint runs in every repository with a workflow in `.github/workflows`. Found that way,
 it is optional: it checks the workflows where actionlint is installed, and a machine without it

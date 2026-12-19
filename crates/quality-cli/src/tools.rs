@@ -145,6 +145,17 @@ impl Tool {
         let mut args = configured
             .clone()
             .unwrap_or_else(|| defaults.iter().map(|value| (*value).to_owned()).collect());
+        // Knip added its annotation reporter in 5.64.0. An older Knip runs as before,
+        // with its default report read by the generic parser, so its exit status still
+        // decides the check.
+        let legacy_knip = self.id == "knip"
+            && !customized
+            && config.command.is_none()
+            && matches!(operation, Operation::Check)
+            && knip_predates_annotations(&working_directory, &project.root);
+        if legacy_knip {
+            args.clear();
+        }
         let mut env = BTreeMap::new();
 
         if let Some(changes) = changes {
@@ -242,7 +253,8 @@ impl Tool {
                 "santi-og" => DiagnosticParser::SantiOgJson,
                 "typos" => DiagnosticParser::TyposJson,
                 "tilde" => DiagnosticParser::TildeJson,
-                "biome" | "oxlint" | "knip" => DiagnosticParser::GithubAnnotations,
+                "biome" | "oxlint" => DiagnosticParser::GithubAnnotations,
+                "knip" if !legacy_knip => DiagnosticParser::GithubAnnotations,
                 _ => DiagnosticParser::Generic,
             },
             required: config
@@ -1094,7 +1106,7 @@ pub fn catalog() -> Vec<Tool> {
             id: "knip",
             name: "Knip",
             executable: "knip",
-            install_hint: "Install Knip in the repository (`npm install --save-dev knip`).",
+            install_hint: "Install Knip 5.64 or later in the repository (`npm install --save-dev knip`).",
             detector: detects_knip,
             // Its default report is a table that names packages and symbols in columns, which
             // no line parser can read reliably. The annotation reporter gives the file,
@@ -1351,6 +1363,28 @@ fn project_file_contains(project: &Project, name: &str, section: &str) -> bool {
         std::fs::read_to_string(project.root.join(path))
             .is_ok_and(|contents| contents.lines().any(|line| line.trim() == section))
     })
+}
+
+/// The first Knip release with the `github-actions` reporter.
+pub const KNIP_ANNOTATIONS_VERSION: (u64, u64, u64) = (5, 64, 0);
+
+/// Whether the Knip installed for `working_directory`, as the adapter finds it, is
+/// older than [`KNIP_ANNOTATIONS_VERSION`]. An unknown version counts as current.
+fn knip_predates_annotations(working_directory: &Path, root: &Path) -> bool {
+    [working_directory, root]
+        .into_iter()
+        .find_map(|directory| {
+            let manifest = directory.join("node_modules/knip/package.json");
+            let text = std::fs::read_to_string(manifest).ok()?;
+            let manifest: serde_json::Value = serde_json::from_str(&text).ok()?;
+            Some(manifest.get("version")?.as_str()?.to_owned())
+        })
+        .and_then(|version| {
+            let core = version.split(['-', '+']).next()?;
+            let mut numbers = core.split('.').map(|part| part.parse::<u64>().ok());
+            Some((numbers.next()??, numbers.next()??, numbers.next()??))
+        })
+        .is_some_and(|version| version < KNIP_ANNOTATIONS_VERSION)
 }
 
 fn detects_knip(project: &Project) -> bool {
@@ -2151,6 +2185,57 @@ jobs: {}
         assert_eq!(
             oxlint.args,
             vec!["--format=github", "--no-error-on-unmatched-pattern"]
+        );
+    }
+
+    #[test]
+    fn knip_uses_its_annotation_reporter_from_5_64_and_its_default_report_before() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("knip.json"), "{}").unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let knip = find("knip");
+        let check = |project: &Project| {
+            knip.invocation(project, &ToolConfig::default(), Operation::Check, None)
+                .unwrap()
+        };
+
+        // Without an installed Knip to read, the adapter expects a current one.
+        let current = check(&project);
+        assert_eq!(
+            current.args,
+            ["--reporter", "github-actions", "--no-progress"]
+        );
+        assert_eq!(current.parser, DiagnosticParser::GithubAnnotations);
+
+        let manifest = temp.path().join("node_modules/knip/package.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        for (version, annotations) in [
+            ("5.63.1", false),
+            ("4.6.0", false),
+            ("5.64.0", true),
+            ("6.0.0-beta.1", true),
+        ] {
+            std::fs::write(&manifest, format!(r#"{{"version":"{version}"}}"#)).unwrap();
+            let invocation = check(&project);
+            assert_eq!(invocation.args.is_empty(), !annotations, "{version}");
+            assert_eq!(
+                invocation.parser == DiagnosticParser::GithubAnnotations,
+                annotations,
+                "{version}"
+            );
+        }
+
+        // Arguments from quality.yml are kept whatever the version.
+        std::fs::write(&manifest, r#"{"version":"5.0.0"}"#).unwrap();
+        let customized = ToolConfig {
+            check_args: Some(vec!["--reporter".to_owned(), "compact".to_owned()]),
+            ..ToolConfig::default()
+        };
+        assert_eq!(
+            knip.invocation(&project, &customized, Operation::Check, None)
+                .unwrap()
+                .args,
+            ["--reporter", "compact"]
         );
     }
 
