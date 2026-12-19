@@ -24,7 +24,8 @@ pub fn install(root: &Path, config: &Config) -> Result<()> {
     }
     if let Some(path) = configured_hooks_path(root)? {
         anyhow::bail!(
-            "Git core.hooksPath is set to `{path}`; remove the existing hook manager before installing quality hooks"
+            "Git core.hooksPath is set to `{path}`; {}",
+            hooks_path_advice(root, &path)
         );
     }
     let directory = hooks_directory(root)?;
@@ -90,7 +91,8 @@ pub fn status(root: &Path, config: &Config) -> Result<()> {
     }
     if let Some(path) = configured_hooks_path(root)? {
         anyhow::bail!(
-            "Git core.hooksPath is set to `{path}`; quality's managed launchers are not active"
+            "Git core.hooksPath is set to `{path}`, so quality's managed launchers are not active; {}",
+            hooks_path_advice(root, &path)
         );
     }
     let directory = hooks_directory(root)?;
@@ -161,6 +163,19 @@ pub fn uninstall(root: &Path, config: &Config) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What to do about another hook manager's `core.hooksPath`. A removed Husky, for
+/// example, leaves a path to a folder that no longer exists, and Git then runs no hooks.
+fn hooks_path_advice(root: &Path, path: &str) -> String {
+    let unset = "git config --unset core.hooksPath";
+    if root.join(path).is_dir() {
+        format!("remove the existing hook manager, then run `{unset}` and `quality hooks install`")
+    } else {
+        format!(
+            "that folder does not exist, so Git runs no hooks; run `{unset}`, then `quality hooks install`"
+        )
+    }
 }
 
 fn configured_hooks_path(root: &Path) -> Result<Option<String>> {

@@ -136,7 +136,10 @@ Installation is explicit and conflict-safe. `quality` does not overwrite
 hooks owned by Husky, Lefthook, or another manager. Remove the previous
 manager's `core.hooksPath` setting before installing, including settings inherited
 from global or conditional Git configuration, or invoke
-`quality hooks run <event>` from that manager manually. Local hooks remain an
+`quality hooks run <event>` from that manager manually. Removing Husky leaves
+`core.hooksPath` pointing at a folder that no longer exists, so Git runs no hooks
+at all; `git config --unset core.hooksPath` clears it, and the error from
+`quality hooks install` names that command. Local hooks remain an
 early feedback mechanism; protected CI checks remain the authoritative quality
 gate.
 

@@ -372,7 +372,22 @@ fn hooks_status_reports_an_inactive_custom_hooks_path() {
     let status = quality(temp.path(), &["hooks", "status"]);
 
     assert_eq!(status.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&status.stderr).contains("not active"));
+    let error = String::from_utf8_lossy(&status.stderr);
+    assert!(error.contains("not active"), "{error}");
+    // The folder is gone, as after removing Husky, so the error says how to recover.
+    assert!(error.contains("that folder does not exist"), "{error}");
+    assert!(
+        error.contains("git config --unset core.hooksPath"),
+        "{error}"
+    );
+
+    fs::create_dir(temp.path().join(".custom-hooks")).unwrap();
+    let install = quality(temp.path(), &["hooks", "install"]);
+    let error = String::from_utf8_lossy(&install.stderr);
+    assert!(
+        error.contains("remove the existing hook manager"),
+        "{error}"
+    );
 }
 
 #[test]
