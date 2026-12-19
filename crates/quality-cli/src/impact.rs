@@ -224,12 +224,13 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 comparison,
                 full,
             )?;
+            // A plan that cannot be written to GITHUB_OUTPUT prints nothing either.
+            if github_output {
+                write_github_output(&plan)?;
+            }
             match format {
                 CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&plan)?),
                 CiOutputFormat::Pretty => print_plan(&plan),
-            }
-            if github_output {
-                write_github_output(&plan)?;
             }
         }
         ImpactCommand::Run {
@@ -1359,6 +1360,13 @@ fn selection_summary(reasons: &[SelectionReason]) -> String {
 /// workflow can run a job only when its node is selected.
 fn write_github_output(plan: &ImpactPlan) -> Result<()> {
     use std::io::Write as _;
+    let ids: Vec<&str> = plan.config.nodes.keys().map(String::as_str).collect();
+    crate::runner::ensure_distinct_outputs(
+        "impact node",
+        &ids,
+        &["any", "nodes"],
+        "rename the node in quality-impact.json",
+    )?;
     let path = std::env::var_os("GITHUB_OUTPUT")
         .filter(|path| !path.is_empty())
         .context("--github-output needs GITHUB_OUTPUT, which GitHub Actions sets")?;

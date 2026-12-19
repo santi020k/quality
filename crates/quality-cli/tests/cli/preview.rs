@@ -301,6 +301,28 @@ fn check_preview_writes_json_and_github_outputs() {
     );
     assert!(written.contains("lint=false\n"), "{written}");
     assert!(written.contains("web=true\n"), "{written}");
+
+    // A task named like a summary output would overwrite it.
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntools: {}\ntasks:\n  checks:\n    command: pnpm\n    args: [run, test]\n",
+    )
+    .unwrap();
+    let colliding = temp.path().join("colliding-output");
+    let output = crate::support::isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .arg("--root")
+        .arg(temp.path())
+        .args(["check", "--dry-run", "--github-output"])
+        .env("GITHUB_OUTPUT", &colliding)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("the check ID `checks` would overwrite the `checks` output"),
+        "{output:?}"
+    );
+    assert!(!colliding.exists());
 }
 
 #[test]

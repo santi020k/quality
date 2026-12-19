@@ -123,7 +123,8 @@ quality check --changed "$BASE" --dry-run --github-output
 
 `--github-output` writes `any`, `checks` (a JSON array of the selected IDs), and one
 `true` or `false` per check, so a later step can, for example, install a browser only
-when the `web` task runs: `if: steps.plan.outputs.web == 'true'`. The JSON plan lists
+when the `web` task runs: `if: steps.plan.outputs.web == 'true'`. A check ID that
+names a summary output, `any` or `checks`, fails `--github-output`; rename the task. The JSON plan lists
 `selected` and `skipped` check IDs and, for each selected check, its command, arguments,
 working directory, `depends_on`, and whether it is required.
 
@@ -464,6 +465,8 @@ Declare nodes and their inputs, dependencies, and commands in
 exact paths or directory prefixes ending in `/`. `--github-output` also writes
 `any`, `nodes` (a JSON array of the selected nodes), and one `true` or `false`
 per node to `GITHUB_OUTPUT`, so a job can run only when its node is selected.
+A node named `any` or `nodes` would overwrite a summary output, so
+`--github-output` fails until it is renamed.
 Unknown inputs and unavailable comparisons select the full configured graph;
 invalid configuration fails. Independent execution batches are included in the
 plan for a trusted workflow to schedule. Turbo and native tools retain their

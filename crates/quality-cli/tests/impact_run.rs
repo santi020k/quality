@@ -671,6 +671,25 @@ fn plan_accepts_a_schema_key_and_writes_github_outputs() {
     assert!(written.contains("any=true\n"), "{written}");
     assert!(written.contains("build=true\n"), "{written}");
 
+    // A node named like a summary output would overwrite it.
+    config["nodes"]["any"] = config["nodes"]["docs"].clone();
+    fs::write(root.join("quality-impact.json"), config.to_string()).unwrap();
+    let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
+        .env("GITHUB_OUTPUT", root.join("colliding-output"))
+        .arg("--root")
+        .arg(root)
+        .args(["impact", "plan", "--full", "--github-output"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("the impact node ID `any` would overwrite the `any` output"),
+        "{output:?}"
+    );
+    assert!(!root.join("colliding-output").exists());
+
     let missing = quality(
         root,
         &["impact", "plan", "--full", "--config", "missing.json"],

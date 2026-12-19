@@ -1134,14 +1134,6 @@ pub fn write_check_plan(
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-    let path = std::env::var_os("GITHUB_OUTPUT")
-        .filter(|path| !path.is_empty())
-        .context("--github-output needs GITHUB_OUTPUT, which GitHub Actions sets")?;
-    let mut text = format!(
-        "any={}\nchecks={}\n",
-        !report.selected.is_empty(),
-        serde_json::to_string(&report.selected)?
-    );
     let mut ids: Vec<&str> = report
         .selected
         .iter()
@@ -1150,6 +1142,15 @@ pub fn write_check_plan(
         .collect();
     ids.sort_unstable();
     ids.dedup();
+    ensure_distinct_outputs("check", &ids, &["any", "checks"], "rename the task or tool")?;
+    let path = std::env::var_os("GITHUB_OUTPUT")
+        .filter(|path| !path.is_empty())
+        .context("--github-output needs GITHUB_OUTPUT, which GitHub Actions sets")?;
+    let mut text = format!(
+        "any={}\nchecks={}\n",
+        !report.selected.is_empty(),
+        serde_json::to_string(&report.selected)?
+    );
     for id in ids {
         text.push_str(&format!("{id}={}\n", report.selected.contains(&id)));
     }
@@ -1160,6 +1161,28 @@ pub fn write_check_plan(
         .open(path)
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .context("could not write GITHUB_OUTPUT")
+}
+
+/// Fails when an ID would write the same GitHub output as a summary key, such as
+/// `any`. GitHub reads output names without regard to case, and the later line wins,
+/// so the summary would silently take the ID's value.
+pub(crate) fn ensure_distinct_outputs(
+    kind: &str,
+    ids: &[&str],
+    reserved: &[&str],
+    remedy: &str,
+) -> Result<()> {
+    if let Some((id, name)) = ids.iter().find_map(|id| {
+        reserved
+            .iter()
+            .find(|name| id.eq_ignore_ascii_case(name))
+            .map(|name| (id, name))
+    }) {
+        anyhow::bail!(
+            "the {kind} ID `{id}` would overwrite the `{name}` output of --github-output; {remedy}"
+        );
+    }
+    Ok(())
 }
 
 /// Build a read-only preview through the same invocation builder used by execution.
