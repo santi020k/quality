@@ -76,7 +76,26 @@ fn render_shared(
     } else {
         "      pnpm-version: \"11.22.0\""
     };
+    // The reusable workflow installs Quality only when it is given a version. The
+    // project's pin wins, so CI runs the release that hooks and contributors run.
+    let version = std::fs::read_to_string(root.join(".quality-version"))
+        .ok()
+        .map(|text| text.trim_start_matches('\u{feff}').trim().to_owned())
+        .filter(|version| !version.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    validate_single_line(".quality-version", &version)?;
+    // A commit pin names its release beside it, which `quality stack check` reads.
+    let comment = if reference.len() == 40 && reference.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!(" # v{version}")
+    } else {
+        String::new()
+    };
     let mut workflow = include_str!("../templates/github-actions-shared.yml")
+        .replace("__QUALITY_SHARED_COMMENT__", &comment)
+        .replace(
+            "__QUALITY_VERSION__",
+            &serde_json::to_string(&format!("v{version}"))?,
+        )
         .replace("__QUALITY_SHARED_REF__", reference)
         .replace("__QUALITY_NODE_INPUT__", node_input)
         .replace("__QUALITY_PNPM_INPUT__", pnpm_input)
