@@ -112,3 +112,39 @@ fn doctor_resolves_relative_commands_from_the_project_root() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("✓ SwiftLint"));
 }
+
+#[test]
+fn doctor_reports_configured_hooks_that_are_not_installed() {
+    let temp = tempfile::tempdir().unwrap();
+    crate::support::initialize_git(temp.path());
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\noutput: pretty\nhooks:\n  commit-msg:\n    steps:\n      - command: quality\n        args: [commit, check]\n        pass_hook_args: true\n",
+    )
+    .unwrap();
+
+    let doctor = crate::support::isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .arg("--root")
+        .arg(temp.path())
+        .arg("doctor")
+        .env_remove("CI")
+        .output()
+        .unwrap();
+    // Missing hooks are a warning: CI never installs them.
+    assert!(doctor.status.success(), "{doctor:?}");
+    let stdout = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        stdout.contains("Git hooks are not installed: commit-msg. Run `quality hooks install`."),
+        "{stdout}"
+    );
+
+    assert!(quality(temp.path(), &["hooks", "install"]).status.success());
+    let doctor = crate::support::isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .arg("--root")
+        .arg(temp.path())
+        .arg("doctor")
+        .env_remove("CI")
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&doctor.stdout).contains("not installed"));
+}

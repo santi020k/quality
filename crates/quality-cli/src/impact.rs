@@ -23,6 +23,9 @@ const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ImpactConfig {
+    /// The JSON Schema that editors read. It does not affect the plan.
+    #[serde(rename = "$schema", default, skip_serializing)]
+    json_schema: Option<String>,
     schema_version: u8,
     #[serde(default)]
     global_inputs: Vec<String>,
@@ -209,6 +212,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
             comparison,
             full,
             format,
+            github_output,
         } => {
             let (config_path, config) = load_config(root, &config)?;
             let plan = create_plan(
@@ -220,6 +224,10 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 comparison,
                 full,
             )?;
+            // A plan that cannot be written to GITHUB_OUTPUT prints nothing either.
+            if github_output {
+                write_github_output(&plan)?;
+            }
             match format {
                 CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&plan)?),
                 CiOutputFormat::Pretty => print_plan(&plan),
@@ -464,10 +472,12 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 
 fn load_config(root: &Path, path: &Path) -> Result<(String, ImpactConfig)> {
     let root = root.canonicalize().context("project root does not exist")?;
-    let path = root
-        .join(path)
-        .canonicalize()
-        .context("impact configuration does not exist")?;
+    let path = root.join(path).canonicalize().with_context(|| {
+        format!(
+            "impact configuration {} does not exist; create it, or pass --config (see https://github.com/santi020k/quality/blob/main/docs/impact-pipelines.md)",
+            path.display()
+        )
+    })?;
     let relative = path
         .strip_prefix(&root)
         .context("impact configuration must be inside the project root")?;
@@ -484,6 +494,7 @@ fn load_config(root: &Path, path: &Path) -> Result<(String, ImpactConfig)> {
 
 impl ImpactConfig {
     fn normalize(&mut self) {
+        self.json_schema = None;
         sort_unique(&mut self.global_inputs);
         sort_unique(&mut self.ignored_inputs);
         for node in self.nodes.values_mut() {
@@ -1343,6 +1354,37 @@ fn selection_summary(reasons: &[SelectionReason]) -> String {
         parts.push(format!("needed by {}", dependents.join(", ")));
     }
     parts.join("; ")
+}
+
+/// `any`, the selected `nodes` as JSON, and one true or false per node, so that a
+/// workflow can run a job only when its node is selected.
+fn write_github_output(plan: &ImpactPlan) -> Result<()> {
+    use std::io::Write as _;
+    let ids: Vec<&str> = plan.config.nodes.keys().map(String::as_str).collect();
+    crate::runner::ensure_distinct_outputs(
+        "impact node",
+        &ids,
+        &["any", "nodes"],
+        "rename the node in quality-impact.json",
+    )?;
+    let path = std::env::var_os("GITHUB_OUTPUT")
+        .filter(|path| !path.is_empty())
+        .context("--github-output needs GITHUB_OUTPUT, which GitHub Actions sets")?;
+    let selected: Vec<&str> = plan.selected.iter().map(|node| node.id.as_str()).collect();
+    let mut text = format!(
+        "any={}\nnodes={}\n",
+        !selected.is_empty(),
+        serde_json::to_string(&selected)?
+    );
+    for id in plan.config.nodes.keys() {
+        text.push_str(&format!("{id}={}\n", selected.contains(&id.as_str())));
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .context("could not write GITHUB_OUTPUT")
 }
 
 fn print_plan(plan: &ImpactPlan) {

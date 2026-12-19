@@ -33,8 +33,26 @@ Android Gradle wrappers are located independently. In a monorepo, each adapter
 runs from the workspace it belongs to and diagnostics remain relative to the
 repository root.
 
+The Knip adapter runs `knip --reporter github-actions --no-progress` and reads each finding
+with its file, position, severity, and issue type, such as `knip/unused-dependencies`, so its
+findings can be baselined. Knip added that reporter in 5.64.0. When the Knip in
+`node_modules` is older, the adapter runs plain `knip` as Quality 4.1 did: its exit status
+still decides the check, but its findings are not read reliably and cannot be baselined, so
+update Knip to 5.64.0 or later.
+
+Actionlint runs in every repository with a workflow in `.github/workflows`. Found that way,
+it is optional: it checks the workflows where actionlint is installed, and a machine without it
+shows it as missing without failing. An actionlint configuration file, or a workflow that runs
+actionlint, makes it required, as does `required: true` under `tools.actionlint`.
+
 The `santi-og` adapter is enabled when a workspace declares
-`@santi020k/og`. It runs `santi-og check --json`, converts every missing or
+`@santi020k/og` and configures it: with `og.config.mjs`, `og.config.js`,
+`og.config.ts`, `scripts/og.config.mjs`, `scripts/generate-og-images.mjs`, or a
+`santi-og` key in `package.json`. A workspace that only imports the library, for
+example its Astro integration with inline options, is left alone. For a
+configuration under another name, enable the adapter and pass its path:
+`tools.santi-og: { enabled: true, working_directory: apps/web, check_args: [check,
+--config, og.cards.mjs, --json] }`. It runs `santi-og check --json`, converts every missing or
 stale generated asset into a normalized diagnostic, and leaves regeneration to
 the explicit `santi-og generate` command. In changed-file mode, any change in
 that workspace triggers the package's fast, content-aware integrity check. Run

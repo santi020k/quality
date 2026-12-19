@@ -631,3 +631,71 @@ fn a_node_cannot_redirect_an_artifact_into_tracked_source() {
         "guide\n"
     );
 }
+
+#[test]
+fn plan_accepts_a_schema_key_and_writes_github_outputs() {
+    let (temporary, base) = repository(json!({
+        "build": node(shell("true"), json!({"inputs": ["app/"]})),
+        "docs": node(shell("true"), json!({"inputs": ["docs/"]}))
+    }));
+    let root = temporary.path();
+    let mut config: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("quality-impact.json")).unwrap())
+            .unwrap();
+    config["$schema"] = json!("https://quality.santi020k.com/quality-impact.schema.json");
+    fs::write(root.join("quality-impact.json"), config.to_string()).unwrap();
+    git(root, &["commit", "--quiet", "-am", "Schema"]);
+
+    let output_file = root.join("github-output");
+    let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
+        .env("GITHUB_OUTPUT", &output_file)
+        .arg("--root")
+        .arg(root)
+        .args([
+            "impact",
+            "plan",
+            "--base",
+            &base,
+            "--format",
+            "json",
+            "--github-output",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(plan["config"].get("$schema").is_none(), "{plan}");
+    let written = fs::read_to_string(output_file).unwrap();
+    // The policy itself changed, so every node runs.
+    assert!(written.contains("any=true\n"), "{written}");
+    assert!(written.contains("build=true\n"), "{written}");
+
+    // A node named like a summary output would overwrite it.
+    config["nodes"]["any"] = config["nodes"]["docs"].clone();
+    fs::write(root.join("quality-impact.json"), config.to_string()).unwrap();
+    let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
+        .env("GITHUB_OUTPUT", root.join("colliding-output"))
+        .arg("--root")
+        .arg(root)
+        .args(["impact", "plan", "--full", "--github-output"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("the impact node ID `any` would overwrite the `any` output"),
+        "{output:?}"
+    );
+    assert!(!root.join("colliding-output").exists());
+
+    let missing = quality(
+        root,
+        &["impact", "plan", "--full", "--config", "missing.json"],
+    );
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("missing.json does not exist"),
+        "{missing:?}"
+    );
+}

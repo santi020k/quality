@@ -1,0 +1,29 @@
+name: Reusable dependency review
+
+# Fails a pull request that adds a vulnerable dependency. Needs the repository's
+# Dependency graph; without it the action fails with "Forbidden".
+
+on:
+  workflow_call:
+    inputs:
+      fail-on-severity:
+        description: Lowest advisory severity that fails the review (low, moderate, high or critical).
+        default: moderate
+        type: string
+
+permissions: {}
+
+jobs:
+  review:
+    name: Review dependency changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: ${{ inputs.fail-on-severity }}

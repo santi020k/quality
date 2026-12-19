@@ -206,9 +206,12 @@ installed=$(quality --version) && printf '%s\n' "${installed#quality }" > .quali
 ```
 
 Every project command checks this optional file before loading configuration.
-On macOS and Linux, a mismatch fails with the exact checksum-verified installer
-command; Windows receives the matching release and checksum location. Managed
-hooks use this check when they invoke Quality 2 or newer. Older binaries do not
+On macOS and Linux, an older CLI, or one from another major version, fails with
+the exact checksum-verified installer command; Windows receives the matching
+release and checksum location. A newer release of the same major version runs
+with a warning. Managed hooks use this check when they invoke Quality 2 or
+newer, and since Quality 4.2 they accept any newer release with a warning, so a
+merge or the commit that updates the pin can run its hooks. Older binaries do not
 enforce the pin; install the required release before relying on it. A pin in a
 parent repository does not apply automatically to a different `--root`.
 

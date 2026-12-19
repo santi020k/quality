@@ -218,3 +218,89 @@ fn a_task_output_limit_raises_the_run_limit_for_that_task_only() {
             .contains("output truncated after 16 bytes")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn tasks_and_hook_steps_receive_their_environment() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    crate::support::initialize_git(temp.path());
+    let script = temp.path().join("print-env");
+    // A failed command reports its output, which shows what it received.
+    fs::write(
+        &script,
+        "#!/bin/sh\necho \"value=$TASK_VALUE color=$NO_COLOR\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        concat!(
+            "version: 1\ntasks:\n",
+            "  plain:\n    command: ./print-env\n    env:\n      TASK_VALUE: from task\n",
+            "  colored:\n    command: ./print-env\n    env:\n      NO_COLOR: \"\"\n",
+            "hooks:\n  pre-commit:\n    steps:\n      - command: ./print-env\n        env:\n          TASK_VALUE: from hook\n",
+        ),
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = |tool: &str| {
+        report["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|result| result["tool"] == tool)
+            .unwrap()["output"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        result("plain").contains("value=from task color=1"),
+        "{report}"
+    );
+    // A task's `env` wins over the `NO_COLOR` that Quality sets.
+    assert!(result("colored").contains("value= color="), "{report}");
+
+    let hook = quality(temp.path(), &["hooks", "run", "pre-commit"]);
+    assert!(!hook.status.success());
+    assert!(
+        String::from_utf8_lossy(&hook.stdout).contains("value=from hook"),
+        "{hook:?}"
+    );
+}
+
+#[test]
+fn a_task_replaces_a_disabled_adapter_with_the_same_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let task = "tasks:\n  knip:\n    command: sh\n    args: [-c, 'echo replaced']\n";
+    fs::write(
+        temp.path().join("quality.yml"),
+        format!("version: 1\ntools: {{}}\n{task}"),
+    )
+    .unwrap();
+    let refused = quality(temp.path(), &["check"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("set `tools.knip.enabled: false`"),
+        "{refused:?}"
+    );
+
+    fs::write(
+        temp.path().join("quality.yml"),
+        format!("version: 1\ntools:\n  knip:\n    enabled: false\n{task}"),
+    )
+    .unwrap();
+    let output = quality(temp.path(), &["check", "--format", "json"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["results"][0]["output"], "replaced\n");
+    let plan = quality(temp.path(), &["check", "--explain"]);
+    assert!(
+        !String::from_utf8_lossy(&plan.stdout).contains("SKIP knip"),
+        "{plan:?}"
+    );
+}

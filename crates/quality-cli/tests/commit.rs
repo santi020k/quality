@@ -219,6 +219,10 @@ fn checks_every_commit_since_a_revision() {
         .output()
         .unwrap();
     assert_eq!(missing.status.code(), Some(2));
+    // A full clone has nothing more to fetch, so the error does not suggest it.
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(error.contains("`nowhere` in this repository"), "{error}");
+    assert!(!error.contains("fetch-depth"), "{error}");
 }
 
 #[test]

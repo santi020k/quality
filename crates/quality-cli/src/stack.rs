@@ -97,6 +97,9 @@ struct ToolReport {
     found: BTreeSet<Found>,
     /// What is wrong with how the tool is set up.
     issues: Vec<String>,
+    /// Why a tool that is not installed as a package still counts as ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 impl ToolReport {
@@ -190,7 +193,11 @@ struct Repository {
     /// The packages this repository contains.
     names: BTreeSet<String>,
     astro: bool,
+    /// Whether the repository has a package.json, which the Node.js tools need.
+    node: bool,
     dependencies: Vec<Dependency>,
+    /// Packages that a manifest takes from this workspace, such as `workspace:*`.
+    workspace_dependencies: Vec<Dependency>,
     scripts: BTreeMap<String, Vec<String>>,
     /// `quality.yml`, or `None` when the repository has none.
     config: Option<Value>,
@@ -206,6 +213,8 @@ impl Repository {
     fn read(root: &Path) -> Result<Self> {
         let project = Project::discover(root)?;
         let mut dependencies = Vec::new();
+        let mut workspace_dependencies = Vec::new();
+        let mut node = false;
         let mut scripts: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut identity = String::new();
         let mut names = BTreeSet::new();
@@ -218,6 +227,7 @@ impl Repository {
             let text = read(&root.join(path))?.unwrap_or_default();
             let manifest: serde_json::Value = serde_json::from_str(&text)
                 .with_context(|| format!("invalid JSON in {}", path.display()))?;
+            node = true;
             names.extend(manifest["name"].as_str().map(str::to_owned));
             let directory = path.parent().unwrap_or(Path::new(""));
             if directory.as_os_str().is_empty() {
@@ -246,6 +256,11 @@ impl Repository {
                         .iter()
                         .any(|protocol| declared.starts_with(protocol))
                     {
+                        workspace_dependencies.push(Dependency {
+                            name: name.clone(),
+                            version: "workspace".to_owned(),
+                            source: portable(path),
+                        });
                         continue;
                     }
                     let from_catalog = declared.strip_prefix("catalog:");
@@ -293,7 +308,9 @@ impl Repository {
             identity,
             names,
             astro: dependencies.iter().any(|package| package.name == "astro"),
+            node,
             dependencies,
+            workspace_dependencies,
             scripts,
             config,
             config_error,
@@ -308,18 +325,55 @@ impl Repository {
 
     /// The tool's report, or `None` when it has nothing to do with this repository.
     fn inspect(&self, tool: &Tool) -> Option<ToolReport> {
+        // Shown, so that a reader can tell a tool that was considered from one that was not.
         if self.is_source_of(tool) {
-            return None;
+            return Some(noted(tool, "source repository; not checked"));
         }
-        let found = self.find(tool);
+        let mut found = self.find(tool);
+        // A package built in this workspace has no version to update.
+        if found.is_empty() {
+            let workspace: BTreeSet<_> = self
+                .workspace_dependencies
+                .iter()
+                .filter(|package| {
+                    tool.packages
+                        .iter()
+                        .any(|name| matches(name, &package.name))
+                })
+                .map(|package| package.source.clone())
+                .collect();
+            if !workspace.is_empty() {
+                let sources: Vec<_> = workspace.into_iter().collect();
+                return Some(noted(
+                    tool,
+                    &format!("built in this workspace ({})", sources.join(", ")),
+                ));
+            }
+        }
         let expected = match tool.used_by {
-            UsedBy::Always => true,
+            // Pawl, Commitprompt, OG and Lumen UI are Node.js packages.
+            UsedBy::Always => {
+                self.node || !["pawl", "commitprompt", "og", "lumen"].contains(&tool.id.as_str())
+            }
             UsedBy::Astro => self.astro,
             UsedBy::Optional => false,
         };
         // Quality's own commit check does the job where Commitprompt is not installed.
-        let covered = tool.id == "commitprompt" && self.checks_commits_with_quality();
-        if found.is_empty() && (!expected || covered) {
+        if found.is_empty() && tool.id == "commitprompt" && self.checks_commits_with_quality() {
+            return Some(noted(tool, "covered by `quality commit check`"));
+        }
+        // A task or hook may run a tool that no manifest installs, such as a global one.
+        if found.is_empty() {
+            if let Some(source) = self.command_source(tool) {
+                found.insert(Found {
+                    package: None,
+                    version: "unknown".to_owned(),
+                    source: source.to_owned(),
+                    status: Status::Unknown,
+                });
+            }
+        }
+        if found.is_empty() && !expected {
             return None;
         }
         let issues = self.setup_issues(tool, &found);
@@ -335,7 +389,32 @@ impl Repository {
             replaced_by: tool.replaced_by.clone(),
             found,
             issues,
+            note: None,
         })
+    }
+
+    /// quality.yml when one of its tasks or hooks runs the tool's command.
+    fn command_source(&self, tool: &Tool) -> Option<&'static str> {
+        let executable = match tool.id.as_str() {
+            "pawl" => "pawl",
+            "commitprompt" => "commitprompt",
+            "og" => "santi-og",
+            "astro-doctor" => "astro-doctor",
+            _ => return None,
+        };
+        let config = self.config.as_ref()?;
+        let mut commands = commands(&config["tasks"], |_| true);
+        for hook in config["hooks"]
+            .as_mapping()
+            .into_iter()
+            .flat_map(|hooks| hooks.values())
+        {
+            commands.extend(commands_of(&hook["steps"]));
+        }
+        commands
+            .iter()
+            .any(|command| command.split_whitespace().any(|word| word == executable))
+            .then_some("quality.yml")
     }
 
     /// A tool's own repository builds the version that others install.
@@ -567,6 +646,24 @@ fn called_scripts(command: &str) -> impl Iterator<Item = &str> {
             .skip_while(|word| !RUNNERS.contains(word))
             .skip(1)
     })
+}
+
+/// A tool that counts as ready without a version to compare.
+fn noted(tool: &Tool, note: &str) -> ToolReport {
+    ToolReport {
+        id: tool.id.clone(),
+        name: tool.name.clone(),
+        status: Status::Current,
+        recommended: tool.recommended.clone(),
+        replaced_by: tool.replaced_by.clone(),
+        found: BTreeSet::new(),
+        issues: Vec::new(),
+        note: Some(note.to_owned()),
+    }
+}
+
+fn commands_of(entries: &Value) -> Vec<String> {
+    commands(entries, |_| true)
 }
 
 /// The command lines of a mapping or list of tasks, hook steps, or similar entries.
@@ -880,6 +977,9 @@ fn print_report(report: &StackReport, format: AdoptionFormat) -> Result<()> {
 }
 
 fn summary_line(tool: &ToolReport) -> String {
+    if let Some(note) = &tool.note {
+        return note.clone();
+    }
     let recommended = tool.recommended.as_deref().unwrap_or_default();
     match tool.status {
         Status::Current => recommended.to_owned(),

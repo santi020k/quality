@@ -90,7 +90,10 @@ guidance and the check remains failed.
 Each analyzer keeps at most `--max-output-bytes` of output, 1 MiB by default. A
 structured report cut short cannot be parsed, so a task or custom adapter whose
 report grows with the repository can set `max_output_bytes` to the bytes it
-needs. Quality keeps the larger of that and `--max-output-bytes`:
+needs. Quality keeps the larger of that and `--max-output-bytes`. The setting
+needs Quality 4.1 or later. As a guide, `santi-og audit --json` prints about 1 to
+2 KB per page, so 1 MiB covers several hundred pages, and `--compact` makes the
+report much smaller:
 
 ```yaml
 tasks:
@@ -99,6 +102,22 @@ tasks:
     args: [--silent, exec, santi-og, audit, --json]
     parser: santi-og-json
     max_output_bytes: 4194304 # 4 MiB
+```
+
+Set `env` to give a task's command environment variables, instead of running it through
+`env` or `sh -c`. Values are used as written, without expanding other variables. Quality
+runs tasks with `NO_COLOR=1`; a task can override it, for example where `turbo.json` lists
+`NO_COLOR` in `globalEnv` and the hash would otherwise differ from a run outside Quality.
+Environment values are part of the task's cache key.
+
+```yaml
+tasks:
+  brew-style:
+    command: brew
+    args: [style, Casks]
+    env:
+      HOMEBREW_DEVELOPER: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
 ```
 
 ### Order, inputs, and the result cache
@@ -132,6 +151,10 @@ cache:
   findings the baseline suppresses counts as passed. Cycles, unknown
   IDs, and self-references are rejected when the configuration loads. `--only`
   and `--exclude` limit the tasks available for dependency ordering.
+- A task ID cannot be a built-in adapter's ID, such as `knip`, unless
+  `tools.<id>.enabled: false` turns the adapter off. The task then replaces it,
+  which keeps `--only knip` and baseline entries working when a project runs the
+  tool its own way.
 - `inputs` are repository-relative files, directories, or glob patterns
   (`src/**/*.ts`), resolved from the repository root. Git lists them, so ignored
   build output never counts. Deleted and new files change the result.
@@ -144,6 +167,11 @@ cache:
 - If a declared input, configuration file, or pin is a tracked symlink,
   `--changed` checks for edits to its target inside the project and for removed
   or replaced links. A directory link can select tasks reading files below it.
+- Task `inputs` with `quality check --changed` are the way to skip unaffected
+  checks, locally and in CI. Use `quality impact` only when CI must prove which
+  commands ran for a commit, with a plan that `quality impact verify` checks; it
+  reads its own `quality-impact.json`, so the two lists must agree. Most projects
+  need only task `inputs`.
 - A task **without `inputs` is never cached**. Set `cache: false` to run a task
   every time it is selected. Its changed-file filters still apply.
 - Reports distinguish `unchanged` (outside the selected changes), `cached`
@@ -303,7 +331,8 @@ hooks:
         parser: generic
 ```
 
-`pass_hook_args` forwards arguments supplied by Git. `covers` lists exact
+`pass_hook_args` forwards arguments supplied by Git. `env` sets environment variables for the
+step, as it does for tasks, such as `DEVELOPER_DIR` for a Swift build. `covers` lists exact
 GitHub Actions `run:` commands that a broader wrapper intentionally includes;
 it changes `quality ci plan` coverage only and never changes what is executed.
 `parser` normalizes failed output with the same `generic`, `codespell`,

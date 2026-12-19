@@ -7,6 +7,20 @@ use crate::config::Config;
 
 const MARKER: &str = "# Managed by quality. Do not edit.";
 
+/// The variable a managed launcher sets to the event that Git runs.
+pub const HOOK_VARIABLE: &str = "QUALITY_HOOK";
+
+/// Whether Git runs `quality hooks run <event>` through a managed launcher. A launcher
+/// sets [`HOOK_VARIABLE`] to its event. Launchers that Quality 4.1 and earlier
+/// installed do not, so without the variable any process that Git starts counts,
+/// which Git marks with `GIT_EXEC_PATH`.
+pub fn launched_by_git(event: &str) -> bool {
+    match std::env::var_os(HOOK_VARIABLE) {
+        Some(launched) => launched == event,
+        None => std::env::var_os("GIT_EXEC_PATH").is_some(),
+    }
+}
+
 // Git only invokes its native events. Quality dispatches pre-pull itself.
 fn native_events(config: &Config) -> impl Iterator<Item = &String> {
     config.hooks.keys().filter(|event| *event != "pre-pull")
@@ -24,7 +38,8 @@ pub fn install(root: &Path, config: &Config) -> Result<()> {
     }
     if let Some(path) = configured_hooks_path(root)? {
         anyhow::bail!(
-            "Git core.hooksPath is set to `{path}`; remove the existing hook manager before installing quality hooks"
+            "Git core.hooksPath is set to `{path}`; {}",
+            hooks_path_advice(root, &path)
         );
     }
     let directory = hooks_directory(root)?;
@@ -90,7 +105,8 @@ pub fn status(root: &Path, config: &Config) -> Result<()> {
     }
     if let Some(path) = configured_hooks_path(root)? {
         anyhow::bail!(
-            "Git core.hooksPath is set to `{path}`; quality's managed launchers are not active"
+            "Git core.hooksPath is set to `{path}`, so quality's managed launchers are not active; {}",
+            hooks_path_advice(root, &path)
         );
     }
     let directory = hooks_directory(root)?;
@@ -126,6 +142,27 @@ pub fn status(root: &Path, config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// The configured Git hooks that Git would not run through a managed launcher,
+/// or `None` when this is not a Git repository or there is nothing to check.
+pub fn inactive(root: &Path, config: &Config) -> Option<Vec<String>> {
+    native_events(config).next()?;
+    let all = || native_events(config).cloned().collect();
+    // Git ignores the hooks directory when another manager set core.hooksPath.
+    if configured_hooks_path(root).ok()?.is_some() {
+        return Some(all());
+    }
+    let directory = hooks_directory(root).ok()?;
+    Some(
+        native_events(config)
+            .filter(|event| {
+                let path = directory.join(event);
+                !(path.exists() && is_managed(&path).unwrap_or(false) && is_executable(&path))
+            })
+            .cloned()
+            .collect(),
+    )
+}
+
 pub fn uninstall(root: &Path, config: &Config) -> Result<()> {
     if native_events(config).next().is_none() {
         return Ok(());
@@ -140,6 +177,19 @@ pub fn uninstall(root: &Path, config: &Config) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What to do about another hook manager's `core.hooksPath`. A removed Husky, for
+/// example, leaves a path to a folder that no longer exists, and Git then runs no hooks.
+fn hooks_path_advice(root: &Path, path: &str) -> String {
+    let unset = "git config --unset core.hooksPath";
+    if root.join(path).is_dir() {
+        format!("remove the existing hook manager, then run `{unset}` and `quality hooks install`")
+    } else {
+        format!(
+            "that folder does not exist, so Git runs no hooks; run `{unset}`, then `quality hooks install`"
+        )
+    }
 }
 
 fn configured_hooks_path(root: &Path) -> Result<Option<String>> {
@@ -188,7 +238,7 @@ fn is_executable(path: &Path) -> bool {
 
 fn write_launcher(path: &Path, event: &str) -> Result<()> {
     let script = format!(
-        "#!/bin/sh\n{MARKER}\nexec quality --root \"$(git rev-parse --show-toplevel)\" hooks run {event} \"$@\"\n"
+        "#!/bin/sh\n{MARKER}\nexport {HOOK_VARIABLE}={event}\nexec quality --root \"$(git rev-parse --show-toplevel)\" hooks run {event} \"$@\"\n"
     );
     crate::atomic::write_executable(path, script.as_bytes())
         .with_context(|| format!("could not write {}", path.display()))

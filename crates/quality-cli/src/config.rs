@@ -191,6 +191,9 @@ pub struct TaskConfig {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<PathBuf>,
+    /// Environment variables for the command, added to the ones Quality passes on.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     #[serde(default = "enabled_by_default")]
     pub required: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -246,6 +249,9 @@ pub struct HookStepConfig {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<PathBuf>,
+    /// Environment variables for the command, added to the ones Quality passes on.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub pass_hook_args: bool,
     /// GitHub Actions `run:` commands this wrapper step explicitly covers.
@@ -348,8 +354,18 @@ impl Config {
             validate_timeout(id, tool.timeout_seconds)?;
         }
         for (id, task) in &self.tasks {
-            if supported.contains(&id.as_str()) || self.custom_tools.contains_key(id) {
-                anyhow::bail!("task `{id}` conflicts with another configured adapter");
+            if self.custom_tools.contains_key(id) {
+                anyhow::bail!(
+                    "task `{id}` has the same ID as the custom tool `custom.{id}`; rename one of them"
+                );
+            }
+            // A disabled built-in never runs, so its ID is free for a task that replaces it.
+            if supported.contains(&id.as_str())
+                && self.tools.get(id).and_then(|tool| tool.enabled) != Some(false)
+            {
+                anyhow::bail!(
+                    "task `{id}` has the same ID as the built-in `{id}` adapter; rename the task, for example to `{id}-task`, or set `tools.{id}.enabled: false` so the task replaces the adapter"
+                );
             }
             validate_custom_id(id, "task")?;
             if task.command.as_os_str().is_empty() {
@@ -502,6 +518,14 @@ pub(crate) fn validate_input(id: &str, input: &str) -> Result<()> {
 }
 
 fn validate_hook_event(event: &str) -> Result<()> {
+    if !is_hook_event(event) {
+        anyhow::bail!("unsupported Git hook `{event}`");
+    }
+    Ok(())
+}
+
+/// Whether `event` names a Git hook, or `pre-pull`, which `quality pull` runs.
+pub(crate) fn is_hook_event(event: &str) -> bool {
     const EVENTS: &[&str] = &[
         "applypatch-msg",
         "commit-msg",
@@ -528,10 +552,7 @@ fn validate_hook_event(event: &str) -> Result<()> {
         "sendemail-validate",
         "update",
     ];
-    if !EVENTS.contains(&event) {
-        anyhow::bail!("unsupported Git hook `{event}`");
-    }
-    Ok(())
+    EVENTS.contains(&event)
 }
 
 pub(crate) fn validate_custom_id(id: &str, kind: &str) -> Result<()> {
@@ -754,7 +775,7 @@ fn policy_text_with_tools(
                 ToolConfig {
                     enabled: Some(true),
                     check: canonical_script_detected.then_some(false),
-                    required: Some(true),
+                    required: Some(tool.default_required(project)),
                     timeout_seconds: None,
                     ..ToolConfig::default()
                 },
@@ -849,6 +870,7 @@ fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskC
         command: PathBuf::from(package_manager(project, &manifest)),
         args: vec!["run".to_owned(), script.to_owned()],
         working_directory: None,
+        env: BTreeMap::new(),
         required: true,
         extensions: Vec::new(),
         config_files: Vec::new(),
@@ -912,6 +934,7 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
         command: PathBuf::from(package_manager(project, &manifest)),
         args: vec!["run".to_owned(), script.to_owned()],
         working_directory: None,
+        env: BTreeMap::new(),
         required: true,
         extensions: vec![
             "astro".to_owned(),
@@ -976,6 +999,7 @@ fn pawl_task(manager: &str) -> TaskConfig {
             .map(|arg| (*arg).to_owned())
             .collect(),
         working_directory: None,
+        env: BTreeMap::new(),
         required: true,
         extensions: Vec::new(),
         config_files: Vec::new(),
@@ -1024,6 +1048,7 @@ fn local_binary_hook(
                 .map(|arg| (*arg).to_owned())
                 .collect(),
             working_directory: None,
+            env: BTreeMap::new(),
             pass_hook_args,
             covers: Vec::new(),
             parser: DiagnosticParser::Generic,
@@ -1039,6 +1064,7 @@ fn commit_check_hook() -> HookConfig {
             command: PathBuf::from("quality"),
             args: vec!["commit".to_owned(), "check".to_owned()],
             working_directory: None,
+            env: BTreeMap::new(),
             pass_hook_args: true,
             covers: Vec::new(),
             parser: DiagnosticParser::Generic,
@@ -1103,6 +1129,7 @@ fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
                         command: PathBuf::from(manager),
                         args: vec!["run".to_owned(), script.to_owned()],
                         working_directory: None,
+                        env: BTreeMap::new(),
                         pass_hook_args: false,
                         covers: Vec::new(),
                         parser: DiagnosticParser::Generic,

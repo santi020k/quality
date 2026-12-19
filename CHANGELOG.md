@@ -3,6 +3,54 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.2.0
+
+### Minor Changes
+
+- Actionlint runs in every repository that has GitHub Actions workflows. Before, it ran only with an actionlint configuration file or a workflow that mentioned it, so most repositories never checked their workflows. Found only through the workflows, it is optional, so a machine without actionlint is not blocked; set `required: true` under `tools.actionlint` to require it. `quality init` and `quality ci github` include it for such repositories.
+
+- `quality check --dry-run --format json` prints the check plan as JSON, and `--dry-run --github-output` writes `any`, `checks`, and one `true` or `false` per check to `GITHUB_OUTPUT`, so a workflow can prepare only what the selected checks need instead of searching the text plan; a check named `any` or `checks` fails it instead of overwriting a summary output. `--explain` now implies `--dry-run`. See [`quality check`](https://quality.santi020k.com/commands/#quality-check).
+
+- `quality deploy plan --head <ref>` plans for another commit than `HEAD`, so you can check what a past commit would deploy without a checkout. `quality deploy record --revision <ref>` records an earlier commit, such as the one production already serves when a repository adopts `quality deploy`. A target without a recorded deployment now says that this is its first deployment. See [Preview a deployment](https://quality.santi020k.com/deployments/#preview-a-deployment).
+
+- `quality doctor` warns when `quality.yml` configures Git hooks that are not installed, and shows `quality hooks install`, so a fresh clone no longer looks ready while no hook runs. The warning keeps the exit status and is left out when `CI=true`. In a repository that Pawl manages, the plain report shows Biome, Oxlint, ESLint, and Prettier as run by Pawl instead of not detected.
+
+- `quality-impact.json` accepts a `$schema` key, so editors can validate it, and `quality impact plan --github-output` writes `any`, `nodes`, and one `true` or `false` per node to `GITHUB_OUTPUT`, so a workflow no longer needs `jq` to decide which jobs run; a node named `any` or `nodes` fails it instead of overwriting a summary output. A missing impact configuration names the file and where to read about it.
+
+- A newer Quality release runs with a warning when `.quality-version` names an older release of the same major version, so you can inspect a project and move it forward before you change the pin. Hooks run under any newer release, so a merge or the commit that updates the pin is no longer blocked. Every refusal from a newer CLI now also shows the command that updates the pin. See [Pin the project version](https://quality.santi020k.com/getting-started/#pin-the-project-version).
+
+- Add reusable workflows for the pull request title, CodeQL, dependency review and the Infisical OIDC check, so repositories call them instead of keeping copies.
+
+- The new `santi020k/quality/actions/setup-quality` action installs the release that `.quality-version` pins, prereleases included, checks its SHA-256 checksum and its `--version`, and works on Linux, macOS, and Windows runners. Projects that copied a `setup-quality` action into `.github/actions` can use the shared one instead. See [Install the pinned Quality](https://quality.santi020k.com/github-actions/#install-the-pinned-quality).
+
+- `quality stack check` lists every tool it considered. A tool's own source repository, a package built in the workspace (`workspace:*`), and Commitprompt covered by `quality commit check` show as ready with a note that says why, instead of disappearing from the list and the counts. A task or hook that runs Commitprompt, Pawl, `santi-og`, or Astro Doctor without a package counts as a use with an unknown version, instead of "not used". A repository without a `package.json`, such as a Homebrew tap, no longer gets Pawl, Commitprompt, OG, and Lumen UI recommended.
+
+- Tasks and hook steps accept `env`, a map of environment variables for their command, so a command such as `brew style` or a Swift build no longer has to run through `env` or `sh -c`, and `quality doctor` checks the real executable. A task's `env` can also override the `NO_COLOR=1` that Quality sets. See [tasks](https://quality.santi020k.com/configuration/#repository-tasks).
+
+- A task may use a built-in adapter's ID, such as `knip`, when `tools.knip.enabled: false` turns the adapter off; the task then replaces it. Otherwise the error now says to rename the task or disable the adapter, instead of only "conflicts with another configured adapter".
+
+### Patch Changes
+
+- `quality baseline create` ends `.quality-baseline.json` with a newline, so Biome, Prettier, and `.editorconfig` no longer report the file it writes as unformatted.
+
+- `quality release version` puts the pull request or commit link at the end of an entry's first paragraph, not after its first line, so a wrapped change file reads as one sentence, and it leaves out a link to a commit that no remote branch has, which a squash merge would discard. `quality release check --help` and the release guide say that `check` is for a prepared release and that pull requests use `release status --since` and `release sync --check`.
+
+- Clearer `quality check` output: a skip reason mentions deleted files only when the change set has some; the generic parser no longer reads times such as `13:42:02` or `2026-12-17 20:16:27` in build and test logs as file locations; a report cut short by the output limit names the task's `max_output_bytes` setting; and the agent report's cache line counts reused results without a misspelled plural.
+
+- Generated workflows fit the repository better. `quality ci github --install` and `quality release workflow` use the same `pnpm/action-setup` and `actions/setup-node` commits as `setup-pnpm`, and read Node.js from `.node-version` or `.nvmrc`. `quality release workflow` installs the Quality that `.quality-version` pins and no longer installs analyzers, such as actionlint, SwiftLint, or Tilde's languages, that a release job never runs.
+
+- The Knip adapter reads Knip's annotation report, so each finding has its file, line, severity, and issue type, such as `knip/unused-dependencies`, and `quality baseline create` accepts it. Before, Quality parsed Knip's default table, put the package name into the path and the column into the message, and refused to baseline Knip. The reporter needs Knip 5.64.0 or later; with an older Knip the adapter runs plain `knip` as before.
+
+- The `santi-og` adapter runs only in a workspace that configures `@santi020k/og`, with an `og.config.*` file, `scripts/og.config.mjs`, `scripts/generate-og-images.mjs`, or a `santi-og` key in `package.json`. A workspace that only imports the library no longer fails `quality check` with "no config".
+
+- `quality ci github --shared-ref` now passes `quality-version` to the reusable pnpm workflow, from `.quality-version` or else the running release, so the generated caller installs Quality instead of running without it. The reusable workflow accepts a prerelease such as `v4.3.0-rc.1`, like `.quality-version`. A commit reference gets its release as a comment, which `quality stack check` reads.
+
+- `quality commit check --since` suggests fetching more history only in a shallow clone. In a full clone, a revision that does not exist, such as `HEAD~80` on a short branch, is reported as missing from the repository.
+
+- A managed hook passes with a note when the checkout it runs in does not configure that event in `quality.yml`, or has no `quality.yml`. Git shares one hooks directory between all worktrees, so a commit in a worktree of an older branch no longer fails with "hook is not configured". Called directly, such as from CI, `quality hooks run` still fails for an unconfigured or misspelled event and lists the configured ones. Launchers from `quality hooks install` now name their event, and older launchers keep working.
+
+- When `core.hooksPath` blocks `quality hooks install` or `quality hooks status`, the error names `git config --unset core.hooksPath`, and says when the folder no longer exists, as after removing Husky, so Git runs no hooks at all.
+
 ## 4.1.0
 
 ### Minor Changes

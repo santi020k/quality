@@ -47,6 +47,13 @@ impl Tool {
         (self.detector)(project)
     }
 
+    /// Whether a missing executable fails the check when quality.yml does not say.
+    /// Actionlint found only because the repository has workflows is optional: it
+    /// runs where it is installed, and stays out of the way where it is not.
+    pub fn default_required(&self, project: &Project) -> bool {
+        self.id != "actionlint" || actionlint_configured(project)
+    }
+
     pub fn supports_format_or_fix(&self) -> bool {
         self.format_args.is_some() || self.fix_args.is_some()
     }
@@ -138,6 +145,17 @@ impl Tool {
         let mut args = configured
             .clone()
             .unwrap_or_else(|| defaults.iter().map(|value| (*value).to_owned()).collect());
+        // Knip added its annotation reporter in 5.64.0. An older Knip runs as before,
+        // with its default report read by the generic parser, so its exit status still
+        // decides the check.
+        let legacy_knip = self.id == "knip"
+            && !customized
+            && config.command.is_none()
+            && matches!(operation, Operation::Check)
+            && knip_predates_annotations(&working_directory, &project.root);
+        if legacy_knip {
+            args.clear();
+        }
         let mut env = BTreeMap::new();
 
         if let Some(changes) = changes {
@@ -236,9 +254,12 @@ impl Tool {
                 "typos" => DiagnosticParser::TyposJson,
                 "tilde" => DiagnosticParser::TildeJson,
                 "biome" | "oxlint" => DiagnosticParser::GithubAnnotations,
+                "knip" if !legacy_knip => DiagnosticParser::GithubAnnotations,
                 _ => DiagnosticParser::Generic,
             },
-            required: config.required.unwrap_or(true),
+            required: config
+                .required
+                .unwrap_or_else(|| self.default_required(project)),
             install_hint: self.install_hint.to_owned(),
             timeout_seconds: config.timeout_seconds,
             max_output_bytes: None,
@@ -708,7 +729,7 @@ pub fn task_invocation(
         command: config.command.clone(),
         working_directory,
         args: config.args.clone(),
-        env: BTreeMap::new(),
+        env: config.env.clone(),
         parser: config.parser,
         required: config.required,
         install_hint: format!(
@@ -1085,9 +1106,12 @@ pub fn catalog() -> Vec<Tool> {
             id: "knip",
             name: "Knip",
             executable: "knip",
-            install_hint: "Install Knip in the repository (`npm install --save-dev knip`).",
+            install_hint: "Install Knip 5.64 or later in the repository (`npm install --save-dev knip`).",
             detector: detects_knip,
-            check_args: &[],
+            // Its default report is a table that names packages and symbols in columns, which
+            // no line parser can read reliably. The annotation reporter gives the file,
+            // position, severity, and issue type of each finding.
+            check_args: &["--reporter", "github-actions", "--no-progress"],
             format_check_args: None,
             format_args: None,
             fix_args: None,
@@ -1341,6 +1365,28 @@ fn project_file_contains(project: &Project, name: &str, section: &str) -> bool {
     })
 }
 
+/// The first Knip release with the `github-actions` reporter.
+pub const KNIP_ANNOTATIONS_VERSION: (u64, u64, u64) = (5, 64, 0);
+
+/// Whether the Knip installed for `working_directory`, as the adapter finds it, is
+/// older than [`KNIP_ANNOTATIONS_VERSION`]. An unknown version counts as current.
+fn knip_predates_annotations(working_directory: &Path, root: &Path) -> bool {
+    [working_directory, root]
+        .into_iter()
+        .find_map(|directory| {
+            let manifest = directory.join("node_modules/knip/package.json");
+            let text = std::fs::read_to_string(manifest).ok()?;
+            let manifest: serde_json::Value = serde_json::from_str(&text).ok()?;
+            Some(manifest.get("version")?.as_str()?.to_owned())
+        })
+        .and_then(|version| {
+            let core = version.split(['-', '+']).next()?;
+            let mut numbers = core.split('.').map(|part| part.parse::<u64>().ok());
+            Some((numbers.next()??, numbers.next()??, numbers.next()??))
+        })
+        .is_some_and(|version| version < KNIP_ANNOTATIONS_VERSION)
+}
+
 fn detects_knip(project: &Project) -> bool {
     package_manifest_uses(project, "knip")
         || ["knip.json", "knip.jsonc"]
@@ -1357,6 +1403,15 @@ fn detects_knip(project: &Project) -> bool {
 }
 
 fn detects_actionlint(project: &Project) -> bool {
+    actionlint_configured(project)
+        || project
+            .paths_with_extension("yml")
+            .chain(project.paths_with_extension("yaml"))
+            .any(|path| path.starts_with(Path::new(".github/workflows")))
+}
+
+/// An actionlint configuration, or a workflow that runs actionlint.
+fn actionlint_configured(project: &Project) -> bool {
     [
         "actionlint.yaml",
         "actionlint.yml",
@@ -1380,7 +1435,41 @@ fn detects_actionlint(project: &Project) -> bool {
 }
 
 fn detects_santi_og(project: &Project) -> bool {
-    package_manifest_uses(project, "@santi020k/og")
+    !santi_og_roots(project).is_empty()
+}
+
+/// The configuration files that `santi-og check` reads, in its own order.
+const SANTI_OG_CONFIGS: [&str; 5] = [
+    "og.config.mjs",
+    "og.config.js",
+    "og.config.ts",
+    "scripts/og.config.mjs",
+    "scripts/generate-og-images.mjs",
+];
+
+/// Workspaces that declare `@santi020k/og` and configure its cards. A workspace
+/// that only imports the library, for example its Astro integration with inline
+/// options, has nothing for `santi-og check` to read.
+fn santi_og_roots(project: &Project) -> Vec<PathBuf> {
+    project
+        .paths_named("package.json")
+        .filter(|path| {
+            let manifest = project.root.join(path);
+            let Some(directory) = manifest.parent() else {
+                return false;
+            };
+            package_json_uses(&manifest, "@santi020k/og")
+                && (SANTI_OG_CONFIGS
+                    .iter()
+                    .any(|name| directory.join(name).is_file())
+                    || std::fs::read_to_string(&manifest)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                        .is_some_and(|manifest| manifest.get("santi-og").is_some()))
+        })
+        .filter_map(Path::parent)
+        .map(Path::to_path_buf)
+        .collect()
 }
 
 fn package_manifest_uses(project: &Project, tool: &str) -> bool {
@@ -1538,13 +1627,7 @@ fn astro_workspaces(project: &Project) -> Vec<PathBuf> {
 }
 
 fn santi_og_workspaces(project: &Project) -> Vec<PathBuf> {
-    unique_workspaces(
-        project
-            .paths_named("package.json")
-            .filter(|path| package_json_uses(&project.root.join(path), "@santi020k/og"))
-            .filter_map(Path::parent)
-            .map(Path::to_path_buf),
-    )
+    unique_workspaces(santi_og_roots(project))
 }
 
 fn unique_workspaces(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
@@ -1710,9 +1793,33 @@ mod tests {
     }
 
     #[test]
+    fn any_workflow_enables_actionlint_as_an_optional_check() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join(".github/workflows")).unwrap();
+        std::fs::write(
+            temp.path().join(".github/workflows/ci.yml"),
+            "on: push
+jobs: {}
+",
+        )
+        .unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let actionlint = catalog()
+            .into_iter()
+            .find(|tool| tool.id == "actionlint")
+            .unwrap();
+        assert!(actionlint.detect(&project));
+        assert!(!actionlint.default_required(&project));
+
+        std::fs::write(temp.path().join(".github/actionlint.yaml"), "{}\n").unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        assert!(actionlint.default_required(&project));
+    }
+
+    #[test]
     fn detects_santi_og_and_runs_each_declaring_workspace() {
         let temp = tempfile::tempdir().unwrap();
-        for workspace in ["apps/docs", "apps/store"] {
+        for workspace in ["apps/docs", "apps/store", "apps/blog"] {
             std::fs::create_dir_all(temp.path().join(workspace)).unwrap();
             std::fs::write(
                 temp.path().join(workspace).join("package.json"),
@@ -1720,6 +1827,19 @@ mod tests {
             )
             .unwrap();
         }
+        std::fs::write(
+            temp.path().join("apps/docs/og.config.mjs"),
+            "export default {}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(temp.path().join("apps/store/scripts")).unwrap();
+        std::fs::write(
+            temp.path()
+                .join("apps/store/scripts/generate-og-images.mjs"),
+            "export default {}\n",
+        )
+        .unwrap();
+        // `apps/blog` only imports the library, so it has nothing to check.
         std::fs::write(temp.path().join("package.json"), r#"{"private":true}"#).unwrap();
         let project = Project::discover(temp.path()).unwrap();
         let tool = catalog()
@@ -1744,6 +1864,18 @@ mod tests {
             invocations[0].parser,
             DiagnosticParser::SantiOgJson
         ));
+
+        // A dependency alone does not enable the adapter; a `santi-og` key does.
+        let library = tempfile::tempdir().unwrap();
+        let manifest = library.path().join("package.json");
+        std::fs::write(&manifest, r#"{"dependencies":{"@santi020k/og":"1.0.0"}}"#).unwrap();
+        assert!(!tool.detect(&Project::discover(library.path()).unwrap()));
+        std::fs::write(
+            &manifest,
+            r#"{"dependencies":{"@santi020k/og":"1.0.0"},"santi-og":"cards.mjs"}"#,
+        )
+        .unwrap();
+        assert!(tool.detect(&Project::discover(library.path()).unwrap()));
     }
 
     #[test]
@@ -1754,6 +1886,7 @@ mod tests {
             r#"{"devDependencies":{"@santi020k/og":"1.0.0"}}"#,
         )
         .unwrap();
+        std::fs::write(temp.path().join("og.config.mjs"), "export default {}\n").unwrap();
         std::fs::write(temp.path().join("article.md"), "# Article\n").unwrap();
         let project = Project::discover(temp.path()).unwrap();
         let changes = ChangeSet {
@@ -2052,6 +2185,57 @@ mod tests {
         assert_eq!(
             oxlint.args,
             vec!["--format=github", "--no-error-on-unmatched-pattern"]
+        );
+    }
+
+    #[test]
+    fn knip_uses_its_annotation_reporter_from_5_64_and_its_default_report_before() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("knip.json"), "{}").unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let knip = find("knip");
+        let check = |project: &Project| {
+            knip.invocation(project, &ToolConfig::default(), Operation::Check, None)
+                .unwrap()
+        };
+
+        // Without an installed Knip to read, the adapter expects a current one.
+        let current = check(&project);
+        assert_eq!(
+            current.args,
+            ["--reporter", "github-actions", "--no-progress"]
+        );
+        assert_eq!(current.parser, DiagnosticParser::GithubAnnotations);
+
+        let manifest = temp.path().join("node_modules/knip/package.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        for (version, annotations) in [
+            ("5.63.1", false),
+            ("4.6.0", false),
+            ("5.64.0", true),
+            ("6.0.0-beta.1", true),
+        ] {
+            std::fs::write(&manifest, format!(r#"{{"version":"{version}"}}"#)).unwrap();
+            let invocation = check(&project);
+            assert_eq!(invocation.args.is_empty(), !annotations, "{version}");
+            assert_eq!(
+                invocation.parser == DiagnosticParser::GithubAnnotations,
+                annotations,
+                "{version}"
+            );
+        }
+
+        // Arguments from quality.yml are kept whatever the version.
+        std::fs::write(&manifest, r#"{"version":"5.0.0"}"#).unwrap();
+        let customized = ToolConfig {
+            check_args: Some(vec!["--reporter".to_owned(), "compact".to_owned()]),
+            ..ToolConfig::default()
+        };
+        assert_eq!(
+            knip.invocation(&project, &customized, Operation::Check, None)
+                .unwrap()
+                .args,
+            ["--reporter", "compact"]
         );
     }
 

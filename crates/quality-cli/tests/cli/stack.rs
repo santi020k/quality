@@ -115,7 +115,11 @@ fn stack_check_reports_old_versions_and_missing_setup() {
     assert_eq!(stack_tool(&report, "eslint-config")["status"], "deprecated");
     assert_eq!(stack_tool(&report, "og")["status"], "missing");
     // A package built in the repository has no version to compare.
-    assert_eq!(stack_tool(&report, "lumen")["status"], "missing");
+    assert_eq!(stack_tool(&report, "lumen")["status"], "current");
+    assert_eq!(
+        stack_tool(&report, "lumen")["note"],
+        "built in this workspace (package.json)"
+    );
 
     let pretty = quality(repo.path(), &["stack", "check"]);
     assert_eq!(pretty.status.code(), Some(1));
@@ -161,10 +165,11 @@ fn stack_check_covers_a_repository_without_javascript() {
     write("quality.yml", "version: 1\n");
     let (code, report) = stack_report(repo.path());
     assert_eq!(code, Some(0), "{report:#}");
-    for id in ["pawl", "commitprompt", "tilde", "og", "lumen"] {
-        assert_eq!(stack_tool(&report, id)["status"], "missing", "{id}");
+    assert_eq!(stack_tool(&report, "tilde")["status"], "missing");
+    // The Node.js tools do not apply without a package.json.
+    for id in ["pawl", "commitprompt", "og", "lumen", "astro-doctor"] {
+        assert!(stack_tool(&report, id).is_null(), "{id}");
     }
-    assert!(stack_tool(&report, "astro-doctor").is_null());
 
     // The native commit check replaces Commitprompt, and a local Tilde names no version.
     let hook = "version: 1\nhooks:\n  commit-msg:\n    steps:\n      - command: quality\n        args: [commit, check]\n        pass_hook_args: true\n";
@@ -172,7 +177,9 @@ fn stack_check_covers_a_repository_without_javascript() {
     write("tilde.toml", "words = []\n");
     let (code, report) = stack_report(repo.path());
     assert_eq!(code, Some(0), "{report:#}");
-    assert!(stack_tool(&report, "commitprompt").is_null());
+    let commitprompt = stack_tool(&report, "commitprompt");
+    assert_eq!(commitprompt["status"], "current");
+    assert_eq!(commitprompt["note"], "covered by `quality commit check`");
     let tilde = stack_tool(&report, "tilde");
     assert_eq!(tilde["status"], "unknown");
     assert_eq!(tilde["found"][0]["source"], "tilde.toml");
@@ -202,7 +209,11 @@ fn stack_check_skips_a_tool_in_its_own_repository() {
     )
     .unwrap();
     let (_, report) = stack_report(repo.path());
-    assert!(stack_tool(&report, "pawl").is_null());
+    assert_eq!(stack_tool(&report, "pawl")["status"], "current");
+    assert_eq!(
+        stack_tool(&report, "pawl")["note"],
+        "source repository; not checked"
+    );
     assert_eq!(stack_tool(&report, "commitprompt")["status"], "missing");
 
     let repo = tempfile::tempdir().unwrap();
@@ -213,8 +224,39 @@ fn stack_check_skips_a_tool_in_its_own_repository() {
     .unwrap();
     fs::write(repo.path().join("tilde.toml"), "words = []\n").unwrap();
     let (_, report) = stack_report(repo.path());
-    assert!(stack_tool(&report, "tilde").is_null());
-    assert_eq!(stack_tool(&report, "pawl")["status"], "missing");
+    assert_eq!(
+        stack_tool(&report, "tilde")["note"],
+        "source repository; not checked"
+    );
+    assert!(stack_tool(&report, "pawl").is_null());
+}
+
+#[test]
+fn stack_check_shows_workspace_packages_and_tools_that_hooks_run() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir_all(repo.path().join("apps/docs")).unwrap();
+    fs::write(repo.path().join("package.json"), r#"{"name":"root"}"#).unwrap();
+    fs::write(
+        repo.path().join("apps/docs/package.json"),
+        r#"{"name":"docs","dependencies":{"@santi020k/astro-doctor":"workspace:*","astro":"6.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("quality.yml"),
+        "version: 1\nhooks:\n  commit-msg:\n    steps:\n      - command: commitprompt\n        args: [validate, --input]\n        pass_hook_args: true\n",
+    )
+    .unwrap();
+    let (_, report) = stack_report(repo.path());
+    let doctor = stack_tool(&report, "astro-doctor");
+    assert_eq!(doctor["status"], "current", "{report:#}");
+    assert_eq!(
+        doctor["note"],
+        "built in this workspace (apps/docs/package.json)"
+    );
+    // A hook that runs a global Commitprompt still uses it.
+    let commitprompt = stack_tool(&report, "commitprompt");
+    assert_eq!(commitprompt["status"], "unknown", "{report:#}");
+    assert_eq!(commitprompt["found"][0]["source"], "quality.yml");
 }
 
 #[test]

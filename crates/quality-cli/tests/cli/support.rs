@@ -13,6 +13,9 @@ pub fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_PREFIX",
+        // A hook launcher's marks, which decide whether an unconfigured hook is skipped.
+        "GIT_EXEC_PATH",
+        "QUALITY_HOOK",
         // Quality keeps a developer's Pawl format; fixtures test its default.
         "PAWL_FORMAT",
     ] {

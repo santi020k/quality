@@ -357,6 +357,7 @@ mod tests {
             ],
             preset: None,
             pawl: false,
+            inactive_hooks: Vec::new(),
         };
         assert_eq!(
             render_editor_doctor(&report),

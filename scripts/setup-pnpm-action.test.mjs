@@ -129,6 +129,13 @@ test("the PR title check gets the commit rules without the rest of quality.yml",
   assert.match(workflow, /quality commit check --message="\$PR_TITLE"/);
 });
 
+test("the reusable PR title check reads the base branch rules and can check out private repositories", async () => {
+  const workflow = await readFile(".github/workflows/reusable-pr-title.yml", "utf8");
+  assert.match(workflow, /sparse-checkout: \|\n {12}\/package\.json\n {12}\/\.commitlintrc\*\n/);
+  assert.match(workflow, /permissions:\n {6}contents: read\n {6}pull-requests: read\n/);
+  assert.match(workflow, /quality commit check --message="\$PR_TITLE"/);
+});
+
 test("CodeQL refreshes the default branch baseline after merges", async () => {
   const workflow = await readFile(".github/workflows/codeql.yml", "utf8");
   assert.match(workflow, /on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:/);
@@ -192,7 +199,8 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
     /QUALITY_PR_BASE_SHA: \$\{\{ github\.event_name == 'pull_request' && inputs\.pull-request-command != '' && github\.event\.pull_request\.base\.sha \|\| '' \}\}/,
   );
   assert.ok(reusableWorkflow.includes('export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"'));
-  assert.match(reusableWorkflow, /\[\[ ! "\$QUALITY_VERSION" =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
+  // An exact release, prereleases included; setup-quality-action.test.mjs checks the full pattern.
+  assert.match(reusableWorkflow, /\[\[ ! "\$QUALITY_VERSION" =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\(-\S+\$ \]\]/);
   assert.match(reusableWorkflow, /if: inputs\.quality-version != '' && runner\.os != 'Windows'/);
   const windowsInstall = reusableWorkflow.split("- name: Install quality on Windows\n")[1]?.split("- name:")[0];
   assert.ok(windowsInstall);

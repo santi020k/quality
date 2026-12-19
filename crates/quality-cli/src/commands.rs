@@ -21,7 +21,18 @@ use crate::{
 pub fn run(root: &Path, command: Command) -> Result<bool> {
     // The stack check reports an old pin, so it must also run where another version is pinned.
     if !matches!(command, Command::Stack { .. }) {
-        version_pin::enforce(root)?;
+        // A hook must not block the merge or the commit that moves the pin forward.
+        let leniency = if matches!(
+            command,
+            Command::Hooks {
+                command: HooksCommand::Run { .. }
+            }
+        ) {
+            version_pin::Leniency::AnyNewer
+        } else {
+            version_pin::Leniency::SameMajor
+        };
+        version_pin::enforce(root, leniency)?;
     }
     let config = || Config::load_or_default(root);
     let project = || Project::discover(root);
@@ -140,7 +151,22 @@ fn check(root: &Path, args: CheckArgs) -> Result<bool> {
     if let Some(changes) = &mut changes {
         changes.include_link_targets(root)?;
     }
-    if args.dry_run {
+    if args.github_output || matches!(args.format, Some(cli::OutputFormat::Json)) && args.dry_run {
+        runner::write_check_plan(
+            &Project::discover(root)?,
+            &config,
+            changes.as_ref(),
+            &adapters,
+            args.require_checks,
+            !args.no_cache,
+            args.github_output,
+        )?;
+        return Ok(true);
+    }
+    if args.dry_run && args.format.is_some() {
+        anyhow::bail!("`--dry-run` prints text, or JSON with `--format json`");
+    }
+    if args.dry_run || args.explain {
         runner::print_check_plan(
             &Project::discover(root)?,
             &config,
@@ -418,6 +444,35 @@ fn pull(root: &Path, args: &[OsString]) -> Result<bool> {
 }
 
 fn run_hook(root: &Path, config: &Config, event: &str, args: &[OsString]) -> Result<bool> {
+    if !config.hooks.contains_key(event) {
+        // Git shares one hooks directory between every worktree, so an older branch or
+        // worktree whose quality.yml does not configure this event still runs the launcher.
+        if event != "pre-pull" && config::is_hook_event(event) && hooks::launched_by_git(event) {
+            eprintln!(
+                "quality: skipped the {event} hook, which quality.yml in {} does not configure",
+                root.display()
+            );
+            return Ok(true);
+        }
+        // A direct call, such as from CI or a typing mistake, names a gate that must run.
+        let mut configured: Vec<&str> = config.hooks.keys().map(String::as_str).collect();
+        configured.sort_unstable();
+        let configured = if configured.is_empty() {
+            "none".to_owned()
+        } else {
+            configured.join(", ")
+        };
+        if !config::is_hook_event(event) {
+            anyhow::bail!(
+                "`{event}` is not a Git hook; quality.yml in {} configures: {configured}",
+                root.display()
+            );
+        }
+        anyhow::bail!(
+            "quality.yml in {} does not configure the `{event}` hook; it configures: {configured}. Add `hooks.{event}` or run a configured hook",
+            root.display()
+        );
+    }
     let report = local_ci::execute(
         root,
         config,

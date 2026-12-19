@@ -1058,11 +1058,31 @@ fn change_link(root: &Path, repository: &str, file: &Path) -> Option<String> {
         Some(number) => {
             format!("([#{number}](https://github.com/{repository}/pull/{number}))")
         }
+        None if only_local(root, commit) => return None,
         None => format!(
             "([{}](https://github.com/{repository}/commit/{commit}))",
             commit.get(..7)?
         ),
     })
+}
+
+/// Whether the repository tracks remote branches and none of them has `commit`.
+/// A squash merge discards such a commit, so a link to it would break.
+fn only_local(root: &Path, commit: &str) -> bool {
+    let branches = |arguments: &[&str]| {
+        crate::git::output(root, arguments)
+            .ok()
+            .filter(|output| output.status.success())
+            .is_some_and(|output| !output.stdout.trim_ascii().is_empty())
+    };
+    branches(&["branch", "--remotes", "--format=%(refname)"])
+        && !branches(&[
+            "branch",
+            "--remotes",
+            "--format=%(refname)",
+            "--contains",
+            commit,
+        ])
 }
 
 /// One changelog entry per change, grouped by level, highest first.
@@ -1078,13 +1098,25 @@ fn render_notes(release: &Release, changes: &[Change], links: &[Option<String>])
             .iter()
             .filter(|index| changes[**index].packages.get(&release.name) == Some(&level))
             .map(|index| {
-                let mut lines = changes[*index].summary.lines();
-                let mut entry = format!("- {}", lines.next().unwrap_or_default());
-                if let Some(link) = &links[*index] {
-                    entry.push(' ');
-                    entry.push_str(link);
+                let mut lines: Vec<String> =
+                    changes[*index].summary.lines().map(str::to_owned).collect();
+                if lines.is_empty() {
+                    lines.push(String::new());
                 }
-                for line in lines {
+                // The link closes the first paragraph, which a wrapped summary spreads
+                // over several lines.
+                let paragraph_end = lines
+                    .iter()
+                    .position(|line| line.trim().is_empty())
+                    .unwrap_or(lines.len())
+                    .max(1);
+                if let Some(link) = &links[*index] {
+                    let line = &mut lines[paragraph_end - 1];
+                    line.push(' ');
+                    line.push_str(link);
+                }
+                let mut entry = format!("- {}", lines[0]);
+                for line in &lines[1..] {
                     entry.push('\n');
                     if !line.trim().is_empty() {
                         entry.push_str("  ");

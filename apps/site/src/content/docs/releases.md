@@ -61,6 +61,11 @@ quality release workflow         # Create .github/workflows/release.yml
 quality release status           # Show what would be released
 ```
 
+`workflow` installs the Quality release that `.quality-version` pins, or else the
+running one, and sets up only what a release needs: the package manager, Node.js
+from `.node-version` or `.nvmrc`, and Rust or Java when the project uses them. It
+leaves out analyzers such as actionlint, SwiftLint, and Tilde's languages.
+
 `init` follows the tags the repository already uses and converts
 `.changeset/config.json` when there is one. It prints every package it found and
 where each one is published, so review that list before you commit the section.
@@ -151,8 +156,10 @@ Export reports as CSV.
 
 On each pull request, the generated workflow writes a summary of what merging it
 releases: the packages, their versions, and where they are published. It fails when
-a package's files changed and no change file was added or updated. To do the same
-in your own workflow, use the full Git history:
+a package's files changed and the pull request adds or updates no change file at
+all. As with Changesets, one change file passes the check, even when other changed
+packages are not named in it, so review the summary for those. To do the same in
+your own workflow, use the full Git history:
 
 ```bash
 quality release status --since "origin/$GITHUB_BASE_REF" --format markdown >> "$GITHUB_STEP_SUMMARY"
@@ -173,8 +180,16 @@ quality release version
 quality release check
 ```
 
+`release check` is for a prepared release, such as the `release/next` branch: it
+fails while a change file is left, which is the normal state of a feature branch.
+In pull request CI, run `quality release status --since origin/main` to require
+change files, and `quality release sync --check` to keep the `sync` files in step
+with the versions.
+
 `version` updates each version file, the places listed in `sync`, and the
-changelogs. It removes the change files it used, then runs your `after_version`
+changelogs. With `repository` set, each entry ends its first paragraph with a link
+to the pull request that added the change file, or to its commit. A commit that no
+remote branch has yet, which a squash merge would discard, gets no link. It removes the change files it used, then runs your `after_version`
 commands to refresh lockfiles and generated files.
 
 Packages that install a released package through `dependencies`,
@@ -201,6 +216,10 @@ prerelease because they depend on another one become stable with it.
 quality release publish --dry-run   # Read the remote state only
 quality release publish
 ```
+
+With `--format json`, `published` says whether the run published anything, or in a
+dry run whether it would, so a workflow that gates later steps on it should also
+check `dry_run`.
 
 For each package whose version is not released yet, `publish`:
 
@@ -244,6 +263,11 @@ The generated workflow asks for `id-token: write` when a package goes to npm, so
 you can use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers)
 instead of a stored token. Add the repository and `release.yml` as a trusted
 publisher for each package. Publish the first version of a new package by hand.
+
+Quality publishes with `pnpm publish` in a pnpm repository and `npm publish`
+otherwise. Trusted publishing needs npm 11.5.1 or later; pnpm before 11 hands the
+upload to the npm on the PATH, so install a recent npm in the job, for example
+`npm install --global npm@11`, unless the job uses pnpm 11 or later.
 
 ### Attach binaries
 
@@ -306,6 +330,7 @@ If one must react to a new tag, use `RELEASE_TOKEN` or call it directly.
 | `changeset pre enter rc`   | `quality release version --prerelease rc` |
 | `changeset publish`, `tag` | `quality release publish`                 |
 | `changesets/action`        | `quality release pr`                      |
+| A version-sync `--check`   | `quality release sync --check`            |
 
 Versions come out the same except in one known case: Quality does not rewrite a
 range with alternatives, such as `^4 || ^5`, when a dependency moves past it. Edit

@@ -439,7 +439,12 @@ pub fn workflow(
             ".github/workflows/release.yml already exists; review it, then use --force to replace it"
         );
     }
-    let version = env!("CARGO_PKG_VERSION");
+    // The project's pin, so the release job runs the Quality its hooks and CI run.
+    let pinned = std::fs::read_to_string(root.join(".quality-version"))
+        .ok()
+        .map(|text| text.trim_start_matches('\u{feff}').trim().to_owned())
+        .filter(|version| semver::Version::parse(version).is_ok());
+    let version = pinned.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
     semver::Version::parse(version)?;
     let default_install = format!(
         "curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/santi020k/quality/v{version}/install.sh | sh -s -- santi020k/quality v{version}"
@@ -466,7 +471,7 @@ pub fn workflow(
         .replace("__QUALITY_RELEASE_PERMISSIONS__", &permissions)
         .replace(
             "__QUALITY_PROJECT_SETUP__",
-            &crate::github_workflow::project_setup(&project, install),
+            &crate::github_workflow::release_setup(&project, install),
         )
         .replace("__QUALITY_INSTALL_COMMAND__", install);
     crate::atomic::write(&path, workflow.as_bytes())?;

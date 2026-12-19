@@ -233,6 +233,7 @@ impl<'a> Planner<'a> {
         environment: &str,
         only: &[String],
         baselines: &Baselines,
+        head: &str,
     ) -> Result<DeployPlan> {
         for id in only {
             ensure!(
@@ -241,7 +242,13 @@ impl<'a> Planner<'a> {
                 names(self.settings.targets.keys())
             );
         }
-        let head = resolve_revision(self.root, "HEAD").context("a deployment needs a commit")?;
+        let head = resolve_revision(self.root, head).with_context(|| {
+            if head == "HEAD" {
+                "a deployment needs a commit".to_owned()
+            } else {
+                format!("`{head}` is not a commit in this checkout; fetch it first")
+            }
+        })?;
         let mut comparisons: BTreeMap<String, Comparison> = BTreeMap::new();
         let mut changed = BTreeSet::new();
         let mut used = BTreeSet::new();

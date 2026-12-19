@@ -21,8 +21,10 @@ Upgrade every place that runs Quality in one change. Use 4.0.1 or later: in
 4.0.0, a hook step in a linked worktree could change the repository of the hook.
 
 - `.quality-version` in the repository root. Quality refuses to run when this
-  file names another version, so tell contributors to upgrade too. On macOS or
-  Linux, run:
+  file names a newer version or another major version, so tell contributors to
+  upgrade too. From Quality 4.2, a newer CLI runs with a warning while the pin
+  names an older release of its major version, and hooks run under any newer
+  CLI, so you can merge and commit before the pin moves. On macOS or Linux, run:
 
   ```bash
   curl --proto '=https' --tlsv1.2 -fsSL \
@@ -34,6 +36,22 @@ Upgrade every place that runs Quality in one change. Use 4.0.1 or later: in
   In a JavaScript project, Quality 4 can also be a development dependency, so
   `pnpm install` gives everyone the same version:
   `pnpm add -D --save-exact @santi020k/quality@4.0.1`.
+
+  pnpm 11 and later refuse a package published less than a day ago
+  (`minimumReleaseAge`). To take a Quality release on its first day, list it, and
+  the platform package that pnpm names in the error, under
+  `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`, then remove the entries once
+  the release is a day old:
+
+  ```yaml
+  minimumReleaseAgeExclude:
+    # Reviewed stable release; remove after a day.
+    - "@santi020k/quality@4.2.0"
+  ```
+
+- Jobs that only need `quality` on the PATH can use
+  `santi020k/quality/actions/setup-quality`, which reads `.quality-version`. See
+  [Install the pinned Quality](/github-actions/#install-the-pinned-quality).
 
 - The Action: `uses: santi020k/quality@v4.0.1` with `version: v4.0.1`.
 - The reusable pnpm workflow: its commit SHA and `quality-version: v4.0.1`.
@@ -100,7 +118,8 @@ filters of deployment workflows. Start with a preview, which changes nothing:
 quality deploy plan --base main~5
 ```
 
-Without a `deploy` section, it prints one to start from. Follow
+Without a `deploy` section, it prints one to start from when workspace packages
+have a `deploy` script; otherwise, write the targets by hand. Follow
 [Deployments](/deployments/) for the rest. The section has the same limit as `release`:
 every machine must run Quality 4 first.
 

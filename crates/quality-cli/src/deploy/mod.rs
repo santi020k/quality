@@ -42,11 +42,12 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
     match command {
         DeployCommand::Plan {
             selection,
+            head,
             github_output,
             format,
         } => {
-            let (_, plan) = make_plan(root, settings, repository, &selection)?;
-            if uncommitted(root)? {
+            let (_, plan) = make_plan(root, settings, repository, &selection, head.as_deref())?;
+            if head.is_none() && uncommitted(root)? {
                 eprintln!("Warning: uncommitted changes are not part of this plan.");
             }
             match format {
@@ -60,7 +61,7 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
         }
         DeployCommand::Build { selection } => {
             require_commit(root)?;
-            let (planner, plan) = make_plan(root, settings, repository, &selection)?;
+            let (planner, plan) = make_plan(root, settings, repository, &selection, None)?;
             print_plan(&plan);
             run::build(root, settings, &planner, &selected(&plan))
         }
@@ -74,7 +75,7 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             if !skip_build {
                 require_commit(root)?;
             }
-            let (planner, plan) = make_plan(root, settings, repository, &selection)?;
+            let (planner, plan) = make_plan(root, settings, repository, &selection, None)?;
             print_plan(&plan);
             let selected = selected(&plan);
             if selected.is_empty() {
@@ -100,6 +101,7 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
         }
         DeployCommand::Record {
             target,
+            revision,
             environment,
         } => {
             validate_environment(&environment)?;
@@ -110,7 +112,10 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                     plan::names(settings.targets.keys())
                 );
             }
-            let head = crate::impact::resolve_revision(root, "HEAD")?;
+            let revision = revision.as_deref().unwrap_or("HEAD");
+            let head = crate::impact::resolve_revision(root, revision).with_context(|| {
+                format!("`{revision}` is not a commit in this checkout; fetch it first")
+            })?;
             let github = GitHub::new(root, repository, &environment)?;
             for id in &target {
                 github.record(id, &head)?;
@@ -130,6 +135,7 @@ fn make_plan<'a>(
     settings: &'a DeploySettings,
     repository: Option<&str>,
     selection: &DeploySelection,
+    head: Option<&str>,
 ) -> Result<(Planner<'a>, DeployPlan)> {
     validate_environment(&selection.environment)?;
     let planner = Planner::new(root, settings)?;
@@ -146,7 +152,12 @@ fn make_plan<'a>(
             GitHub::new(root, repository, &selection.environment)?.deployed(targets)?,
         )
     };
-    let plan = planner.plan(&selection.environment, &selection.target, &baselines)?;
+    let plan = planner.plan(
+        &selection.environment,
+        &selection.target,
+        &baselines,
+        head.unwrap_or("HEAD"),
+    )?;
     Ok((planner, plan))
 }
 
@@ -230,7 +241,9 @@ fn print_plan(plan: &DeployPlan) {
         let reason = match target.reason {
             Reason::Changed => format!("changed since {since}"),
             Reason::Unchanged => format!("no changes since {since}"),
-            Reason::FirstDeployment => "no recorded deployment".to_owned(),
+            Reason::FirstDeployment => {
+                "no recorded deployment, so this is its first deployment".to_owned()
+            }
             Reason::BaseMissing => format!("the last deployed commit {since} no longer exists"),
             Reason::Superseded => format!("newer commit {since} is already deployed"),
             Reason::Forced => "forced".to_owned(),

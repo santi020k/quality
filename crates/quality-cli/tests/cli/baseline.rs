@@ -33,7 +33,8 @@ fn baseline_hides_existing_findings_but_not_new_ones() {
         "{}",
         String::from_utf8_lossy(&created.stderr)
     );
-    assert!(temp.path().join(".quality-baseline.json").exists());
+    let written = fs::read_to_string(temp.path().join(".quality-baseline.json")).unwrap();
+    assert!(written.ends_with("}\n"), "{written:?}");
 
     let existing = quality(temp.path(), &["check"]);
     assert!(existing.status.success());

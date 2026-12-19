@@ -82,6 +82,12 @@ quality doctor --format agent
 The agent format summarizes required action and the checks available for the
 next run. Doctor retains the same exit status in every output format.
 
+Doctor also warns when `quality.yml` configures Git hooks that are not
+installed, and names `quality hooks install`. The warning does not change the
+exit status, and doctor leaves it out when `CI=true`, because CI does not
+install hooks. In a repository that Pawl manages, Biome, Oxlint, ESLint, and
+Prettier show as run by Pawl rather than not detected.
+
 ## `quality check`
 
 Run all applicable analyzers concurrently and normalize their diagnostics.
@@ -107,8 +113,20 @@ Use `quality doctor` and `quality check` for verification. `--require-checks`
 retains its normal policy: no configured selected checks is an error, but a
 changed-file run can legitimately skip every configured check.
 
-`--explain` requires `--dry-run`. Preview output is text only and conflicts with
-`--format` and `--report`; existing JSON and SARIF run contracts are unchanged.
+`--explain` implies `--dry-run`. The text preview conflicts with `--report`. For a
+script or a workflow, print the plan as JSON, or write it to `GITHUB_OUTPUT`:
+
+```bash
+quality check --dry-run --format json      # selected and skipped IDs, and each command
+quality check --changed "$BASE" --dry-run --github-output
+```
+
+`--github-output` writes `any`, `checks` (a JSON array of the selected IDs), and one
+`true` or `false` per check, so a later step can, for example, install a browser only
+when the `web` task runs: `if: steps.plan.outputs.web == 'true'`. A check ID that
+names a summary output, `any` or `checks`, fails `--github-output`; rename the task. The JSON plan lists
+`selected` and `skipped` check IDs and, for each selected check, its command, arguments,
+working directory, `depends_on`, and whether it is required.
 
 ```bash
 quality check --format github --report quality.sarif
@@ -298,6 +316,14 @@ run in order, stop at the first failure, report per-step and total wall time,
 and can receive Git's hook arguments with `pass_hook_args: true`. The timed
 report includes a focused rerun command when a step fails.
 
+Git shares one hooks directory between all worktrees of a repository. When the
+checkout that Git runs a launcher in has no `quality.yml`, or its `quality.yml`
+does not configure that event, as on an older branch, the hook prints a note and
+passes. A launcher marks the event it runs with `QUALITY_HOOK`; one that Quality
+4.1 or another hook manager installed counts when Git runs it. Run directly, such
+as from CI, `quality hooks run` fails for an event that `quality.yml` does not
+configure and lists the configured ones, so a misspelled event cannot pass.
+
 Each step finds its repository from its own directory, as it would in CI. Git
 tells a hook where its repository is with variables such as `GIT_DIR`, which it
 sets in a linked worktree. Steps don't inherit them, so a step that runs Git in
@@ -429,11 +455,18 @@ Quality 2 plans committed-source validation graphs without executing commands:
 quality impact plan --base origin/main --head HEAD --format json > plan.json
 quality impact plan --base LAST_DELIVERED_SHA --comparison direct --format json
 quality impact plan --full --format json
+quality impact plan --base origin/main --github-output
 quality impact verify --plan plan.json --results results.json --format json
 ```
 
 Declare nodes and their inputs, dependencies, and commands in
-`quality-impact.json`. Match exact paths or directory prefixes ending in `/`.
+`quality-impact.json`. It may start with `"$schema":
+"https://quality.santi020k.com/quality-impact.schema.json"` for editors. Match
+exact paths or directory prefixes ending in `/`. `--github-output` also writes
+`any`, `nodes` (a JSON array of the selected nodes), and one `true` or `false`
+per node to `GITHUB_OUTPUT`, so a job can run only when its node is selected.
+A node named `any` or `nodes` would overwrite a summary output, so
+`--github-output` fails until it is renamed.
 Unknown inputs and unavailable comparisons select the full configured graph;
 invalid configuration fails. Independent execution batches are included in the
 plan for a trusted workflow to schedule. Turbo and native tools retain their
@@ -486,12 +519,14 @@ Deploy only the targets that changed since each one was last deployed. The
 ```bash
 quality deploy plan                      # Show which targets need a deployment, and why
 quality deploy plan --base main~5        # Compare with a commit instead of the history
+quality deploy plan --base A --head B    # Plan for commit B instead of HEAD
 quality deploy plan --github-output      # Also write the selection for later workflow steps
 quality deploy build                     # Build those targets in one Turbo run
 quality deploy run                       # Build, deploy, and record them
 quality deploy run --skip-build          # Deploy what `build` already built
 quality deploy run --target web --force  # Deploy one target without comparing it
 quality deploy record --target web       # Record a deployment made by other means
+quality deploy record --target web --revision <sha>  # Record an earlier commit
 ```
 
 Every command accepts a repeatable `--target` and an `--environment`, which defaults to
@@ -512,7 +547,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.1.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.2.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

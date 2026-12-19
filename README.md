@@ -42,9 +42,9 @@ Website and documentation: <https://quality.santi020k.com>
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v4.1.0
+- uses: santi020k/quality@v4.2.0
   with:
-    version: v4.1.0
+    version: v4.2.0
     changed-only: true
     fail-fast: true
     report-level: warning
@@ -59,7 +59,9 @@ optional task-output and Playwright browser caching, and failure artifacts. Indi
 `santi020k/quality/actions/setup-pnpm@<full-commit-sha>` to share setup while keeping deployment
 credentials, migrations and smoke checks project-owned. Pin shared automation to a
 reviewed full commit SHA. For a monorepo job that only builds one package, set
-`install-filter: "@scope/site..."` on the reusable workflow or setup action.
+`install-filter: "@scope/site..."` on the reusable workflow or setup action. A job that runs
+`quality` can use `santi020k/quality/actions/setup-quality@<full-commit-sha>`, which installs
+the checksum-verified release that `.quality-version` pins.
 The frozen install includes the selected package and its workspace dependencies.
 Use the full install for jobs that also need tools from the workspace root.
 After a deploy, `santi020k/quality/actions/inspect-metadata@<full-commit-sha>` checks
@@ -133,7 +135,7 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v4.1.0`, or set `$env:QUALITY_VERSION = "v4.1.0"` before PowerShell runs
+`sh -s -- v4.2.0`, or set `$env:QUALITY_VERSION = "v4.2.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
@@ -584,7 +586,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.1.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.2.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:

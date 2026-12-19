@@ -142,12 +142,15 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// Preview the check commands without executing analyzers (text output only).
-    #[arg(long, conflicts_with_all = ["format", "report"])]
+    /// Preview the check commands without executing analyzers. Text, or `--format json`.
+    #[arg(long, conflicts_with = "report")]
     pub dry_run: bool,
-    /// Include selection and scope reasons in the preview.
-    #[arg(long, requires = "dry_run")]
+    /// Include selection and scope reasons in the preview. Implies --dry-run.
+    #[arg(long, conflicts_with_all = ["report", "format"])]
     pub explain: bool,
+    /// With --dry-run, write `any`, `checks`, and one true or false per check to GITHUB_OUTPUT.
+    #[arg(long, requires = "dry_run", conflicts_with_all = ["format", "explain"])]
+    pub github_output: bool,
     #[command(flatten)]
     pub adapters: AdapterSelection,
     #[command(flatten)]
@@ -300,7 +303,7 @@ pub enum ReleaseCommand {
     },
     /// Show the versions that the pending changes would produce.
     Status {
-        /// Fail when a package changed since this revision without a change file.
+        /// Fail when packages changed since this revision and no change file was added.
         #[arg(long, value_name = "REF")]
         since: Option<String>,
         #[arg(long, value_enum, default_value_t = StatusFormat::Pretty)]
@@ -315,7 +318,9 @@ pub enum ReleaseCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Verify that version files, changelogs, changes, and tags agree.
+    /// Verify a prepared release: version files, changelogs, and tags agree, and no
+    /// change file is left. Run it after `release version`. For a pull request, use
+    /// `release status --since` and `release sync --check`.
     Check {
         /// Tag that the prepared version must produce.
         #[arg(long, value_name = "TAG")]
@@ -409,6 +414,10 @@ pub enum DeployCommand {
     Plan {
         #[command(flatten)]
         selection: DeploySelection,
+        /// Plan for this commit instead of HEAD, such as a past commit under review.
+        /// quality.yml and the workspace still come from the work tree.
+        #[arg(long, value_name = "REF")]
+        head: Option<String>,
         /// Write `any`, `targets`, and one true or false per target to GITHUB_OUTPUT.
         #[arg(long)]
         github_output: bool,
@@ -439,6 +448,9 @@ pub enum DeployCommand {
         /// Deployed target. Repeat it for several.
         #[arg(short, long, value_name = "ID", required = true)]
         target: Vec<String>,
+        /// Record this commit instead of HEAD, such as the one production already serves.
+        #[arg(long, value_name = "REF")]
+        revision: Option<String>,
         /// Environment that received it.
         #[arg(long, value_name = "NAME", default_value = "production")]
         environment: String,
@@ -490,6 +502,9 @@ pub enum ImpactCommand {
         full: bool,
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
         format: CiOutputFormat,
+        /// Also write `any`, `nodes`, and one true or false per node to GITHUB_OUTPUT.
+        #[arg(long)]
+        github_output: bool,
     },
     /// Plan committed changes, then run the selected nodes in dependency order.
     Run {

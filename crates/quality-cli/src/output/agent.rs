@@ -71,7 +71,7 @@ pub(super) fn render_agent_run(
         let _ = writeln!(
             output,
             "- Cache: {} reused; `--no-cache` reruns them",
-            crate::term::plural(report.cached(), "pass")
+            crate::term::plural(report.cached(), "result")
         );
     }
     if !report.unchanged.is_empty() {
@@ -382,6 +382,10 @@ pub(super) fn render_agent_doctor(report: &DoctorReport) -> String {
         output,
         "- Summary: {available} available; {required_missing} required missing; {optional_missing} optional missing"
     );
+
+    if let Some(notice) = report.hooks_notice() {
+        let _ = writeln!(output, "- Hooks: {notice}");
+    }
 
     let missing_total = report
         .tools

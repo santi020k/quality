@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::cache::{CacheEntry, TaskCache};
@@ -313,6 +313,33 @@ pub struct DoctorReport {
     /// Pawl manages the JavaScript engines here, so Quality leaves them to it.
     #[serde(skip)]
     pub pawl: bool,
+    /// Hooks that quality.yml configures but Git would not run. They do not block
+    /// the report: CI never installs hooks.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inactive_hooks: Vec<String>,
+}
+
+impl DoctorReport {
+    /// What to say about hooks that quality.yml configures and Git would not run.
+    pub fn hooks_notice(&self) -> Option<String> {
+        if self.inactive_hooks.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Git hooks are not installed: {}. Run `quality hooks install`.",
+            self.inactive_hooks.join(", ")
+        ))
+    }
+
+    /// A tool that Quality leaves to Pawl, which runs it with its own baseline.
+    pub fn left_to_pawl(&self, entry: &DoctorEntry) -> bool {
+        self.pawl
+            && !entry.enabled
+            && matches!(
+                entry.tool.as_str(),
+                "biome" | "oxlint" | "eslint" | "prettier"
+            )
+    }
 }
 
 impl DoctorReport {
@@ -332,7 +359,9 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
             let enabled = tool_config.enabled.unwrap_or(detected);
             let check_enabled = enabled && tool_config.check != Some(false);
             let format_or_fix_available = enabled && tool.supports_format_or_fix();
-            let required = tool_config.required.unwrap_or(true);
+            let required = tool_config
+                .required
+                .unwrap_or_else(|| tool.default_required(project));
             let invocations = tool.invocations(project, &tool_config, Operation::Check, None);
             if invocations.is_empty() {
                 return vec![DoctorEntry {
@@ -450,6 +479,12 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         tools: entries,
         preset: crate::presets::doctor_status(project),
         pawl: crate::tools::detects_pawl(project),
+        // CI runs the gates itself and never installs hooks.
+        inactive_hooks: if std::env::var_os("CI").is_some_and(|value| value == "true") {
+            Vec::new()
+        } else {
+            crate::hooks::inactive(&project.root, config).unwrap_or_default()
+        },
     }
 }
 
@@ -958,19 +993,21 @@ fn cached_result(invocation: Invocation, entry: &CacheEntry) -> ToolResult {
     }
 }
 
-/// Build a read-only preview through the same invocation builder used by execution.
-pub fn print_check_plan(
+/// The checks that a run would start, and every check it could start without a
+/// change filter or selection.
+struct CheckSelection {
+    candidates: Vec<Invocation>,
+    selected: Vec<Invocation>,
+}
+
+fn select_checks(
     project: &Project,
     config: &Config,
     changes: Option<&ChangeSet>,
     selection: &AdapterSelection,
     require_checks: bool,
-    explain: bool,
-    use_cache: bool,
-) -> Result<()> {
-    let cache_directory = (use_cache && config.cache.enabled)
-        .then(|| crate::cache::resolve_directory(&project.root, &config.cache));
-    let cache_directory = cache_directory.as_deref();
+    cache_directory: Option<&std::path::Path>,
+) -> Result<CheckSelection> {
     let candidates = collect_invocations(
         project,
         config,
@@ -1007,6 +1044,171 @@ pub fn print_check_plan(
         );
         include_related(&mut selected, complete);
     }
+    Ok(CheckSelection {
+        candidates,
+        selected,
+    })
+}
+
+/// A planned check in `quality check --dry-run --format json`.
+#[derive(Serialize)]
+struct PlannedCheck<'a> {
+    id: &'a str,
+    name: &'a str,
+    command: String,
+    args: &'a [String],
+    working_directory: String,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    depends_on: &'a [String],
+    required: bool,
+}
+
+/// What `quality check --dry-run --format json` prints.
+#[derive(Serialize)]
+struct CheckPlanReport<'a> {
+    schema_version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<&'a str>,
+    /// Selected check IDs, in run order.
+    selected: Vec<&'a str>,
+    /// Checks that could run but this selection or change set leaves out.
+    skipped: Vec<&'a str>,
+    checks: Vec<PlannedCheck<'a>>,
+}
+
+/// Prints the plan as JSON, or writes `any`, `checks`, and one true or false per check
+/// to GITHUB_OUTPUT, so a workflow can prepare only what the selected checks need.
+pub fn write_check_plan(
+    project: &Project,
+    config: &Config,
+    changes: Option<&ChangeSet>,
+    selection: &AdapterSelection,
+    require_checks: bool,
+    use_cache: bool,
+    github_output: bool,
+) -> Result<()> {
+    let cache_directory = (use_cache && config.cache.enabled)
+        .then(|| crate::cache::resolve_directory(&project.root, &config.cache));
+    let CheckSelection {
+        candidates,
+        selected,
+    } = select_checks(
+        project,
+        config,
+        changes,
+        selection,
+        require_checks,
+        cache_directory.as_deref(),
+    )?;
+    let relative = |path: &std::path::Path| {
+        let relative = path.strip_prefix(&project.root).unwrap_or(path);
+        if relative.as_os_str().is_empty() {
+            ".".to_owned()
+        } else {
+            relative.display().to_string()
+        }
+    };
+    let report = CheckPlanReport {
+        schema_version: REPORT_SCHEMA_VERSION,
+        base: changes.map(|changes| changes.base.as_str()),
+        selected: selected.iter().map(|check| check.id.as_str()).collect(),
+        skipped: candidates
+            .iter()
+            .filter(|candidate| !selected.iter().any(|check| check.id == candidate.id))
+            .map(|candidate| candidate.id.as_str())
+            .collect(),
+        checks: selected
+            .iter()
+            .map(|check| PlannedCheck {
+                id: &check.id,
+                name: &check.name,
+                command: check.command.display().to_string(),
+                args: &check.args,
+                working_directory: relative(&check.working_directory),
+                depends_on: &check.depends_on,
+                required: check.required,
+            })
+            .collect(),
+    };
+    if !github_output {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    let mut ids: Vec<&str> = report
+        .selected
+        .iter()
+        .chain(&report.skipped)
+        .copied()
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ensure_distinct_outputs("check", &ids, &["any", "checks"], "rename the task or tool")?;
+    let path = std::env::var_os("GITHUB_OUTPUT")
+        .filter(|path| !path.is_empty())
+        .context("--github-output needs GITHUB_OUTPUT, which GitHub Actions sets")?;
+    let mut text = format!(
+        "any={}\nchecks={}\n",
+        !report.selected.is_empty(),
+        serde_json::to_string(&report.selected)?
+    );
+    for id in ids {
+        text.push_str(&format!("{id}={}\n", report.selected.contains(&id)));
+    }
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .context("could not write GITHUB_OUTPUT")
+}
+
+/// Fails when an ID would write the same GitHub output as a summary key, such as
+/// `any`. GitHub reads output names without regard to case, and the later line wins,
+/// so the summary would silently take the ID's value.
+pub(crate) fn ensure_distinct_outputs(
+    kind: &str,
+    ids: &[&str],
+    reserved: &[&str],
+    remedy: &str,
+) -> Result<()> {
+    if let Some((id, name)) = ids.iter().find_map(|id| {
+        reserved
+            .iter()
+            .find(|name| id.eq_ignore_ascii_case(name))
+            .map(|name| (id, name))
+    }) {
+        anyhow::bail!(
+            "the {kind} ID `{id}` would overwrite the `{name}` output of --github-output; {remedy}"
+        );
+    }
+    Ok(())
+}
+
+/// Build a read-only preview through the same invocation builder used by execution.
+pub fn print_check_plan(
+    project: &Project,
+    config: &Config,
+    changes: Option<&ChangeSet>,
+    selection: &AdapterSelection,
+    require_checks: bool,
+    explain: bool,
+    use_cache: bool,
+) -> Result<()> {
+    let cache_directory = (use_cache && config.cache.enabled)
+        .then(|| crate::cache::resolve_directory(&project.root, &config.cache));
+    let cache_directory = cache_directory.as_deref();
+    let CheckSelection {
+        candidates,
+        selected,
+    } = select_checks(
+        project,
+        config,
+        changes,
+        selection,
+        require_checks,
+        cache_directory,
+    )?;
     println!("Check plan (preview only; analyzers are not executed)");
     if let Some(changes) = changes {
         println!("Base: {}", changes.base);
@@ -1102,14 +1304,20 @@ pub fn print_check_plan(
                 "Excluded by --exclude."
             } else if !selection.includes(adapter) {
                 "Not selected by --only."
-            } else {
+            } else if changes.is_some_and(|changes| changes.has_deletions()) {
                 "No applicable changed inputs; deleted source files are not passed to file-scoped tools."
+            } else {
+                "No applicable changed inputs."
             };
             println!("\nSKIP {}\n  Reason: {reason}", candidate.id);
         }
     }
     if explain {
         for tool in tools::catalog() {
+            // A task with this ID replaces the disabled adapter.
+            if config.tasks.contains_key(tool.id) {
+                continue;
+            }
             let policy = config.tool(tool.id);
             let reason = if policy.enabled == Some(false) {
                 Some("Disabled in configuration.")
@@ -1248,11 +1456,13 @@ fn run_one_with_readers(
     if std::env::var_os(PAWL_FORMAT).is_none() {
         command.env(PAWL_FORMAT, "editor");
     }
+    // A task's own `env` comes last, so it can turn color back on, for example
+    // where Turbo hashes `NO_COLOR` into its cache keys.
     command
         .args(&invocation.args)
+        .env("NO_COLOR", "1")
         .envs(&invocation.env)
         .current_dir(&invocation.working_directory)
-        .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = spawn_analyzer(command, root, &invocation);

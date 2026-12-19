@@ -39,12 +39,12 @@ curl -fsSL https://quality.santi020k.com/install.sh | sh
 It installs the latest release. To install a version, pass it to the script:
 
 ```bash
-curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v4.1.0
+curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v4.2.0
 ```
 
 Set `QUALITY_INSTALL_DIR` to use another directory. To run the installer from
 the release itself, as `.quality-version` mismatch messages do, download it from
-`https://raw.githubusercontent.com/santi020k/quality/v4.1.0/install.sh`.
+`https://raw.githubusercontent.com/santi020k/quality/v4.2.0/install.sh`.
 
 ### Windows x86-64
 
@@ -57,13 +57,13 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 It installs the latest release. To install a version, set it first, like
-`$env:QUALITY_VERSION = "v4.1.0"`. Set `QUALITY_INSTALL_DIR` to use another
+`$env:QUALITY_VERSION = "v4.2.0"`. Set `QUALITY_INSTALL_DIR` to use another
 folder, or `QUALITY_NO_MODIFY_PATH=1` to leave `Path` as it is. Terminals that
 were already open need a restart to see the new `Path`.
 
 To install by hand, download `quality-x86_64-pc-windows-msvc.zip` and its
 matching `.zip.sha256` file from
-[the v4.1.0 release](https://github.com/santi020k/quality/releases/tag/v4.1.0).
+[the v4.2.0 release](https://github.com/santi020k/quality/releases/tag/v4.2.0).
 Open PowerShell in the download folder and run the whole block to verify
 the checksum before extracting the CLI.
 
@@ -127,10 +127,14 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-When the active CLI differs, Quality stops before executing project commands.
-It prints the checksum-verified installation command on macOS and Linux and the
-matching archive and checksum location on Windows. Older binaries ignore this
-file. A nested project selected with `--root` needs its own pin.
+When the active CLI is older, or belongs to another major version, Quality
+stops before executing project commands. It prints the checksum-verified
+installation command on macOS and Linux and the matching archive and checksum
+location on Windows. A newer release of the same major version runs with a
+warning that shows how to update the pin, so you can inspect and upgrade a
+project with the newer CLI. Hooks accept any newer release with that warning,
+so a merge or the commit that updates the pin is not blocked. Older binaries
+ignore this file. A nested project selected with `--root` needs its own pin.
 
 ## Initialize a repository
 

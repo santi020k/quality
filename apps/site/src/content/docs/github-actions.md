@@ -30,10 +30,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v4.1.0
+      - uses: santi020k/quality@v4.2.0
         id: quality
         with:
-          version: v4.1.0
+          version: v4.2.0
           changed-only: true
           report-level: warning
           fail-level: warning
@@ -50,7 +50,7 @@ jobs:
 
 Omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v4.1.0`);
+(for example `v4.2.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
 to follow the latest release. Downloaded and cached exact-version binaries are
 checked with `quality --version` before checks run.
@@ -82,7 +82,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v4.1.0
+- uses: santi020k/quality@v4.2.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -113,14 +113,16 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.1.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.2.0 --locked'
 ```
 
 The generated workflow:
 
 1. Checks out complete Git history for change detection.
 2. Selects macOS for Swift repositories and Linux otherwise.
-3. Sets up the detected package manager and installs frozen dependencies.
+3. Sets up the detected package manager, Node.js from `.node-version` or `.nvmrc`
+   when the repository has one, and installs frozen dependencies. Its actions use
+   the same commits as `setup-pnpm`.
 4. Sets up detected Rust, Java/Gradle, SwiftLint, SwiftFormat, Actionlint, and
    [Tilde](/adapters/#tilde) requirements.
 5. Installs `quality` using the command you supplied.
@@ -149,7 +151,11 @@ quality ci github \
   --turbo-cache
 ```
 
-The generated caller fetches full Git history. For the PR command the shared workflow sets `TURBO_SCM_BASE` to the event's base commit and `TURBO_SCM_HEAD` to the checked-out merge commit. Pushes to main and merge-queue checks run the full command. The cache option restores `.turbo/cache`, keys it on the root `turbo.json` or `turbo.jsonc`, and saves it on the default branch. Adjust the generated path if your workspace sets a custom Turbo cache directory. [Turborepo affected runs](https://turborepo.dev/docs/reference/run#--affected)
+The generated caller fetches full Git history and passes `quality-version`, read
+from `.quality-version` or else the running Quality release, so CI installs the
+same Quality that hooks and contributors run. A commit `--shared-ref` gets the
+release as a comment beside it, such as `@<sha> # v4.2.0`, which
+[`quality stack check`](/stack/) reads. For the PR command the shared workflow sets `TURBO_SCM_BASE` to the event's base commit and `TURBO_SCM_HEAD` to the checked-out merge commit. Pushes to main and merge-queue checks run the full command. The cache option restores `.turbo/cache`, keys it on the root `turbo.json` or `turbo.jsonc`, and saves it on the default branch. Adjust the generated path if your workspace sets a custom Turbo cache directory. [Turborepo affected runs](https://turborepo.dev/docs/reference/run#--affected)
 
 Or call `.github/workflows/reusable-pnpm-ci.yml` directly from a job. The workflow
 reads the pnpm version from `packageManager`, installs frozen dependencies, runs a
@@ -168,6 +174,58 @@ consuming repository. Deployment jobs can use `santi020k/quality/actions/setup-p
 to remove repeated setup steps, and [`quality deploy`](/deployments/) to deploy only
 what changed. Package-release jobs can pass `registry-url`; authentication tokens
 remain scoped to the consuming workflow's environment.
+
+## Reuse repository checks
+
+Four more workflows hold the checks most repositories copy by hand. Call each one from a
+short workflow that keeps its own triggers, and pin it to a reviewed release commit:
+
+| Workflow                            | Checks                                                                                   | The caller grants                                           |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `reusable-pr-title.yml`             | The pull request title with `quality commit check`, using the base branch's commit rules | `pull-requests: read`                                       |
+| `reusable-codeql.yml`               | CodeQL for each language in the `languages` JSON array                                   | `actions: read`, `contents: read`, `security-events: write` |
+| `reusable-dependency-review.yml`    | New dependencies at or above `fail-on-severity` (needs the Dependency graph)             | `contents: read`                                            |
+| `reusable-infisical-connection.yml` | The `INFISICAL_IDENTITY_ID`/`INFISICAL_PROJECT_SLUG` OIDC identity against `env-slug`    | `contents: read`, `id-token: write`                         |
+
+```yaml
+name: PR Title
+
+on:
+  pull_request:
+    types: [edited, opened, reopened, synchronize]
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  title:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v4.2.0
+```
+
+A job from a reusable workflow reports its check as `<caller job> / <called job>`, such as
+`title / Lint PR title`. If branch protection requires the old check names, update the
+required checks when you switch, or pull requests wait for checks that never report.
+
+For CodeQL, pass the languages your repository has:
+
+```yaml
+jobs:
+  analyze:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v4.2.0
+    with:
+      languages: '["javascript-typescript", "actions"]'
+```
+
+Repositories that check `ci-scope` or affected packages with their own script can use
+`quality impact plan --github-output` or `quality check --changed "$BASE" --dry-run --github-output`
+instead. [Commands](/commands/)
 
 ### Migrate an existing pnpm job
 
@@ -255,7 +313,7 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v4.1.0
+      quality-version: v4.2.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       quality-cache: true
@@ -322,6 +380,21 @@ It exposes `task-cache-hit`, `quality-cache-hit`, `playwright-version`, and
 `playwright-cache-hit`. Split a serial gate first with `quality tasks import`
 and declare task `inputs`; a single opaque `pnpm run verify` task has nothing
 for these caches to reuse.
+
+## Install the pinned Quality
+
+A job that runs `quality` itself, such as a deploy or release job, can install the
+release that `.quality-version` pins, so the version lives in one file:
+
+```yaml
+- uses: santi020k/quality/actions/setup-quality@<reviewed-release-commit-sha>
+- run: quality deploy plan --base "$BASE" --github-output
+```
+
+The action downloads the release for the runner, checks its SHA-256 checksum, and
+fails unless `quality --version` reports that release. A prerelease pin, such as
+`4.3.0-rc.1`, installs that prerelease. Set `version: 4.2.0` to install another release, or `version-file` to read another file. It runs on Linux,
+macOS, and Windows runners, and its `version` output names the release.
 
 ## Inspect production metadata
 

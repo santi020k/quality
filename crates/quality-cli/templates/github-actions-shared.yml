@@ -16,9 +16,10 @@ concurrency:
 jobs:
   ci:
     name: Quality gate
-    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@__QUALITY_SHARED_REF__
+    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@__QUALITY_SHARED_REF____QUALITY_SHARED_COMMENT__
     with:
       fetch-depth: 0
+      quality-version: __QUALITY_VERSION__
 __QUALITY_NODE_INPUT__
 __QUALITY_PNPM_INPUT__
       command: __QUALITY_SHARED_COMMAND__

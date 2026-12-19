@@ -310,6 +310,7 @@ fn plan_steps(
                     command,
                     args,
                     working_directory: None,
+                    env: BTreeMap::new(),
                     required: true,
                     extensions: Vec::new(),
                     config_files: Vec::new(),

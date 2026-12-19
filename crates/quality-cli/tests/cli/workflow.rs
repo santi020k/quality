@@ -159,7 +159,13 @@ fn ci_generates_a_thin_shared_pnpm_workflow() {
     );
     let workflow = fs::read_to_string(temp.path().join(".github/workflows/quality.yml")).unwrap();
     assert!(workflow.contains(&format!(
-        "uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@{reference}"
+        "uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@{reference} # v{}",
+        env!("CARGO_PKG_VERSION")
+    )));
+    // Without a version, the reusable workflow would not install Quality.
+    assert!(workflow.contains(&format!(
+        "quality-version: \"v{}\"",
+        env!("CARGO_PKG_VERSION")
     )));
     assert!(workflow.contains("node-version-file: .node-version"));
     assert!(workflow.contains("pnpm-version: \"11.22.0\""));
@@ -198,6 +204,35 @@ fn shared_ci_generates_turbo_cache_and_an_event_specific_command_on_request() {
     assert_eq!(inputs["task-cache-path"], ".turbo/cache");
     assert_eq!(inputs["task-cache-config-path"], "turbo.jsonc");
     assert_eq!(inputs["task-cache-save"], "default-branch");
+
+    // The project's pin decides the version, and a tag needs no comment.
+    fs::write(root.join(".quality-version"), "4.0.1\n").unwrap();
+    let mut forced = args.to_vec();
+    forced.push("--force");
+    assert!(quality(root, &forced).status.success());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("reusable-pnpm-ci.yml@v3.0.0\n"), "{text}");
+    let workflow: serde_json::Value = yaml_serde::from_str(&text).unwrap();
+    assert_eq!(workflow["jobs"]["ci"]["with"]["quality-version"], "v4.0.1");
+
+    // A prerelease pin installs its own release tag.
+    fs::write(root.join(".quality-version"), "4.1.0-rc.1\n").unwrap();
+    assert!(quality(root, &forced).status.success());
+    let workflow: serde_json::Value = yaml_serde::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        workflow["jobs"]["ci"]["with"]["quality-version"],
+        "v4.1.0-rc.1"
+    );
+
+    // A pin that names no release fails before it reaches CI.
+    fs::write(root.join(".quality-version"), "4.3\n").unwrap();
+    let output = quality(root, &forced);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid version `4.3` in .quality-version"),
+        "{stderr}"
+    );
 }
 
 #[test]
