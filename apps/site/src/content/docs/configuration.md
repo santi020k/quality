@@ -101,6 +101,22 @@ tasks:
     max_output_bytes: 4194304 # 4 MiB
 ```
 
+Set `env` to give a task's command environment variables, instead of running it through
+`env` or `sh -c`. Values are used as written, without expanding other variables. Quality
+runs tasks with `NO_COLOR=1`; a task can override it, for example where `turbo.json` lists
+`NO_COLOR` in `globalEnv` and the hash would otherwise differ from a run outside Quality.
+Environment values are part of the task's cache key.
+
+```yaml
+tasks:
+  brew-style:
+    command: brew
+    args: [style, Casks]
+    env:
+      HOMEBREW_DEVELOPER: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+```
+
 ### Order, inputs, and the result cache
 
 A gate split into several tasks runs them in parallel. Declare `depends_on` when
@@ -303,7 +319,8 @@ hooks:
         parser: generic
 ```
 
-`pass_hook_args` forwards arguments supplied by Git. `covers` lists exact
+`pass_hook_args` forwards arguments supplied by Git. `env` sets environment variables for the
+step, as it does for tasks, such as `DEVELOPER_DIR` for a Swift build. `covers` lists exact
 GitHub Actions `run:` commands that a broader wrapper intentionally includes;
 it changes `quality ci plan` coverage only and never changes what is executed.
 `parser` normalizes failed output with the same `generic`, `codespell`,

@@ -708,7 +708,7 @@ pub fn task_invocation(
         command: config.command.clone(),
         working_directory,
         args: config.args.clone(),
-        env: BTreeMap::new(),
+        env: config.env.clone(),
         parser: config.parser,
         required: config.required,
         install_hint: format!(

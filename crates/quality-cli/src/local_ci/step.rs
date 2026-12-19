@@ -116,6 +116,7 @@ pub(super) fn execute_step(
         .args(passed_args)
         .current_dir(&directory)
         .env("NO_COLOR", "1")
+        .envs(&step.env)
         .env("QUALITY_LOCAL_CI", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

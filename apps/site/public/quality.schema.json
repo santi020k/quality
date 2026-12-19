@@ -252,6 +252,13 @@
         "working_directory": {
           "type": "string"
         },
+        "env": {
+          "description": "Environment variables for the command, added to the ones Quality passes on. Values are not expanded.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "pass_hook_args": {
           "type": "boolean",
           "default": false
@@ -498,6 +505,13 @@
         },
         "working_directory": {
           "type": "string"
+        },
+        "env": {
+          "description": "Environment variables for the command, added to the ones Quality passes on. Values are not expanded.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "required": {
           "type": "boolean",

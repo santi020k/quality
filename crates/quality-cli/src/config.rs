@@ -191,6 +191,9 @@ pub struct TaskConfig {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<PathBuf>,
+    /// Environment variables for the command, added to the ones Quality passes on.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     #[serde(default = "enabled_by_default")]
     pub required: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -246,6 +249,9 @@ pub struct HookStepConfig {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<PathBuf>,
+    /// Environment variables for the command, added to the ones Quality passes on.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub pass_hook_args: bool,
     /// GitHub Actions `run:` commands this wrapper step explicitly covers.
@@ -849,6 +855,7 @@ fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskC
         command: PathBuf::from(package_manager(project, &manifest)),
         args: vec!["run".to_owned(), script.to_owned()],
         working_directory: None,
+        env: BTreeMap::new(),
         required: true,
         extensions: Vec::new(),
         config_files: Vec::new(),
@@ -912,6 +919,7 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
         command: PathBuf::from(package_manager(project, &manifest)),
         args: vec!["run".to_owned(), script.to_owned()],
         working_directory: None,
+        env: BTreeMap::new(),
         required: true,
         extensions: vec![
             "astro".to_owned(),
@@ -976,6 +984,7 @@ fn pawl_task(manager: &str) -> TaskConfig {
             .map(|arg| (*arg).to_owned())
             .collect(),
         working_directory: None,
+        env: BTreeMap::new(),
         required: true,
         extensions: Vec::new(),
         config_files: Vec::new(),
@@ -1024,6 +1033,7 @@ fn local_binary_hook(
                 .map(|arg| (*arg).to_owned())
                 .collect(),
             working_directory: None,
+            env: BTreeMap::new(),
             pass_hook_args,
             covers: Vec::new(),
             parser: DiagnosticParser::Generic,
@@ -1039,6 +1049,7 @@ fn commit_check_hook() -> HookConfig {
             command: PathBuf::from("quality"),
             args: vec!["commit".to_owned(), "check".to_owned()],
             working_directory: None,
+            env: BTreeMap::new(),
             pass_hook_args: true,
             covers: Vec::new(),
             parser: DiagnosticParser::Generic,
@@ -1103,6 +1114,7 @@ fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
                         command: PathBuf::from(manager),
                         args: vec!["run".to_owned(), script.to_owned()],
                         working_directory: None,
+                        env: BTreeMap::new(),
                         pass_hook_args: false,
                         covers: Vec::new(),
                         parser: DiagnosticParser::Generic,

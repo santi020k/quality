@@ -1248,11 +1248,13 @@ fn run_one_with_readers(
     if std::env::var_os(PAWL_FORMAT).is_none() {
         command.env(PAWL_FORMAT, "editor");
     }
+    // A task's own `env` comes last, so it can turn color back on, for example
+    // where Turbo hashes `NO_COLOR` into its cache keys.
     command
         .args(&invocation.args)
+        .env("NO_COLOR", "1")
         .envs(&invocation.env)
         .current_dir(&invocation.working_directory)
-        .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = spawn_analyzer(command, root, &invocation);
