@@ -39,6 +39,10 @@ on:
         description: Repository-relative pnpm lockfile path.
         default: pnpm-lock.yaml
         type: string
+      cache-save:
+        description: When to save the pnpm dependency cache. Use always, or default-branch to make other refs restore-only.
+        default: always
+        type: string
       task-cache-path:
         description: Optional task-output cache path, such as .turbo/cache. Leave empty to disable.
         default: ""
@@ -130,7 +134,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ${{ inputs.node-version-file }}
-          cache: pnpm
+          cache: ${{ inputs.cache-save != 'default-branch' && 'pnpm' || '' }}
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
 
       - name: Set up Node.js version
@@ -138,8 +142,41 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
-          cache: pnpm
+          cache: ${{ inputs.cache-save != 'default-branch' && 'pnpm' || '' }}
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
+
+      - name: Resolve pnpm store path
+        id: pnpm-store
+        if: inputs.cache-save == 'default-branch'
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          store="$(pnpm store path --silent)"
+          if [[ -z "$store" || "$store" == *$'\n'* || "$store" == *$'\r'* ]]; then
+            echo "::error::Could not resolve a single-line pnpm store path."
+            exit 1
+          fi
+          echo "path=$store" >> "$GITHUB_OUTPUT"
+
+      - name: Restore and save pnpm store
+        id: pnpm-cache
+        # The default branch restores only its exact lockfile's store, so each saved store holds just the packages that lockfile uses.
+        if: inputs.cache-save == 'default-branch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(inputs.cache-dependency-path) }}
+
+      - name: Restore pnpm store
+        id: pnpm-cache-restore
+        # Other refs fall back to the newest default-branch store and never save one, so they cannot evict the default branch's caches.
+        if: inputs.cache-save == 'default-branch' && !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(inputs.cache-dependency-path) }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore and save task-output cache
         id: task-cache
