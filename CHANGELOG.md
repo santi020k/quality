@@ -3,6 +3,14 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.3.0
+
+### Minor Changes
+
+- `quality instructions --format agents` adds a "Pull requests" section. It tells agents to fill in the repository's pull request template, write the summary from the branch, use `quality impact plan` and `quality release status` when they are configured, and report a check as passed only after running it on the final commit.
+
+- `setup-pnpm` and the reusable pnpm workflow accept `cache-save: default-branch`, which saves the pnpm store only on the default branch. Other refs restore the store for their lockfile, or the newest default-branch store when the lockfile changed, and save nothing, so pull requests no longer push the default branch's caches out of the repository's limit. The default, `always`, keeps the current behavior. See [Recommended consumer workflow](https://quality.santi020k.com/github-actions/#recommended-consumer-workflow).
+
 ## 4.2.0
 
 ### Minor Changes
