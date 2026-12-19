@@ -33,6 +33,11 @@ Android Gradle wrappers are located independently. In a monorepo, each adapter
 runs from the workspace it belongs to and diagnostics remain relative to the
 repository root.
 
+The Knip adapter runs `knip --reporter github-actions --no-progress` and reads each finding
+with its file, position, severity, and issue type, such as `knip/unused-dependencies`, so its
+findings can be baselined. It needs a Knip release with that reporter, such as Knip 6. With
+an older Knip, disable the adapter and run Knip from a task.
+
 The `santi-og` adapter is enabled when a workspace declares
 `@santi020k/og`. It runs `santi-og check --json`, converts every missing or
 stale generated asset into a normalized diagnostic, and leaves regeneration to

@@ -651,6 +651,8 @@ fn parse_github_annotations(
                 _ => {}
             }
         }
+        // Knip titles its annotations `✂️ Knip / Unused dependencies`.
+        let rule = rule.map(|rule| knip_rule(&rule).unwrap_or(rule));
         let message = unescape_annotation(message);
         let message = message.lines().next().unwrap_or_default().trim();
         // Oxlint repeats the location as a `path:line:column: ` message prefix.
@@ -681,6 +683,25 @@ fn parse_github_annotations(
         });
     }
     Some(diagnostics)
+}
+
+/// `knip/unused-dependencies` for Knip's `✂️ Knip / Unused dependencies` title.
+fn knip_rule(title: &str) -> Option<String> {
+    let rest = title
+        .trim_start_matches(|character: char| !character.is_ascii_alphanumeric())
+        .strip_prefix("Knip")?
+        .trim_start();
+    let kind = rest.strip_prefix('/').map(str::trim).unwrap_or_default();
+    if kind.is_empty() {
+        return Some("knip".to_owned());
+    }
+    let slug = kind
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-");
+    Some(format!("knip/{slug}"))
 }
 
 /// Reverses the percent-encoding GitHub requires for annotation properties and messages.
@@ -1487,6 +1508,32 @@ mod tests {
         // A dictionary update that changes the suggestions keeps the baseline fingerprint.
         let updated = parse(&report(r#""receive","relieve""#));
         assert_eq!(updated[0].message, found[0].message);
+    }
+
+    #[test]
+    fn parses_knip_annotations_with_the_issue_type_as_rule() {
+        let stdout = "Unused files (1)\n::error file=src/unused.ts,line=1,endLine=1,col=1,endColumn=1,title=✂️ Knip / Unused files::src/unused.ts\nUnused devDependencies (1)\n::warning file=package.json,line=37,endLine=37,col=6,endColumn=6,title=✂️ Knip / Unused devDependencies::wrangler in package.json\n";
+        let (found, baseline_safe) = parse_diagnostics(
+            DiagnosticParser::GithubAnnotations,
+            "knip",
+            Path::new("/project"),
+            stdout,
+            false,
+        );
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[1].path.as_deref(), Some("package.json"));
+        assert_eq!(found[1].line, Some(37));
+        assert_eq!(found[1].column, Some(6));
+        assert_eq!(found[1].severity, "warning");
+        assert_eq!(found[1].message, "wrangler in package.json");
+        assert_eq!(
+            found[1].rule.as_deref(),
+            Some("knip/unused-devdependencies")
+        );
+        assert_eq!(found[0].rule.as_deref(), Some("knip/unused-files"));
+        assert!(baseline_safe);
+        assert_eq!(knip_rule("✂️ Knip").as_deref(), Some("knip"));
+        assert_eq!(knip_rule("lint/style"), None);
     }
 
     #[test]

@@ -235,7 +235,7 @@ impl Tool {
                 "santi-og" => DiagnosticParser::SantiOgJson,
                 "typos" => DiagnosticParser::TyposJson,
                 "tilde" => DiagnosticParser::TildeJson,
-                "biome" | "oxlint" => DiagnosticParser::GithubAnnotations,
+                "biome" | "oxlint" | "knip" => DiagnosticParser::GithubAnnotations,
                 _ => DiagnosticParser::Generic,
             },
             required: config.required.unwrap_or(true),
@@ -1087,7 +1087,10 @@ pub fn catalog() -> Vec<Tool> {
             executable: "knip",
             install_hint: "Install Knip in the repository (`npm install --save-dev knip`).",
             detector: detects_knip,
-            check_args: &[],
+            // Its default report is a table that names packages and symbols in columns, which
+            // no line parser can read reliably. The annotation reporter gives the file,
+            // position, severity, and issue type of each finding.
+            check_args: &["--reporter", "github-actions", "--no-progress"],
             format_check_args: None,
             format_args: None,
             fix_args: None,
