@@ -1,6 +1,6 @@
 # Contributing
 
-Install Rust 1.85 or newer, Node.js 24 (the CI version), and pnpm 11.22. The
+Install Rust 1.85 or newer, Node.js 24 (the CI version), and pnpm 12.30. The
 private development workspace requires Node.js 22.23.4 or newer.
 Then run:
 
