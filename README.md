@@ -179,7 +179,7 @@ quality format --check  # Check formatting without modifying files
 quality fix             # Apply fixes supported by the configured tools
 quality baseline create # Record existing findings and block new regressions
 quality completions zsh # Generate native shell completions
-quality instructions --format agents # Print a section for a repository AGENTS.md
+quality instructions --format agents # Print sections for a repository AGENTS.md
 quality ci github --install '…' # Generate a runnable GitHub Actions workflow
 quality ci plan        # Compare PR workflow steps with the local pre-push gate
 quality ci local       # Run and time the local pre-push gate

@@ -24,7 +24,7 @@ singular filename. New integrations should prefer the standard `/llms.txt`.
 
 ## Add repository instructions
 
-Print a ready-to-paste `AGENTS.md` section:
+Print ready-to-paste `AGENTS.md` sections:
 
 ```bash
 quality instructions --format agents
@@ -32,6 +32,13 @@ quality instructions --format agents
 
 Add the output to the consumer repository's `AGENTS.md`. The command only
 prints Markdown: it never creates or modifies the instruction file.
+
+The output has two sections. "Code quality" says which checks to run while
+editing and before handoff. "Pull requests" says how to fill in the repository's
+pull request template: write the summary from the branch, use
+`quality impact plan` and `quality release status` when the repository has them
+configured, and report a check as passed only after running it on the final
+commit.
 
 Keeping the instructions in the consuming repository makes its quality policy
 visible to developers and compatible agents. Run the command again after a
