@@ -546,6 +546,38 @@ fn changelog_entries_link_to_their_pull_request() {
 }
 
 #[test]
+fn a_link_closes_the_first_paragraph_and_skips_local_commits() {
+    let directory = fixture();
+    let root = directory.path();
+    write(
+        root,
+        "quality.yml",
+        &CONFIG.replace("release:\n", "release:\n  repository: owner/app\n"),
+    );
+    git(root, &["init", "--quiet", "--initial-branch", "main"]);
+    change(
+        root,
+        "wrapped",
+        "app: patch",
+        "A summary wrapped\nover two lines.\n\nMore detail.",
+    );
+    commit_all(root, "fix: wrapped (#21)");
+    // A remote branch that has the first commit, but not the next one.
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    change(root, "local", "app: patch", "Fix local.");
+    commit_all(root, "fix: local");
+    succeeds(root, &["version"]);
+    let changelog = read(root, "CHANGELOG.md");
+    assert!(
+        changelog.contains(
+            "- A summary wrapped\n  over two lines. ([#21](https://github.com/owner/app/pull/21))\n\n  More detail."
+        ),
+        "{changelog}"
+    );
+    assert!(changelog.contains("- Fix local.\n"), "{changelog}");
+}
+
+#[test]
 fn init_converts_changesets_and_detects_tags() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

@@ -173,8 +173,16 @@ quality release version
 quality release check
 ```
 
+`release check` is for a prepared release, such as the `release/next` branch: it
+fails while a change file is left, which is the normal state of a feature branch.
+In pull request CI, run `quality release status --since origin/main` to require
+change files, and `quality release sync --check` to keep the `sync` files in step
+with the versions.
+
 `version` updates each version file, the places listed in `sync`, and the
-changelogs. It removes the change files it used, then runs your `after_version`
+changelogs. With `repository` set, each entry ends its first paragraph with a link
+to the pull request that added the change file, or to its commit. A commit that no
+remote branch has yet, which a squash merge would discard, gets no link. It removes the change files it used, then runs your `after_version`
 commands to refresh lockfiles and generated files.
 
 Packages that install a released package through `dependencies`,
@@ -306,6 +314,7 @@ If one must react to a new tag, use `RELEASE_TOKEN` or call it directly.
 | `changeset pre enter rc`   | `quality release version --prerelease rc` |
 | `changeset publish`, `tag` | `quality release publish`                 |
 | `changesets/action`        | `quality release pr`                      |
+| A version-sync `--check`   | `quality release sync --check`            |
 
 Versions come out the same except in one known case: Quality does not rewrite a
 range with alternatives, such as `^4 || ^5`, when a dependency moves past it. Edit

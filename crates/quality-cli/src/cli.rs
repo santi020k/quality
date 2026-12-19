@@ -318,7 +318,9 @@ pub enum ReleaseCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Verify that version files, changelogs, changes, and tags agree.
+    /// Verify a prepared release: version files, changelogs, and tags agree, and no
+    /// change file is left. Run it after `release version`. For a pull request, use
+    /// `release status --since` and `release sync --check`.
     Check {
         /// Tag that the prepared version must produce.
         #[arg(long, value_name = "TAG")]
