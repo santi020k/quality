@@ -299,7 +299,7 @@ fn init_generates_local_companion_hooks_without_package_scripts() {
     ] {
         let manifest = serde_json::json!({
             "packageManager": format!("{manager}@1.0.0"),
-            "devDependencies": {"@santi020k/pawl": "1.0.0", "@santi020k/commitprompt": "2.0.0"}
+            "devDependencies": {"@santi020k/pawl": "1.0.0", "@santi020k/commitprompt": "2.1.0"}
         });
         fs::write(temp.path().join("package.json"), manifest.to_string()).unwrap();
         let output = quality(temp.path(), &["init", "--dry-run"]);

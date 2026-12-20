@@ -83,7 +83,7 @@ fn stack_check_reports_old_versions_and_missing_setup() {
     fs::write(repo.path().join(".quality-version"), "1.0.0\n").unwrap();
     fs::write(
         repo.path().join("package.json"),
-        r#"{"name":"demo","dependencies":{"astro":"7.0.0"},"devDependencies":{"@santi020k/pawl":"1.0.0","@santi020k/commitprompt":"2.0.0","@biomejs/biome":"2.0.0","@santi020k/eslint-config-basic":"^3.8.0","@santi020k/lumen-astro":"workspace:*"}}"#,
+        r#"{"name":"demo","dependencies":{"astro":"7.0.0"},"devDependencies":{"@santi020k/pawl":"1.0.0","@santi020k/commitprompt":"2.1.0","@biomejs/biome":"2.0.0","@santi020k/eslint-config-basic":"^3.8.0","@santi020k/lumen-astro":"workspace:*"}}"#,
     )
     .unwrap();
     fs::write(
@@ -139,7 +139,7 @@ fn stack_check_accepts_the_native_commit_check_beside_commitprompt() {
     let repo = tempfile::tempdir().unwrap();
     fs::write(
         repo.path().join("package.json"),
-        r#"{"name":"demo","scripts":{"check-message":"quality commit check"},"devDependencies":{"@santi020k/commitprompt":"2.0.0"}}"#,
+        r#"{"name":"demo","scripts":{"check-message":"quality commit check"},"devDependencies":{"@santi020k/commitprompt":"2.1.0"}}"#,
     )
     .unwrap();
     for step in [

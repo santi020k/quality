@@ -28,7 +28,7 @@
       "repository": "santi020k/commitprompt",
       "use": "always",
       "packages": ["@santi020k/commitprompt"],
-      "recommended": "2.0.0"
+      "recommended": "2.1.0"
     },
     {
       "id": "tilde",
