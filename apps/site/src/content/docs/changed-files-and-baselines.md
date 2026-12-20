@@ -84,3 +84,12 @@ unrecognized output still fails when `--fail-level error` is selected.
 Baseline creation accepts the same `--jobs`, `--timeout-seconds`, and
 `--max-output-bytes` controls as checks. Raise the capture limit when a structured
 report exceeds the default limit; incomplete findings must not become a baseline.
+
+## Migrate renamed rules
+
+After an analyzer upgrade, run `quality baseline migrate --tool unused-code`.
+Use the diagnostic's tool ID. Quality runs fresh checks and previews rule changes.
+It matches the path, tool, severity, message and occurrence count for every
+finding from that tool. New, missing or ambiguous matches block the migration.
+Review the mapping, then repeat with `--write` to replace the baseline atomically.
+Inspect the diff and run the complete check before committing.

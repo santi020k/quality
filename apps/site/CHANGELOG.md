@@ -1,5 +1,11 @@
 # @quality/site
 
+## 0.7.3
+
+### Patch Changes
+
+- Document workflow reuse, artifact verification and rollout diagnostics.
+
 ## 0.7.2
 
 ### Patch Changes

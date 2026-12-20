@@ -214,6 +214,14 @@ test("adds --no-cache only when requested", () => {
     maxOutputBytes: "",
   };
   expect(checkArguments(inputs)).not.toContain("--no-cache");
+  const strict = checkArguments({ ...inputs, strict: true, jobBudget: "3" });
+  expect(strict).toContain("--strict");
+  expect(strict).not.toContain("--fail-level");
+  expect(strict).not.toContain("--report-level");
+  expect(strict.slice(strict.indexOf("--job-budget"), strict.indexOf("--job-budget") + 2)).toEqual([
+    "--job-budget",
+    "3",
+  ]);
   expect(checkArguments({ ...inputs, noCache: false })).not.toContain("--no-cache");
   expect(checkArguments({ ...inputs, noCache: true })).toContain("--no-cache");
 });

@@ -1,0 +1,35 @@
+name: Reusable Quality review
+
+on:
+  workflow_call:
+    secrets:
+      QUALITY_REVIEW_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft && github.actor != 'dependabot[bot]' &&
+      vars.QUALITY_REVIEW_PROVIDER != '' && vars.QUALITY_REVIEW_MODEL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Review the diff in the job summary
+        uses: santi020k/quality/actions/review@b82bbde055109af500c6dce38b2d55970604b565 # v4.3.0
+        with:
+          provider: ${{ vars.QUALITY_REVIEW_PROVIDER }}
+          model: ${{ vars.QUALITY_REVIEW_MODEL }}
+          api-key: ${{ secrets.QUALITY_REVIEW_API_KEY }}
+          publish-review: "false"
+          exclude: |
+            .env*
+            **/.env*
+            **/*.pem
+            **/*.key
+            ${{ vars.QUALITY_REVIEW_EXCLUDE }}

@@ -106,6 +106,7 @@ pub struct SkippedTask {
 #[derive(Clone, Copy, Debug)]
 pub struct ExecutionSettings {
     pub jobs: usize,
+    pub job_budget: Option<usize>,
     pub timeout_seconds: Option<u64>,
     pub max_output_bytes: usize,
     pub require_checks: bool,
@@ -116,6 +117,7 @@ pub struct ExecutionSettings {
 impl Default for ExecutionSettings {
     fn default() -> Self {
         Self {
+            job_budget: None,
             jobs: thread::available_parallelism().map_or(1, usize::from),
             timeout_seconds: None,
             max_output_bytes: 1024 * 1024,
@@ -253,6 +255,23 @@ impl RunReport {
         };
     }
 
+    pub fn enforce_strict(&mut self) {
+        for result in &mut self.results {
+            enforce_strict_result(result);
+        }
+        self.refresh_summary();
+        eprintln!(
+            "Strict check: {} errors, {} warnings, {} hints or info, {} missing, {} skipped, {} unchanged, {} baselined",
+            self.summary.errors,
+            self.summary.warnings,
+            self.summary.info,
+            self.summary.missing,
+            self.skipped.len(),
+            self.unchanged.len(),
+            self.suppressed
+        );
+    }
+
     pub fn failed(&self) -> bool {
         !self.skipped.is_empty()
             || self.results.iter().any(|result| {
@@ -304,6 +323,8 @@ pub struct DoctorEntry {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DoctorReport {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub environment: Vec<String>,
     pub schema_version: u8,
     pub root: String,
     pub config: String,
@@ -476,6 +497,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         } else {
             "automatic defaults (run `quality init` to make them explicit)".to_owned()
         },
+        environment: crate::environment::inspect(project, config),
         tools: entries,
         preset: crate::presets::doctor_status(project),
         pawl: crate::tools::detects_pawl(project),
@@ -488,11 +510,31 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
     }
 }
 
+fn enforce_strict_result(result: &mut ToolResult) {
+    if matches!(result.status, Status::Missing) {
+        result
+            .guidance
+            .get_or_insert_with(|| "Install this analyzer for a strict check.".to_owned());
+    } else if matches!(result.status, Status::Passed)
+        && (result.output_truncated || !result.diagnostics.is_empty())
+    {
+        result.status = Status::Failed;
+        result.failure_kind = Some(if result.output_truncated {
+            FailureKind::Toolchain
+        } else {
+            FailureKind::Code
+        });
+        result.baseline_safe = false;
+    }
+}
+
 /// How a failure affects the rest of a run.
 #[derive(Clone, Copy)]
 pub struct FailurePolicy<'a> {
     /// Stop starting tasks after a failure at this level (`--fail-fast`).
     pub stop_at: Option<Severity>,
+    /// Promote diagnostics before scheduling dependents when no baseline can suppress them.
+    pub strict_diagnostics: bool,
     /// Failures that still count as passed for the tasks that depend on them.
     pub settles: &'a dyn Fn(&ToolResult) -> bool,
 }
@@ -502,6 +544,7 @@ impl FailurePolicy<'static> {
     pub fn strict(stop_at: Option<Severity>) -> Self {
         Self {
             stop_at,
+            strict_diagnostics: false,
             settles: &passes_only,
         }
     }
@@ -672,11 +715,38 @@ pub(crate) fn run_invocations(
     settings: ExecutionSettings,
     cache: Option<TaskCache>,
 ) -> Execution {
-    let FailurePolicy { stop_at, settles } = failures;
+    let mut settings = settings;
+    let mut invocations = invocations;
+    if let Some(budget) = settings.job_budget {
+        settings.jobs = settings.jobs.min(budget);
+        let share = budget / settings.jobs.min(invocations.len()).max(1);
+        for invocation in &mut invocations {
+            for name in [
+                "CARGO_BUILD_JOBS",
+                "TURBO_CONCURRENCY",
+                "VITEST_MAX_WORKERS",
+            ] {
+                let limit = invocation
+                    .env
+                    .get(name)
+                    .cloned()
+                    .or_else(|| std::env::var(name).ok())
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|v| *v > 0)
+                    .map_or(share, |n| n.min(share));
+                invocation.env.insert(name.to_owned(), limit.to_string());
+            }
+        }
+    }
+    let FailurePolicy {
+        stop_at,
+        settles,
+        strict_diagnostics,
+    } = failures;
     let present: BTreeSet<String> = invocations.iter().map(|item| item.id.clone()).collect();
     let mut hits = cache
         .as_ref()
-        .map(|cache| plan_cache(cache, &invocations, &present))
+        .map(|cache| plan_cache(root, cache, &invocations, &present))
         .unwrap_or_default();
     let cache = cache.map(Arc::new);
     crate::progress::plan(
@@ -800,10 +870,13 @@ pub(crate) fn run_invocations(
         if running == 0 {
             break;
         }
-        let Ok((result, key)) = result_receiver.recv() else {
+        let Ok((mut result, key)) = result_receiver.recv() else {
             break;
         };
         running -= 1;
+        if strict_diagnostics {
+            enforce_strict_result(&mut result);
+        }
         // Settled now, passed once the baseline applies.
         let settled = matches!(result.status, Status::Failed) && settles(&result);
         if matches!(result.status, Status::Missing) {
@@ -863,6 +936,7 @@ pub(crate) fn run_invocations(
 /// every linked task: a dependent can need freshly generated artifacts, and a
 /// prerequisite that runs can change the inputs a dependent will actually see.
 fn plan_cache(
+    root: &std::path::Path,
     cache: &TaskCache,
     invocations: &[Invocation],
     present: &BTreeSet<String>,
@@ -910,6 +984,16 @@ fn plan_cache(
             Some((id, (key, entry)))
         })
         .collect();
+    for invocation in invocations {
+        if invocation
+            .requires_files
+            .iter()
+            .chain(&invocation.outputs)
+            .any(|file| !root.join(file).is_file())
+        {
+            hits.remove(&invocation.id);
+        }
+    }
     loop {
         let mut demoted = BTreeSet::new();
         for invocation in invocations {
@@ -1060,6 +1144,12 @@ struct PlannedCheck<'a> {
     working_directory: String,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     depends_on: &'a [String],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    requires_files: &'a [String],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    outputs: &'a [String],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing_files: Vec<&'a String>,
     required: bool,
 }
 
@@ -1126,6 +1216,13 @@ pub fn write_check_plan(
                 args: &check.args,
                 working_directory: relative(&check.working_directory),
                 depends_on: &check.depends_on,
+                requires_files: &check.requires_files,
+                outputs: &check.outputs,
+                missing_files: check
+                    .requires_files
+                    .iter()
+                    .filter(|f| !project.root.join(f).is_file())
+                    .collect(),
                 required: check.required,
             })
             .collect(),
@@ -1262,6 +1359,17 @@ pub fn print_check_plan(
                     .map(|(name, value)| crate::term::command_line(&format!("{name}={value}"), &[]))
                     .collect();
                 println!("  Environment: {}", environment.join(" "));
+            }
+            for file in &invocation.requires_files {
+                let state = if project.root.join(file).is_file() {
+                    "present"
+                } else {
+                    "missing before build"
+                };
+                println!("  Requires: {file} ({state})");
+            }
+            for file in &invocation.outputs {
+                println!("  Produces: {file}");
             }
             if !invocation.depends_on.is_empty() {
                 println!("  After: {}", invocation.depends_on.join(", "));
@@ -1449,6 +1557,18 @@ fn run_one_with_readers(
         .map_or(settings.max_output_bytes, |limit| {
             limit.max(settings.max_output_bytes)
         });
+    if let Some(file) = invocation
+        .requires_files
+        .iter()
+        .find(|f| !root.join(f).is_file())
+    {
+        let error = io::Error::other(format!(
+            "Missing required file `{file}`. Run its build or declare a producer with `outputs` and include it in this check."
+        ));
+        let mut result = execution_error(invocation, command_display, started, error);
+        result.executed = false;
+        return result;
+    }
     let mut command = Command::new(&invocation.command);
     // Pawl, run by a task or an adapter, prints one `file:line:col: severity: message [rule]`
     // line per finding, which the generic parser reads as a diagnostic. A value the user or
@@ -1533,6 +1653,13 @@ fn run_one_with_readers(
                 Ok(status) => status,
                 Err(error) => return execution_error(invocation, command_display, started, error),
             };
+            if status.success() {
+                if let Some(file) = invocation.outputs.iter().find(|f| !root.join(f).is_file()) {
+                    let error =
+                        io::Error::other(format!("Build did not produce declared output `{file}`"));
+                    return execution_error(invocation, command_display, started, error);
+                }
+            }
             let stdout_text = String::from_utf8_lossy(&stdout.bytes);
             let stderr_text = String::from_utf8_lossy(&stderr.bytes);
             let parsed = parse_output(
@@ -1850,6 +1977,8 @@ mod tests {
             install_hint: String::new(),
             timeout_seconds: None,
             max_output_bytes: None,
+            requires_files: Vec::new(),
+            outputs: Vec::new(),
             depends_on: Vec::new(),
             cache: None,
         };

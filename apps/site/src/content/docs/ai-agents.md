@@ -281,3 +281,17 @@ or an incomplete answer. Diffs over 32 MiB, or over 16 MiB without their
 generated files, and reports over 4 MiB are skipped.
 Provider and publishing errors are advisory. Continue to require the
 deterministic Quality job for merge decisions.
+
+## Set up a repository without a package manager
+
+Run `quality instructions --write` to maintain a marked section in `AGENTS.md`.
+Quality preserves surrounding text and stops on orphaned or duplicate markers.
+If you already maintain a code quality section, review `quality instructions`
+before adding the markers `<!-- quality-instructions:start -->` and
+`<!-- quality-instructions:end -->` around the text you want Quality to own.
+
+`quality doctor` reports relevant Rust, Xcode and Android toolchains, explicit
+task overrides and nested worktrees. Android platform detection reads literal
+Gradle declarations. A license file alone cannot guarantee acceptance of every
+SDK license. After a failed pre-commit hook, review any index changes and inspect
+the suggested backup before applying it in a clean checkout.

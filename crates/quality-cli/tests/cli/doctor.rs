@@ -148,3 +148,54 @@ fn doctor_reports_configured_hooks_that_are_not_installed() {
         .unwrap();
     assert!(!String::from_utf8_lossy(&doctor.stdout).contains("not installed"));
 }
+
+#[test]
+fn doctor_reports_android_minor_platforms_and_instruction_writes_are_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("build.gradle.kts"),
+        "compileSdk { version = release(37) { minorApiLevel = 2 } }",
+    )
+    .unwrap();
+    let out = quality(root, &["doctor", "--format", "json"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("android-37.2"));
+    let path = root.join("AGENTS.md");
+    for _ in 0..2 {
+        assert!(quality(root, &["instructions", "--write"]).status.success());
+    }
+    assert_eq!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .matches("## Code quality")
+            .count(),
+        1
+    );
+    fs::write(&path, "<!-- commitprompt:end -->").unwrap();
+    assert!(!quality(root, &["instructions", "--write"]).status.success());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "<!-- commitprompt:end -->"
+    );
+}
+
+#[test]
+fn doctor_recognizes_rust_fixtures_from_ci_without_a_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let workflows = dir.path().join(".github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(
+        workflows.join("ci.yml"),
+        "jobs:\n  languages:\n    steps:\n      - run: |\n          cargo clippy --version\n",
+    )
+    .unwrap();
+    let output = quality(dir.path(), &["doctor", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["environment"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().starts_with("Rust: "))
+    );
+}

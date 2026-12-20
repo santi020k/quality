@@ -257,6 +257,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
             )?;
             let defaults = ExecutionSettings::default();
             let settings = ExecutionSettings {
+                job_budget: execution.job_budget.map(std::num::NonZeroUsize::get),
                 jobs: execution
                     .jobs
                     .map_or(defaults.jobs, std::num::NonZeroUsize::get),
@@ -390,6 +391,8 @@ fn execute_plan(
                 ),
                 timeout_seconds: None,
                 max_output_bytes: None,
+                requires_files: Vec::new(),
+                outputs: Vec::new(),
                 depends_on: node.depends_on.clone(),
                 cache: cacheable.then(|| CacheSpec {
                     inputs: declared

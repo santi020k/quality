@@ -144,6 +144,8 @@ words = [
     "xcodeproj",
     "yarnrc",
     "userconfig",
+    "javac",
+    "sdkmanager",
 ]
 
 # PowerShell and glibc names that the Windows installer and the npm packages use.

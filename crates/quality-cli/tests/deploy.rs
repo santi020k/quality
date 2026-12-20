@@ -515,6 +515,29 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
     }
 
     #[test]
+    fn a_shared_build_omits_prebuilt_targets_from_its_timing() {
+        let remote = Remote::new();
+        let log = remote.tools.path().join("timing.jsonl");
+        let output = remote
+            .prepare(&["build", "--force"])
+            .env("QUALITY_DEPLOY_TIMINGS", &log)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let rows: Vec<Value> = fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|row: &Value| row["phase"] == "build")
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0]["target"], "docs");
+        assert_eq!(rows[0]["skip_reason"], "no-build-task");
+        assert_eq!(rows[1]["targets"], serde_json::json!(["api", "web"]));
+        assert!(rows[1]["duration_ms"].is_number());
+    }
+
+    #[test]
     fn deploys_everything_once_and_then_only_changes() {
         let remote = Remote::new();
         let output = remote.ok(&["run"]);
@@ -783,5 +806,96 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
             written(&remote),
             "any=true\ntargets=[\"api\",\"web\"]\napi=true\ndocs=false\nweb=true\n"
         );
+    }
+}
+
+#[test]
+fn phase_timings_preserve_plan_json_and_protected_deploys_fail_before_publish() {
+    let dir = fixture();
+    let root = dir.path();
+    let log = dir.path().join(".git/timing.jsonl");
+    let out = command(root, &["plan", "--base", "HEAD", "--format", "json"])
+        .env("QUALITY_DEPLOY_TIMINGS", &log)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let _: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows: Vec<Value> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows[0]["target_count"], 0);
+    assert_eq!(rows[1]["skip_reason"], "unchanged");
+    let output = command(
+        root,
+        &[
+            "run",
+            "--force",
+            "--skip-build",
+            "--require-revision-check",
+            "--no-record",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(error(&output).contains("revision_url"));
+}
+
+#[test]
+fn site_evidence_is_external_and_binds_every_file_to_revision_and_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, "dist/index.html", "hello");
+    write(root, "dist/.well-known/id", "hidden");
+    let evidence = root.join("outputs");
+    let run = |mode: &str| {
+        let mut cmd = command(
+            root,
+            &["artifact", mode, "dist", "--require", ".well-known/id"],
+        );
+        cmd.env("GITHUB_SHA", "a".repeat(40))
+            .env("GITHUB_RUN_ID", "123")
+            .env("GITHUB_OUTPUT", &evidence);
+        cmd
+    };
+    let out = run("create").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = fs::read_to_string(&evidence).unwrap();
+    let digest = text.trim().strip_prefix("digest=").unwrap();
+    let verify = || {
+        let mut cmd = run("verify");
+        cmd.env("QUALITY_ARTIFACT_DIGEST", digest);
+        cmd
+    };
+    assert!(verify().output().unwrap().status.success());
+    assert!(
+        !verify()
+            .env("GITHUB_RUN_ID", "124")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        !verify()
+            .env("GITHUB_SHA", "b".repeat(40))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    write(root, "dist/.well-known/id", "changed");
+    assert!(!verify().output().unwrap().status.success());
+    fs::remove_file(root.join("dist/.well-known/id")).unwrap();
+    assert!(!run("create").output().unwrap().status.success());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            root.join("dist/index.html"),
+            root.join("dist/.well-known/id"),
+        )
+        .unwrap();
+        assert!(!run("create").output().unwrap().status.success());
     }
 }

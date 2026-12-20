@@ -204,8 +204,8 @@ importers:
         specifier: 2.6.10
         version: 2.6.10
       '@santi020k/commitprompt':
-        specifier: 2.0.0
-        version: 2.0.0
+        specifier: 2.1.0
+        version: 2.1.0
       '@santi020k/pawl':
         specifier: 1.0.0
         version: 1.0.0(@biomejs/biome@2.6.10)(@santi020k/eslint-plugin-astro-doctor@2.0.0(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2))(eslint-plugin-astro@3.2.3(@typescript-eslint/parser@8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3))(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2))(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(prettier@3.10.3)
@@ -1688,8 +1688,8 @@ packages:
     engines: {node: ^22.22.3 || ^24.16.0 || >=26.3.0}
     hasBin: true
 
-  '@santi020k/commitprompt@2.0.0':
-    resolution: {integrity: sha512-oDQL6MjxhH6qehDiZazlrKzHZ7d2KQo32VXSB7NeEzqefhKx16fdUOnvc5pkaDGBowtqoLO+VDcNIHAj7clbXA==}
+  '@santi020k/commitprompt@2.1.0':
+    resolution: {integrity: sha512-mRfv2dbIJ5eR1hnMCK/zxuFdo6JMoCnlu1XwQPTeXBym5OPLjgf91BvKnZDUVLFeyCwMSMQ/yq+cjGN07Vkypg==}
     engines: {node: '>=22.18.0'}
     hasBin: true
 
@@ -5117,7 +5117,7 @@ snapshots:
       - tsrs
       - typescript-eslint
 
-  '@santi020k/commitprompt@2.0.0':
+  '@santi020k/commitprompt@2.1.0':
     dependencies:
       '@commitlint/config-conventional': 21.3.0
       '@commitlint/config-validator': 21.3.0

@@ -21,6 +21,27 @@
       "type": "string",
       "default": ".quality-baseline.json"
     },
+    "stack": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+        "exceptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "package", "version", "reason"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "package": { "type": "string", "minLength": 1 },
+              "version": { "type": "string", "pattern": "^[0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?$" },
+              "reason": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
     "tools": {
       "description": "Configuration for built-in adapters.",
       "type": "object",
@@ -291,6 +312,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "depends_on": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+        "requires_files": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
         "enabled": {
           "type": "boolean"
         },
@@ -493,6 +516,8 @@
       "additionalProperties": false,
       "required": ["command"],
       "properties": {
+        "outputs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+        "requires_files": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
         "name": {
           "type": "string"
         },

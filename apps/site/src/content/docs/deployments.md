@@ -243,8 +243,8 @@ jobs:
       - name: Install Quality
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
-            https://raw.githubusercontent.com/santi020k/quality/v4.3.0/install.sh \
-            | sh -s -- santi020k/quality v4.3.0
+            https://raw.githubusercontent.com/santi020k/quality/v4.4.0/install.sh \
+            | sh -s -- santi020k/quality v4.4.0
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Find what changed
@@ -360,3 +360,40 @@ recorded by its commit. They exit `1` when a build or a target fails, and `2` wh
 configuration or the history cannot be read.
 
 See the [plan schema](/quality-deploy.schema.json) for `quality deploy plan --format json`.
+
+## Share planning and verify a static site
+
+Pin `santi020k/quality/.github/workflows/reusable-deploy-plan.yml` to a release
+commit. Pass `target` and the optional boolean `force` on a push or manual run
+on `main`. Give the job read access to contents and deployments. The `deploy`
+output selects the build. `targets` contains the selected IDs as JSON.
+
+For a Turbo site using Cloudflare, `reusable-deploy.yml` combines the plan,
+an unprivileged build, artifact transfer and a protected production deployment.
+Pass `target`, `directory`, `environment` and `deploy-filter`. Optionally set
+`build-filter` and `force`. Grant contents read and deployments write. Configure
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the protected environment.
+The target needs a build task, deployment steps and a production `revision_url`.
+Keep specialized approval, identity, rollback and smoke checks in their own jobs
+when using only the shared plan.
+
+For separate jobs, run `quality deploy artifact create dist` before uploading
+the complete directory, including hidden files. Transfer the step's `digest` as
+a trusted job output. Download by artifact ID, set `QUALITY_ARTIFACT_DIGEST`
+from that output and run `quality deploy artifact verify dist` before loading
+credentials. Use the same `--require path` options in both jobs to require files
+beyond `index.html`. The digest covers every file, the GitHub commit and the run
+ID. Links are rejected. Only then use `quality deploy run --target site
+--skip-build --force --require-revision-check`. A failed live check prevents
+recording and leaves the target pending.
+
+### Measure deployments
+
+Set `QUALITY_DEPLOY_TIMINGS` to a file outside the checkout to append one JSON
+record per phase. GitHub jobs also receive a step summary. Planning records
+selected targets and skip reasons. Publishing steps use their position to avoid
+copying command arguments into the report. Compare build, artifact verification,
+publishing, live checks and recording separately. Use Actions step times for
+upload and download, and the setup action summary for installation and cache
+hits. Compare successful deployments of the same target and keep skipped runs
+separate.

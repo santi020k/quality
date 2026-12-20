@@ -1477,3 +1477,91 @@ fn baseline_creation_refuses_tasks_a_failure_kept_from_running() {
     assert!(!output.status.success(), "{output:?}");
     assert!(!root.join(".quality-baseline.json").exists());
 }
+
+#[test]
+fn generated_files_link_adapters_and_invalidate_cached_builds() {
+    let dir = repository(json!({"version":1,
+      "tasks":{"build":{"command":"sh","args":["-c","echo build >> log && touch generated"],"inputs":["src"],"outputs":["generated"]}},
+      "tools":{"actionlint":{"enabled":true,"command":"sh","check_args":["-c","test -f generated"],"requires_files":["generated"]}}
+    }));
+    let root = dir.path();
+    let (_, plan) = report(root, &["--dry-run"]);
+    let check = plan["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "actionlint")
+        .unwrap();
+    assert_eq!(check["depends_on"], json!(["build"]));
+    assert_eq!(check["missing_files"], json!(["generated"]));
+    assert_eq!(report(root, &[]).0, Some(0));
+    fs::remove_file(root.join("generated")).unwrap();
+    assert_eq!(report(root, &["--only", "build"]).0, Some(0));
+    assert_eq!(runs(root, "log"), 2);
+    fs::remove_file(root.join("generated")).unwrap();
+    let (status, report) = report(root, &["--only", "actionlint"]);
+    assert_ne!(status, Some(0));
+    assert!(
+        result(&report, "actionlint")["output"]
+            .as_str()
+            .unwrap()
+            .contains("generated")
+    );
+}
+
+#[test]
+fn output_contract_rejects_false_success_and_cycles() {
+    let dir = repository(
+        json!({"version":1,"tasks":{"build":{"command":"true","outputs":["missing"]},
+        "lint":{"command":"true","requires_files":["missing"]}}}),
+    );
+    let (status, data) = report(dir.path(), &[]);
+    assert_ne!(status, Some(0));
+    assert_eq!(data["skipped"][0]["tool"], "lint");
+    for file in ["../unsafe", "/absolute", "cycle"] {
+        let dir = repository(
+            json!({"version":1,"tasks":{"build":{"command":"true","requires_files":[file],"outputs":["cycle"]}}}),
+        );
+        assert!(
+            !quality(dir.path(), &["check", "--dry-run"])
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn nested_workers_share_explicit_budget_and_keep_tighter_limits() {
+    let dir = repository(json!({"version":1,"tasks":{
+        "one":{"command":"sh","args":["-c","echo $CARGO_BUILD_JOBS $TURBO_CONCURRENCY $VITEST_MAX_WORKERS > limits"],"env":{"VITEST_MAX_WORKERS":"1","CARGO_BUILD_JOBS":"12","TURBO_CONCURRENCY":"3"}},
+        "two":{"command":"true"}
+    }}));
+    assert_eq!(
+        report(dir.path(), &["--jobs", "2", "--job-budget", "4"]).0,
+        Some(0)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("limits")).unwrap(),
+        "2 2 1\n"
+    );
+}
+
+#[test]
+fn strict_gate_catches_a_warning_from_a_successful_task() {
+    let dir = repository(json!({"version":1,"tasks":{
+        "audit":{"command":"echo","args":["::warning file=src/a.ts,line=1::stale icon"],"parser":"github-annotations"},
+        "post":counting("post.log",json!({"depends_on":["audit"]}))
+    }}));
+    assert_eq!(report(dir.path(), &[]).0, Some(0));
+    assert_eq!(runs(dir.path(), "post.log"), 1);
+    for flags in [
+        &["--strict"][..],
+        &["--strict", "--fail-fast", "--jobs", "1"],
+    ] {
+        let (status, data) = report(dir.path(), flags);
+        assert_eq!(status, Some(1), "{data}");
+        assert_eq!(data["summary"]["warnings"], 1);
+        assert_eq!(data["skipped"][0]["tool"], "post");
+        assert_eq!(runs(dir.path(), "post.log"), 1);
+    }
+}

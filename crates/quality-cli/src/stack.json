@@ -6,6 +6,7 @@
       "purpose": "Runs every check, hook, and release the same way",
       "docs": "https://quality.santi020k.com",
       "repository": "santi020k/quality",
+      "packages": ["@santi020k/quality"],
       "use": "always"
     },
     {
@@ -28,7 +29,7 @@
       "repository": "santi020k/commitprompt",
       "use": "always",
       "packages": ["@santi020k/commitprompt"],
-      "recommended": "2.0.0"
+      "recommended": "2.1.0"
     },
     {
       "id": "tilde",

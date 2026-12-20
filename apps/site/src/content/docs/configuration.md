@@ -535,3 +535,43 @@ and local installations before you add it.
 ## Validation
 
 Unknown keys are rejected instead of silently ignored. Common typos include a suggestion so configuration mistakes fail early and clearly.
+
+## Check generated files after a build
+
+Declare exact paths from the repository root. Quality matches each `requires_files`
+entry to the task that declares it in `outputs` and adds the dependency. A built-in
+tool can also name a task directly with `depends_on`.
+
+```yaml
+tasks:
+  build:
+    command: pnpm
+    args: [run, build]
+    outputs: [apps/docs/dist/index.html, apps/docs/.og-cache.json]
+tools:
+  santi-og:
+    working_directory: apps/docs
+    depends_on: [build]
+    requires_files: [apps/docs/.og-cache.json]
+```
+
+Run `quality check --dry-run --format json` to see the graph and any
+`missing_files` before the build. A missing file invalidates a cached pass.
+Quality checks each output after the build and each requirement before the
+consumer starts. Use `inputs` to track content changes. A file's presence alone
+does not establish freshness. With `--only`, explicitly include the build or
+prepare its outputs first. Formatting and fixes do not start build tasks.
+
+## Control diagnostics and worker counts
+
+`quality check --strict --require-checks` fails for visible warnings, hints,
+missing analyzers, skipped checks and truncated output, including findings from
+a successful process. The summary separates baselined findings from unchanged
+tasks. Use a structured parser for tools that otherwise print prose.
+
+`quality check --jobs 2 --job-budget 6` allows two analyzers and gives each up
+to three workers through `CARGO_BUILD_JOBS`, `TURBO_CONCURRENCY` and
+`VITEST_MAX_WORKERS`. A lower positive numeric limit wins. These are requests
+to nested tools. Their own command-line overrides and other process pools may
+still consume additional resources. The GitHub Action accepts `strict: "true"`
+and `job-budget: "6"`. Strict mode replaces the Action's severity thresholds.

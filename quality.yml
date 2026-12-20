@@ -4,6 +4,8 @@
 version: 1
 output: pretty
 baseline: .quality-baseline.json
+stack:
+  required: [quality, pawl, commitprompt, tilde, astro-doctor, og]
 tools:
   actionlint:
     enabled: true
@@ -111,6 +113,9 @@ release:
         - npm
         - scripts/npm-packages.mjs
         - .github/workflows/reusable-pnpm-ci.yml
+        - .github/workflows/reusable-quality-review.yml
+        - .github/workflows/reusable-deploy-plan.yml
+        - .github/workflows/reusable-deploy.yml
       changelog: CHANGELOG.md
       tag: "v{version}"
       title: "Quality {version}"

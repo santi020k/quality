@@ -151,6 +151,11 @@ pub fn print_doctor(report: &DoctorReport, format: OutputFormat) -> Result<()> {
         }
         OutputFormat::Github => print_github_doctor(report),
     }
+    if !matches!(format, OutputFormat::Json | OutputFormat::Sarif) {
+        for item in &report.environment {
+            println!("Environment: {item}");
+        }
+    }
     Ok(())
 }
 

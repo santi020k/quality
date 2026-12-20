@@ -97,9 +97,14 @@ export function checkArguments(inputs: {
   jobs: string;
   timeoutSeconds: string;
   maxOutputBytes: string;
+  strict?: boolean;
+  jobBudget?: string;
   noCache?: boolean;
 }): string[] {
-  const args = ["check", "--format", "github", "--report-level", inputs.reportLevel, "--fail-level", inputs.failLevel];
+  const args = ["check", "--format", "github"];
+  if (inputs.strict) args.push("--strict");
+  else args.push("--report-level", inputs.reportLevel, "--fail-level", inputs.failLevel);
+  if (inputs.jobBudget) args.push("--job-budget", inputs.jobBudget);
   if (inputs.requireChecks) args.push("--require-checks");
   if (inputs.failFast) args.push("--fail-fast");
   if (inputs.jobs) args.push("--jobs", inputs.jobs);

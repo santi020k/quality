@@ -10,6 +10,8 @@
     "schema_version": { "const": 1 },
     "root": { "type": "string" },
     "config": { "type": "string" },
+    "environment": { "type": "array", "items": { "type": "string" } },
+    "inactive_hooks": { "type": "array", "items": { "type": "string" } },
     "tools": {
       "type": "array",
       "items": { "$ref": "#/$defs/tool" }

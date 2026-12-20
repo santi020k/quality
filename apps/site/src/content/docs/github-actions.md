@@ -30,10 +30,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v4.3.0
+      - uses: santi020k/quality@v4.4.0
         id: quality
         with:
-          version: v4.3.0
+          version: v4.4.0
           changed-only: true
           report-level: warning
           fail-level: warning
@@ -50,7 +50,7 @@ jobs:
 
 Omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v4.3.0`);
+(for example `v4.4.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
 to follow the latest release. Downloaded and cached exact-version binaries are
 checked with `quality --version` before checks run.
@@ -82,7 +82,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v4.3.0
+- uses: santi020k/quality@v4.4.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -113,7 +113,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.3.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.4.0 --locked'
 ```
 
 The generated workflow:
@@ -313,7 +313,7 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v4.3.0
+      quality-version: v4.4.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       cache-save: default-branch
@@ -492,3 +492,24 @@ quality check --report-level warning --fail-level error
 ```
 
 Warnings appear as annotations and in SARIF, while only errors fail the job. Required tools that are missing always fail regardless of severity settings.
+
+## Share a read-only review
+
+Call `santi020k/quality/.github/workflows/reusable-quality-review.yml` at the
+full commit SHA of the release from a `pull_request` workflow. Grant only
+`contents: read` and `pull-requests: read`. Pass the named
+`QUALITY_REVIEW_API_KEY` secret. Set `QUALITY_REVIEW_PROVIDER` and
+`QUALITY_REVIEW_MODEL` as repository variables to opt in to sending diffs.
+Add sensitive paths to `QUALITY_REVIEW_EXCLUDE`. The job skips drafts, forks
+and Dependabot. It never checks out pull request code. Results go to the job
+summary and have no effect on deterministic checks.
+
+## Install only the deployment tool
+
+With pnpm 12.30.1, a deployment job that consumes a verified site can pass
+`install-filter: "docs-root>wrangler"` to `actions/setup-pnpm`. Use the actual
+package name from the workspace. The selector reads the direct dependency from
+the frozen lockfile. Use `install-ignore-scripts: "true"` only after testing
+that every deployment and smoke check works without lifecycle scripts.
+The build job keeps its normal dependency installation. The setup summary
+shows elapsed time and reported cache hits.

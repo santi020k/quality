@@ -77,10 +77,58 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
                 HooksCommand::Run { event, args } => run_hook(root, &config, &event, &args),
             }
         }
+        Command::Instructions { write: true, .. } => passed(write_instructions(root)),
         Command::Completions { .. } | Command::Instructions { .. } => {
             unreachable!("main answers these without a repository")
         }
     }
+}
+
+fn write_instructions(root: &Path) -> Result<()> {
+    const START: &str = "<!-- quality-instructions:start -->";
+    const END: &str = "<!-- quality-instructions:end -->";
+    let path = root.join("AGENTS.md");
+    anyhow::ensure!(!path.is_symlink(), "refusing to replace linked AGENTS.md");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.into()),
+    };
+    for name in [
+        "quality-instructions",
+        "santi020k-quality-policy",
+        "commitprompt",
+    ] {
+        let start = format!("<!-- {name}:start -->");
+        let end = format!("<!-- {name}:end -->");
+        let counts = (text.matches(&start).count(), text.matches(&end).count());
+        anyhow::ensure!(
+            counts == (0, 0) || (counts == (1, 1) && text.find(&start) < text.find(&end)),
+            "orphaned, reversed or duplicate {name} markers in AGENTS.md"
+        );
+    }
+    let guide = include_str!("../templates/agent-instructions.md").trim_end();
+    let section = format!("{START}\n{guide}\n{END}");
+    let next = if let (Some(a), Some(b)) = (text.find(START), text.find(END)) {
+        anyhow::ensure!(
+            !text[a + START.len()..b].contains("<!--"),
+            "nested markers in AGENTS.md"
+        );
+        format!("{}{section}{}", &text[..a], &text[b + END.len()..])
+    } else if text.is_empty() {
+        format!("{section}\n")
+    } else {
+        anyhow::ensure!(
+            !text.contains("## Code quality"),
+            "AGENTS.md already has unmanaged quality guidance. Review `quality instructions` and add managed markers around the matching section."
+        );
+        format!("{}\n\n{section}\n", text.trim_end())
+    };
+    if next != text {
+        crate::atomic::write(&path, next.as_bytes())?;
+    }
+    println!("Quality instructions are current in AGENTS.md");
+    Ok(())
 }
 
 /// For commands that either finish or return an error.
@@ -181,6 +229,10 @@ fn check(root: &Path, args: CheckArgs) -> Result<bool> {
     let format = resolve_format(args.format, &config);
     let baseline_path = config.baseline_path(root);
     let settled = baseline::settlement(&baseline_path)?;
+    let has_baseline = baseline_path.exists();
+    for note in crate::environment::worktrees(root) {
+        eprintln!("quality: {note}");
+    }
     let live = live_progress(format, "Checking");
     let report = runner::execute(
         &Project::discover(root)?,
@@ -188,7 +240,8 @@ fn check(root: &Path, args: CheckArgs) -> Result<bool> {
         runner::Operation::Check,
         runner::FailurePolicy {
             // A baseline can suppress raw failures after the run.
-            stop_at: (args.fail_fast && !baseline_path.exists()).then_some(args.fail_level),
+            stop_at: (args.fail_fast && !has_baseline).then_some(args.fail_level),
+            strict_diagnostics: args.strict && !has_baseline,
             settles: &settled,
         },
         changes.as_ref(),
@@ -201,6 +254,9 @@ fn check(root: &Path, args: CheckArgs) -> Result<bool> {
     drop(live);
     let mut report = report?;
     baseline::apply(&mut report, &baseline_path)?;
+    if args.strict {
+        report.enforce_strict();
+    }
     present_run(
         root,
         &report,
@@ -345,11 +401,11 @@ fn ci(root: &Path, command: CiCommand) -> Result<bool> {
 }
 
 fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
-    let BaselineCommand::Create {
-        output,
-        force,
-        execution,
-    } = command;
+    let execution = match &command {
+        BaselineCommand::Create { execution, .. } | BaselineCommand::Migrate { execution, .. } => {
+            *execution
+        }
+    };
     let config = Config::load_or_default(root)?;
     let report = runner::execute(
         &Project::discover(root)?,
@@ -357,6 +413,7 @@ fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
         runner::Operation::Check,
         runner::FailurePolicy {
             stop_at: None,
+            strict_diagnostics: false,
             // Findings it records must not keep dependents from reporting theirs.
             settles: &baseline::recordable,
         },
@@ -368,6 +425,12 @@ fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
             ..execution_settings(execution, false)
         },
     )?;
+    let (output, force) = match command {
+        BaselineCommand::Migrate { tool, write, .. } => {
+            return baseline::migrate(&report, &config.baseline_path(root), &tool, write);
+        }
+        BaselineCommand::Create { output, force, .. } => (output, force),
+    };
     let path = output.map_or_else(|| config.baseline_path(root), |path| root.join(path));
     let summary = baseline::create(&report, &path, force)?;
     println!(
@@ -473,6 +536,9 @@ fn run_hook(root: &Path, config: &Config, event: &str, args: &[OsString]) -> Res
             root.display()
         );
     }
+    let staged = (event == "pre-commit")
+        .then(|| hooks::index_snapshot(root))
+        .flatten();
     let report = local_ci::execute(
         root,
         config,
@@ -482,6 +548,11 @@ fn run_hook(root: &Path, config: &Config, event: &str, args: &[OsString]) -> Res
         1024 * 1024,
         true,
     )?;
+    if !report.passed() {
+        if let Some(staged) = staged {
+            hooks::check_recovery(root, &staged);
+        }
+    }
     retain_local_ci_history(root, config, &report);
     local_ci::print_report(&report, cli::CiOutputFormat::Pretty)?;
     Ok(report.passed())
@@ -522,6 +593,7 @@ fn execution_settings(
 ) -> runner::ExecutionSettings {
     let defaults = runner::ExecutionSettings::default();
     runner::ExecutionSettings {
+        job_budget: options.job_budget.map(std::num::NonZeroUsize::get),
         jobs: options
             .jobs
             .map_or(defaults.jobs, std::num::NonZeroUsize::get),
