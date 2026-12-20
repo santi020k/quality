@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 const workflow = (name) => readFileSync(new URL(`../.github/workflows/reusable-${name}.yml`, import.meta.url), "utf8");
@@ -56,7 +58,8 @@ const composite = (name) => readFileSync(new URL(`../actions/${name}/action.yml`
 
 test("shared checks preserve base policy, development scope and dependency severity", () => {
   const title = composite("check-pr-title");
-  assert.match(title, /pull_request\.base\.sha \|\| github\.sha/);
+  assert.match(title, /BASE: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
+  assert.match(title, /ref: \$\{\{ steps\.policy\.outputs\.base \}\}/);
   assert.match(title, /persist-credentials: false/);
   assert.match(title, /commit check --message="\$PR_TITLE"/);
   assert.doesNotMatch(title, /pull_request_target|pull_request\.head/);
@@ -78,7 +81,7 @@ test("website handoff uses the verified job outputs before credentials", () => {
     restore,
     /QUALITY_ARTIFACT_DIGEST: \$\{\{ inputs.digest \}\}[\s\S]*artifact verify apps\/website\/dist[\s\S]*gh api[\s\S]*"\$current" != "\$GITHUB_SHA"/,
   );
-  assert.match(restore, /workflow_dispatch && "\$GITHUB_REF" == refs\/tags\/v/);
+  assert.match(restore, /workflow_dispatch && "\$GITHUB_REF" =~ \$version/);
   assert.doesNotMatch(qualify + restore, /secrets\.|CLOUDFLARE_API_TOKEN/);
 });
 
@@ -126,8 +129,57 @@ test("website restore fails closed on missing outputs, changed refs and unauthor
   assert.equal(run(restore), 0);
   assert.equal(run(restore, { VALID: "false" }), 1);
   assert.equal(run(restore, { CURRENT: "other" }), 1);
-  assert.equal(run(restore, tag), 1);
-  assert.equal(run(restore, { ...tag, ALLOW_TAG: "true", GITHUB_EVENT_NAME: "push" }), 1);
-  assert.equal(run(restore, { ...tag, ALLOW_TAG: "true" }), 0);
+  assert.equal(run(identity, { GITHUB_EVENT_NAME: "workflow_dispatch" }), 0);
+  for (const event of ["pull_request", "pull_request_target", "workflow_run"]) {
+    assert.equal(run(identity, { GITHUB_EVENT_NAME: event }), 1);
+  }
+  for (const ref of ["v4", "v4.5", "v04.5.0", "v4.5.0-rc.1", "verification-test", "v4.5.0/other"]) {
+    assert.equal(run(identity, { ...tag, ALLOW_TAG: "true", GITHUB_REF: `refs/tags/${ref}` }), 1);
+  }
+  assert.equal(run(identity, tag), 1);
+  assert.equal(run(identity, { ...tag, ALLOW_TAG: "true", GITHUB_EVENT_NAME: "push" }), 1);
+  assert.equal(run(identity, { ...tag, ALLOW_TAG: "true" }), 0);
   assert.equal(run(restore, { ...tag, ALLOW_TAG: "true", CURRENT: "other" }), 1);
+});
+
+test("manual PR checks bind the title and policy to one verified base response", (t) => {
+  const source = composite("check-pr-title");
+  const script = source.split("      run: |\n")[1].split("    - uses:")[0].replaceAll(/^ {8}/gm, "");
+  for (const name of ["pr-title", "reusable-pr-title"]) {
+    const caller = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
+    assert.ok(
+      caller.replaceAll(/^ {2}/gm, "").includes(
+        script
+          .split("\n")
+          .map((line) => (line ? `        ${line}` : ""))
+          .join("\n"),
+      ),
+    );
+    assert.match(caller, /ref: \$\{\{ steps\.policy\.outputs\.base \}\}/);
+    assert.doesNotMatch(caller, /\|\| github\.sha/);
+  }
+  const directory = mkdtempSync(join(tmpdir(), "title-base-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const output = join(directory, "output");
+  const base = "b".repeat(40);
+  const title = "feat: preserve quotes '$()' and \\ without expansion";
+  const run = (overrides = {}) =>
+    spawnSync("bash", ["-eo", "pipefail", "-c", `gh() { echo "$ANSWER"; }\n${script}`], {
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_OUTPUT: output,
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_REF_TYPE: "branch",
+        GITHUB_SHA: "c".repeat(40),
+        ANSWER: JSON.stringify({ baseRefOid: base, title }),
+        ...overrides,
+      },
+      encoding: "utf8",
+    });
+  assert.equal(run().status, 0);
+  assert.equal(readFileSync(output, "utf8"), `title=${Buffer.from(title).toString("base64")}\nbase=${base}\n`);
+  assert.equal(run({ GITHUB_REF_TYPE: "tag" }).status, 1);
+  assert.equal(run({ ANSWER: JSON.stringify({ baseRefOid: "main", title }) }).status, 1);
+  assert.equal(run({ GITHUB_EVENT_NAME: "pull_request_target" }).status, 1);
+  assert.equal(run({ GITHUB_EVENT_NAME: "pull_request", BASE: base, ANSWER: "" }).status, 0);
 });

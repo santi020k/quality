@@ -57,7 +57,13 @@ fn classify(name: &str) -> Option<&'static str> {
         Some("browser-install")
     } else if s.contains("dry-run") || s.contains("bundle without") {
         Some("worker-dry-run")
-    } else if s.starts_with("deploy ")
+    } else if matches!(
+        s.as_str(),
+        "deploy"
+            | "publish, verify the live revision and record success"
+            | "build, deploy and check the website"
+    ) || s.starts_with("deploy ")
+        || s.starts_with("deploy, check, and record ")
         || s.starts_with("build and deploy")
         || s.starts_with("run quality deploy run")
         || s.starts_with("upload website")
@@ -76,6 +82,7 @@ fn classify(name: &str) -> Option<&'static str> {
         Some("checkout")
     } else if s.starts_with("build and check the website")
         || s.starts_with("verify the production build")
+        || s.starts_with("run santi020k/quality/actions/verify-website@")
     {
         Some("site-check")
     } else if s.starts_with("build ") || s.contains(" run build") {
@@ -221,6 +228,46 @@ pub(super) fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recognizes_shared_publish_and_website_verification_steps() {
+        let run = Run {
+            id: 1,
+            head_sha: "a".repeat(40),
+            run_attempt: 1,
+            conclusion: "success".into(),
+        };
+        let step = |name: &str| Step {
+            name: name.into(),
+            conclusion: Some("success".into()),
+            start: Some(4),
+            end: Some(6),
+        };
+        let mut samples = Vec::new();
+        let job = Job {
+            start: Some(1),
+            end: Some(9),
+            steps: vec![
+                step("Run santi020k/quality/actions/verify-website@abc"),
+                step("Publish, verify the live revision and record success"),
+            ],
+        };
+        append("a/b", "deploy.yml", "site", &run, vec![job], &mut samples);
+        assert_eq!(samples[0].phase, "site-check");
+        assert_eq!(samples[1].phase, "publish");
+        let deployment = samples.last().unwrap();
+        assert_eq!(deployment.phase, "deployment");
+        assert_eq!(deployment.duration_ms, Some(8000));
+        assert!(deployment.skip_reason.is_none());
+        for name in [
+            "Deploy",
+            "Deploy, check, and record website",
+            "Build, deploy and check the website",
+        ] {
+            assert_eq!(classify(name), Some("publish"));
+        }
+        assert_eq!(classify("Report a pending Worker deployment"), None);
+    }
+
     #[test]
     fn excludes_non_deployments_and_counts_parallel_work_separately() {
         let mut out = Vec::new();

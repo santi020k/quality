@@ -8,7 +8,7 @@ inputs:
     description: Quality digest from that same job.
     required: true
   allow-release-tag:
-    description: Also permit a manual rollback from a current version tag.
+    description: Also permit a manual rollback from a current vMAJOR.MINOR.PATCH tag.
     default: "false"
 runs:
   using: composite
@@ -16,9 +16,22 @@ runs:
     - name: Require trusted build outputs
       shell: bash
       env:
+        ALLOW_TAG: ${{ inputs.allow-release-tag }}
         ID: ${{ inputs.artifact-id }}
         DIGEST: ${{ inputs.digest }}
       run: |
+        case "$GITHUB_EVENT_NAME" in
+          push|workflow_dispatch) ;;
+          *) echo "::error::Expected a push or a manual deployment."; exit 1 ;;
+        esac
+        if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+          number='(0|[1-9][0-9]*)'
+          version="^refs/tags/v$number[.]$number[.]$number$"
+          if ! [[ "$ALLOW_TAG" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" =~ $version ]]; then
+            echo "::error::Expected main or an explicitly permitted manual release tag."
+            exit 1
+          fi
+        fi
         if ! [[ "$ID" =~ ^[1-9][0-9]*$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
           echo "::error::Missing or invalid artifact ID or build digest."
           exit 1
@@ -37,15 +50,8 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         QUALITY_ARTIFACT_DIGEST: ${{ inputs.digest }}
-        ALLOW_TAG: ${{ inputs.allow-release-tag }}
       run: |
         quality deploy artifact verify apps/website/dist || exit 1
-        if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-          if ! [[ "$ALLOW_TAG" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "::error::Expected main or an explicitly permitted manual release tag."
-            exit 1
-          fi
-        fi
         ref=$(jq -rn --arg ref "$GITHUB_REF" '$ref | @uri')
         current=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
         if [[ "$current" != "$GITHUB_SHA" ]]; then

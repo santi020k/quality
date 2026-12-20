@@ -446,5 +446,6 @@ a Worker dry run. Pass its `artifact-id` and `digest` outputs through the
 trusted build job to `actions/restore-website` in the same workflow run.
 Check out the same SHA and install Quality there first. Restore verifies
 the full directory and current main ref before any production secret step.
-Set `allow-release-tag` only for manual rollback from a version tag.
+The restore action accepts pushes and manual dispatches on main. Set
+`allow-release-tag` only for manual rollback from a `vMAJOR.MINOR.PATCH` tag.
 Keep the environment approval and live revision check in the caller.

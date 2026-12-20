@@ -524,7 +524,9 @@ without printing their contents. Pin actions to a reviewed release commit.
   `.quality-version`. Use `installation: npm` and `quality-version` for an
   explicit npm release. Set `rules` to the original sparse checkout patterns.
   The action supports pull requests and manual branch checks. Keep label
-  conditions on the caller step and grant pull request read access for manual runs.
+  conditions on the caller step. Grant contents read access and, for manual runs,
+  pull request read access. A manual check resolves the pull request from its
+  branch and checks out the base revision returned by GitHub.
 - `santi020k/quality/actions/check-infisical` needs `identity-id` and
   `project-slug`, plus `id-token: write` on a dedicated development job.
   It checks recursive access to `/` in `dev` and removes the temporary file.
