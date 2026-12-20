@@ -46,11 +46,39 @@ fn platforms(project: &Project) -> BTreeSet<String> {
         .collect()
 }
 
+/// Some language adapters build their Rust fixtures in a temporary directory.
+/// Their CI still requires Cargo even though the repository has no manifest.
+fn cargo_in_ci(project: &Project) -> bool {
+    let cargo = regex::Regex::new(
+        r"(?m)^\s*(?:-\s+)?(?:run:\s*)?cargo\s+(?:\+\S+\s+)?(?:clippy|fmt|check|build|test)\b",
+    )
+    .expect("valid Cargo command expression");
+    project
+        .relative_paths()
+        .filter(|p| {
+            p.starts_with(".github/workflows")
+                && matches!(p.extension().and_then(|e| e.to_str()), Some("yml" | "yaml"))
+        })
+        .any(|path| {
+            let file = project.root.join(path);
+            file.symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024)
+                && std::fs::read_to_string(file).is_ok_and(|text| cargo.is_match(&text))
+        })
+}
+
 pub fn inspect(project: &Project, config: &Config) -> Vec<String> {
     let root = &project.root;
     let mut notes = worktrees(root);
     let android = platforms(project);
-    let rust = project.has_file("Cargo.toml") || project.has_file("rust-toolchain.toml");
+    let rust = project.has_file("Cargo.toml")
+        || project.has_file("rust-toolchain.toml")
+        || project.has_file("rust-toolchain")
+        || config
+            .tasks
+            .values()
+            .any(|task| task.command.ends_with("cargo"))
+        || cargo_in_ci(project);
     let apple = project.has_directory_extension("xcodeproj")
         || project.has_directory_extension("xcworkspace")
         || project.has_file("Package.swift");
@@ -135,7 +163,7 @@ pub fn inspect(project: &Project, config: &Config) -> Vec<String> {
                 .join("android.jar")
                 .is_file();
             notes.push(format!(
-                "Android {platform}: {}",
+                "SDK platform {platform}: {}",
                 if ready {
                     "installed"
                 } else {

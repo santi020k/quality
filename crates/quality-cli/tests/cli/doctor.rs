@@ -178,3 +178,24 @@ fn doctor_reports_android_minor_platforms_and_instruction_writes_are_idempotent(
         "<!-- commitprompt:end -->"
     );
 }
+
+#[test]
+fn doctor_recognizes_rust_fixtures_from_ci_without_a_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let workflows = dir.path().join(".github/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(
+        workflows.join("ci.yml"),
+        "jobs:\n  languages:\n    steps:\n      - run: |\n          cargo clippy --version\n",
+    )
+    .unwrap();
+    let output = quality(dir.path(), &["doctor", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["environment"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().starts_with("Rust: "))
+    );
+}
