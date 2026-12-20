@@ -3,6 +3,16 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.4.0
+
+### Minor Changes
+
+- Share read-only review and deployment workflows, verify generated files and deployment artifacts, and report phase timings. Enforce stack policies, migrate renamed rules safely, inspect toolchains, find duplicate scripts and budget nested workers.
+
+### Patch Changes
+
+- Quality now recommends Commitprompt 2.1.0 for repository instructions, editor setup and commit validation.
+
 ## 4.3.0
 
 ### Minor Changes

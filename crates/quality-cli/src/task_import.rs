@@ -317,6 +317,8 @@ fn plan_steps(
                     parser: DiagnosticParser::Generic,
                     timeout_seconds: None,
                     max_output_bytes: None,
+                    requires_files: Vec::new(),
+                    outputs: Vec::new(),
                     depends_on,
                     inputs: Vec::new(),
                     cache: None,

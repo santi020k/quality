@@ -102,15 +102,111 @@ pub fn create(report: &RunReport, path: &Path, force: bool) -> Result<BaselineSu
         fs::create_dir_all(parent)
             .with_context(|| format!("could not create baseline directory {}", parent.display()))?;
     }
+    save(path, &baseline)?;
+    Ok(BaselineSummary {
+        findings: baseline.findings.len(),
+        occurrences,
+    })
+}
+
+fn save(path: &Path, baseline: &Baseline) -> Result<()> {
     // End with a newline, as formatters and `.editorconfig` expect of a committed file.
     let mut contents = serde_json::to_vec_pretty(&baseline)?;
     contents.push(b'\n');
     crate::atomic::write(path, &contents)
         .with_context(|| format!("could not write baseline to {}", path.display()))?;
-    Ok(BaselineSummary {
-        findings: baseline.findings.len(),
-        occurrences,
-    })
+    Ok(())
+}
+
+/// A rename may change only the rule. Replaying the old fingerprint with the
+/// live severity checks a field that baseline v1 does not store separately.
+pub fn migrate(report: &RunReport, path: &Path, tool: &str, write: bool) -> Result<()> {
+    let original = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    let mut baseline: Baseline = serde_json::from_slice(&original)?;
+    anyhow::ensure!(baseline.version == 1, "unsupported baseline version");
+    let mut candidates = BTreeMap::new();
+    for result in &report.results {
+        for d in result.diagnostics.iter().filter(|d| d.tool == tool) {
+            anyhow::ensure!(
+                !result.owns_baseline
+                    && !result.output_truncated
+                    && (matches!(result.status, Status::Passed) || recordable(result))
+                    && eligible(d),
+                "incomplete findings from `{tool}`"
+            );
+            let (_, count) = candidates.entry(fingerprint(d)).or_insert((d, 0usize));
+            *count += 1;
+        }
+    }
+    let mut renames = BTreeMap::new();
+    let mut reverse = BTreeMap::new();
+    let mut used = std::collections::BTreeSet::new();
+    let mut changed = 0;
+    for old in baseline.findings.iter_mut().filter(|f| f.tool == tool) {
+        let matches: Vec<_> = candidates
+            .iter()
+            .filter(|(_, (d, count))| {
+                old.path == d.path.as_deref().unwrap_or_default()
+                    && old.message == d.message
+                    && old.occurrences == *count
+                    && fingerprint(&Diagnostic {
+                        rule: old.rule.clone(),
+                        ..(*d).clone()
+                    }) == old.fingerprint
+            })
+            .collect();
+        let [(key, (d, _))] = matches.as_slice() else {
+            anyhow::bail!(
+                "unmatched or ambiguous finding in {} ({})",
+                old.path,
+                old.fingerprint
+            );
+        };
+        anyhow::ensure!(used.insert(*key), "duplicate match in {}", old.path);
+        let (Some(from), Some(to)) = (&old.rule, &d.rule) else {
+            anyhow::bail!("missing rule in {}", old.path);
+        };
+        anyhow::ensure!(
+            renames
+                .insert(from.clone(), to.clone())
+                .is_none_or(|v| v == *to)
+                && reverse
+                    .insert(to.clone(), from.clone())
+                    .is_none_or(|v| v == *from),
+            "rule mapping is not one-to-one in {}",
+            old.path
+        );
+        if from != to {
+            old.rule = d.rule.clone();
+            old.fingerprint = (*key).clone();
+            changed += 1;
+        }
+    }
+    anyhow::ensure!(
+        !used.is_empty() && used.len() == candidates.len(),
+        "unmatched findings for `{tool}`"
+    );
+    for (from, to) in renames {
+        if from != to {
+            println!("{from} -> {to}");
+        }
+    }
+    if write && changed > 0 {
+        baseline
+            .findings
+            .sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
+        anyhow::ensure!(
+            fs::read(path)? == original,
+            "baseline changed during migration"
+        );
+        save(path, &baseline)?;
+    }
+    println!(
+        "{}: {changed} rule changes in {} verified findings for {tool}",
+        if write { "Migration" } else { "Dry run" },
+        used.len()
+    );
+    Ok(())
 }
 
 /// Occurrences the baseline at `path` allows, by fingerprint; `None` without one.
@@ -249,6 +345,40 @@ mod tests {
     #[test]
     fn fingerprint_survives_line_movement() {
         assert_eq!(fingerprint(&diagnostic(2)), fingerprint(&diagnostic(200)));
+    }
+
+    #[test]
+    fn migration_is_a_dry_run_until_every_rename_is_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+        let mut report = RunReport {
+            schema_version: crate::runner::REPORT_SCHEMA_VERSION,
+            results: vec![result(vec![diagnostic(2)])],
+            summary: Default::default(),
+            scope: None,
+            suppressed: 0,
+            skipped: Vec::new(),
+            unchanged: Vec::new(),
+            duration_ms: 0,
+            execution: Default::default(),
+        };
+        create(&report, &path, false).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let tool = report.results[0].diagnostics[0].tool.clone();
+        report.results[0].diagnostics[0].rule = Some("renamed".into());
+        migrate(&report, &path, &tool, false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut changed = report.clone();
+        changed.results[0].diagnostics[0].severity = "other".into();
+        assert!(migrate(&changed, &path, &tool, true).is_err());
+        changed.results[0]
+            .diagnostics
+            .push(report.results[0].diagnostics[0].clone());
+        assert!(migrate(&changed, &path, &tool, true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        migrate(&report, &path, &tool, true).unwrap();
+        apply(&mut report, &path).unwrap();
+        assert_eq!(report.suppressed, 1);
     }
 
     #[test]

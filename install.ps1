@@ -1,7 +1,7 @@
 # Installs the quality binary for Windows from a GitHub release, after checking its SHA-256 checksum,
 # and adds its directory to your PATH. Without a version, it installs the latest release:
 #   irm https://quality.santi020k.com/install.ps1 | iex
-#   $env:QUALITY_VERSION = "v4.3.0"; irm https://quality.santi020k.com/install.ps1 | iex
+#   $env:QUALITY_VERSION = "v4.4.0"; irm https://quality.santi020k.com/install.ps1 | iex
 # QUALITY_INSTALL_DIR picks the directory, by default %LOCALAPPDATA%\Quality\bin, where the earlier
 # installation steps put it too. QUALITY_NO_MODIFY_PATH=1 leaves your PATH as it is.
 

@@ -60,6 +60,50 @@ enum UsedBy {
     Optional,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StackPolicy {
+    required: BTreeSet<String>,
+    exceptions: Vec<Frozen>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Frozen {
+    path: String,
+    package: String,
+    version: String,
+    reason: String,
+}
+
+impl StackPolicy {
+    pub fn validate(&self) -> Result<()> {
+        let tools = catalog()?;
+        for id in &self.required {
+            anyhow::ensure!(
+                tools.iter().any(|t| &t.id == id),
+                "unknown required stack tool `{id}`"
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for pin in &self.exceptions {
+            anyhow::ensure!(
+                !pin.reason.trim().is_empty()
+                    && !pin.package.trim().is_empty()
+                    && !pin.version.trim().is_empty()
+                    && !pin.path.contains(['\\', ':', '*'])
+                    && pin
+                        .path
+                        .split('/')
+                        .all(|part| !matches!(part, "" | "." | ".."))
+                    && seen.insert((&pin.path, &pin.package, &pin.version)),
+                "stack exceptions need a unique manifest path, package, version and a reason"
+            );
+        }
+        Ok(())
+    }
+}
+
 /// From best to worst, so the worst use decides a tool's status.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -77,6 +121,10 @@ enum Status {
 
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct Found {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manifest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exception: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     package: Option<String>,
     version: String,
@@ -154,10 +202,64 @@ fn catalog() -> Result<Vec<Tool>> {
 
 fn inspect(root: &Path, catalog: &[Tool]) -> Result<StackReport> {
     let repository = Repository::read(root)?;
-    let tools: Vec<_> = catalog
-        .iter()
-        .filter_map(|tool| repository.inspect(tool))
-        .collect();
+    let policy: StackPolicy = repository
+        .config
+        .as_ref()
+        .and_then(|v| v.get("stack"))
+        .cloned()
+        .map(yaml_serde::from_value)
+        .transpose()?
+        .unwrap_or_default();
+    policy.validate()?;
+    let mut used = BTreeSet::new();
+    let mut tools = Vec::new();
+    for tool in catalog {
+        let required = policy.required.contains(&tool.id);
+        let Some(mut report) = repository.inspect(tool, required) else {
+            continue;
+        };
+        if required && report.status == Status::Missing {
+            report
+                .issues
+                .push(format!("quality.yml requires `{}`", tool.id));
+        }
+        if !report.found.is_empty() {
+            report.found = report
+                .found
+                .into_iter()
+                .map(|mut entry| {
+                    for (index, pin) in policy.exceptions.iter().enumerate() {
+                        if entry.status == Status::Outdated
+                            && entry.package.as_ref() == Some(&pin.package)
+                            && entry.version == pin.version
+                            && entry.manifest.as_ref().unwrap_or(&entry.source) == &pin.path
+                        {
+                            entry.exception = Some(pin.reason.clone());
+                            used.insert(index);
+                        }
+                    }
+                    entry
+                })
+                .collect();
+            report.status = report
+                .found
+                .iter()
+                .filter(|e| e.exception.is_none())
+                .map(|e| e.status)
+                .max()
+                .unwrap_or(Status::Current);
+        }
+        tools.push(report);
+    }
+    for (index, pin) in policy.exceptions.iter().enumerate() {
+        anyhow::ensure!(
+            used.contains(&index),
+            "unused stack exception for {}@{} in {}. Only exact outdated pins can be frozen",
+            pin.package,
+            pin.version,
+            pin.path
+        );
+    }
     let count =
         |matches: &dyn Fn(&ToolReport) -> bool| tools.iter().filter(|tool| matches(tool)).count();
     let needs_attention = count(&ToolReport::needs_attention);
@@ -181,6 +283,7 @@ fn inspect(root: &Path, catalog: &[Tool]) -> Result<StackReport> {
 /// A package that a manifest depends on.
 #[derive(Debug)]
 struct Dependency {
+    manifest: String,
     name: String,
     version: String,
     source: String,
@@ -257,6 +360,7 @@ impl Repository {
                         .any(|protocol| declared.starts_with(protocol))
                     {
                         workspace_dependencies.push(Dependency {
+                            manifest: portable(path),
                             name: name.clone(),
                             version: "workspace".to_owned(),
                             source: portable(path),
@@ -274,6 +378,7 @@ impl Repository {
                         continue;
                     }
                     dependencies.push(Dependency {
+                        manifest: portable(path),
                         name: name.clone(),
                         version: version.trim_start_matches(['^', '~', '=', 'v']).to_owned(),
                         source: if from_catalog.is_some() && !catalogs.is_null() {
@@ -324,7 +429,7 @@ impl Repository {
     }
 
     /// The tool's report, or `None` when it has nothing to do with this repository.
-    fn inspect(&self, tool: &Tool) -> Option<ToolReport> {
+    fn inspect(&self, tool: &Tool, required: bool) -> Option<ToolReport> {
         // Shown, so that a reader can tell a tool that was considered from one that was not.
         if self.is_source_of(tool) {
             return Some(noted(tool, "source repository; not checked"));
@@ -366,6 +471,8 @@ impl Repository {
         if found.is_empty() {
             if let Some(source) = self.command_source(tool) {
                 found.insert(Found {
+                    manifest: None,
+                    exception: None,
                     package: None,
                     version: "unknown".to_owned(),
                     source: source.to_owned(),
@@ -373,7 +480,7 @@ impl Repository {
                 });
             }
         }
-        if found.is_empty() && !expected {
+        if found.is_empty() && !expected && !required {
             return None;
         }
         let issues = self.setup_issues(tool, &found);
@@ -430,6 +537,8 @@ impl Repository {
 
     fn find(&self, tool: &Tool) -> BTreeSet<Found> {
         let entry = |package: Option<&str>, version: &str, source: &str| Found {
+            manifest: None,
+            exception: None,
             package: package.map(str::to_owned),
             version: version.to_owned(),
             source: source.to_owned(),
@@ -443,7 +552,10 @@ impl Repository {
                     .iter()
                     .any(|name| matches(name, &package.name))
             })
-            .map(|package| entry(Some(&package.name), &package.version, &package.source))
+            .map(|package| Found {
+                manifest: (package.source != package.manifest).then(|| package.manifest.clone()),
+                ..entry(Some(&package.name), &package.version, &package.source)
+            })
             .collect();
         if tool.id == "quality" {
             if let Some(pin) = &self.quality_pin {
@@ -1005,7 +1117,20 @@ fn details(tool: &ToolReport) -> Vec<String> {
         .filter(|entry| entry.status != Status::Current)
         .map(|entry| {
             let package = entry.package.as_deref().unwrap_or(&tool.name);
-            format!("{package} {} in {}", entry.version, entry.source)
+            let path = entry
+                .manifest
+                .as_ref()
+                .map(|m| format!(" ({m})"))
+                .unwrap_or_default();
+            let reason = entry
+                .exception
+                .as_ref()
+                .map(|r| format!(" frozen: {r}"))
+                .unwrap_or_default();
+            format!(
+                "{package} {} in {}{path}{reason}",
+                entry.version, entry.source
+            )
         })
         .collect();
     let mut lines: Vec<_> = places.iter().take(SHOWN).cloned().collect();

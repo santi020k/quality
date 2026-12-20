@@ -37,6 +37,8 @@ pub struct Invocation {
     /// Most bytes of output to keep, when more than the run's limit.
     pub max_output_bytes: Option<usize>,
     /// Invocation IDs that must pass first; IDs absent from a run are ignored.
+    pub requires_files: Vec<String>,
+    pub outputs: Vec<String>,
     pub depends_on: Vec<String>,
     /// Present only when the invocation declares what decides its result.
     pub cache: Option<crate::cache::CacheSpec>,
@@ -263,7 +265,17 @@ impl Tool {
             install_hint: self.install_hint.to_owned(),
             timeout_seconds: config.timeout_seconds,
             max_output_bytes: None,
-            depends_on: Vec::new(),
+            requires_files: if matches!(operation, Operation::Check) {
+                config.requires_files.clone()
+            } else {
+                Vec::new()
+            },
+            outputs: Vec::new(),
+            depends_on: if matches!(operation, Operation::Check) {
+                config.depends_on.clone()
+            } else {
+                Vec::new()
+            },
             cache: None,
         })
     }
@@ -737,6 +749,8 @@ pub fn task_invocation(
         ),
         timeout_seconds: config.timeout_seconds,
         max_output_bytes: config.max_output_bytes,
+        requires_files: config.requires_files.clone(),
+        outputs: config.outputs.clone(),
         depends_on: config.depends_on.clone(),
         cache: config.cacheable().then(|| {
             // The root policy selects every task. Hash it like any other
@@ -830,6 +844,8 @@ pub fn external_invocation(
         }),
         timeout_seconds: config.timeout_seconds,
         max_output_bytes: config.max_output_bytes,
+        requires_files: Vec::new(),
+        outputs: Vec::new(),
         depends_on: Vec::new(),
         cache: None,
     })

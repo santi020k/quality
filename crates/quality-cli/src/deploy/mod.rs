@@ -4,6 +4,7 @@
 //! Quality decides what to deploy and in which order. The commands, credentials, and
 //! rollback stay in the repository. `quality check` never runs any of this.
 
+mod artifact;
 mod check;
 mod github;
 mod graph;
@@ -11,6 +12,7 @@ mod lockfile;
 mod plan;
 mod run;
 mod settings;
+mod timing;
 mod turbo;
 
 use std::collections::BTreeSet;
@@ -32,6 +34,14 @@ const SHOWN_UNUSED: usize = 5;
 
 /// Returns whether everything that was asked for succeeded.
 pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool> {
+    if let DeployCommand::Artifact {
+        operation,
+        directory,
+        require,
+    } = command
+    {
+        return artifact::run(root, operation, &directory, &require);
+    }
     let Some(settings) = &config.deploy else {
         bail!(missing_section(root));
     };
@@ -40,6 +50,7 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
         .as_ref()
         .and_then(|release| release.repository.as_deref());
     match command {
+        DeployCommand::Artifact { .. } => unreachable!(),
         DeployCommand::Plan {
             selection,
             head,
@@ -68,6 +79,7 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
         DeployCommand::Run {
             selection,
             skip_build,
+            require_revision_check,
             no_record,
             jobs,
         } => {
@@ -81,10 +93,27 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             if selected.is_empty() {
                 return Ok(true);
             }
+            if require_revision_check {
+                for id in &selected {
+                    ensure!(
+                        selection.environment == "production"
+                            && settings.targets[id]
+                                .check
+                                .as_ref()
+                                .is_some_and(|c| c.revision_url.is_some()),
+                        "deploy target `{id}` needs a production revision_url for --require-revision-check"
+                    );
+                }
+            }
             // Find out before the first deployment that it could not be recorded.
             let github = (!no_record)
                 .then(|| GitHub::new(root, repository, &selection.environment))
                 .transpose()?;
+            if skip_build {
+                for id in &selected {
+                    timing::skipped("build", id, "prebuilt");
+                }
+            }
             if !skip_build && !run::build(root, settings, &planner, &selected)? {
                 return Ok(false);
             }
@@ -118,7 +147,7 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             })?;
             let github = GitHub::new(root, repository, &environment)?;
             for id in &target {
-                github.record(id, &head)?;
+                timing::measure("record", id, || github.record(id, &head))?;
                 println!("Recorded {id} at {head}.");
             }
             Ok(true)
@@ -137,6 +166,7 @@ fn make_plan<'a>(
     selection: &DeploySelection,
     head: Option<&str>,
 ) -> Result<(Planner<'a>, DeployPlan)> {
+    let started = std::time::Instant::now();
     validate_environment(&selection.environment)?;
     let planner = Planner::new(root, settings)?;
     let baselines = if selection.force {
@@ -158,6 +188,7 @@ fn make_plan<'a>(
         &baselines,
         head.unwrap_or("HEAD"),
     )?;
+    timing::plan(&plan, started.elapsed());
     Ok((planner, plan))
 }
 

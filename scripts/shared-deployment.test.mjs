@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const workflow = (name) => readFileSync(new URL(`../.github/workflows/reusable-${name}.yml`, import.meta.url), "utf8");
+
+test("review is opt-in, read-only, and never runs a pull request checkout", () => {
+  const review = workflow("quality-review");
+  assert.match(review, /github.event_name == 'pull_request'/);
+  assert.match(review, /pull_request.head.repo.full_name == github.repository/);
+  for (const guard of [
+    "!github.event.pull_request.draft",
+    "dependabot[bot]",
+    "vars.QUALITY_REVIEW_PROVIDER != ''",
+    "vars.QUALITY_REVIEW_MODEL != ''",
+    "vars.QUALITY_REVIEW_EXCLUDE",
+    "secrets.QUALITY_REVIEW_API_KEY",
+  ]) {
+    assert.ok(review.includes(guard), guard);
+  }
+  assert.doesNotMatch(review, /checkout|: write|pull_request_target|run:|secrets: inherit/);
+  assert.match(review, /publish-review: "false"/);
+});
+
+test("deployment credentials are scoped to publication after artifact and revision checks", () => {
+  const plan = workflow("deploy-plan");
+  assert.match(plan, /github.ref == 'refs\/heads\/main'/);
+  assert.match(plan, /deployments: read/);
+  assert.doesNotMatch(plan, /: write|secrets\./);
+  const deploy = workflow("deploy");
+  const [before, publish] = deploy.split("      - name: Publish,");
+  assert.doesNotMatch(before, /secrets\./);
+  assert.match(before, /artifact-ids: .*needs.build.outputs.artifact-id/);
+  assert.match(before, /QUALITY_ARTIFACT_DIGEST: .*needs.build.outputs.digest/);
+  assert.match(before, /quality deploy artifact verify/);
+  assert.match(before, /commits\/main/);
+  assert.match(before, /environment: .*inputs.environment/);
+  assert.match(publish, /--skip-build --require-revision-check/);
+  for (const file of [deploy, plan, workflow("quality-review")]) {
+    for (const [, action] of file.matchAll(/uses: (\S+)/g)) {
+      if (!action.startsWith("./")) assert.match(action, /@[a-f0-9]{40}$/);
+    }
+  }
+});
+
+test("the lean install passes one selector and opts out of lifecycle scripts only on request", () => {
+  const action = readFileSync(new URL("../actions/setup-pnpm/action.yml", import.meta.url), "utf8");
+  assert.match(action, /install-ignore-scripts:\n {4}description: .+\n {4}default: "false"/);
+  assert.match(action, /args=\(install --frozen-lockfile\)/);
+  assert.match(action, /pnpm --filter="\$INSTALL_FILTER" --fail-if-no-match "\$\{args\[@\]\}"/);
+  assert.match(action, /if \[\[ "\$IGNORE_SCRIPTS" == true \]\]; then\n +args\+=\(--ignore-scripts\)/);
+});

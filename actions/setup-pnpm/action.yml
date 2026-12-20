@@ -54,6 +54,9 @@ inputs:
   install:
     description: Install dependencies with the frozen lockfile after setting up Node.js.
     default: "true"
+  install-ignore-scripts:
+    description: Skip lifecycle scripts when the selected deployment tools run without them.
+    default: "false"
   install-filter:
     description: Optional pnpm workspace selector for the frozen install, such as @scope/site... to include its dependencies.
     default: ""
@@ -62,6 +65,9 @@ inputs:
     default: .
 
 outputs:
+  store-cache-hit:
+    description: Exact pnpm store hit when cache-save is default-branch.
+    value: ${{ steps.pnpm-cache.outputs.cache-hit || steps.pnpm-cache-restore.outputs.cache-hit }}
   task-cache-hit:
     description: Whether the optional task-output cache restored an exact key.
     value: ${{ steps.task-cache.outputs.cache-hit || steps.task-cache-restore.outputs.cache-hit }}
@@ -78,6 +84,11 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Start setup timing
+      id: started
+      shell: bash
+      run: echo "time=$(date +%s)" >> "$GITHUB_OUTPUT"
+
     - name: Set up repository-declared pnpm
       if: inputs.pnpm-version == ''
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -237,11 +248,30 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         INSTALL_FILTER: ${{ inputs.install-filter }}
+        IGNORE_SCRIPTS: ${{ inputs.install-ignore-scripts }}
       run: |
+        args=(install --frozen-lockfile)
+        if [[ "$IGNORE_SCRIPTS" == true ]]; then
+          args+=(--ignore-scripts)
+        fi
         if [[ -n "$INSTALL_FILTER" ]]; then
-          pnpm --filter="$INSTALL_FILTER" --fail-if-no-match install --frozen-lockfile
+          pnpm --filter="$INSTALL_FILTER" --fail-if-no-match "${args[@]}"
         else
-          pnpm install --frozen-lockfile
+          pnpm "${args[@]}"
+        fi
+
+    - name: Summarize workspace setup
+      if: always()
+      shell: bash
+      env:
+        START: ${{ steps.started.outputs.time }}
+        STORE: ${{ steps.pnpm-cache.outputs.cache-hit || steps.pnpm-cache-restore.outputs.cache-hit || 'unreported' }}
+        TASKS: ${{ steps.task-cache.outputs.cache-hit || steps.task-cache-restore.outputs.cache-hit || 'unreported' }}
+        FILTERED: ${{ inputs.install-filter != '' }}
+      run: |
+        if [[ -n "$GITHUB_STEP_SUMMARY" && "$START" =~ ^[0-9]+$ ]]; then
+          seconds=$(( $(date +%s) - START ))
+          echo "- pnpm setup: ${seconds}s, filtered=$FILTERED, store hit=$STORE, task cache hit=$TASKS" >> "$GITHUB_STEP_SUMMARY"
         fi
 
     - name: Resolve Playwright version

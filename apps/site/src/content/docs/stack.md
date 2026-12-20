@@ -99,3 +99,26 @@ something needs attention and 0 otherwise. `--format json` follows a
 
 The stack check is separate from `quality check`, so a new recommendation never breaks
 an existing gate.
+
+## Require tools and preserve a frozen application
+
+Declare the tools a project needs in `quality.yml`. A missing required tool fails
+`quality stack check`. For an archived application, use the consuming manifest
+even when the dependency comes from a shared catalog.
+
+```yaml
+stack:
+  required: [quality, tilde, astro-doctor]
+  exceptions:
+    - path: apps/archive/package.json
+      package: "@santi020k/lumen"
+      version: 5.3.0
+      reason: Preserve the published archive's rendering.
+```
+
+Only an exact outdated package qualifies. Incompatible releases and setup issues
+still fail. Remove an exception when it no longer matches. JSON reports keep the
+original finding and reason. In a directory of projects, run
+`quality repositories duplicates --format json` to compare identical package
+scripts, workflow files and scripts under `scripts/`. The report lists locations
+and line counts. It omits command bodies, symlinks and files larger than 1 MiB.

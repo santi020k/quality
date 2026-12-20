@@ -297,3 +297,40 @@ fn stack_check_reads_tilde_from_its_npm_package() {
     let (_, report) = stack_report(repo.path());
     assert_eq!(stack_tool(&report, "tilde")["status"], "current");
 }
+
+#[test]
+fn frozen_versions_are_scoped_to_a_manifest_and_required_tools_fail_closed() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "catalog:\n  '@santi020k/lumen': 5.3.0\n",
+    )
+    .unwrap();
+    let add = |dir: &str| {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        fs::write(
+            root.join(dir).join("package.json"),
+            r#"{"dependencies":{"@santi020k/lumen":"catalog:"}}"#,
+        )
+        .unwrap();
+    };
+    add("archive");
+    let policy = "version: 1\nstack:\n  exceptions:\n    - {path: archive/package.json, package: '@santi020k/lumen', version: 5.3.0, reason: frozen}\n";
+    fs::write(root.join("quality.yml"), policy).unwrap();
+    let (code, report) = stack_report(root);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(
+        stack_tool(&report, "lumen")["found"][0]["exception"],
+        "frozen"
+    );
+    fs::write(
+        root.join("quality.yml"),
+        format!("{policy}  required: [tilde]\n"),
+    )
+    .unwrap();
+    assert_eq!(stack_report(root).0, Some(1));
+    fs::write(root.join("quality.yml"), policy).unwrap();
+    add("current");
+    assert_eq!(stack_report(root).0, Some(1));
+}

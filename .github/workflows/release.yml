@@ -351,6 +351,8 @@ jobs:
           INPUT_REPORT-LEVEL: warning
           INPUT_FAIL-LEVEL: warning
           INPUT_REQUIRE-CHECKS: "true"
+          INPUT_STRICT: "true"
+          INPUT_JOB-BUDGET: "2"
           INPUT_FAIL-FAST: "false"
           INPUT_NO-CACHE: "false"
           INPUT_PRUNE-CACHE: "false"

@@ -340,6 +340,7 @@ mod tests {
         let mut unchecked = entry("ktlint", false, true, None);
         unchecked.check_enabled = false;
         let mut report = DoctorReport {
+            environment: Vec::new(),
             schema_version: 1,
             root: "/project".to_owned(),
             config: "quality.yml".to_owned(),

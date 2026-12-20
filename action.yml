@@ -24,6 +24,12 @@ inputs:
   fail-level:
     description: Lowest severity that fails the action (info, warning, or error).
     default: warning
+  strict:
+    description: Fail on all visible diagnostics, missing tools and truncated results. Overrides report-level and fail-level.
+    default: "false"
+  job-budget:
+    description: Share a total worker budget across analyzers, Turbo, Vitest and Cargo.
+    required: false
   require-checks:
     description: Fail when the project has no configured check adapters.
     default: "true"

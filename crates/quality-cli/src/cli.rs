@@ -79,6 +79,9 @@ pub enum Command {
     },
     /// Print instructions for AI coding agents.
     Instructions {
+        /// Update only the managed Quality section of AGENTS.md.
+        #[arg(long)]
+        write: bool,
         #[arg(long, value_enum, default_value_t = InstructionsFormat::Agents)]
         format: InstructionsFormat,
     },
@@ -173,6 +176,9 @@ pub struct CheckArgs {
     /// Lowest diagnostic severity that makes the command fail.
     #[arg(long, value_enum, default_value_t = Severity::Info)]
     pub fail_level: Severity,
+    /// Fail on every visible diagnostic, missing analyzer or truncated result.
+    #[arg(long, conflicts_with_all = ["fail_level", "report_level"])]
+    pub strict: bool,
     /// Fail when no check adapters are configured, while allowing changed scopes to skip work.
     #[arg(long)]
     pub require_checks: bool,
@@ -408,8 +414,24 @@ pub struct DeploySelection {
     pub force: bool,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum ArtifactOperation {
+    Create,
+    Verify,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum DeployCommand {
+    /// Bind a site directory to this GitHub revision and workflow run, or verify it.
+    Artifact {
+        #[arg(value_enum)]
+        operation: ArtifactOperation,
+        /// Repository-relative directory whose files are uploaded and restored.
+        directory: PathBuf,
+        /// File required in addition to index.html. Repeat for several.
+        #[arg(long, value_name = "PATH")]
+        require: Vec<PathBuf>,
+    },
     /// Show which targets need a deployment, and why, without changing anything.
     Plan {
         #[command(flatten)]
@@ -436,6 +458,9 @@ pub enum DeployCommand {
         /// Use the files that `quality deploy build` already built.
         #[arg(long)]
         skip_build: bool,
+        /// Require a production revision check on every selected target before deploying.
+        #[arg(long)]
+        require_revision_check: bool,
         /// Do not record the deployments on GitHub. The next run repeats them.
         #[arg(long)]
         no_record: bool,
@@ -749,6 +774,9 @@ impl std::fmt::Display for PresetEcosystem {
 
 #[derive(Clone, Copy, Debug, Args)]
 pub struct ExecutionOptions {
+    /// Share a total worker budget across analyzers, Cargo, Turbo and Vitest.
+    #[arg(long, value_name = "COUNT")]
+    pub job_budget: Option<NonZeroUsize>,
     /// Maximum analyzer processes to run concurrently.
     #[arg(long, value_name = "COUNT")]
     pub jobs: Option<NonZeroUsize>,
@@ -789,6 +817,11 @@ pub enum GateProfile {
 
 #[derive(Debug, Subcommand)]
 pub enum RepositoriesCommand {
+    /// Find identical package scripts, script files and workflows across repositories.
+    Duplicates {
+        #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
+        format: AdoptionFormat,
+    },
     /// Report adoption readiness without changing repositories.
     Audit {
         #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
@@ -862,6 +895,17 @@ impl AdapterSelection {
 
 #[derive(Debug, Subcommand)]
 pub enum BaselineCommand {
+    /// Verify one-to-one rule renames against fresh findings. Dry run by default.
+    Migrate {
+        #[command(flatten)]
+        execution: ExecutionOptions,
+        /// Exact diagnostic tool ID whose rules changed.
+        #[arg(long)]
+        tool: String,
+        /// Replace the baseline atomically after verifying every match.
+        #[arg(long)]
+        write: bool,
+    },
     /// Run all checks and record their current file findings.
     Create {
         #[command(flatten)]

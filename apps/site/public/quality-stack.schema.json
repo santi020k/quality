@@ -52,6 +52,8 @@
       "additionalProperties": false,
       "required": ["version", "source", "status"],
       "properties": {
+        "manifest": { "type": "string" },
+        "exception": { "type": "string" },
         "package": { "type": "string" },
         "version": { "type": "string" },
         "source": { "type": "string" },

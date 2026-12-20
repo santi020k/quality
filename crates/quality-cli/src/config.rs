@@ -14,6 +14,8 @@ use crate::release::ReleaseSettings;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stack: Option<crate::stack::StackPolicy>,
     pub output: OutputFormat,
     pub baseline: PathBuf,
     pub tools: BTreeMap<String, ToolConfig>,
@@ -73,6 +75,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: 1,
+            stack: None,
             output: OutputFormat::Pretty,
             baseline: PathBuf::from(".quality-baseline.json"),
             tools: BTreeMap::new(),
@@ -90,6 +93,10 @@ impl Default for Config {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ToolConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     /// Participate in `quality check`. Formatting and fixes remain available when false.
@@ -184,6 +191,10 @@ pub struct ExternalToolConfig {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub command: PathBuf,
@@ -274,7 +285,7 @@ impl Config {
         }
         let text = fs::read_to_string(&path)
             .with_context(|| format!("could not read {}", path.display()))?;
-        let config: Self = yaml_serde::from_str(&text)
+        let mut config: Self = yaml_serde::from_str(&text)
             .with_context(|| format!("invalid configuration in {}", path.display()))?;
         if config.version != 1 {
             anyhow::bail!(
@@ -282,8 +293,38 @@ impl Config {
                 config.version
             );
         }
+        config.link_artifacts()?;
         config.validate()?;
         Ok(config)
+    }
+
+    fn link_artifacts(&mut self) -> Result<()> {
+        let mut producers = BTreeMap::new();
+        for (id, task) in &self.tasks {
+            for file in &task.outputs {
+                validate_artifact(id, file)?;
+                if let Some(previous) = producers.insert(file.clone(), id.clone()) {
+                    anyhow::bail!("duplicate output `{file}` from `{previous}` and `{id}`");
+                }
+            }
+        }
+        let tasks = self
+            .tasks
+            .iter_mut()
+            .map(|(id, t)| (id, &t.requires_files, &mut t.depends_on));
+        let tools = self
+            .tools
+            .iter_mut()
+            .map(|(id, t)| (id, &t.requires_files, &mut t.depends_on));
+        for (id, files, dependencies) in tasks.chain(tools) {
+            for file in files {
+                validate_artifact(id, file)?;
+                if let Some(producer) = producers.get(file).filter(|p| !dependencies.contains(p)) {
+                    dependencies.push(producer.clone());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn output_format(&self) -> OutputFormat {
@@ -351,6 +392,13 @@ impl Config {
             if let Some(directory) = &tool.working_directory {
                 validate_working_directory(id, directory)?;
             }
+            for dependency in &tool.depends_on {
+                if !self.tasks.contains_key(dependency) {
+                    anyhow::bail!(
+                        "tool `{id}` depends on `{dependency}`, which is not a configured task"
+                    );
+                }
+            }
             validate_timeout(id, tool.timeout_seconds)?;
         }
         for (id, task) in &self.tasks {
@@ -395,6 +443,9 @@ impl Config {
                     "task `{id}` sets `cache: true` without `inputs`; declare the files that decide its result"
                 );
             }
+        }
+        if let Some(policy) = &self.stack {
+            policy.validate()?;
         }
         self.validate_task_order()?;
         if let Some(directory) = &self.cache.directory {
@@ -496,6 +547,16 @@ impl Config {
 
 /// Inputs are Git pathspecs evaluated from the repository root, so they must
 /// stay inside it and must not use pathspec magic such as exclusions.
+fn validate_artifact(id: &str, file: &str) -> Result<()> {
+    if file.trim().is_empty()
+        || file.contains(['\\', ':', '*', '?', '[', ']', '\0'])
+        || file.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        anyhow::bail!("`{id}` needs an exact repository-relative artifact path, got `{file}`");
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_input(id: &str, input: &str) -> Result<()> {
     use std::path::Component;
 
@@ -877,6 +938,8 @@ fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskC
         parser: DiagnosticParser::Generic,
         timeout_seconds: None,
         max_output_bytes: None,
+        requires_files: Vec::new(),
+        outputs: Vec::new(),
         depends_on: Vec::new(),
         inputs: Vec::new(),
         cache: None,
@@ -953,6 +1016,8 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
         parser: DiagnosticParser::Generic,
         timeout_seconds: None,
         max_output_bytes: None,
+        requires_files: Vec::new(),
+        outputs: Vec::new(),
         depends_on: Vec::new(),
         inputs: Vec::new(),
         cache: None,
@@ -1006,6 +1071,8 @@ fn pawl_task(manager: &str) -> TaskConfig {
         parser: DiagnosticParser::PawlJson,
         timeout_seconds: None,
         max_output_bytes: None,
+        requires_files: Vec::new(),
+        outputs: Vec::new(),
         depends_on: Vec::new(),
         inputs: Vec::new(),
         cache: None,

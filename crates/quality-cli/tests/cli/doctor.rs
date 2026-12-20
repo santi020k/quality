@@ -148,3 +148,33 @@ fn doctor_reports_configured_hooks_that_are_not_installed() {
         .unwrap();
     assert!(!String::from_utf8_lossy(&doctor.stdout).contains("not installed"));
 }
+
+#[test]
+fn doctor_reports_android_minor_platforms_and_instruction_writes_are_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("build.gradle.kts"),
+        "compileSdk { version = release(37) { minorApiLevel = 2 } }",
+    )
+    .unwrap();
+    let out = quality(root, &["doctor", "--format", "json"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("android-37.2"));
+    let path = root.join("AGENTS.md");
+    for _ in 0..2 {
+        assert!(quality(root, &["instructions", "--write"]).status.success());
+    }
+    assert_eq!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .matches("## Code quality")
+            .count(),
+        1
+    );
+    fs::write(&path, "<!-- commitprompt:end -->").unwrap();
+    assert!(!quality(root, &["instructions", "--write"]).status.success());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "<!-- commitprompt:end -->"
+    );
+}

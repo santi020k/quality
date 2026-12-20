@@ -112,6 +112,8 @@ async function run(): Promise<void> {
       sarif,
       failFast: core.getBooleanInput("fail-fast"),
       requireChecks: core.getBooleanInput("require-checks"),
+      strict: core.getBooleanInput("strict"),
+      jobBudget: core.getInput("job-budget"),
       jobs: core.getInput("jobs"),
       timeoutSeconds: core.getInput("timeout-seconds"),
       maxOutputBytes: core.getInput("max-output-bytes"),

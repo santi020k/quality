@@ -53,6 +53,7 @@ struct AdoptionSummary {
 
 pub fn run(parent: &Path, command: RepositoriesCommand) -> Result<()> {
     let (apply, dry_run, format, fail_on, action_target) = match command {
+        RepositoriesCommand::Duplicates { format } => return duplicates(parent, format),
         RepositoriesCommand::Audit {
             format,
             fail_on,
@@ -234,12 +235,107 @@ fn invalid_entry_with_detection(
     }
 }
 
+/// Group by exact bytes. The output contains locations and counts only.
+fn duplicates(parent: &Path, format: AdoptionFormat) -> Result<()> {
+    use std::collections::BTreeMap;
+    #[derive(Serialize)]
+    struct Group {
+        kind: &'static str,
+        lines: usize,
+        locations: Vec<String>,
+    }
+    let mut groups: BTreeMap<(&str, String), BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for root in repository_roots(parent)? {
+        let repo = root.strip_prefix(parent)?.display().to_string();
+        let project = Project::discover(&root)?;
+        for path in project.relative_paths() {
+            let kind = if path.ends_with("package.json") {
+                "package script"
+            } else if path.starts_with(".github/workflows") {
+                "workflow"
+            } else if path.iter().any(|v| v == "scripts")
+                && matches!(
+                    path.extension().and_then(|v| v.to_str()),
+                    Some("js" | "cjs" | "mjs" | "ts" | "py" | "sh" | "ps1" | "rb")
+                )
+            {
+                "script file"
+            } else {
+                continue;
+            };
+            let source = root.join(path);
+            let meta = source.symlink_metadata()?;
+            if !meta.is_file() || meta.len() > 1024 * 1024 {
+                continue;
+            }
+            let text = std::fs::read_to_string(&source)
+                .with_context(|| format!("cannot read {}", source.display()))?;
+            let mut add = |body: &str, suffix: &str| {
+                if !body.trim().is_empty() {
+                    groups
+                        .entry((kind, body.to_owned()))
+                        .or_default()
+                        .entry(repo.clone())
+                        .or_default()
+                        .push(format!("{repo}/{}{suffix}", path.display()));
+                }
+            };
+            if kind == "package script" {
+                let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                for (name, script) in manifest["scripts"].as_object().into_iter().flatten() {
+                    if let Some(body) = script.as_str() {
+                        add(body, &format!("#{name}"));
+                    }
+                }
+            } else {
+                add(&text, "");
+            }
+        }
+    }
+    let mut duplicates: Vec<_> = groups
+        .into_iter()
+        .filter(|(_, repos)| repos.len() > 1)
+        .map(|((kind, body), repos)| Group {
+            kind,
+            lines: body.lines().count(),
+            locations: repos.into_values().flatten().collect(),
+        })
+        .collect();
+    duplicates.sort_by_key(|g| {
+        (
+            std::cmp::Reverse(g.lines * (g.locations.len() - 1)),
+            g.locations[0].clone(),
+        )
+    });
+    match format {
+        AdoptionFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({"schema_version":1,"groups":duplicates})
+            )?
+        ),
+        AdoptionFormat::Pretty => {
+            for group in duplicates {
+                println!(
+                    "{} ({} lines each) {}",
+                    group.kind,
+                    group.lines,
+                    group.locations.join(", ")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn repository_roots(parent: &Path) -> Result<Vec<PathBuf>> {
     let mut roots = fs::read_dir(parent)
         .with_context(|| format!("could not read {}", parent.display()))?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir() && path.join(".git").exists())
+        .filter(|path| !path.is_symlink() && path.is_dir() && path.join(".git").exists())
         .collect::<Vec<_>>();
     roots.sort();
     if roots.is_empty() && parent.join(".git").exists() {

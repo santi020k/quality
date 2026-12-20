@@ -15,6 +15,7 @@ mod commit_rules;
 mod config;
 mod deploy;
 mod diagnostics;
+mod environment;
 mod gh;
 mod git;
 mod github_workflow;
@@ -93,7 +94,10 @@ fn run_command() -> Result<bool> {
             );
             Ok(true)
         }
-        Command::Instructions { format } => {
+        Command::Instructions {
+            format,
+            write: false,
+        } => {
             match format {
                 InstructionsFormat::Agents => {
                     print!("{}", include_str!("../templates/agent-instructions.md"))

@@ -34,27 +34,39 @@ pub fn build(
             tasks.entry(task).or_default().insert(package);
         }
     }
-    for (task, packages) in tasks {
-        let turbo = program(root, Path::new("turbo"), root)
-            .context("Turbo is not installed; install the repository's dependencies first")?;
-        let mut args = vec!["run".to_owned(), task];
-        args.extend(packages.iter().map(|package| format!("--filter={package}")));
-        println!("Building: turbo {}", args.join(" "));
-        let mut command = Command::new(turbo);
-        command
-            .args(&args)
-            .current_dir(root)
-            .env("PATH", search_path(root, root)?)
-            .stdin(Stdio::null());
-        let status = AnalyzerProcess::spawn(command)
-            .context("could not start Turbo")?
-            .wait()?;
-        if !status.success() {
-            eprintln!("The build failed with {status}. Nothing was deployed.");
-            return Ok(false);
+    let started = Instant::now();
+    let planned = !tasks.is_empty();
+    let result = (|| -> Result<bool> {
+        for (task, packages) in tasks {
+            let turbo = program(root, Path::new("turbo"), root)
+                .context("Turbo is not installed; install the repository's dependencies first")?;
+            let mut args = vec!["run".to_owned(), task];
+            args.extend(packages.iter().map(|package| format!("--filter={package}")));
+            println!("Building: turbo {}", args.join(" "));
+            let mut command = Command::new(turbo);
+            command
+                .args(&args)
+                .current_dir(root)
+                .env("PATH", search_path(root, root)?)
+                .stdin(Stdio::null());
+            let status = AnalyzerProcess::spawn(command)
+                .context("could not start Turbo")?
+                .wait()?;
+            if !status.success() {
+                eprintln!("The build failed with {status}. Nothing was deployed.");
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })();
+    if planned {
+        super::timing::build(selected, started.elapsed(), matches!(result, Ok(true)));
+    } else {
+        for id in selected {
+            super::timing::skipped("build", id, "no-build-task");
         }
     }
-    Ok(true)
+    result
 }
 
 #[derive(Clone, Debug)]
@@ -160,9 +172,13 @@ impl Deployment<'_> {
         } else {
             target.steps.clone()
         };
-        for step in &steps {
+        for (number, step) in steps.iter().enumerate() {
             println!("[{id}] > {}", step.label());
-            if let Err(error) = self.step(id, step) {
+            if let Err(error) =
+                super::timing::measure(&format!("publish-{}", number + 1), id, || {
+                    self.step(id, step)
+                })
+            {
                 println!("[{id}] {error:#}");
                 return Outcome::Failed(format!("{}: {error:#}", step.label()));
             }
@@ -172,7 +188,9 @@ impl Deployment<'_> {
             // environment.
             if self.plan.environment == PRODUCTION {
                 let log = |message: &str| println!("[{id}] {message}");
-                if let Err(error) = super::check::run(check, &self.plan.head, log) {
+                if let Err(error) = super::timing::measure("verify", id, || {
+                    super::check::run(check, &self.plan.head, log)
+                }) {
                     println!("[{id}] {error:#}");
                     return Outcome::Failed(format!("deployed, but its check failed: {error:#}"));
                 }
@@ -181,7 +199,9 @@ impl Deployment<'_> {
             }
         }
         if let Some(github) = &self.github {
-            if let Err(error) = github.record(id, &self.plan.head) {
+            if let Err(error) =
+                super::timing::measure("record", id, || github.record(id, &self.plan.head))
+            {
                 println!("[{id}] {error:#}");
                 return Outcome::Failed(format!(
                     "deployed, but not recorded, so the next run deploys it again: {error:#}"

@@ -221,3 +221,30 @@ fn repositories_audit_can_fail_on_missing_toolchain() {
     assert_eq!(strict.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&strict.stdout).contains("missing: swiftlint"));
 }
+
+#[test]
+fn duplicates_identify_shared_scripts_without_printing_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["first", "second"] {
+        let root = dir.path().join(name);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"build":"echo private"}}"#,
+        )
+        .unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path().join("first"), dir.path().join("alias")).unwrap();
+    let out = crate::support::quality(
+        dir.path(),
+        &["repositories", "duplicates", "--format", "json"],
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("first/package.json#build") && text.contains("second/package.json#build"),
+        "{out:?}"
+    );
+    assert!(!text.contains("private"));
+    assert!(!text.contains("alias/"));
+}

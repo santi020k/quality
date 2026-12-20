@@ -243,3 +243,48 @@ fn write_launcher(path: &Path, event: &str) -> Result<()> {
     crate::atomic::write_executable(path, script.as_bytes())
         .with_context(|| format!("could not write {}", path.display()))
 }
+
+/// Respect an alternate index selected by Git when committing a subset of files.
+fn hook_git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+pub fn index_snapshot(root: &Path) -> Option<Vec<u8>> {
+    hook_git(root, &["ls-files", "--stage", "-z"])
+}
+
+pub fn check_recovery(root: &Path, before: &[u8]) {
+    if index_snapshot(root).as_deref() != Some(before) {
+        eprintln!(
+            "quality: staged files differ from the original index or cannot be verified. Inspect `git diff --cached` before retrying."
+        );
+    }
+    if let Some(index) = hook_git(root, &["rev-parse", "--git-path", "index"]) {
+        let lock = root.join(format!(
+            "{}.lock",
+            String::from_utf8_lossy(&index).trim_end()
+        ));
+        if lock.exists() {
+            eprintln!(
+                "quality: index lock {}. Wait for active Git operations before retrying.",
+                lock.display()
+            );
+        }
+    }
+    if let Some(stashes) = hook_git(root, &["stash", "list", "--format=%H %s"]) {
+        if let Some((id, _)) = String::from_utf8_lossy(&stashes)
+            .lines()
+            .filter(|l| l.contains("lint-staged automatic backup"))
+            .find_map(|l| l.split_once(' '))
+        {
+            eprintln!(
+                "quality: inspect candidate `git stash show -p {id}`. Only for a matching backup, restore in a clean checkout with `git stash apply --index {id}`."
+            );
+        }
+    }
+}
