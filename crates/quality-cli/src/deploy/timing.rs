@@ -11,7 +11,31 @@ use serde_json::{Value, json};
 
 use super::plan::DeployPlan;
 
-fn emit(event: Value) {
+fn emit(mut event: Value) {
+    for (key, var) in [
+        ("repository", "GITHUB_REPOSITORY"),
+        ("workflow", "GITHUB_WORKFLOW"),
+        ("revision", "GITHUB_SHA"),
+        ("cache", "QUALITY_DEPLOY_CACHE"),
+    ] {
+        if let Ok(value) = std::env::var(var) {
+            if !value.is_empty()
+                && value.len() <= 200
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" ._-/:".contains(&b))
+                && (key != "cache" || matches!(value.as_str(), "hit" | "miss"))
+            {
+                event[key] = json!(value);
+            }
+        }
+    }
+    if let Some(n) = std::env::var("GITHUB_RUN_ATTEMPT")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+    {
+        event["attempt"] = json!(n);
+    }
     static WRITER: Mutex<()> = Mutex::new(());
     let _lock = WRITER.lock().unwrap_or_else(|err| err.into_inner());
     for variable in ["QUALITY_DEPLOY_TIMINGS", "GITHUB_STEP_SUMMARY"] {

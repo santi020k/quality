@@ -46,6 +46,7 @@ test("documentation after a verified release uses its exact main source SHA", as
   const result = await deploymentEligibility(context, fixture());
   assert.equal(result.eligible, true);
   assert.equal(result.sha, sha);
+  assert.equal(result.exact, false);
   assert.equal(result.tag, "v2.0.0");
 });
 
@@ -209,7 +210,7 @@ test("the plan selects the site from its inputs, and the deploy job only carries
   );
   assert.match(plan, /fetch-depth: 0/);
   assert.match(plan, /deploy: \$\{\{ steps\.plan\.outputs\.site \}\}/);
-  assert.equal(plan.match(/if: steps\.release\.outputs\.eligible == 'true'/g)?.length, 4);
+  assert.equal(plan.match(/if: steps\.release\.outputs\.eligible == 'true'/g)?.length, 5);
   assert.match(plan, /if \[ "\$FORCE" = true \]; then\n {12}args\+=\(--force\)/);
   // The deploy job has no history, so it deploys what the plan job selected.
   assert.doesNotMatch(jobs.deploy, /fetch-depth/);
@@ -228,4 +229,26 @@ test("every main push plans a replacement when a newer source commit supersedes 
     /^ {4}(?:paths|paths-ignore):/m,
     "README or Rust updates must still plan the current main SHA after superseding a documentation build",
   );
+});
+
+test("only the verified tag itself uses the attested binary", async () => {
+  const current = await deploymentEligibility(
+    context,
+    fixture({
+      [`/repos/${repository}/commits/${versionRef}`]: { sha },
+      [`/repos/${repository}/compare/${sha}...${sha}`]: { status: "identical" },
+      [`/repos/${repository}/actions/workflows/release.yml/runs?head_sha=${sha}&status=success&per_page=100`]: {
+        workflow_runs: [{ ...verifiedRun, head_sha: sha }],
+      },
+    }),
+  );
+  assert.equal(current.exact, true);
+  const { jobs, workflow } = workflowJobs();
+  assert.equal(jobs.plan.match(/outputs\.exact != 'true'/g)?.length, 3);
+  assert.match(
+    jobs.plan,
+    /outputs\.exact == 'true'[\s\S]*sha256sum[\s\S]*gh attestation verify[\s\S]*--source-digest "\$SOURCE_SHA"[\s\S]*--signer-workflow[\s\S]*tar -xzf/,
+  );
+  assert.match(jobs.plan, /deploy cache-key --dependency wrangler/);
+  assert.equal(workflow.match(/needs\.plan\.outputs\.toolchain/g)?.length, 2);
 });

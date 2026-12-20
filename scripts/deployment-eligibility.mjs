@@ -52,7 +52,13 @@ export async function deploymentEligibility({ repository, sha, version }, api) {
   if (!verified) {
     return { eligible: false, reason: `Waiting for successful Release verification of ${tag}.` };
   }
-  return { eligible: true, sha, tag, reason: `Deploying documentation for verified release ${tag}.` };
+  return {
+    eligible: true,
+    exact: tagged.sha === sha,
+    sha,
+    tag,
+    reason: `Deploying documentation for verified release ${tag}.`,
+  };
 }
 
 export async function githubApi(path, { token, baseUrl = "https://api.github.com", request = fetch }) {
@@ -82,7 +88,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       },
       (path) => githubApi(path, { token: process.env.GH_TOKEN }),
     );
-    await appendFile(process.env.GITHUB_OUTPUT, `eligible=${result.eligible}\nsha=${result.sha ?? ""}\n`);
+    await appendFile(
+      process.env.GITHUB_OUTPUT,
+      `eligible=${result.eligible}\nsha=${result.sha ?? ""}\ntag=${result.tag ?? ""}\nexact=${result.exact ?? false}\n`,
+    );
     process.stdout.write(`${result.reason}\n`);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : "Deployment verification failed."}\n`);

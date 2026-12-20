@@ -1,0 +1,65 @@
+name: Check pull request title
+description: Check the squash title against the base revision's commit rules on Linux.
+inputs:
+  installation:
+    description: Use cli for the verified release archive or npm for the exact npm package.
+    default: cli
+  quality-version:
+    description: Exact version. Defaults to the trusted checkout's .quality-version.
+    default: ""
+  node-version:
+    description: Node release for npm. Use an empty value to read .nvmrc.
+    default: "24"
+  rules:
+    description: Sparse checkout patterns for the base policy.
+    default: |
+      /.commitlintrc.json
+      /.quality-version
+runs:
+  using: composite
+  steps:
+    - name: Require a pull request or a manual branch check
+      shell: bash
+      run: |
+        [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.base.sha || github.sha }}
+        persist-credentials: false
+        sparse-checkout: ${{ inputs.rules }}
+        sparse-checkout-cone-mode: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      if: inputs.installation == 'npm'
+      with:
+        node-version: ${{ inputs.node-version }}
+        node-version-file: ${{ inputs.node-version == '' && '.nvmrc' || '' }}
+        package-manager-cache: "false"
+    - name: Validate the title
+      shell: bash
+      env:
+        INSTALLATION: ${{ inputs.installation }}
+        VERSION: ${{ inputs.quality-version }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}
+      run: |
+        set -euo pipefail
+        if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          PR_TITLE=$(gh pr view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
+        fi
+        unset GH_TOKEN
+        [[ -n "$PR_TITLE" ]]
+        if [[ -z "$VERSION" ]]; then VERSION=$(cat .quality-version); fi
+        VERSION="${VERSION#v}"
+        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+        case "$INSTALLATION" in
+          cli)
+            export QUALITY_INSTALL_DIR
+            QUALITY_INSTALL_DIR=$(mktemp -d)
+            sh "$GITHUB_ACTION_PATH/../../install.sh" santi020k/quality "v$VERSION"
+            cli=("$QUALITY_INSTALL_DIR/quality")
+            ;;
+          npm) cli=(npm exec --yes --package "@santi020k/quality@$VERSION" -- quality) ;;
+          *) echo "::error::Expected cli or npm"; exit 1 ;;
+        esac
+        [[ "$( "${cli[@]}" --version )" == "quality $VERSION" ]]
+        "${cli[@]}" commit check --message="$PR_TITLE"

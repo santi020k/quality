@@ -8,6 +8,7 @@ mod artifact;
 mod check;
 mod github;
 mod graph;
+mod history;
 mod lockfile;
 mod plan;
 mod run;
@@ -34,6 +35,31 @@ const SHOWN_UNUSED: usize = 5;
 
 /// Returns whether everything that was asked for succeeded.
 pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool> {
+    if let DeployCommand::CacheKey {
+        importer,
+        dependency,
+    } = command
+    {
+        println!("{}", lockfile::cache::key(root, &importer, &dependency)?);
+        return Ok(true);
+    }
+    if let DeployCommand::History {
+        files,
+        repository,
+        workflow,
+        limit,
+        format,
+    } = command
+    {
+        return history::run(
+            root,
+            &files,
+            repository.as_deref(),
+            &workflow,
+            limit,
+            format,
+        );
+    }
     if let DeployCommand::Artifact {
         operation,
         directory,
@@ -50,7 +76,9 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
         .as_ref()
         .and_then(|release| release.repository.as_deref());
     match command {
-        DeployCommand::Artifact { .. } => unreachable!(),
+        DeployCommand::CacheKey { .. }
+        | DeployCommand::Artifact { .. }
+        | DeployCommand::History { .. } => unreachable!(),
         DeployCommand::Plan {
             selection,
             head,

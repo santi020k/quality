@@ -243,8 +243,8 @@ jobs:
       - name: Install Quality
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
-            https://raw.githubusercontent.com/santi020k/quality/v4.4.0/install.sh \
-            | sh -s -- santi020k/quality v4.4.0
+            https://raw.githubusercontent.com/santi020k/quality/v4.5.0/install.sh \
+            | sh -s -- santi020k/quality v4.5.0
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Find what changed
@@ -397,3 +397,54 @@ publishing, live checks and recording separately. Use Actions step times for
 upload and download, and the setup action summary for installation and cache
 hits. Compare successful deployments of the same target and keep skipped runs
 separate.
+
+## Compare deployment history
+
+Give `quality deploy history` timing files in chronological order. Set
+`QUALITY_DEPLOY_CACHE` to `hit` or `miss` when you know which state applied.
+GitHub runs supply repository, workflow, SHA and attempt automatically.
+Local files work offline. To include Actions timings, sign into `gh` with
+read access to Actions and map each workflow to its target.
+
+```sh
+quality deploy history yesterday.jsonl today.jsonl
+quality deploy history --repository owner/project --workflow ci=ci.yml \
+  --workflow website=deploy-website.yml --limit 30 --format json
+```
+
+The limit counts completed main runs per workflow. Use `ci` for a workflow
+that only validates. The report separates summed runner time from elapsed
+time through the job containing a recognized publish step. It estimates
+hosted phases from standard step names. Review unfamiliar labels and use
+local timings to distinguish live checks or cache results that Actions
+doesn't report separately. A successful run with no recognized publish step
+is counted as skipped for deployment timing.
+
+Each phase shows the median and nearest-rank p95 in milliseconds for
+successful samples, with separate counts for skips, failures and retries.
+After 20 successes it compares medians for the last two groups of ten.
+Repeated phases on the same repository and SHA across workflows are
+candidates for review. Check that their inputs and trust boundaries match.
+
+## Reuse a locked tool install
+
+`quality deploy cache-key --dependency wrangler --importer .` fingerprints a
+direct pnpm v9 lockfile dependency, including its resolved transitive and
+optional packages, integrity, runtime configuration and package manager.
+Combine the digest with the runner OS, architecture, Node version and install
+flags. Cache only that filtered installation. Missing registry integrity or
+an unresolved edge fails the command. Build local workspace packages from
+their own sources.
+
+## Share a website build
+
+After checkout, set up Quality and use `actions/setup-pnpm` with
+`working-directory: apps/website` and `playwright-browsers: chromium`.
+`actions/verify-website` builds `packages/*` and `apps/website`, runs
+`check:seo` at the root, then runs the website tests, `test:e2e:built` and
+a Worker dry run. Pass its `artifact-id` and `digest` outputs through the
+trusted build job to `actions/restore-website` in the same workflow run.
+Check out the same SHA and install Quality there first. Restore verifies
+the full directory and current main ref before any production secret step.
+Set `allow-release-tag` only for manual rollback from a version tag.
+Keep the environment approval and live revision check in the caller.

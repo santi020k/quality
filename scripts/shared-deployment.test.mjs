@@ -50,3 +50,33 @@ test("the lean install passes one selector and opts out of lifecycle scripts onl
   assert.match(action, /pnpm --filter="\$INSTALL_FILTER" --fail-if-no-match "\$\{args\[@\]\}"/);
   assert.match(action, /if \[\[ "\$IGNORE_SCRIPTS" == true \]\]; then\n +args\+=\(--ignore-scripts\)/);
 });
+
+const composite = (name) => readFileSync(new URL(`../actions/${name}/action.yml`, import.meta.url), "utf8");
+
+test("shared checks preserve base policy, development scope and dependency severity", () => {
+  const title = composite("check-pr-title");
+  assert.match(title, /pull_request\.base\.sha \|\| github\.sha/);
+  assert.match(title, /persist-credentials: false/);
+  assert.match(title, /commit check --message="\$PR_TITLE"/);
+  assert.doesNotMatch(title, /pull_request_target|pull_request\.head/);
+  const oidc = composite("check-infisical");
+  assert.match(oidc, /method: oidc[\s\S]*env-slug: dev[\s\S]*secret-path: \/\n[\s\S]*recursive: true/);
+  assert.match(oidc, /export-type: file[\s\S]*if: always\(\)[\s\S]*rm -f/);
+  assert.match(composite("check-dependencies"), /fail-on-severity: moderate/);
+});
+
+test("website handoff uses the verified job outputs before credentials", () => {
+  const qualify = composite("verify-website");
+  const restore = composite("restore-website");
+  assert.match(
+    qualify,
+    /check:seo[\s\S]*test:e2e:built[\s\S]*wrangler deploy --dry-run[\s\S]*artifact create apps\/website\/dist[\s\S]*include-hidden-files: true/,
+  );
+  assert.match(restore, /artifact-ids: \$\{\{ inputs.artifact-id \}\}/);
+  assert.match(
+    restore,
+    /QUALITY_ARTIFACT_DIGEST: \$\{\{ inputs.digest \}\}[\s\S]*artifact verify apps\/website\/dist[\s\S]*gh api[\s\S]*"\$current" == "\$GITHUB_SHA"/,
+  );
+  assert.match(restore, /workflow_dispatch && "\$GITHUB_REF" == refs\/tags\/v/);
+  assert.doesNotMatch(qualify + restore, /secrets\.|CLOUDFLARE_API_TOKEN/);
+});
