@@ -39,6 +39,7 @@ words = [
     "feff",
     "fflate",
     "filesize",
+    "fromdateiso", # jq timestamp conversion
     "getrandom",
     "ghostty",
     "gitdir",

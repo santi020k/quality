@@ -32,9 +32,29 @@ jobs:
       # rules for its own title, and no code from it runs. quality.yml is left out: the
       # published release rejects settings newer than itself, so keep commit rules in
       # package.json or .commitlintrc.
+      - name: Resolve the pull request base revision
+        id: policy
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) ;;
+            workflow_dispatch)
+              [[ "$GITHUB_REF_TYPE" == branch ]] || exit 1
+              pr=$(gh pr view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json baseRefOid,title)
+              BASE=$(jq -er '.baseRefOid' <<< "$pr")
+              title=$(jq -er '.title | @base64' <<< "$pr")
+              echo "title=$title" >> "$GITHUB_OUTPUT"
+              ;;
+            *) exit 1 ;;
+          esac
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ steps.policy.outputs.base }}
           persist-credentials: false
           sparse-checkout: |
             /package.json
@@ -48,10 +68,10 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           QUALITY_RANGE: ${{ inputs.quality-range }}
-          GH_TOKEN: ${{ github.token }}
+          ENCODED_TITLE: ${{ steps.policy.outputs.title }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            PR_TITLE=$(gh pr view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
+            PR_TITLE=$(printf '%s' "$ENCODED_TITLE" | base64 --decode)
           fi
           # `--message=` keeps a title that starts with "-" from being read as an option.
           if ! npm exec --yes --package "@santi020k/quality@${QUALITY_RANGE}" -- quality commit check --message="$PR_TITLE"; then

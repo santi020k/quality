@@ -3,6 +3,12 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.5.0
+
+### Minor Changes
+
+- Compare deployment history, suggest shared checks, verify website artifacts and key tool caches by locked dependencies.
+
 ## 4.4.0
 
 ### Minor Changes

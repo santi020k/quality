@@ -1,0 +1,80 @@
+name: Check pull request title
+description: Check the squash title against the base revision's commit rules on Linux.
+inputs:
+  installation:
+    description: Use cli for the verified release archive or npm for the exact npm package.
+    default: cli
+  quality-version:
+    description: Exact version. Defaults to the trusted checkout's .quality-version.
+    default: ""
+  node-version:
+    description: Node release for npm. Use an empty value to read .nvmrc.
+    default: "24"
+  rules:
+    description: Sparse checkout patterns for the base policy.
+    default: |
+      /.commitlintrc.json
+      /.quality-version
+runs:
+  using: composite
+  steps:
+    - name: Resolve the pull request base revision
+      id: policy
+      shell: bash
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}
+      run: |
+        case "$GITHUB_EVENT_NAME" in
+          pull_request) ;;
+          workflow_dispatch)
+            [[ "$GITHUB_REF_TYPE" == branch ]] || exit 1
+            pr=$(gh pr view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json baseRefOid,title)
+            BASE=$(jq -er '.baseRefOid' <<< "$pr")
+            title=$(jq -er '.title | @base64' <<< "$pr")
+            echo "title=$title" >> "$GITHUB_OUTPUT"
+            ;;
+          *) exit 1 ;;
+        esac
+        [[ "$BASE" =~ ^[a-f0-9]{40}$ ]] || exit 1
+        echo "base=$BASE" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ steps.policy.outputs.base }}
+        persist-credentials: false
+        sparse-checkout: ${{ inputs.rules }}
+        sparse-checkout-cone-mode: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      if: inputs.installation == 'npm'
+      with:
+        node-version: ${{ inputs.node-version }}
+        node-version-file: ${{ inputs.node-version == '' && '.nvmrc' || '' }}
+        package-manager-cache: "false"
+    - name: Validate the title
+      shell: bash
+      env:
+        INSTALLATION: ${{ inputs.installation }}
+        VERSION: ${{ inputs.quality-version }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        ENCODED_TITLE: ${{ steps.policy.outputs.title }}
+      run: |
+        set -euo pipefail
+        if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          PR_TITLE=$(printf '%s' "$ENCODED_TITLE" | base64 --decode)
+        fi
+        [[ -n "$PR_TITLE" ]] || exit 1
+        if [[ -z "$VERSION" ]]; then VERSION=$(cat .quality-version); fi
+        VERSION="${VERSION#v}"
+        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+        case "$INSTALLATION" in
+          cli)
+            export QUALITY_INSTALL_DIR
+            QUALITY_INSTALL_DIR=$(mktemp -d)
+            sh "$GITHUB_ACTION_PATH/../../install.sh" santi020k/quality "v$VERSION"
+            cli=("$QUALITY_INSTALL_DIR/quality")
+            ;;
+          npm) cli=(npm exec --yes --package "@santi020k/quality@$VERSION" -- quality) ;;
+          *) echo "::error::Expected cli or npm"; exit 1 ;;
+        esac
+        [[ "$( "${cli[@]}" --version )" == "quality $VERSION" ]] || exit 1
+        "${cli[@]}" commit check --message="$PR_TITLE"

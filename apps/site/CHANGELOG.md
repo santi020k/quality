@@ -1,5 +1,11 @@
 # @quality/site
 
+## 0.7.4
+
+### Patch Changes
+
+- Document deployment timing, verified release binaries and shared workflow actions.
+
 ## 0.7.3
 
 ### Patch Changes

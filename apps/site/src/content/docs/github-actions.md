@@ -30,10 +30,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v4.4.0
+      - uses: santi020k/quality@v4.5.0
         id: quality
         with:
-          version: v4.4.0
+          version: v4.5.0
           changed-only: true
           report-level: warning
           fail-level: warning
@@ -50,7 +50,7 @@ jobs:
 
 Omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v4.4.0`);
+(for example `v4.5.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
 to follow the latest release. Downloaded and cached exact-version binaries are
 checked with `quality --version` before checks run.
@@ -82,7 +82,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v4.4.0
+- uses: santi020k/quality@v4.5.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -113,7 +113,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.4.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.5.0 --locked'
 ```
 
 The generated workflow:
@@ -313,7 +313,7 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v4.4.0
+      quality-version: v4.5.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       cache-save: default-branch
@@ -513,3 +513,26 @@ the frozen lockfile. Use `install-ignore-scripts: "true"` only after testing
 that every deployment and smoke check works without lifecycle scripts.
 The build job keeps its normal dependency installation. The setup summary
 shows elapsed time and reported cache hits.
+
+## Share individual checks
+
+Run `quality repositories duplicates --root .. --format json` to find exact
+duplicates and suggested replacements. Suggestions identify files for review
+without printing their contents. Pin actions to a reviewed release commit.
+
+- `santi020k/quality/actions/check-pr-title` reads the base branch rules and
+  `.quality-version`. Use `installation: npm` and `quality-version` for an
+  explicit npm release. Set `rules` to the original sparse checkout patterns.
+  The action supports pull requests and manual branch checks. Keep label
+  conditions on the caller step. Grant contents read access and, for manual runs,
+  pull request read access. A manual check resolves the pull request from its
+  branch and checks out the base revision returned by GitHub.
+- `santi020k/quality/actions/check-infisical` needs `identity-id` and
+  `project-slug`, plus `id-token: write` on a dedicated development job.
+  It checks recursive access to `/` in `dev` and removes the temporary file.
+  Preserve your protected environment and confirm the identity permits that job.
+- `santi020k/quality/actions/check-dependencies` checks new dependencies at
+  moderate severity on pull requests. Keep custom license and advisory rules
+  in their existing jobs.
+
+See [Deployments](../deployments/) for the website build and restore actions.

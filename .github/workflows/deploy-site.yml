@@ -40,9 +40,11 @@ jobs:
       contents: read
       actions: read
       deployments: read
+      attestations: read
     outputs:
       deploy: ${{ steps.plan.outputs.site }}
       sha: ${{ steps.release.outputs.sha }}
+      toolchain: ${{ steps.plan.outputs.toolchain }}
     steps:
       # workflow_run uses the current default-branch SHA. Bind it once so docs
       # merged during a release can deploy after that release is verified.
@@ -60,11 +62,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/deployment-eligibility.mjs
-      # Build Quality from this commit, so quality.yml never needs a newer release.
+      - name: Verify the release CLI for this exact revision
+        if: steps.release.outputs.eligible == 'true' && steps.release.outputs.exact == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          SOURCE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          asset=quality-x86_64-unknown-linux-gnu.tar.gz
+          dir=$(mktemp -d)
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+            --pattern "$asset" --pattern "$asset.sha256"
+          (
+            cd "$dir"
+            test "$(sha256sum "$asset")" = "$(cat "$asset.sha256")"
+            gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" \
+              --source-digest "$SOURCE_SHA" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+            tar -xzf "$asset" quality
+          )
+          mkdir -p target/debug
+          install -m 755 "$dir/quality" target/debug/quality
+          test "$(target/debug/quality --version)" = "quality ${TAG#v}"
+      # Later main revisions may require behavior missing from the last release.
       - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
-        if: steps.release.outputs.eligible == 'true'
+        if: steps.release.outputs.eligible == 'true' && steps.release.outputs.exact != 'true'
       - name: Restore Rust build cache
-        if: steps.release.outputs.eligible == 'true'
+        if: steps.release.outputs.eligible == 'true' && steps.release.outputs.exact != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -74,7 +98,7 @@ jobs:
           key: deploy-site-rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: deploy-site-rust-${{ runner.os }}-
       - name: Build Quality
-        if: steps.release.outputs.eligible == 'true'
+        if: steps.release.outputs.eligible == 'true' && steps.release.outputs.exact != 'true'
         run: cargo build --locked --package quality
       - name: Find what changed since the last deployment
         id: plan
@@ -83,6 +107,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
         run: |
+          key=$(target/debug/quality deploy cache-key --dependency wrangler)
+          echo "toolchain=$key" >> "$GITHUB_OUTPUT"
           args=(deploy plan --target site --github-output)
           if [ "$FORCE" = true ]; then
             args+=(--force)
@@ -134,7 +160,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .deploy/wrangler-toolchain.tgz
-          key: quality-deploy-toolchain-v1-${{ runner.os }}-node-24-${{ hashFiles('pnpm-lock.yaml') }}
+          key: quality-deploy-toolchain-v2-${{ runner.os }}-${{ runner.arch }}-node-24-${{ needs.plan.outputs.toolchain }}
       - uses: ./actions/setup-pnpm
         if: steps.deploy-toolchain-cache.outputs.cache-hit != 'true'
         with:
@@ -144,11 +170,11 @@ jobs:
         if: steps.deploy-toolchain-cache.outputs.cache-hit != 'true'
         run: |
           pnpm --frozen-lockfile --ignore-scripts \
-            --filter @quality/monorepo install
+            --filter '@quality/monorepo>wrangler' --fail-if-no-match install
           expected_wrangler_version="$(node -p "require('./package.json').devDependencies.wrangler")"
           test "$(node_modules/.bin/wrangler --version)" = "$expected_wrangler_version"
           mkdir -p .deploy
-          tar -czf .deploy/wrangler-toolchain.tgz package.json node_modules
+          tar -czf .deploy/wrangler-toolchain.tgz node_modules
       - name: Verify prepared deploy toolchain
         run: |
           test -s .deploy/wrangler-toolchain.tgz
@@ -192,7 +218,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .deploy/wrangler-toolchain.tgz
-          key: quality-deploy-toolchain-v1-${{ runner.os }}-node-24-${{ hashFiles('pnpm-lock.yaml') }}
+          key: quality-deploy-toolchain-v2-${{ runner.os }}-${{ runner.arch }}-node-24-${{ needs.plan.outputs.toolchain }}
           fail-on-cache-miss: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:

@@ -1,0 +1,41 @@
+name: Verify and upload a workspace website
+description: Build the workspace, audit metadata and exercise the built site before recording its digest.
+outputs:
+  digest:
+    description: Trusted digest from Quality for this revision and run.
+    value: ${{ steps.evidence.outputs.digest }}
+  artifact-id:
+    description: Immutable upload ID.
+    value: ${{ steps.upload.outputs.artifact-id }}
+runs:
+  using: composite
+  steps:
+    - name: Build packages and website
+      shell: bash
+      run: |
+        pnpm --filter './packages/*' --fail-if-no-match run build
+        pnpm --dir apps/website run build
+    - name: Audit website metadata
+      shell: bash
+      run: pnpm run check:seo
+    - name: Test the website
+      shell: bash
+      run: pnpm --dir apps/website run test
+    - name: Exercise the built website
+      shell: bash
+      run: pnpm --dir apps/website run test:e2e:built
+    - name: Check the Worker bundle without deploying
+      shell: bash
+      run: pnpm --dir apps/website exec wrangler deploy --dry-run
+    - name: Bind the website to this revision and run
+      id: evidence
+      shell: bash
+      run: quality deploy artifact create apps/website/dist
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      id: upload
+      with:
+        name: verified-website
+        path: apps/website/dist/
+        include-hidden-files: true
+        if-no-files-found: error
+        retention-days: 1

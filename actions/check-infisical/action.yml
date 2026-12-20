@@ -1,0 +1,26 @@
+name: Check development Infisical access
+description: Exercise the caller's development OIDC identity in a dedicated job.
+inputs:
+  identity-id:
+    description: Development identity from the caller.
+    required: true
+  project-slug:
+    description: Infisical project from the caller.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+      with:
+        method: oidc
+        identity-id: ${{ inputs.identity-id }}
+        project-slug: ${{ inputs.project-slug }}
+        env-slug: dev
+        secret-path: /
+        recursive: true
+        export-type: file
+        file-output-path: /quality-infisical.env
+    - name: Remove the temporary secrets file
+      if: always()
+      shell: bash
+      run: rm -f "$GITHUB_WORKSPACE/quality-infisical.env"

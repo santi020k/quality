@@ -422,6 +422,32 @@ pub enum ArtifactOperation {
 
 #[derive(Debug, Subcommand)]
 pub enum DeployCommand {
+    /// Fingerprint a single frozen pnpm deployment dependency and its transitive graph.
+    CacheKey {
+        /// Lockfile importer directory.
+        #[arg(long, default_value = ".")]
+        importer: String,
+        /// Direct registry package, for example wrangler.
+        #[arg(long)]
+        dependency: String,
+    },
+    /// Summarize phase timings and repeated work across workflows on the same revision.
+    History {
+        /// Quality deployment timing logs, oldest first.
+        #[arg(value_name = "JSONL")]
+        files: Vec<PathBuf>,
+        /// Read main-branch workflow history using gh (opt in).
+        #[arg(long, value_name = "OWNER/REPO", requires = "workflow")]
+        repository: Option<String>,
+        /// Map a workflow to a target. Use ci=ci.yml for validation only.
+        #[arg(long, value_name = "TARGET=FILE.yml", requires = "repository")]
+        workflow: Vec<String>,
+        /// Number of completed runs per workflow.
+        #[arg(long, default_value_t=10,value_parser=clap::value_parser!(u8).range(1..=100))]
+        limit: u8,
+        #[arg(long, value_enum,default_value_t=CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
     /// Bind a site directory to this GitHub revision and workflow run, or verify it.
     Artifact {
         #[arg(value_enum)]

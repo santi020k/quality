@@ -1,4 +1,5 @@
 mod action_pins;
+mod suggestions;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -244,6 +245,7 @@ fn duplicates(parent: &Path, format: AdoptionFormat) -> Result<()> {
         lines: usize,
         locations: Vec<String>,
     }
+    let mut suggestions = Vec::new();
     let mut groups: BTreeMap<(&str, String), BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for root in repository_roots(parent)? {
         let repo = root.strip_prefix(parent)?.display().to_string();
@@ -270,6 +272,12 @@ fn duplicates(parent: &Path, format: AdoptionFormat) -> Result<()> {
             }
             let text = std::fs::read_to_string(&source)
                 .with_context(|| format!("cannot read {}", source.display()))?;
+            for replacement in suggestions::candidates(kind, &text) {
+                suggestions.push(suggestions::Suggestion {
+                    location: format!("{repo}/{}", path.display()),
+                    replacement,
+                });
+            }
             let mut add = |body: &str, suffix: &str| {
                 if !body.trim().is_empty() {
                     groups
@@ -294,6 +302,7 @@ fn duplicates(parent: &Path, format: AdoptionFormat) -> Result<()> {
             }
         }
     }
+    suggestions.sort_by(|a, b| a.location.cmp(&b.location));
     let mut duplicates: Vec<_> = groups
         .into_iter()
         .filter(|(_, repos)| repos.len() > 1)
@@ -313,10 +322,16 @@ fn duplicates(parent: &Path, format: AdoptionFormat) -> Result<()> {
         AdoptionFormat::Json => println!(
             "{}",
             serde_json::to_string_pretty(
-                &serde_json::json!({"schema_version":1,"groups":duplicates})
+                &serde_json::json!({"schema_version":1,"groups":duplicates,"suggestions":suggestions})
             )?
         ),
         AdoptionFormat::Pretty => {
+            for suggestion in suggestions {
+                println!(
+                    "{}: consider {}",
+                    suggestion.location, suggestion.replacement
+                );
+            }
             for group in duplicates {
                 println!(
                     "{} ({} lines each) {}",

@@ -3,6 +3,8 @@
 //! One lockfile covers the whole workspace, so treating it as a single input would
 //! redeploy everything for every dependency update.
 
+pub(super) mod cache;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
