@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -75,8 +76,58 @@ test("website handoff uses the verified job outputs before credentials", () => {
   assert.match(restore, /artifact-ids: \$\{\{ inputs.artifact-id \}\}/);
   assert.match(
     restore,
-    /QUALITY_ARTIFACT_DIGEST: \$\{\{ inputs.digest \}\}[\s\S]*artifact verify apps\/website\/dist[\s\S]*gh api[\s\S]*"\$current" == "\$GITHUB_SHA"/,
+    /QUALITY_ARTIFACT_DIGEST: \$\{\{ inputs.digest \}\}[\s\S]*artifact verify apps\/website\/dist[\s\S]*gh api[\s\S]*"\$current" != "\$GITHUB_SHA"/,
   );
   assert.match(restore, /workflow_dispatch && "\$GITHUB_REF" == refs\/tags\/v/);
   assert.doesNotMatch(qualify + restore, /secrets\.|CLOUDFLARE_API_TOKEN/);
+});
+
+test("website restore fails closed on missing outputs, changed refs and unauthorized rollback", () => {
+  const scripts = composite("restore-website")
+    .split("      run: |\n")
+    .slice(1)
+    .map((part) => part.split("\n    - ")[0]);
+  assert.equal(scripts.length, 2);
+  const [identity, restore] = scripts;
+  const sha = "a".repeat(40);
+  const tag = { GITHUB_REF: "refs/tags/v1.2.3", GITHUB_EVENT_NAME: "workflow_dispatch" };
+  // Check each guard even when the shell keeps running after a failed command.
+  const run = (script, overrides = {}) => {
+    const commands = [
+      'git() { echo "$CHECKOUT"; }',
+      'quality() { [[ "$VALID" == true ]]; }',
+      "jq() { echo fixture; }",
+      'gh() { echo "$CURRENT"; }',
+      script,
+    ];
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-c", commands.join("\n")], {
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_SHA: sha,
+        CHECKOUT: sha,
+        CURRENT: sha,
+        ID: "123",
+        DIGEST: "c".repeat(64),
+        VALID: "true",
+        ALLOW_TAG: "false",
+        ...overrides,
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.error, undefined);
+    return result.status;
+  };
+  assert.equal(run(identity), 0);
+  for (const invalid of [{ ID: "" }, { ID: "0" }, { ID: "12,13" }, { DIGEST: "bad" }, { CHECKOUT: "other" }]) {
+    assert.equal(run(identity, invalid), 1);
+  }
+  assert.equal(run(restore), 0);
+  assert.equal(run(restore, { VALID: "false" }), 1);
+  assert.equal(run(restore, { CURRENT: "other" }), 1);
+  assert.equal(run(restore, tag), 1);
+  assert.equal(run(restore, { ...tag, ALLOW_TAG: "true", GITHUB_EVENT_NAME: "push" }), 1);
+  assert.equal(run(restore, { ...tag, ALLOW_TAG: "true" }), 0);
+  assert.equal(run(restore, { ...tag, ALLOW_TAG: "true", CURRENT: "other" }), 1);
 });

@@ -47,10 +47,10 @@ runs:
           PR_TITLE=$(gh pr view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
         fi
         unset GH_TOKEN
-        [[ -n "$PR_TITLE" ]]
+        [[ -n "$PR_TITLE" ]] || exit 1
         if [[ -z "$VERSION" ]]; then VERSION=$(cat .quality-version); fi
         VERSION="${VERSION#v}"
-        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
         case "$INSTALLATION" in
           cli)
             export QUALITY_INSTALL_DIR
@@ -61,5 +61,5 @@ runs:
           npm) cli=(npm exec --yes --package "@santi020k/quality@$VERSION" -- quality) ;;
           *) echo "::error::Expected cli or npm"; exit 1 ;;
         esac
-        [[ "$( "${cli[@]}" --version )" == "quality $VERSION" ]]
+        [[ "$( "${cli[@]}" --version )" == "quality $VERSION" ]] || exit 1
         "${cli[@]}" commit check --message="$PR_TITLE"

@@ -19,8 +19,14 @@ runs:
         ID: ${{ inputs.artifact-id }}
         DIGEST: ${{ inputs.digest }}
       run: |
-        [[ "$ID" =~ ^[1-9][0-9]*$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
-        [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+        if ! [[ "$ID" =~ ^[1-9][0-9]*$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
+          echo "::error::Missing or invalid artifact ID or build digest."
+          exit 1
+        fi
+        if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+          echo "::error::The checkout differs from the build revision."
+          exit 1
+        fi
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         artifact-ids: ${{ inputs.artifact-id }}
@@ -33,10 +39,16 @@ runs:
         QUALITY_ARTIFACT_DIGEST: ${{ inputs.digest }}
         ALLOW_TAG: ${{ inputs.allow-release-tag }}
       run: |
-        quality deploy artifact verify apps/website/dist
+        quality deploy artifact verify apps/website/dist || exit 1
         if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-          [[ "$ALLOW_TAG" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/tags/v* ]]
+          if ! [[ "$ALLOW_TAG" == true && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::Expected main or an explicitly permitted manual release tag."
+            exit 1
+          fi
         fi
         ref=$(jq -rn --arg ref "$GITHUB_REF" '$ref | @uri')
         current=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
-        [[ "$current" == "$GITHUB_SHA" ]]
+        if [[ "$current" != "$GITHUB_SHA" ]]; then
+          echo "::error::The source ref moved after this build."
+          exit 1
+        fi
