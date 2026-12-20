@@ -229,6 +229,7 @@ fn check(root: &Path, args: CheckArgs) -> Result<bool> {
     let format = resolve_format(args.format, &config);
     let baseline_path = config.baseline_path(root);
     let settled = baseline::settlement(&baseline_path)?;
+    let has_baseline = baseline_path.exists();
     for note in crate::environment::worktrees(root) {
         eprintln!("quality: {note}");
     }
@@ -239,7 +240,8 @@ fn check(root: &Path, args: CheckArgs) -> Result<bool> {
         runner::Operation::Check,
         runner::FailurePolicy {
             // A baseline can suppress raw failures after the run.
-            stop_at: (args.fail_fast && !baseline_path.exists()).then_some(args.fail_level),
+            stop_at: (args.fail_fast && !has_baseline).then_some(args.fail_level),
+            strict_diagnostics: args.strict && !has_baseline,
             settles: &settled,
         },
         changes.as_ref(),
@@ -411,6 +413,7 @@ fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
         runner::Operation::Check,
         runner::FailurePolicy {
             stop_at: None,
+            strict_diagnostics: false,
             // Findings it records must not keep dependents from reporting theirs.
             settles: &baseline::recordable,
         },

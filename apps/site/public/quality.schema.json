@@ -35,7 +35,7 @@
             "properties": {
               "path": { "type": "string", "minLength": 1 },
               "package": { "type": "string", "minLength": 1 },
-              "version": { "type": "string", "minLength": 1 },
+              "version": { "type": "string", "pattern": "^[0-9]+[.][0-9]+[.][0-9]+(?:[-+][0-9A-Za-z.+-]+)?$" },
               "reason": { "type": "string", "minLength": 1 }
             }
           }

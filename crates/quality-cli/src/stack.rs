@@ -90,14 +90,14 @@ impl StackPolicy {
             anyhow::ensure!(
                 !pin.reason.trim().is_empty()
                     && !pin.package.trim().is_empty()
-                    && !pin.version.trim().is_empty()
+                    && crate::release::Version::parse(&pin.version).is_ok()
                     && !pin.path.contains(['\\', ':', '*'])
                     && pin
                         .path
                         .split('/')
                         .all(|part| !matches!(part, "" | "." | ".."))
                     && seen.insert((&pin.path, &pin.package, &pin.version)),
-                "stack exceptions need a unique manifest path, package, version and a reason"
+                "stack exceptions need a unique manifest path, package, exact semantic version and a reason"
             );
         }
         Ok(())
@@ -380,7 +380,9 @@ impl Repository {
                     dependencies.push(Dependency {
                         manifest: portable(path),
                         name: name.clone(),
-                        version: version.trim_start_matches(['^', '~', '=', 'v']).to_owned(),
+                        // Preserve ranges without a lockfile so a lower bound never matches
+                        // an exception for a single frozen release.
+                        version: version.trim_start_matches(['=', 'v']).to_owned(),
                         source: if from_catalog.is_some() && !catalogs.is_null() {
                             "pnpm-workspace.yaml".to_owned()
                         } else {
@@ -542,7 +544,7 @@ impl Repository {
             package: package.map(str::to_owned),
             version: version.to_owned(),
             source: source.to_owned(),
-            status: classify(tool, version),
+            status: classify(tool, version.trim_start_matches(['^', '~'])),
         };
         let mut found: BTreeSet<_> = self
             .dependencies

@@ -28,14 +28,17 @@ pub fn build(
     selected: &BTreeSet<String>,
 ) -> Result<bool> {
     let mut tasks: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut builds = BTreeSet::new();
     for id in selected {
         let target = &settings.targets[id];
         if let (Some(task), Some(package)) = (planner.build_task(target), &target.package) {
             tasks.entry(task).or_default().insert(package);
+            builds.insert(id.clone());
+        } else {
+            super::timing::skipped("build", id, "no-build-task");
         }
     }
     let started = Instant::now();
-    let planned = !tasks.is_empty();
     let result = (|| -> Result<bool> {
         for (task, packages) in tasks {
             let turbo = program(root, Path::new("turbo"), root)
@@ -59,12 +62,8 @@ pub fn build(
         }
         Ok(true)
     })();
-    if planned {
-        super::timing::build(selected, started.elapsed(), matches!(result, Ok(true)));
-    } else {
-        for id in selected {
-            super::timing::skipped("build", id, "no-build-task");
-        }
+    if !builds.is_empty() {
+        super::timing::build(&builds, started.elapsed(), matches!(result, Ok(true)));
     }
     result
 }

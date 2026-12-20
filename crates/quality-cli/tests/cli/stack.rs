@@ -334,3 +334,59 @@ fn frozen_versions_are_scoped_to_a_manifest_and_required_tools_fail_closed() {
     add("current");
     assert_eq!(stack_report(root).0, Some(1));
 }
+
+#[test]
+fn local_quality_counts_and_a_current_pin_cannot_hide_a_stale_lock() {
+    let repo = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(repo.path().join(name), text).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    write("quality.yml", "version: 1\nstack:\n  required: [quality]\n");
+    write(
+        "package.json",
+        &format!(r#"{{"devDependencies":{{"@santi020k/quality":"{version}"}}}}"#),
+    );
+    let (code, report) = stack_report(repo.path());
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(stack_tool(&report, "quality")["status"], "current");
+
+    write(".quality-version", version);
+    write(
+        "pnpm-lock.yaml",
+        "importers:\n  .:\n    devDependencies:\n      '@santi020k/quality':\n        version: 1.0.0\n",
+    );
+    let (code, report) = stack_report(repo.path());
+    assert_eq!(code, Some(1), "{report}");
+    let tool = stack_tool(&report, "quality");
+    assert_eq!(tool["status"], "outdated");
+    assert_eq!(tool["found"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn an_exception_needs_a_complete_version_and_an_exact_resolution() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+    let policy = "version: 1\nstack:\n  exceptions:\n    - {path: package.json, package: '@santi020k/lumen', version: '5.3.0', reason: frozen}\n";
+    write(
+        "package.json",
+        r#"{"dependencies":{"@santi020k/lumen":"^5.3.0"}}"#,
+    );
+    write("quality.yml", &policy.replace("5.3.0", "5"));
+    let invalid = quality(root, &["stack", "check"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("exact semantic version"));
+    write("quality.yml", policy);
+    let unlocked = quality(root, &["stack", "check"]);
+    assert!(!unlocked.status.success());
+    assert!(String::from_utf8_lossy(&unlocked.stderr).contains("unused stack exception"));
+    write(
+        "pnpm-lock.yaml",
+        "importers:\n  .:\n    dependencies:\n      '@santi020k/lumen':\n        version: 5.3.0\n",
+    );
+    let (code, report) = stack_report(root);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(
+        stack_tool(&report, "lumen")["found"][0]["exception"],
+        "frozen"
+    );
+}

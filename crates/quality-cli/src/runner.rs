@@ -257,21 +257,7 @@ impl RunReport {
 
     pub fn enforce_strict(&mut self) {
         for result in &mut self.results {
-            if matches!(result.status, Status::Missing) {
-                result
-                    .guidance
-                    .get_or_insert_with(|| "Install this analyzer for a strict check.".to_owned());
-            } else if matches!(result.status, Status::Passed)
-                && (result.output_truncated || !result.diagnostics.is_empty())
-            {
-                result.status = Status::Failed;
-                result.failure_kind = Some(if result.output_truncated {
-                    FailureKind::Toolchain
-                } else {
-                    FailureKind::Code
-                });
-                result.baseline_safe = false;
-            }
+            enforce_strict_result(result);
         }
         self.refresh_summary();
         eprintln!(
@@ -524,11 +510,31 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
     }
 }
 
+fn enforce_strict_result(result: &mut ToolResult) {
+    if matches!(result.status, Status::Missing) {
+        result
+            .guidance
+            .get_or_insert_with(|| "Install this analyzer for a strict check.".to_owned());
+    } else if matches!(result.status, Status::Passed)
+        && (result.output_truncated || !result.diagnostics.is_empty())
+    {
+        result.status = Status::Failed;
+        result.failure_kind = Some(if result.output_truncated {
+            FailureKind::Toolchain
+        } else {
+            FailureKind::Code
+        });
+        result.baseline_safe = false;
+    }
+}
+
 /// How a failure affects the rest of a run.
 #[derive(Clone, Copy)]
 pub struct FailurePolicy<'a> {
     /// Stop starting tasks after a failure at this level (`--fail-fast`).
     pub stop_at: Option<Severity>,
+    /// Promote diagnostics before scheduling dependents when no baseline can suppress them.
+    pub strict_diagnostics: bool,
     /// Failures that still count as passed for the tasks that depend on them.
     pub settles: &'a dyn Fn(&ToolResult) -> bool,
 }
@@ -538,6 +544,7 @@ impl FailurePolicy<'static> {
     pub fn strict(stop_at: Option<Severity>) -> Self {
         Self {
             stop_at,
+            strict_diagnostics: false,
             settles: &passes_only,
         }
     }
@@ -731,7 +738,11 @@ pub(crate) fn run_invocations(
             }
         }
     }
-    let FailurePolicy { stop_at, settles } = failures;
+    let FailurePolicy {
+        stop_at,
+        settles,
+        strict_diagnostics,
+    } = failures;
     let present: BTreeSet<String> = invocations.iter().map(|item| item.id.clone()).collect();
     let mut hits = cache
         .as_ref()
@@ -859,10 +870,13 @@ pub(crate) fn run_invocations(
         if running == 0 {
             break;
         }
-        let Ok((result, key)) = result_receiver.recv() else {
+        let Ok((mut result, key)) = result_receiver.recv() else {
             break;
         };
         running -= 1;
+        if strict_diagnostics {
+            enforce_strict_result(&mut result);
+        }
         // Settled now, passed once the baseline applies.
         let settled = matches!(result.status, Status::Failed) && settles(&result);
         if matches!(result.status, Status::Missing) {

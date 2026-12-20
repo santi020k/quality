@@ -6,6 +6,7 @@
       "purpose": "Runs every check, hook, and release the same way",
       "docs": "https://quality.santi020k.com",
       "repository": "santi020k/quality",
+      "packages": ["@santi020k/quality"],
       "use": "always"
     },
     {

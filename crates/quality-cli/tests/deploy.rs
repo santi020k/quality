@@ -515,6 +515,29 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
     }
 
     #[test]
+    fn a_shared_build_omits_prebuilt_targets_from_its_timing() {
+        let remote = Remote::new();
+        let log = remote.tools.path().join("timing.jsonl");
+        let output = remote
+            .prepare(&["build", "--force"])
+            .env("QUALITY_DEPLOY_TIMINGS", &log)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let rows: Vec<Value> = fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|row: &Value| row["phase"] == "build")
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0]["target"], "docs");
+        assert_eq!(rows[0]["skip_reason"], "no-build-task");
+        assert_eq!(rows[1]["targets"], serde_json::json!(["api", "web"]));
+        assert!(rows[1]["duration_ms"].is_number());
+    }
+
+    #[test]
     fn deploys_everything_once_and_then_only_changes() {
         let remote = Remote::new();
         let output = remote.ok(&["run"]);

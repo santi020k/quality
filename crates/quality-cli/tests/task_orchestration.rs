@@ -1548,11 +1548,20 @@ fn nested_workers_share_explicit_budget_and_keep_tighter_limits() {
 
 #[test]
 fn strict_gate_catches_a_warning_from_a_successful_task() {
-    let dir = repository(
-        json!({"version":1,"tasks":{"audit":{"command":"echo","args":["::warning file=src/a.ts,line=1::stale icon"],"parser":"github-annotations"}}}),
-    );
+    let dir = repository(json!({"version":1,"tasks":{
+        "audit":{"command":"echo","args":["::warning file=src/a.ts,line=1::stale icon"],"parser":"github-annotations"},
+        "post":counting("post.log",json!({"depends_on":["audit"]}))
+    }}));
     assert_eq!(report(dir.path(), &[]).0, Some(0));
-    let (status, data) = report(dir.path(), &["--strict"]);
-    assert_ne!(status, Some(0));
-    assert_eq!(data["summary"]["warnings"], 1);
+    assert_eq!(runs(dir.path(), "post.log"), 1);
+    for flags in [
+        &["--strict"][..],
+        &["--strict", "--fail-fast", "--jobs", "1"],
+    ] {
+        let (status, data) = report(dir.path(), flags);
+        assert_eq!(status, Some(1), "{data}");
+        assert_eq!(data["summary"]["warnings"], 1);
+        assert_eq!(data["skipped"][0]["tool"], "post");
+        assert_eq!(runs(dir.path(), "post.log"), 1);
+    }
 }

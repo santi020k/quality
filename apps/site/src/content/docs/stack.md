@@ -45,7 +45,8 @@ The check compares each tool's version with the recommended one. It reads:
 
 - `package.json` files, with the installed version from `pnpm-lock.yaml` or
   `package-lock.json`. Without one of those lockfiles, it uses the declared version.
-- `.quality-version`.
+- `.quality-version` and the local `@santi020k/quality` dependency, when present.
+  Both count, so a current pin cannot hide an older installed CLI.
 - Actions, reusable workflows, and installers in `.github/workflows`. An Action pinned
   to a commit takes its version from the comment beside it, such as `# v4.0.0`.
 
@@ -116,7 +117,9 @@ stack:
       reason: Preserve the published archive's rendering.
 ```
 
-Only an exact outdated package qualifies. Incompatible releases and setup issues
+Only an exact outdated package qualifies. Specify a complete semantic version.
+A range such as `^5.3.0` needs a lockfile that resolves it to the frozen version.
+Incompatible releases and setup issues
 still fail. Remove an exception when it no longer matches. JSON reports keep the
 original finding and reason. In a directory of projects, run
 `quality repositories duplicates --format json` to compare identical package

@@ -31,7 +31,7 @@ use fragments::Change;
 use location::{VersionLocation, replace_pointer, validate_path};
 use plan::Release;
 pub use semver::Level;
-use semver::Version;
+pub(crate) use semver::Version;
 pub use settings::ReleaseSettings;
 pub use workspace::{globs, manifests as workspace_manifests, package_manager};
 
