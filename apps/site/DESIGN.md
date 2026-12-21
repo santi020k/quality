@@ -51,8 +51,10 @@ Check mark on an opaque plum square (`#291027`).
   `##` and `###` headings. Satteri runs it before Astro assigns heading ids, so
   it assigns them with Astro's slugger; the ids, the page outline, and search
   links stay identical.
-- The existing Satteri Markdown processor applies protected external links at
-  build time. Internal routes, fragments, and downloads keep native navigation.
+- Satteri applies protected external links at build time. Internal routes,
+  fragments, and downloads keep native navigation. Site's `scrollableTables`
+  wraps each guide table in a named, focusable region. Keep horizontal scrolling
+  on `.table-scroll` so the arrow keys move the table without moving the page.
 - `scripts/diagrams.mjs` draws guide diagrams from Markdown directives.
   `:::flow[Caption]` wraps an ordered list of stages, each starting with a bold
   title, with nested steps and a blockquote for a branch. `:::history[Caption]`

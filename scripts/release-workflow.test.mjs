@@ -7,6 +7,12 @@ import test from "node:test";
 
 const workflow = readFileSync(".github/workflows/release.yml", "utf8");
 
+test("the docs site and CLI share a major version", () => {
+  const cli = JSON.parse(readFileSync("crates/quality-cli/package.json", "utf8"));
+  const site = JSON.parse(readFileSync("apps/site/package.json", "utf8"));
+  assert.equal(site.version.split(".")[0], cli.version.split(".")[0], "Release the site with the Quality major");
+});
+
 function job(name) {
   const section = workflow.split(/(?=^ {2}[a-z][a-z-]*:\n)/m).find((part) => part.startsWith(`  ${name}:\n`));
   assert.ok(section, `Missing ${name} job`);

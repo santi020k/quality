@@ -36,6 +36,23 @@ for (const theme of ["light", "dark"]) {
   }
 }
 
+test("wide guide tables have named keyboard scroll regions", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 });
+  await page.goto("/stack/");
+  const tables = page.locator(".docs-prose table");
+  const regions = page.locator('.docs-prose .table-scroll[role="region"][tabindex="0"]');
+  expect(await tables.count()).toBeGreaterThan(1);
+  await expect(regions).toHaveCount(await tables.count());
+  const labels = await regions.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
+  expect(labels.every(Boolean)).toBe(true);
+  expect(new Set(labels).size).toBe(labels.length);
+  await regions.first().focus();
+  await expect(regions.first()).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => regions.first().evaluate((region) => region.scrollLeft)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test("the homepage links directly to the Quality 4 upgrade guide", async ({ page }) => {
   await page.goto("/");
   const upgrade = page.getByRole("main").getByRole("link", { name: "Upgrade to Quality 4", exact: true });

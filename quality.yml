@@ -71,6 +71,7 @@ release:
       version:
         file: crates/quality-cli/package.json
       sync:
+        - file: package.json
         - file: packages/action/package.json
         - file: crates/quality-cli/Cargo.toml
           pattern: '^version = "{version}"$'
