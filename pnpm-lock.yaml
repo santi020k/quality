@@ -230,6 +230,9 @@ importers:
       '@santi020k/lumen-astro':
         specifier: 6.1.0
         version: 6.1.0(astro@7.5.2(@types/node@26.6.12)(@typescript-eslint/types@8.76.0)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+      '@santi020k/site':
+        specifier: 1.0.0
+        version: 1.0.0(@santi020k/lumen-astro@6.1.0(astro@7.5.2(@types/node@26.6.12)(@typescript-eslint/types@8.76.0)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@santi020k/og@2.0.1(@types/node@26.6.12))(astro@7.5.2(@types/node@26.6.12)(@typescript-eslint/types@8.76.0)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(sharp@0.35.6(@types/node@26.6.12))
       astro:
         specifier: ^7.5.2
         version: 7.5.2(@types/node@26.6.12)(@typescript-eslint/types@8.76.0)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
@@ -1901,6 +1904,24 @@ packages:
       prettier:
         optional: true
       typescript-eslint:
+        optional: true
+
+  '@santi020k/site@1.0.0':
+    resolution: {integrity: sha512-M0R+Gybys40MlIEqKmSdMpgw7dPScU7YLhuF78MBAdu7bg+vt7i1PCmSrTj27l/8YAyo5hFAVKF6Vo/yuwIgPg==}
+    engines: {node: '>=22.23.4'}
+    peerDependencies:
+      '@santi020k/lumen-astro': '>=6.0.0 <7'
+      '@santi020k/og': '>=2.0.0 <3'
+      astro: '>=7.0.0 <8'
+      sharp: '>=0.35.6 <0.36'
+    peerDependenciesMeta:
+      '@santi020k/lumen-astro':
+        optional: true
+      '@santi020k/og':
+        optional: true
+      astro:
+        optional: true
+      sharp:
         optional: true
 
   '@santi020k/tilde-darwin-arm64@1.1.0':
@@ -5178,6 +5199,13 @@ snapshots:
       eslint: 10.17.0(jiti@2.7.0)(supports-color@10.2.2)
       eslint-plugin-astro: 3.2.3(@typescript-eslint/parser@8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3))(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)
       prettier: 3.10.3
+
+  '@santi020k/site@1.0.0(@santi020k/lumen-astro@6.1.0(astro@7.5.2(@types/node@26.6.12)(@typescript-eslint/types@8.76.0)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@santi020k/og@2.0.1(@types/node@26.6.12))(astro@7.5.2(@types/node@26.6.12)(@typescript-eslint/types@8.76.0)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))(sharp@0.35.6(@types/node@26.6.12))':
+    optionalDependencies:
+      '@santi020k/lumen-astro': 6.1.0(astro@7.5.2(@types/node@26.6.12)(@typescript-eslint/types@8.76.0)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+      '@santi020k/og': 2.0.1(@types/node@26.6.12)
+      astro: 7.5.2(@types/node@26.6.12)(@typescript-eslint/types@8.76.0)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
+      sharp: 0.35.6(@types/node@26.6.12)
 
   '@santi020k/tilde-darwin-arm64@1.1.0':
     optional: true

@@ -1,6 +1,6 @@
 {
   "name": "@quality/monorepo",
-  "version": "0.0.0",
+  "version": "4.5.1",
   "private": true,
   "description": "One deterministic code-quality workflow for multi-platform repositories.",
   "homepage": "https://github.com/santi020k/quality#readme",

@@ -3,6 +3,12 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.5.1
+
+### Patch Changes
+
+- The guides now use Site 1.0.0 so keyboard users can scroll wide tables with the arrow keys and screen readers can distinguish them by name. CLI and GitHub Action behavior is unchanged.
+
 ## 4.5.0
 
 ### Minor Changes

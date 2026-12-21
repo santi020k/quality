@@ -1,5 +1,11 @@
 # @quality/site
 
+## 4.5.1
+
+### Patch Changes
+
+- The docs now follow Quality’s major version. Wide tables have distinct screen reader labels, visible keyboard focus and arrow-key scrolling on narrow screens.
+
 ## 0.7.4
 
 ### Patch Changes

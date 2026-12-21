@@ -23,8 +23,11 @@ without exposing their values:
 
 This repository releases itself with [`quality release`](apps/site/src/content/docs/releases.md),
 configured in the `release` section of `quality.yml`. `pnpm release` runs the
-commands from the current source. The `quality` package covers the CLI and the
-Action, which share one version. The `site` package has its own version and no tag.
+commands from the current source. The CLI, Action and private workspace root
+share one version. The `site` package follows the same major version, with its
+own minor and patch releases and no tag. Include a `site` major change when
+preparing a new Quality major. `pnpm check:versions` checks that they agree.
+The external `@santi020k/site` dependency follows its own release schedule.
 
 For a routine release, add change files with each pull request
 (`pnpm release add minor --package quality --message "..."`). The Release PR
