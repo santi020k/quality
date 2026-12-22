@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -40,6 +40,7 @@ fn digest(root: &Path, dir: &Path, require: &[PathBuf]) -> Result<String> {
         );
     }
     let mut files = BTreeMap::new();
+    let mut buffer = [0; 8192];
     for entry in WalkDir::new(&site).follow_root_links(false) {
         let entry = entry?;
         if entry.file_type().is_dir() {
@@ -52,12 +53,20 @@ fn digest(root: &Path, dir: &Path, require: &[PathBuf]) -> Result<String> {
         );
         let relative = entry.path().strip_prefix(&site)?;
         let mut hasher = Sha256::new();
-        std::io::copy(&mut File::open(entry.path())?, &mut hasher)?;
+        let mut file = File::open(entry.path())?;
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buffer[..n]),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
         let path = relative
             .to_str()
             .context("artifact paths must be UTF-8")?
             .replace(std::path::MAIN_SEPARATOR, "/");
-        files.insert(path, format!("{:x}", hasher.finalize()));
+        files.insert(path, super::digest_hex(&hasher.finalize())?);
     }
     for path in std::iter::once(Path::new("index.html")).chain(require.iter().map(PathBuf::as_path))
     {
@@ -67,10 +76,8 @@ fn digest(root: &Path, dir: &Path, require: &[PathBuf]) -> Result<String> {
             path.display()
         );
     }
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(revision, run, files))?)
-    ))
+    let manifest = serde_json::to_vec(&(revision, run, files))?;
+    super::digest_hex(&Sha256::digest(manifest))
 }
 
 pub fn run(

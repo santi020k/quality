@@ -42,10 +42,10 @@
     "validate": "pnpm run check && pnpm run test && pnpm run build && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
+    "@biomejs/biome": "2.6.11",
     "@santi020k/commitprompt": "2.1.0",
-    "@santi020k/pawl": "1.0.0",
-    "@santi020k/pawl-policy": "1.0.0",
+    "@santi020k/pawl": "1.1.0",
+    "@santi020k/pawl-policy": "1.1.0",
     "@santi020k/tilde": "1.1.0",
     "ajv": "8.20.0",
     "turbo": "2.11.17",

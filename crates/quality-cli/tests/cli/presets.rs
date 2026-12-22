@@ -52,7 +52,7 @@ fn preset_dry_run_detects_every_supported_ecosystem_without_writing() {
     assert!(stdout.contains("--- .github/actionlint.yaml"));
     assert!(stdout.contains("android-lint:"));
     assert!(stdout.contains("pnpm add --save-dev --save-exact"));
-    assert!(stdout.contains("@santi020k/pawl-policy@1.0.0"));
+    assert!(stdout.contains("@santi020k/pawl-policy@1.1.0"));
     assert!(!temp.path().join("quality.yml").exists());
     assert!(!temp.path().join("pawl.config.json").exists());
 }
@@ -87,7 +87,7 @@ fn javascript_presets_run_pawl() {
         let output = quality(temp.path(), &apply);
         assert!(output.status.success(), "{output:?}");
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("@biomejs/biome@2.6.10 @santi020k/pawl@1.0.0"));
+        assert!(stdout.contains("@biomejs/biome@2.6.11 @santi020k/pawl@1.1.0"));
         assert!(stdout.contains("engine configuration: pnpm exec pawl sync"));
 
         let policy: serde_json::Value = serde_json::from_str(
@@ -134,7 +134,7 @@ fn javascript_presets_run_pawl() {
         // Installing Pawl must not make the applied preset look outdated.
         fs::write(
             temp.path().join("package.json"),
-            r#"{"packageManager":"pnpm@11.0.0","devDependencies":{"@santi020k/pawl":"1.0.0"}}"#,
+            r#"{"packageManager":"pnpm@11.0.0","devDependencies":{"@santi020k/pawl":"1.1.0"}}"#,
         )
         .unwrap();
         let repeated = quality(temp.path(), &apply);
@@ -538,7 +538,7 @@ fn preset_install_uses_the_detected_package_manager_and_only_missing_dependencie
     let tools = tempfile::tempdir().unwrap();
     fs::write(
         temp.path().join("package.json"),
-        r#"{"packageManager":"pnpm@11.0.0","devDependencies":{"@biomejs/biome":"2.6.10"}}"#,
+        r#"{"packageManager":"pnpm@11.0.0","devDependencies":{"@biomejs/biome":"2.6.11"}}"#,
     )
     .unwrap();
     fs::write(temp.path().join("app.js"), "export const value = 1\n").unwrap();
@@ -570,7 +570,7 @@ fn preset_install_uses_the_detected_package_manager_and_only_missing_dependencie
     );
     let arguments = fs::read_to_string(temp.path().join("preset-install-arguments.txt")).unwrap();
     assert!(arguments.contains("add\n--save-dev\n--save-exact\n"));
-    assert!(arguments.contains("@santi020k/pawl@1.0.0"));
+    assert!(arguments.contains("@santi020k/pawl@1.1.0"));
     assert!(!arguments.contains("@biomejs/biome@"));
     assert!(arguments.ends_with("exec\npawl\nsync\n"));
 }

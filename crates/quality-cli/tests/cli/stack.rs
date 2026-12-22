@@ -37,7 +37,7 @@ fn stack_check_passes_a_repository_that_follows_the_stack() {
     .unwrap();
     fs::write(
         repo.path().join("package.json"),
-        r#"{"name":"demo","scripts":{"lint":"pawl check"},"devDependencies":{"@santi020k/pawl":"1.0.0","@santi020k/commitprompt":"catalog:","@biomejs/biome":"2.6.10"}}"#,
+        r#"{"name":"demo","scripts":{"lint":"pawl check"},"devDependencies":{"@santi020k/pawl":"1.1.0","@santi020k/commitprompt":"catalog:","@biomejs/biome":"2.6.11"}}"#,
     )
     .unwrap();
     fs::write(
@@ -83,7 +83,7 @@ fn stack_check_reports_old_versions_and_missing_setup() {
     fs::write(repo.path().join(".quality-version"), "1.0.0\n").unwrap();
     fs::write(
         repo.path().join("package.json"),
-        r#"{"name":"demo","dependencies":{"astro":"7.0.0"},"devDependencies":{"@santi020k/pawl":"1.0.0","@santi020k/commitprompt":"2.1.0","@biomejs/biome":"2.0.0","@santi020k/eslint-config-basic":"^3.8.0","@santi020k/lumen-astro":"workspace:*"}}"#,
+        r#"{"name":"demo","dependencies":{"astro":"7.0.0"},"devDependencies":{"@santi020k/pawl":"1.1.0","@santi020k/commitprompt":"2.1.0","@biomejs/biome":"2.0.0","@santi020k/eslint-config-basic":"^3.8.0","@santi020k/lumen-astro":"workspace:*"}}"#,
     )
     .unwrap();
     fs::write(
@@ -105,7 +105,7 @@ fn stack_check_reports_old_versions_and_missing_setup() {
         pawl["issues"],
         serde_json::json!([
             "No required task in quality.yml runs Pawl.",
-            "Pawl needs @biomejs/biome 2.6.10, not 2.0.0 in package.json."
+            "Pawl needs @biomejs/biome 2.6.11, not 2.0.0 in package.json."
         ])
     );
     assert_eq!(

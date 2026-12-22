@@ -17,9 +17,9 @@
       "repository": "santi020k/pawl",
       "use": "always",
       "packages": ["@santi020k/pawl", "@santi020k/pawl-policy"],
-      "recommended": "1.0.0",
+      "recommended": "1.1.0",
       "compatible_from": "1.0.0",
-      "requires": { "@biomejs/biome": "2.6.10" }
+      "requires": { "@biomejs/biome": "2.6.11" }
     },
     {
       "id": "commitprompt",

@@ -33,6 +33,16 @@ pub use settings::DeploySettings;
 const SHOWN_CAUSES: usize = 3;
 const SHOWN_UNUSED: usize = 5;
 
+fn digest_hex(bytes: &[u8]) -> Result<String> {
+    use std::fmt::Write as _;
+
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(hex, "{byte:02x}")?;
+    }
+    Ok(hex)
+}
+
 /// Returns whether everything that was asked for succeeded.
 pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool> {
     if let DeployCommand::CacheKey {
