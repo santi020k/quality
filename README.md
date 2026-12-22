@@ -1,8 +1,10 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
-    <img src="docs/assets/readme/hero-light.svg" alt="Quality by santi020k" width="536">
-  </picture>
+  <a href="https://quality.santi020k.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
+      <img src="docs/assets/readme/hero-light.svg" alt="Quality by santi020k" width="536">
+    </picture>
+  </a>
 </h1>
 
 <p align="center">
@@ -20,10 +22,8 @@ full validation gate together. [Pawl](https://pawl.santi020k.com) is the linting
 formatting companion that the JavaScript presets set up; Quality also works with
 your existing tools.
 
-Website and documentation: <https://quality.santi020k.com>
-
 [Documentation](https://quality.santi020k.com) ·
-[GitHub Action](#github-action) ·
+[Install](#install) ·
 [Compatibility](https://quality.santi020k.com/compatibility/) ·
 [Releases](https://github.com/santi020k/quality/releases) ·
 [Changelog](CHANGELOG.md) ·
@@ -33,7 +33,7 @@ Website and documentation: <https://quality.santi020k.com>
 > Status: stable. The CLI, configuration, reports, and Action follow the documented
 > [compatibility policy](https://quality.santi020k.com/compatibility/).
 
-**Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install](#install) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
+[GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 
 ## GitHub Action
 
