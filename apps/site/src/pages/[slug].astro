@@ -151,6 +151,8 @@ const pageHeadings = headings
 	:global(.docs-mobile-nav), :global(.docs-mobile-toc) { display: none; overflow: visible; }
 	:global(.docs-back-to-top) { position: fixed; right: max(var(--site-gutter), env(safe-area-inset-right)); bottom: max(1.25rem, env(safe-area-inset-bottom)); z-index: 20; min-height: 44px; box-shadow: 0 .5rem 1.5rem hsl(var(--ink) / .12); }
 	:global(.docs-back-to-top svg) { width: 1rem; height: 1rem; }
+	/* The floating button rests below the last footer line at the end of a guide, not on its links. */
+	:global(.site-shell:has(.docs-back-to-top) .footer-colophon) { padding-bottom: calc(max(1.25rem, env(safe-area-inset-bottom)) + 44px + .75rem); }
 	@media (max-width: 72rem) {
 		.docs-layout { grid-template-columns: 12rem minmax(0, 1fr); max-width: 66rem; gap: 2.5rem; }
 		.docs-toc { display: none; }

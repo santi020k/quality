@@ -324,6 +324,23 @@ test("the last sidebar link is reachable by scrolling a short desktop page", asy
   expect(await sidebar.evaluate((element) => element.scrollTop)).toBe(0);
 });
 
+test("the back-to-top button leaves the last footer line readable and returns to the title", async ({ page }) => {
+  await page.goto("/stack/");
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  const button = page.locator(".docs-back-to-top");
+  await expect(button).toHaveAttribute("data-state", "visible");
+  await expect(button.locator("svg > *")).not.toHaveCount(0);
+  const top = (await button.boundingBox())?.y ?? 0;
+  for (const text of await page.locator(".footer-colophon > span").all()) {
+    const line = await text.boundingBox();
+    expect(line && line.y + line.height).toBeLessThanOrEqual(top);
+  }
+
+  await button.click();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+  await expect(page.locator("#docs-page-title")).toBeFocused();
+});
+
 test("320px and enlarged text keep the entire page within the viewport", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   for (const route of ["/", "/adapters/", "/commands/"]) {
