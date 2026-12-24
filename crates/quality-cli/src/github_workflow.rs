@@ -218,7 +218,7 @@ fn setup(project: &Project, install_command: &str, checks: bool) -> String {
 
     if project.has_file("AndroidManifest.xml") {
         steps.push(
-            "      - name: Set up Java\n        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0\n        with:\n          distribution: temurin\n          java-version: '17'\n          cache: gradle".to_owned(),
+            "      - name: Set up Java\n        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0\n        with:\n          distribution: temurin\n          java-version: '17'\n          cache: gradle".to_owned(),
         );
     }
     if checks && detected_tool(project, "actionlint") {
