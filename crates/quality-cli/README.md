@@ -16,13 +16,31 @@
   <a href="package.json"><img src="https://img.shields.io/badge/built_with-Rust-036b9f?style=flat-square" alt="Built With: Rust"></a>
 </p>
 
-**On this page:** [Responsibility](#responsibility) · [Development](#development) · [Resources](#resources)
+**On this page:** [Install](#install) · [Responsibility](#responsibility) · [Development](#development) · [Resources](#resources)
+
+## Install
+
+```bash
+cargo install quality --locked
+```
+
+`cargo binstall quality` downloads the release binary instead of building it. Then set up a
+repository and run its checks:
+
+```bash
+quality init
+quality doctor
+quality check
+```
+
+[Getting started](https://quality.santi020k.com/getting-started/) covers npm, the installers for
+macOS, Linux, and Windows, and version pins.
 
 ## Responsibility
 
 This crate builds the `quality` executable. It owns command parsing, adapter execution, and
-reporting. The [root README](../../README.md) remains the user installation guide and the
-README referenced by the crate manifest.
+reporting. The [root README](../../README.md) is the complete user guide, and crates.io shows
+this page for the `quality` crate.
 
 Use the [CLI playground](../../playground/README.md) to explore checking, formatting, baselines,
 changed-file selection, and SARIF with disposable data.
@@ -32,9 +50,9 @@ changed-file selection, and SARIF with disposable data.
 Use the Rust toolchain declared by the repository. Run from the repository root:
 
 ```bash
-cargo check --package quality-cli
-cargo test --package quality-cli
-cargo run --package quality-cli -- --help
+cargo check --package quality
+cargo test --package quality
+cargo run --package quality -- --help
 ```
 
 The canonical `pnpm check` command runs the repository's own Quality configuration. Keep AI

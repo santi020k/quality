@@ -107,6 +107,15 @@ names its command.
 
 ## Choosing a JavaScript linter and formatter
 
+Use [Pawl](https://pawl.santi020k.com) for a new project. It lints and formats with one
+standard, the [JavaScript presets](/presets/#javascript-and-typescript) set it up, and
+[Pawl integration](#pawl-integration) shows its task. It replaces
+[ESLint Config](https://eslint.santi020k.com) and its `@santi020k/eslint-config-*`
+packages. To move a project, [migrate its ESLint rules](https://pawl.santi020k.com/guide/migrate/)
+with `npx @santi020k/pawl migrate`.
+
+The adapters below serve projects that keep another setup.
+
 ESLint, Prettier, Biome, and Oxlint are detected independently from
 dependencies, package scripts, and configuration files such as `biome.json`,
 `biome.jsonc`, `.oxlintrc.json`, or `oxlint.config.ts`. Each adapter prefers the
@@ -250,8 +259,6 @@ Use the repository root as the working directory. Leave the task unfiltered so c
 Quality detects a Pawl dependency, package script, workspace package named `@santi020k/pawl`, or a `pawl.config.{ts,mts,js,mjs,json}`. Detection disables automatic Biome, Oxlint, ESLint and Prettier checks across the repository. **Add the task explicitly** and check that its policy covers each workspace. Enable any Quality adapters that should still run. When Pawl owns a native tool such as Clippy or ktlint, disable that Quality adapter's check explicitly.
 
 Pawl owns its baseline and warning budget. Quality displays allowed warnings, fails when Pawl exceeds its budget, and reports setup failures separately. Use `pawl fix` for fixes. For a pull-request task, add `--since origin/main` to the arguments and fetch that base in CI. This also checks for baseline growth against the branch point. Quality's changed-file options do not rewrite repository task arguments.
-
-On Quality 2.1, use `parser: generic` and `args: [exec, pawl, check, --ci]` for a pass/fail gate.
 
 ## External adapters
 

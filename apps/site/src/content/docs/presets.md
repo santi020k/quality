@@ -93,7 +93,8 @@ workspace package itself. Presets add three things:
 Without `--install`, the command to run is printed. Commit what it writes.
 
 In a repository with existing findings, run `pawl baseline` once to record them. To
-carry rules over from an ESLint configuration, run `pawl migrate`. See the
+carry rules over from an ESLint configuration, including ESLint Config Basic, run
+`pawl migrate` ([guide](https://pawl.santi020k.com/guide/migrate/)). See the
 [Pawl integration](/adapters/#pawl-integration) for how the two tools divide the work.
 
 ## Spelling policy

@@ -12,6 +12,8 @@
   <a href="https://github.com/santi020k/quality/actions/workflows/ci.yml"><img src="https://github.com/santi020k/quality/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/santi020k/quality/actions/workflows/codeql.yml"><img src="https://github.com/santi020k/quality/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
   <a href="https://github.com/santi020k/quality/releases/latest"><img src="https://img.shields.io/github/v/release/santi020k/quality" alt="GitHub release"></a>
+  <a href="https://www.npmjs.com/package/@santi020k/quality"><img src="https://img.shields.io/npm/v/@santi020k/quality" alt="npm version"></a>
+  <a href="https://crates.io/crates/quality"><img src="https://img.shields.io/crates/v/quality" alt="crates.io version"></a>
 </p>
 
 `quality` is one fast, predictable code-quality workflow for repositories that
@@ -19,8 +21,9 @@ contain Rust, Swift, Android/Kotlin, Python, JavaScript, and Astro projects. It 
 ecosystem's best analyzers. It detects, runs, and explains them through one CLI.
 Add your type-check, test, and build scripts as repository tasks to bring the
 full validation gate together. [Pawl](https://pawl.santi020k.com) is the linting and
-formatting companion that the JavaScript presets set up; Quality also works with
-your existing tools.
+formatting companion that the JavaScript presets set up, and it replaces the earlier
+ESLint Config packages ([migrate](https://pawl.santi020k.com/guide/migrate/)). Quality
+also works with your existing tools.
 
 [Documentation](https://quality.santi020k.com) ·
 [Install](#install) ·
@@ -38,7 +41,7 @@ your existing tools.
 ## GitHub Action
 
 ```yaml
-- uses: actions/checkout@v6
+- uses: actions/checkout@v7
   with:
     fetch-depth: 0
 
@@ -278,7 +281,7 @@ executes an impact plan through the same pool. See the
 
 ## Impact planning
 
-Quality 2 adds `quality impact plan` and `quality impact verify` for committed-source
+`quality impact plan` and `quality impact verify` work on committed-source
 validation graphs. Plans explain affected tasks, prerequisites, and parallel batches;
 verification requires a successful result for every selected task. Turbo and native
 tools retain execution and caching. See [Impact pipelines](docs/impact-pipelines.md)
@@ -621,9 +624,9 @@ when a complete, versioned JSON report is needed. That explicit report can
 contain command output and should not be committed when checks may print
 sensitive data.
 
-Quality 2 and newer enforce project pins. Write the version shown by
+Quality enforces project pins. Write the version shown by
 `quality --version` without the `quality ` prefix to `.quality-version` in the
-selected project root. Older binaries ignore this file.
+selected project root.
 A mismatch stops before checks run and prints the exact
 checksum-verified installation command on macOS and Linux or the matching
 Windows release location, keeping hooks reproducible across a team.
@@ -661,7 +664,7 @@ The repository keeps the Rust CLI and its website/documentation together:
 quality/
 ├── crates/quality-cli/       # The `quality` crate and binary
 ├── crates/quality-cli-alias/ # The `quality-cli` crate, which installs the same binary
-├── apps/site/                # Astro + Starlight website and docs
+├── apps/site/                # Astro website and documentation
 ├── Cargo.toml                # Cargo workspace
 ├── pnpm-workspace.yaml
 └── turbo.json

@@ -29,8 +29,9 @@ Pawl and Commitprompt need Node.js. A repository without it can check commit mes
 with [`quality commit check`](/commands/#quality-commit-check) instead, and the check accepts that.
 
 Pawl replaces [ESLint Config](https://eslint.santi020k.com), so the check reports
-every `@santi020k/eslint-config-*` package as deprecated. Run `pawl migrate` to carry
-your rules over.
+every `@santi020k/eslint-config-*` package as deprecated. Run `npx @santi020k/pawl migrate`
+to carry your rules over; the [migration guide](https://pawl.santi020k.com/guide/migrate/)
+explains the result.
 
 Print the same list in a terminal, or as JSON for a script:
 

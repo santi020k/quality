@@ -65,8 +65,8 @@ refreshes untouched generated files, merges `quality.yml`, and replaces only
 the marked Kotlin block in `.editorconfig`; edited whole-file targets require
 an explicit `--force`.
 
-JavaScript setup adds the matching `@santi020k/eslint-config-*` packages for
-detected frameworks. `preset setup` prints native installation or Gradle/SwiftPM
+JavaScript setup installs [Pawl](https://pawl.santi020k.com) and the exact Biome
+version it needs. `preset setup` prints native installation or Gradle/SwiftPM
 guidance, while `preset setup --install` executes supported platform commands.
 
 ## `quality doctor`
@@ -449,7 +449,7 @@ symlinks, even when `--root` points to a subdirectory.
 
 ## `quality impact plan` and `quality impact verify`
 
-Quality 2 plans committed-source validation graphs without executing commands:
+Quality plans committed-source validation graphs without executing commands:
 
 ```bash
 quality impact plan --base origin/main --head HEAD --format json > plan.json
