@@ -25,13 +25,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.22.2
+          key: cargo-audit-${{ runner.os }}-${{ runner.arch }}-0.23.0
       - name: Install pinned audit tool
         run: |
-          if [ "$(cargo-audit --version 2>/dev/null)" != "cargo-audit 0.22.2" ]; then
-            cargo install cargo-audit --locked --version 0.22.2 --force
+          if [ "$(cargo-audit --version 2>/dev/null)" != "cargo-audit 0.23.0" ]; then
+            cargo install cargo-audit --locked --version 0.23.0 --force
           fi
       - name: Reject vulnerable or unmaintained dependencies
         run: |
-          test "$(cargo-audit --version)" = "cargo-audit 0.22.2"
+          test "$(cargo-audit --version)" = "cargo-audit 0.23.0"
           cargo audit --file Cargo.lock --deny warnings
