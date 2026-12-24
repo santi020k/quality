@@ -62,4 +62,7 @@ runs:
           *) echo "::error::fail-on-warnings must be true or false, not '$INSPECT_FAIL_ON_WARNINGS'."; exit 1 ;;
         esac
 
-        npx --yes --package="@santi020k/og@$OG_VERSION" -- santi-og "${args[@]}" "${urls[@]}"
+        # npx downloads nothing when the job's node_modules holds OG at any depth, but a nested OG has no
+        # santi-og command to run. An empty prefix hides that install without changing the working directory.
+        prefix=$(mktemp -d)
+        npx --yes --prefix="$prefix" --package="@santi020k/og@$OG_VERSION" -- santi-og "${args[@]}" "${urls[@]}"

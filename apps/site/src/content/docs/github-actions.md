@@ -430,6 +430,7 @@ problem fails the deployment that caused it:
   as errors. Set it to `"false"` to fail on errors only.
 - **`og-version`** is the `@santi020k/og` version or range to run, `2` by default.
   The action runs it with `npx`, so the repository does not need it as a dependency.
+  The repository's `node_modules` and `.npmrc` do not affect it.
 - **`node-version`** sets up Node.js 24 by default. Leave it empty when an earlier
   step, such as `setup-pnpm`, has already set up Node.js.
 
