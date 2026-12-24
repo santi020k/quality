@@ -53,7 +53,8 @@ body {
   font-family: var(--ui-font);
   -webkit-font-smoothing: antialiased;
 }
-a {
+/* Outside Lumen's layers, this rule would also win over the color of the skip link and hide its text. */
+a:where(:not([data-slot="skip-link"])) {
   color: inherit;
 }
 button,

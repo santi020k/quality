@@ -464,3 +464,19 @@ test("theme survives navigation when browser storage is unavailable", async ({ p
   await page.getByRole("button", { name: "Toggle color theme" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`the skip link is readable when it has focus in ${colorScheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.goto("/");
+    const link = page.locator('[data-slot="skip-link"]');
+    await link.focus();
+    await expect(link).toBeInViewport();
+    // axe reports text in the color of its background as incomplete, not as a violation, so require a pass.
+    const { passes } = await new AxeBuilder({ page })
+      .include('[data-slot="skip-link"]')
+      .withRules(["color-contrast"])
+      .analyze();
+    expect(passes.map(({ id }) => id)).toContain("color-contrast");
+  });
+}
