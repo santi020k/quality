@@ -59,8 +59,10 @@ jobs:
           printf '%s\n' '{"name":"compatibility-javascript","private":true,"type":"module","packageManager":"pnpm@11.22.0"}' > compatibility/javascript/package.json
           printf '%s\n' 'allowBuilds:' '  unrs-resolver: true' > compatibility/javascript/pnpm-workspace.yaml
           printf '%s\n' 'export const answer = 42' > compatibility/javascript/src/index.ts
+          # Pawl skips ignored files, such as Quality's cache, in a repository's root.
+          git init --quiet compatibility/javascript
           target/debug/quality --root compatibility/javascript preset apply recommended --only javascript --install
-          target/debug/quality --root compatibility/javascript format
+          (cd compatibility/javascript && pnpm exec pawl fix)
       - name: Run real JavaScript adapters
         run: target/debug/quality --root compatibility/javascript check --require-checks
 
@@ -76,15 +78,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - name: Build quality and install the pinned adapter
-        run: |
-          cargo build --locked --package quality
-          python -m pip install codespell==2.4.3
-      - name: Create fixture
+      - name: Build quality
+        run: cargo build --locked --package quality
+      - name: Create fixture and install the pinned adapter
         run: |
           mkdir -p compatibility/python
           printf '%s\n' 'value = "quality"' > compatibility/python/app.py
-          target/debug/quality --root compatibility/python preset apply recommended --only python
+          target/debug/quality --root compatibility/python preset apply recommended --only python --install
       - name: Run real Python adapter
         run: target/debug/quality --root compatibility/python check --require-checks
 
@@ -97,14 +97,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
-      - name: Install representative analyzers
-        run: brew install swiftformat swiftlint typos-cli
-      - name: Build quality and create fixture
+      - name: Build quality, create fixture, and install the preset tools
         run: |
           cargo build --locked --package quality
           mkdir -p compatibility/swift
           printf '%s\n' 'struct Example {}' > compatibility/swift/Example.swift
-          target/debug/quality --root compatibility/swift preset apply recommended --only swift
+          target/debug/quality --root compatibility/swift preset apply recommended --only swift --install
           target/debug/quality --root compatibility/swift format
       - name: Run real Swift adapters
         run: target/debug/quality --root compatibility/swift check --require-checks
