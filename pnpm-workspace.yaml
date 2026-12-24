@@ -25,14 +25,14 @@ minimumReleaseAgeExclude:
   # Reviewed stable release recommended by the stack list.
   - "@santi020k/commitprompt@2.1.0"
   # Reviewed stable releases required by the Lumen upgrade.
-  - "@santi020k/lumen-astro@6.1.0"
-  - "@santi020k/lumen-core@6.1.0"
+  - "@santi020k/lumen-astro@7.0.0"
+  - "@santi020k/lumen-core@7.0.0"
   # Reviewed stable release recommended by the stack list.
   - "@santi020k/og@2.0.1"
   - "@santi020k/pawl-policy@1.1.0"
   - "@santi020k/pawl@1.1.0"
   # Reviewed stable release for the documentation site.
-  - "@santi020k/site@1.0.0"
+  - "@santi020k/site@1.1.0"
   # Reviewed stable release recommended by the stack list, with the binary for each platform.
   - "@santi020k/tilde@1.1.0"
   - "@santi020k/tilde-darwin-arm64@1.1.0"

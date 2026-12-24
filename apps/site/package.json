@@ -16,8 +16,8 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
-    "@santi020k/lumen-astro": "6.1.0",
-    "@santi020k/site": "1.0.0",
+    "@santi020k/lumen-astro": "7.0.0",
+    "@santi020k/site": "1.1.0",
     "astro": "^7.5.3"
   },
   "devDependencies": {
