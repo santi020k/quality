@@ -24,6 +24,8 @@ interface Props {
   pageType?: "article" | "website";
   sectionName?: string;
   socialImageAlt?: string;
+  /** Keeps a page such as the 404 out of search results, with the homepage's social image. */
+  noindex?: boolean;
 }
 
 const {
@@ -32,10 +34,11 @@ const {
   pageType = "website",
   sectionName,
   socialImageAlt = sectionName ? `${sectionName} — Quality by santi020k` : title,
+  noindex = false,
 } = Astro.props;
 const publicSiteUrl = Astro.site ?? new URL("https://quality.santi020k.com");
 const canonical = new URL(Astro.url.pathname, publicSiteUrl);
-const socialImage = new URL(getSocialImagePath(Astro.url.pathname), publicSiteUrl);
+const socialImage = new URL(getSocialImagePath(noindex ? "/" : Astro.url.pathname), publicSiteUrl);
 const websiteId = new URL("/#website", publicSiteUrl).href;
 const softwareId = new URL("/#software", publicSiteUrl).href;
 const publisher = organizationSchema({
@@ -114,7 +117,9 @@ const page = site.page({
   description,
   image: { alt: socialImageAlt, type: "image/webp", url: socialImage },
   pathname: Astro.url.pathname,
-  robots: { index: true, maxImagePreview: "large", maxSnippet: -1, maxVideoPreview: -1 },
+  robots: noindex
+    ? { follow: true, index: false }
+    : { index: true, maxImagePreview: "large", maxSnippet: -1, maxVideoPreview: -1 },
   title,
   type: "website",
 });

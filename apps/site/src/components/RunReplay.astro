@@ -60,7 +60,7 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 		<section class="replay-panel" aria-label="The tools of the run">
 			<header class="replay-panel-head">
 				<span class="replay-panel-title">Tools</span>
-				<span class="replay-count" data-count>0</span>
+				<span class="replay-count"><span data-count>0</span> failing</span>
 				<span class="replay-time" data-time>{seconds(runReplay.secondMs)}</span>
 			</header>
 			<ul class="replay-tools">

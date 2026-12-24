@@ -1,6 +1,35 @@
+# Cloudflare Workers static assets headers: https://developers.cloudflare.com/workers/static-assets/headers/
+# Every rule that matches a path applies. The site loads only its own scripts, styles, fonts, and images.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'
+  Cross-Origin-Opener-Policy: same-origin
+  Permissions-Policy: camera=(), geolocation=(), microphone=(), payment=(), usb=()
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+
+# Astro names these files after their content, so a browser can keep them.
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Pages link these images with a ?v= content hash. The manifest that holds the hashes stays fresh.
+/og/pages/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Each guide's Markdown copy names the page it comes from.
+/*.md
+  Link: <https://quality.santi020k.com/:splat/>; rel="canonical"
+
 # The installers are read by curl and PowerShell, and shown as text in a browser.
 /install.sh
   Content-Type: text/plain; charset=utf-8
 
 /install.ps1
   Content-Type: text/plain; charset=utf-8
+
+# quality deploy writes this file at deploy time and reads it back to confirm the live revision.
+/release.json
+  Cache-Control: no-store
+  X-Robots-Tag: noindex

@@ -30,7 +30,7 @@ Documentation for one consistent code-quality workflow.
 The Astro site documents Quality's CLI, adapters, configuration, and GitHub integration.
 It also exposes Markdown and language-model-friendly documentation endpoints from the same content.
 
-The homepage uses a dark blue hero with visible tool output, followed by workflow examples
+The homepage opens with a recorded run in a plum terminal, followed by workflow examples
 and the interactive agent replay. Documentation uses a compact three-column reading layout,
 with collapsible navigation on small screens. Both share Lumen semantic tokens, readable
 navigation labels, and a full-width header; the selected theme persists between pages.
