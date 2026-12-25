@@ -311,6 +311,10 @@ quality hooks status
 quality hooks uninstall
 ```
 
+When the project installs `@santi020k/quality`, the launchers and their steps use
+that version from `node_modules/.bin`. Otherwise they use `quality` from your
+`PATH`. Run `quality hooks install` again to update launchers from 4.6.0 or older.
+
 Git calls `quality hooks run <event>` through the managed launchers. Hook steps
 run in order, stop at the first failure, report per-step and total wall time,
 and can receive Git's hook arguments with `pass_hook_args: true`. The timed
