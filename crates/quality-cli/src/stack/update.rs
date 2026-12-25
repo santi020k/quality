@@ -181,6 +181,9 @@ impl<'a> Plan<'a> {
             // A short range such as `^1` also accepts the old version of the lockfile.
             let is_complete = numbers(base(declared)).is_some_and(|(parts, _)| parts.len() == 3);
             let is_ahead = classify(tool, base(declared)) == Status::Newer;
+            if is_ahead {
+                held.extend(uses.iter().map(|package| package.manifest.as_str()));
+            }
             if is_ahead || is_complete && !is_outdated(tool, declared) {
                 // The manifest is right, and only the lockfile is behind it.
                 self.install = true;
@@ -390,6 +393,8 @@ impl<'a> Plan<'a> {
         let mut updated = String::with_capacity(text.len());
         let mut changed = Vec::new();
         let mut installers = BTreeSet::new();
+        // Whether the last installer was Quality's, whose version can follow on another line.
+        let mut is_quality_installer = false;
         // The column of the last `uses` of this tool, and the path of its Action.
         let mut step: Option<(usize, String)> = None;
         for line in text.split_inclusive('\n') {
@@ -458,13 +463,19 @@ impl<'a> Plan<'a> {
                     continue;
                 }
             }
+            if line.contains("/install.") {
+                is_quality_installer = line.contains("//quality.santi020k.com/install.");
+            }
             // An installer's address and its argument have to change together.
             installers.extend(
                 installer_line()
                     .captures_iter(line)
                     .filter(|installer| match installer.name("repository") {
                         Some(repository) => repository.as_str() == tool.repository,
-                        None => has_installer,
+                        None => {
+                            has_installer
+                                && (is_quality_installer || installer.name("piped").is_none())
+                        }
                     })
                     .filter_map(|installer| {
                         let version = installer.name("version").or(installer.name("argument"))?;
@@ -878,7 +889,7 @@ fn installer_line() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
         Regex::new(
-            r#"(?:^|[\s/"'])(?P<repository>[\w.-]+/[\w.-]+)[/\s]+v(?P<version>\d[^/\s"']*)|(?:-s\s+--|QUALITY_VERSION\s*[:=]|//quality\.santi020k\.com/install\.(?:sh|ps1)\b.*?)\s*["']?v(?P<argument>\d[^\s"';]*)"#,
+            r#"(?:^|[\s/"'])(?P<repository>[\w.-]+/[\w.-]+)[/\s]+v(?P<version>\d[^/\s"']*)|(?:(?P<piped>-s\s+--)|QUALITY_VERSION\s*[:=]|//quality\.santi020k\.com/install\.(?:sh|ps1)\b[^&;]*?)\s*["']?v(?P<argument>\d[^\s"';]*)"#,
         )
         .expect("valid installer regular expression")
     })

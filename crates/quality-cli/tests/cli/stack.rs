@@ -840,9 +840,10 @@ fn stack_update_reports_every_workflow_version_that_it_cannot_change() {
         assert!(output.contains(expected), "{step}\n{output}");
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
-    // The reference decides, so an old comment beside a current tag needs nobody.
+    // The reference decides, so an old comment beside a current tag needs nobody. Neither does
+    // the version of another installer.
     let text = format!(
-        "jobs:\n  check:\n    steps:\n      - uses: santi020k/quality@v{version} # v1.0.0\n"
+        "jobs:\n  check:\n    steps:\n      - uses: santi020k/quality@v{version} # v1.0.0\n      - run: curl https://quality.santi020k.com/install.sh | sh && other --tag v1.0.0\n      - run: curl https://example.com/install.sh | sh -s -- v1.0.0\n"
     );
     fs::write(&path, &text).unwrap();
     let (code, output) = update(repo.path(), &[]);
@@ -854,11 +855,12 @@ fn stack_update_reports_every_workflow_version_that_it_cannot_change() {
 fn stack_update_never_lowers_a_range_that_is_ahead_of_the_lockfile() {
     let repo = tempfile::tempdir().unwrap();
     let write = |name: &str, text: &str| fs::write(repo.path().join(name), text).unwrap();
-    let manifest = r#"{"devDependencies":{"@santi020k/pawl":"^99","@santi020k/og":"~99.1","@santi020k/tilde":"^99.0.0"}}"#;
+    // Biome stays too, because the newer Pawl has its own requirement.
+    let manifest = r#"{"devDependencies":{"@santi020k/pawl":"^99","@biomejs/biome":"99.0.0","@santi020k/og":"~99.1","@santi020k/tilde":"^99.0.0"}}"#;
     write("package.json", manifest);
     write(
         "package-lock.json",
-        r#"{"packages":{"node_modules/@santi020k/pawl":{"version":"1.0.0"},"node_modules/@santi020k/og":{"version":"2.0.0"},"node_modules/@santi020k/tilde":{"version":"0.1.0"}}}"#,
+        r#"{"packages":{"node_modules/@santi020k/pawl":{"version":"1.0.0"},"node_modules/@biomejs/biome":{"version":"2.6.10"},"node_modules/@santi020k/og":{"version":"2.0.0"},"node_modules/@santi020k/tilde":{"version":"0.1.0"}}}"#,
     );
     let (code, output) = update(repo.path(), &[]);
     assert_eq!(code, Some(0), "{output}");
