@@ -43,8 +43,11 @@ pub fn run(root: &Path, only: &[String], dry_run: bool) -> Result<bool> {
             plan.update(tool, &repository, &policy, &project)?;
         }
     }
+    let files = plan.targets()?;
     if !dry_run {
-        plan.write()?;
+        for (path, text) in files {
+            crate::atomic::write(&path, text.as_bytes())?;
+        }
     }
     plan.print(&project, dry_run);
     Ok(plan.by_hand.is_empty())
@@ -177,7 +180,8 @@ impl<'a> Plan<'a> {
             }
             // A short range such as `^1` also accepts the old version of the lockfile.
             let is_complete = numbers(base(declared)).is_some_and(|(parts, _)| parts.len() == 3);
-            if is_complete && !is_outdated(tool, declared) {
+            let is_ahead = classify(tool, base(declared)) == Status::Newer;
+            if is_ahead || is_complete && !is_outdated(tool, declared) {
                 // The manifest is right, and only the lockfile is behind it.
                 self.install = true;
                 continue;
@@ -208,12 +212,9 @@ impl<'a> Plan<'a> {
                 held.extend(uses.iter().map(|package| package.manifest.as_str()));
             }
         }
-        self.update_release_ages(&tool.name, &replaced, recommended, |name, version| {
+        let kept = versions_in(packages.iter().copied(), &held);
+        self.update_release_ages(&tool.name, &replaced, &kept, recommended, |name| {
             is_family(tool, name)
-                && !policy
-                    .exceptions
-                    .iter()
-                    .any(|pin| pin.package == name && pin.version == version)
         })?;
         // The tool needs exact versions of other packages only at its recommended version.
         if packages
@@ -241,7 +242,7 @@ impl<'a> Plan<'a> {
             .filter(|package| package.name == name);
         let is_held = |package: &Dependency| held.contains(package.manifest.as_str());
         let mut replaced = BTreeSet::new();
-        for uses in by_place(all) {
+        for uses in by_place(all.clone()) {
             if uses
                 .iter()
                 .all(|package| is_held(package) || package.version == version)
@@ -264,7 +265,8 @@ impl<'a> Plan<'a> {
             replaced.extend(uses.iter().map(|package| package.version.clone()));
             self.set_package(name, uses[0], version)?;
         }
-        self.update_release_ages(name, &replaced, version, |entry, _| entry == name)
+        let kept = versions_in(all, held);
+        self.update_release_ages(name, &replaced, &kept, version, |entry| entry == name)
     }
 
     /// Writes a package's version where a manifest or a pnpm catalog declares it.
@@ -300,13 +302,14 @@ impl<'a> Plan<'a> {
     }
 
     /// Moves the `minimumReleaseAgeExclude` entries of replaced versions to the new one, so
-    /// that pnpm installs a release from today.
+    /// that pnpm installs a release from today. An entry also keeps a version still in use.
     fn update_release_ages(
         &mut self,
         label: &str,
         replaced: &BTreeSet<String>,
+        kept: &BTreeSet<&str>,
         next: &str,
-        applies: impl Fn(&str, &str) -> bool,
+        applies: impl Fn(&str) -> bool,
     ) -> Result<()> {
         if replaced.is_empty() || read(&self.root.join(WORKSPACE))?.is_none() {
             return Ok(());
@@ -327,14 +330,18 @@ impl<'a> Plan<'a> {
             let name = &entry["name"];
             let mut versions: Vec<&str> = Vec::new();
             for version in entry["versions"].split("||").map(str::trim) {
-                let version = if replaced.contains(version) && applies(name, version) {
+                let is_replaced = replaced.contains(version) && applies(name);
+                if is_replaced && version != next {
                     changed.push(version.to_owned());
-                    next
-                } else {
-                    version
-                };
-                if !versions.contains(&version) {
-                    versions.push(version);
+                }
+                let stays = !is_replaced || kept.contains(version);
+                for version in [stays.then_some(version), is_replaced.then_some(next)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !versions.contains(&version) {
+                        versions.push(version);
+                    }
                 }
             }
             let range = entry.name("versions").expect("a named group").range();
@@ -412,7 +419,7 @@ impl<'a> Plan<'a> {
                         }
                         commit.clone()
                     } else {
-                        if let Some(comment) = comment {
+                        if let Some(comment) = comment.filter(|_| numbers(reference).is_none()) {
                             self.by_hand.push(format!(
                                 "{path} follows `{reference}` of {}, marked {comment}. Pin it to \
                                  {recommended}, or correct the comment.",
@@ -457,7 +464,7 @@ impl<'a> Plan<'a> {
                     .captures_iter(line)
                     .filter(|installer| match installer.name("repository") {
                         Some(repository) => repository.as_str() == tool.repository,
-                        None => tool.id == "quality",
+                        None => has_installer,
                     })
                     .filter_map(|installer| {
                         let version = installer.name("version").or(installer.name("argument"))?;
@@ -526,7 +533,8 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn write(&self) -> Result<()> {
+    /// The files to write, and their text.
+    fn targets(&self) -> Result<Vec<(PathBuf, &str)>> {
         let root = resolve(self.root)?;
         let mut files = Vec::new();
         for (path, (current, planned)) in &self.files {
@@ -537,13 +545,10 @@ impl<'a> Plan<'a> {
                     target.starts_with(&root),
                     "{path} is a link to a file outside this repository; no file was changed"
                 );
-                files.push((target, planned));
+                files.push((target, planned.as_str()));
             }
         }
-        for (path, planned) in files {
-            crate::atomic::write(&path, planned.as_bytes())?;
-        }
-        Ok(())
+        Ok(files)
     }
 
     fn print(&self, project: &Project, dry_run: bool) {
@@ -642,6 +647,17 @@ fn by_place<'a>(packages: impl Iterator<Item = &'a Dependency>) -> Vec<Vec<&'a D
             .push(package);
     }
     places.into_values().collect()
+}
+
+/// The versions of the packages in some manifests.
+fn versions_in<'a>(
+    packages: impl Iterator<Item = &'a Dependency>,
+    manifests: &BTreeSet<&str>,
+) -> BTreeSet<&'a str> {
+    packages
+        .filter(|package| manifests.contains(package.manifest.as_str()))
+        .map(|package| package.version.as_str())
+        .collect()
 }
 
 fn frozen<'a>(policy: &'a StackPolicy, package: &Dependency) -> Option<&'a Frozen> {
@@ -862,7 +878,7 @@ fn installer_line() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
         Regex::new(
-            r#"(?:^|[\s/"'])(?P<repository>[\w.-]+/[\w.-]+)[/\s]+v(?P<version>\d[^/\s"']*)|//quality\.santi020k\.com/install\.(?:sh|ps1)\b.*?\sv(?P<argument>\d[^\s"']*)"#,
+            r#"(?:^|[\s/"'])(?P<repository>[\w.-]+/[\w.-]+)[/\s]+v(?P<version>\d[^/\s"']*)|(?:-s\s+--|QUALITY_VERSION\s*[:=]|//quality\.santi020k\.com/install\.(?:sh|ps1)\b.*?)\s*["']?v(?P<argument>\d[^\s"';]*)"#,
         )
         .expect("valid installer regular expression")
     })

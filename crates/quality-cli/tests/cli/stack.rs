@@ -513,11 +513,11 @@ fn stack_update_keeps_frozen_versions_and_reports_what_a_person_decides() {
     let (code, output) = update(root, &[]);
     assert_eq!(code, Some(0), "{output}");
     assert!(output.contains("is a major version"), "{output}");
-    // The archive still needs its own release age entry.
+    // The archive still needs its own release age entry, and the new version needs one too.
     assert_eq!(
         read("pnpm-workspace.yaml"),
         format!(
-            "catalogs:\n  archive:\n    '@santi020k/lumen': 5.3.0\n  current:\n    '@santi020k/lumen': {lumen}\nminimumReleaseAgeExclude:\n  - '@santi020k/lumen@5.3.0'\n"
+            "catalogs:\n  archive:\n    '@santi020k/lumen': 5.3.0\n  current:\n    '@santi020k/lumen': {lumen}\nminimumReleaseAgeExclude:\n  - '@santi020k/lumen@5.3.0 || {lumen}'\n"
         )
     );
 
@@ -819,6 +819,16 @@ fn stack_update_reports_every_workflow_version_that_it_cannot_change() {
             "installs Quality 1.0.0",
         ),
         (
+            "run: |\n          curl -fsSL https://quality.santi020k.com/install.sh \\\n            | sh -s -- \"v1.0.0\""
+                .to_owned(),
+            "installs Quality 1.0.0",
+        ),
+        (
+            "run: $env:QUALITY_VERSION = \"v1.0.0\"; irm https://quality.santi020k.com/install.ps1 | iex"
+                .to_owned(),
+            "installs Quality 1.0.0",
+        ),
+        (
             "uses: santi020k/quality@main # v1.0.0".to_owned(),
             "follows `main` of santi020k/quality, marked v1.0.0",
         ),
@@ -830,6 +840,33 @@ fn stack_update_reports_every_workflow_version_that_it_cannot_change() {
         assert!(output.contains(expected), "{step}\n{output}");
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
+    // The reference decides, so an old comment beside a current tag needs nobody.
+    let text = format!(
+        "jobs:\n  check:\n    steps:\n      - uses: santi020k/quality@v{version} # v1.0.0\n"
+    );
+    fs::write(&path, &text).unwrap();
+    let (code, output) = update(repo.path(), &[]);
+    assert_eq!(code, Some(0), "{output}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn stack_update_never_lowers_a_range_that_is_ahead_of_the_lockfile() {
+    let repo = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(repo.path().join(name), text).unwrap();
+    let manifest = r#"{"devDependencies":{"@santi020k/pawl":"^99","@santi020k/og":"~99.1","@santi020k/tilde":"^99.0.0"}}"#;
+    write("package.json", manifest);
+    write(
+        "package-lock.json",
+        r#"{"packages":{"node_modules/@santi020k/pawl":{"version":"1.0.0"},"node_modules/@santi020k/og":{"version":"2.0.0"},"node_modules/@santi020k/tilde":{"version":"0.1.0"}}}"#,
+    );
+    let (code, output) = update(repo.path(), &[]);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(output.contains("Run `npm install`"), "{output}");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("package.json")).unwrap(),
+        manifest
+    );
 }
 
 #[cfg(unix)]
@@ -854,7 +891,9 @@ fn stack_update_writes_through_a_link_inside_the_repository_only() {
     fs::write(&target, manifest("0.1.0")).unwrap();
     fs::remove_file(root.join("package.json")).unwrap();
     std::os::unix::fs::symlink(&target, root.join("package.json")).unwrap();
-    let (code, output) = update(root, &[]);
-    assert!(!matches!(code, Some(0)), "{output}");
-    assert_eq!(fs::read_to_string(&target).unwrap(), manifest("0.1.0"));
+    for args in [&["--dry-run"][..], &[]] {
+        let (code, output) = update(root, args);
+        assert!(!matches!(code, Some(0 | 1)), "{output}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), manifest("0.1.0"));
+    }
 }
