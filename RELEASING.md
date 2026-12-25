@@ -229,29 +229,29 @@ version that Pawl needs. Read the release notes, then run `pnpm install`,
 
 ### Security overrides
 
-The bounded overrides in `pnpm-workspace.yaml` keep patched transitive versions
-within each consumer's existing major version. Remove an override when every
+The overrides in `pnpm-workspace.yaml` select patched transitive versions, within the
+consumer's existing major version when one has the fix. Remove an override when every
 upstream consumer permits a patched version, then regenerate the lockfile and
 require a clean audit and full validation. Updating the lockfile alone does not
 patch the shipped Action, so rebuild its bundle too.
 
-| Dependency    | Previous version         | Patched version          | Upstream security notes                                                                                                                                                                                                                                                                          |
-| ------------- | ------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| launch-editor | 2.14.1                   | 2.14.2                   | [Windows argument escaping](https://github.com/advisories/GHSA-698v-4r3x-3vcv), [editor flag injection](https://github.com/advisories/GHSA-r825-w8mm-5pxw), [Windows file validation](https://github.com/advisories/GHSA-587h-7wmj-h5pm)                                                         |
-| Zod           | 4.6.5                    | 4.6.7                    | [Collection bounds fix in 4.6.6](https://github.com/colinhacks/zod/releases/tag/v4.6.6)                                                                                                                                                                                                          |
-| Undici        | 6.29.0 / 7.29.1 / 8.11.2 | 6.29.1 / 7.30.2 / 8.12.3 | [6.x fixes](https://github.com/nodejs/undici/releases/tag/v6.29.1), [7.x fixes](https://github.com/nodejs/undici/releases/tag/v7.30.2), [8.x security fixes](https://github.com/nodejs/undici/releases/tag/v8.12.2) and [follow-up fixes](https://github.com/nodejs/undici/releases/tag/v8.12.3) |
-| fast-uri      | 3.1.8                    | 3.1.9                    | [URI parsing security fixes](https://github.com/fastify/fast-uri/releases/tag/v3.1.9)                                                                                                                                                                                                            |
+SVGO 4.1, which Astro uses to optimize icons, still requests `css-what` 7 and `css-select` 6.
+Remove both overrides once it requests `css-select` 7 and `css-what` 8.1 or later:
 
-Two more overrides have their own advisories:
-
-- `semver` 7.8.6 fixes a
-  [denial of service in range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)
-  that reaches the Action through `@actions/tool-cache`.
-- `css-what` 8.1.0 covers the documentation build's SVG optimizer for
+- `css-what` 8.1.0 fixes
   [GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4),
   [GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942), and
-  [GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff). Remove
-  it once SVGO and its selector engine resolve a patched version.
+  [GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff).
+- `css-select` 7.0.0 is the first release that accepts `domutils` 4.1, whose fixes include
+  [GHSA-42h4-gpjh-8xhf](https://github.com/advisories/GHSA-42h4-gpjh-8xhf) and
+  [GHSA-67qx-9g9r-35qr](https://github.com/advisories/GHSA-67qx-9g9r-35qr). SVGO calls only
+  `is()`, `selectAll()`, and `selectOne()` with its own adapter, and version 7 keeps them.
+  `scripts/security-consumers.test.mjs` checks this.
+
+`parse5` 8.1.1 fixes
+[GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84). Astro Doctor 2.0.0
+pins 8.0.1, and `eslint-plugin-solid`, which Pawl installs, still requests version 7. Both
+are development tools. Remove the override once they request 8.1.1 or later.
 
 Astro Doctor 2.0.0 pins ESLint 10.12.0, whose `minimatch` 10 is affected by
 [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) and

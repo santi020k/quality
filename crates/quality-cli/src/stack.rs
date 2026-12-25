@@ -4,6 +4,8 @@
 //! The recommended versions are part of this binary, so the same Quality release gives
 //! the same answer everywhere and the check never needs the network.
 
+mod update;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -186,6 +188,7 @@ pub fn run(root: &Path, command: StackCommand) -> Result<bool> {
             print_report(&report, format)?;
             Ok(report.passed)
         }
+        StackCommand::Update { tools, dry_run } => update::run(root, &tools, dry_run),
     }
 }
 
@@ -202,15 +205,7 @@ fn catalog() -> Result<Vec<Tool>> {
 
 fn inspect(root: &Path, catalog: &[Tool]) -> Result<StackReport> {
     let repository = Repository::read(root)?;
-    let policy: StackPolicy = repository
-        .config
-        .as_ref()
-        .and_then(|v| v.get("stack"))
-        .cloned()
-        .map(yaml_serde::from_value)
-        .transpose()?
-        .unwrap_or_default();
-    policy.validate()?;
+    let policy = repository.policy()?;
     let mut used = BTreeSet::new();
     let mut tools = Vec::new();
     for tool in catalog {
@@ -285,8 +280,13 @@ fn inspect(root: &Path, catalog: &[Tool]) -> Result<StackReport> {
 struct Dependency {
     manifest: String,
     name: String,
+    /// The installed version, or the declared one without a lockfile.
     version: String,
+    /// What the source says, such as `^7.0.0`.
+    declared: String,
     source: String,
+    /// The section of package.json, or the catalog of pnpm-workspace.yaml, that declares it.
+    group: String,
 }
 
 /// Everything the check reads from one repository.
@@ -363,7 +363,9 @@ impl Repository {
                             manifest: portable(path),
                             name: name.clone(),
                             version: "workspace".to_owned(),
+                            declared: declared.to_owned(),
                             source: portable(path),
+                            group: section.to_owned(),
                         });
                         continue;
                     }
@@ -377,16 +379,22 @@ impl Repository {
                     if version.starts_with("link:") || version.starts_with("file:") {
                         continue;
                     }
+                    let from_catalog = from_catalog.filter(|_| !catalogs.is_null());
                     dependencies.push(Dependency {
                         manifest: portable(path),
                         name: name.clone(),
                         // Preserve ranges without a lockfile so a lower bound never matches
                         // an exception for a single frozen release.
                         version: version.trim_start_matches(['=', 'v']).to_owned(),
-                        source: if from_catalog.is_some() && !catalogs.is_null() {
-                            "pnpm-workspace.yaml".to_owned()
-                        } else {
-                            portable(path)
+                        declared: declared.to_owned(),
+                        source: match from_catalog {
+                            Some(_) => "pnpm-workspace.yaml".to_owned(),
+                            None => portable(path),
+                        },
+                        group: match from_catalog {
+                            Some("") => "default".to_owned(),
+                            Some(catalog) => catalog.to_owned(),
+                            None => section.to_owned(),
                         },
                     });
                 }
@@ -428,6 +436,19 @@ impl Repository {
                 .find(|name| root.join(name).is_file()),
             workflows,
         })
+    }
+
+    fn policy(&self) -> Result<StackPolicy> {
+        let policy: StackPolicy = self
+            .config
+            .as_ref()
+            .and_then(|config| config.get("stack"))
+            .cloned()
+            .map(yaml_serde::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        policy.validate()?;
+        Ok(policy)
     }
 
     /// The tool's report, or `None` when it has nothing to do with this repository.

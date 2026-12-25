@@ -106,6 +106,8 @@ const guides = [
 	.demo-link { display: flex; gap: .7rem; align-items: center; justify-content: space-between; margin-top: .5rem; padding: .5rem .25rem; min-height: 44px; color: hsl(var(--ink)); font-size: .84rem; font-weight: 600; text-decoration: none; }
 	.demo-link:hover { text-decoration: underline; text-underline-offset: .25em; }
 	.spread, .guides { border-top: 1px solid hsl(var(--line)); padding-block: clamp(2.5rem, 5vw, 4.7rem); }
+	/* The companion card already ends in a border. */
+	:global(.companion-section) + .guides { border-top: 0; }
 	.spread { grid-template-columns: minmax(0, .85fr) minmax(0, 1.24fr); }
 	.quickstart-links { display: flex; flex-wrap: wrap; column-gap: 1rem; }
 	h2 { font-size: clamp(2.6rem, 5vw, 4.8rem); line-height: 1.05; margin: 0 0 1rem; }

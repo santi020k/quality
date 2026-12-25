@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
@@ -20,7 +21,8 @@ const shells = ["pwsh", "powershell"];
 /** Publishes a release of `repository` at `releasePath` and serves it, with install.ps1, as the site does. */
 async function release(t, { repository = "santi020k/quality", releasePath = "releases/download/v0.1.0" } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "quality-install-ps1-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // Windows can keep a program locked for a moment after it ends, so a refused deletion is tried again.
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const served = join(directory, "served");
   const published = join(served, repository, releasePath);
   const payload = join(directory, "payload");

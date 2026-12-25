@@ -65,8 +65,8 @@ refreshes untouched generated files, merges `quality.yml`, and replaces only
 the marked Kotlin block in `.editorconfig`; edited whole-file targets require
 an explicit `--force`.
 
-JavaScript setup adds the matching `@santi020k/eslint-config-*` packages for
-detected frameworks. `preset setup` prints native installation or Gradle/SwiftPM
+JavaScript setup installs [Pawl](https://pawl.santi020k.com) and the exact Biome
+version it needs. `preset setup` prints native installation or Gradle/SwiftPM
 guidance, while `preset setup --install` executes supported platform commands.
 
 ## `quality doctor`
@@ -449,7 +449,7 @@ symlinks, even when `--root` points to a subdirectory.
 
 ## `quality impact plan` and `quality impact verify`
 
-Quality 2 plans committed-source validation graphs without executing commands:
+Quality plans committed-source validation graphs without executing commands:
 
 ```bash
 quality impact plan --base origin/main --head HEAD --format json > plan.json
@@ -547,7 +547,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.5.1 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.6.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds
@@ -619,9 +619,13 @@ Compare a repository with the recommended santi020k tools and versions:
 quality stack check                # Versions and setup; exits 1 when something needs attention
 quality stack check --format json
 quality stack list                 # The recommended tools and versions
+quality stack update --dry-run     # Preview raising outdated versions
+quality stack update               # Write them; exits 1 when something is left to do by hand
+quality stack update pawl lumen    # Only these tools
 ```
 
-Both commands are offline and change no files. See [the santi020k stack](/stack/) for the
+`check` and `list` are offline and change no files. `update` edits manifests, pnpm catalogs,
+`.quality-version`, and workflows, and asks GitHub only for the commit of a release tag. See [the santi020k stack](/stack/) for the
 tools, what the check reads, and what each status means.
 
 All commands accept `--root PATH` when the target repository is not the current directory.

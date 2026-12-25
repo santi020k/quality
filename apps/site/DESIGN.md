@@ -37,6 +37,11 @@ Check mark on an opaque plum square (`#291027`).
   Tables of contents come from rendered headings; every guide exposes its
   Markdown source and neighboring pages. Article content is never hidden behind
   reveal animation.
+- `src/pages/404.astro` answers every address that has no page, with links to the
+  main guides. `noindex` on `SiteLayout.astro` keeps it out of search results.
+- `public/_headers` sets the security policy, caching, and the canonical page of each
+  Markdown copy. The policy allows only the site's own files, so a new external
+  script, font, or image needs a change there.
 - `SiteLayout.astro` mounts Lumen's runtime once and Astro's ClientRouter.
   Page content uses a short fade; the selected theme is applied before page
   swaps. Reduced motion removes animation and smooth scrolling.
@@ -70,6 +75,9 @@ Run `pnpm --filter @quality/site build` then `pnpm test:site`. The browser suite
 checks the homepage and every guide in light/dark themes at desktop/mobile sizes,
 with accessibility scans, overflow checks, keyboard navigation, theme changes,
 page swaps, history, protected external links, and narrow enlarged-text layouts.
+Its server applies `public/_headers` and the 404 page as Cloudflare does, and any
+console error fails a page, so a policy that blocks a file is caught before a deploy.
+It also checks that every internal link, section link, and image has a target.
 
 For local Chrome, use `PW_CHROMIUM_CHANNEL=chrome pnpm test:site`. Otherwise
 install Chromium with `pnpm --filter @quality/site exec playwright install

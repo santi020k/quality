@@ -183,6 +183,31 @@ hooks:
         args: [diff, --check, HEAD, --]
   pre-push:
     steps:
+      - name: Check tool versions
+        command: cargo
+        args: [run, --locked, --quiet, --package, quality, --, stack, check]
+      - name: Verify the frozen lockfile
+        command: pnpm
+        args: [install, --frozen-lockfile, --lockfile-only, --ignore-scripts]
+      - name: Check release notes on release branches
+        command: sh
+        args:
+          - -ec
+          - |
+            case "$(git branch --show-current)" in
+              release/*) cargo run --locked --quiet --package quality -- release check ;;
+            esac
+      - name: Audit the Rust lockfile
+        command: sh
+        args:
+          - -ec
+          - |
+            root="${XDG_CACHE_HOME:-$HOME/.cache}/quality/cargo-audit-0.23.0"
+            if [ ! -x "$root/bin/cargo-audit" ]; then
+              cargo +stable install cargo-audit --locked --version 0.23.0 --root "$root"
+            fi
+            test "$("$root/bin/cargo-audit" --version)" = "cargo-audit 0.23.0"
+            "$root/bin/cargo-audit" audit --file Cargo.lock --deny warnings
       - name: Run release validation
         command: pnpm
         args:
@@ -191,3 +216,12 @@ hooks:
         pass_hook_args: false
         covers:
           - pnpm run ci
+      - name: Prepare the browser used in CI
+        command: pnpm
+        args: [--filter, "@quality/site", exec, playwright, install, chromium]
+      - name: Test the production site in Chromium
+        command: env
+        args: [CI=true, pnpm, "test:site"]
+      - name: Verify the Worker deployment bundle without uploading
+        command: pnpm
+        args: [exec, wrangler, deploy, --dry-run, --install-skills=false]

@@ -34,13 +34,15 @@ test, and build scripts. These commands must be configured; Quality does not
 invent a test suite or build pipeline for your project.
 
 [Pawl](https://pawl.santi020k.com) is the companion for linting and formatting
-that the [JavaScript presets](/presets/) set up, with a baseline that accepts existing findings and blocks new ones.
+that the [JavaScript presets](/presets/) set up, with a baseline that accepts existing
+findings and blocks new ones. It replaces the earlier
+[ESLint Config](https://eslint.santi020k.com).
 Its role is the linting policy, even when it runs tools for several languages.
 Quality's role is the broader repository gate.
 
 | What you need                                                        | Where it belongs                                                    |
 | -------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Lint and format policy, with a baseline for existing findings        | Pawl or your preferred linting setup                                |
+| Lint and format policy, with a baseline for existing findings        | Pawl, or the linting setup that you already have                    |
 | Coordinate linting with type checks, tests, builds, and other checks | Quality                                                             |
 | Both                                                                 | Run Pawl as one Quality task alongside your other configured checks |
 

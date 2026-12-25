@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -22,7 +23,8 @@ function platformPackage() {
  */
 function project(t, { binary }) {
   const directory = mkdtempSync(join(tmpdir(), "quality-npm-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // Windows can keep a program locked for a moment after it ends, so a refused deletion is tried again.
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const main = join(directory, "node_modules/@santi020k/quality");
   mkdirSync(join(main, "bin"), { recursive: true });
   writeFileSync(join(main, "package.json"), '{"name":"@santi020k/quality","type":"module"}\n');

@@ -235,7 +235,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -243,8 +243,8 @@ jobs:
       - name: Install Quality
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
-            https://raw.githubusercontent.com/santi020k/quality/v4.5.1/install.sh \
-            | sh -s -- santi020k/quality v4.5.1
+            https://raw.githubusercontent.com/santi020k/quality/v4.6.0/install.sh \
+            | sh -s -- santi020k/quality v4.6.0
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Find what changed

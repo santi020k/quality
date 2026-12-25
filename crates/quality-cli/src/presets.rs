@@ -10,17 +10,17 @@ use crate::cli::{GateProfile, PresetEcosystem, PresetProfile};
 use crate::config::project_package_manager as package_manager;
 use crate::project::Project;
 
-pub const PAWL_VERSION: &str = "1.0.0";
+pub const PAWL_VERSION: &str = "1.2.0";
 // Pawl accepts one exact Biome version, so these two move together.
-pub const BIOME_VERSION: &str = "2.6.10";
+pub const BIOME_VERSION: &str = "2.6.12";
 // The install hint in tools.rs, the workflows, and the docs repeat this one; tests compare them.
 pub const TILDE_VERSION: &str = "1.1.0";
 /// The package that installs Tilde in a JavaScript repository.
 const TILDE_PACKAGE: &str = "@santi020k/tilde";
-const CSPELL_VERSION: &str = "10.1.0";
+const CSPELL_VERSION: &str = "10.7.0";
 const CODESPELL_VERSION: &str = "2.4.3";
-const KNIP_VERSION: &str = "6.32.2";
-const TYPOS_VERSION: &str = "1.49.0";
+const KNIP_VERSION: &str = "6.57.0";
+const TYPOS_VERSION: &str = "1.53.0";
 const PRESET_METADATA: &str = ".quality-preset.json";
 const PRESET_SCHEMA: &str = "https://quality.santi020k.com/quality-preset.schema.json";
 const PRESET_SCHEMA_VERSION: u32 = 1;

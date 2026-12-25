@@ -32,7 +32,7 @@ pub(crate) fn key(root: &Path, importer: &str, dependency: &str) -> Result<Strin
         &manifest["packageManager"],
         &manifest["pnpm"],
     ))?);
-    Ok(format!("{:x}", hash.finalize()))
+    crate::deploy::digest_hex(&hash.finalize())
 }
 
 const SECTIONS: [&str; 3] = ["dependencies", "devDependencies", "optionalDependencies"];

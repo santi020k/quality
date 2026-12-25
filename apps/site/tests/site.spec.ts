@@ -1,5 +1,7 @@
+import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import { auditBuiltSite } from "@santi020k/site/verify";
 import { docsItems } from "../src/lib/docs-navigation";
 
 declare global {
@@ -8,11 +10,20 @@ declare global {
   }
 }
 
+/** Collects script errors and console errors, which include resources that the site's security policy blocks. */
+function collectErrors(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  return errors;
+}
+
 for (const theme of ["light", "dark"]) {
   for (const route of ["/", ...docsItems.map((item) => `/${item.slug}/`)]) {
     test(`${theme}: ${route} is readable, accessible, and contained`, async ({ page }) => {
-      const errors: string[] = [];
-      page.on("pageerror", (error) => errors.push(error.message));
+      const errors = collectErrors(page);
       await page.addInitScript((value) => localStorage.setItem("quality-theme", value), theme);
       await page.goto(route);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -35,6 +46,46 @@ for (const theme of ["light", "dark"]) {
     });
   }
 }
+
+for (const theme of ["light", "dark"]) {
+  test(`${theme}: an unknown address gets a not-found page that leads back to the guides`, async ({ page }) => {
+    await page.addInitScript((value) => localStorage.setItem("quality-theme", value), theme);
+    const response = await page.goto("/no-such-guide/");
+    expect(response?.status()).toBe(404);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("This page does not exist.");
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const audit = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+    expect(audit.violations).toEqual([]);
+    await page
+      .getByRole("main")
+      .getByRole("link", { name: /^Getting started/ })
+      .click();
+    await expect(page).toHaveURL(/\/getting-started\/$/);
+  });
+}
+
+test("every internal link, section link, and image in the build has a target", async ({ isMobile }) => {
+  test.skip(isMobile, "Reads the build, not a viewport");
+  const { findings } = await auditBuiltSite({
+    distDir: fileURLToPath(new URL("../.astro-dist", import.meta.url)),
+    requiredRoutes: ["/", "/404.html", ...docsItems.map((item) => `/${item.slug}/`)],
+    siteUrl: "https://quality.santi020k.com",
+    requireLlmsTxt: true,
+    // The site writes sitemap.xml, and `santi-og audit` checks that it lists every page.
+    requireSitemap: false,
+    checkSitemapCoverage: false,
+  });
+  expect(findings).toEqual([]);
+});
+
+test("the build sends its security, caching, and canonical headers", async ({ request }) => {
+  const headers = async (path: string) => (await request.get(path)).headers();
+  expect((await headers("/"))["content-security-policy"]).toContain("frame-ancestors 'none'");
+  expect((await headers("/og/pages/index.webp"))["cache-control"]).toContain("immutable");
+  expect((await headers("/commands.md")).link).toBe('<https://quality.santi020k.com/commands/>; rel="canonical"');
+  expect((await headers("/install.sh"))["content-type"]).toBe("text/plain; charset=utf-8");
+});
 
 test("wide guide tables have named keyboard scroll regions", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 760 });
@@ -232,8 +283,7 @@ test("section permalinks point at the headings the outline and search use", asyn
 });
 
 test("site search opens from the keyboard and follows a section result", async ({ page }) => {
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  const errors = collectErrors(page);
   await page.goto("/getting-started/");
   await page.waitForLoadState("networkidle");
   await page.locator("main h1").click();
@@ -272,6 +322,23 @@ test("the last sidebar link is reachable by scrolling a short desktop page", asy
   await lastLink.scrollIntoViewIfNeeded();
   await expect(lastLink).toBeInViewport({ ratio: 1 });
   expect(await sidebar.evaluate((element) => element.scrollTop)).toBe(0);
+});
+
+test("the back-to-top button leaves the last footer line readable and returns to the title", async ({ page }) => {
+  await page.goto("/stack/");
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  const button = page.locator(".docs-back-to-top");
+  await expect(button).toHaveAttribute("data-state", "visible");
+  await expect(button.locator("svg > *")).not.toHaveCount(0);
+  const top = (await button.boundingBox())?.y ?? 0;
+  for (const text of await page.locator(".footer-colophon > span").all()) {
+    const line = await text.boundingBox();
+    expect(line && line.y + line.height).toBeLessThanOrEqual(top);
+  }
+
+  await button.click();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+  await expect(page.locator("#docs-page-title")).toBeFocused();
 });
 
 test("320px and enlarged text keep the entire page within the viewport", async ({ page }) => {
@@ -397,3 +464,19 @@ test("theme survives navigation when browser storage is unavailable", async ({ p
   await page.getByRole("button", { name: "Toggle color theme" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`the skip link is readable when it has focus in ${colorScheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.goto("/");
+    const link = page.locator('[data-slot="skip-link"]');
+    await link.focus();
+    await expect(link).toBeInViewport();
+    // axe reports text in the color of its background as incomplete, not as a violation, so require a pass.
+    const { passes } = await new AxeBuilder({ page })
+      .include('[data-slot="skip-link"]')
+      .withRules(["color-contrast"])
+      .analyze();
+    expect(passes.map(({ id }) => id)).toContain("color-contrast");
+  });
+}

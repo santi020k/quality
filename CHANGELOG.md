@@ -3,6 +3,20 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.6.0
+
+### Minor Changes
+
+- Add `quality stack update`, which raises outdated santi020k tools to the recommended versions in `package.json`, pnpm catalogs, `.quality-version`, and workflows, including Actions pinned to a commit. Use `--dry-run` to preview the changes, or name the tools to update. Frozen versions stay as they are. See [the guide](https://quality.santi020k.com/stack/#update-the-versions).
+
+- Quality now recommends [Pawl 1.2.0](https://pawl.santi020k.com/changelog/) with Biome 2.6.12, and [Lumen 7](https://github.com/santi020k/lumen/blob/main/docs/migrating-v6-to-v7.md). Presets pin that Pawl and Biome, Knip 6.57.0, CSpell 10.7.0, and Typos 1.53.0. `quality stack check` reports an older Pawl or Lumen as outdated and fails until you update it or add an exception. `quality preset update --dry-run` shows what changes in a repository that uses a preset.
+
+### Patch Changes
+
+- Workflows from `quality ci github` use `actions/setup-java` 6.3.0 and the current CodeQL Action. `setup-java` 6.3.0 no longer turns Java compiler output into annotations by itself; add `problem-matcher: true` to its step to keep them. The reusable deployment and review workflows now run the shared actions from Quality 4.5.1.
+
+- `actions/inspect-metadata` no longer fails with `santi-og: not found` when the job installed `@santi020k/og` only as a dependency of another package. It ignores the repository's `node_modules` and `.npmrc`, and still runs in the job's working directory.
+
 ## 4.5.1
 
 ### Patch Changes

@@ -1,5 +1,17 @@
 # @quality/site
 
+## 4.6.0
+
+### Minor Changes
+
+- An address that does not exist now shows a page with links to the main guides, instead of an empty response. The guides recommend Pawl for JavaScript linting and formatting and link to its migration guide for projects on ESLint Config. The site sends a Content-Security-Policy and other security headers, and browsers keep its scripts, styles, and social images between visits.
+
+### Patch Changes
+
+- At the end of a guide, the "Back to top" button no longer covers the last footer links.
+
+- The text of the "Skip to content" link is readable when you reach it with the keyboard.
+
 ## 4.5.1
 
 ### Patch Changes

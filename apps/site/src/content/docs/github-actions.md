@@ -26,14 +26,14 @@ jobs:
   quality:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v4.5.1
+      - uses: santi020k/quality@v4.6.0
         id: quality
         with:
-          version: v4.5.1
+          version: v4.6.0
           changed-only: true
           report-level: warning
           fail-level: warning
@@ -43,14 +43,14 @@ jobs:
 
       - name: Upload code-scanning results
         if: always() && steps.quality.outputs.sarif != ''
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: ${{ steps.quality.outputs.sarif }}
 ```
 
 Omitting `version` installs the same CLI version as the pinned
 Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v4.5.1`);
+(for example `v4.6.0`);
 prerelease and build identifiers are supported. Use `version: latest` explicitly
 to follow the latest release. Downloaded and cached exact-version binaries are
 checked with `quality --version` before checks run.
@@ -82,7 +82,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v4.5.1
+- uses: santi020k/quality@v4.6.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -113,7 +113,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.5.1 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.6.0 --locked'
 ```
 
 The generated workflow:
@@ -313,7 +313,7 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v4.5.1
+      quality-version: v4.6.0
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       cache-save: default-branch
@@ -430,6 +430,7 @@ problem fails the deployment that caused it:
   as errors. Set it to `"false"` to fail on errors only.
 - **`og-version`** is the `@santi020k/og` version or range to run, `2` by default.
   The action runs it with `npx`, so the repository does not need it as a dependency.
+  The repository's `node_modules` and `.npmrc` do not affect it.
 - **`node-version`** sets up Node.js 24 by default. Leave it empty when an earlier
   step, such as `setup-pnpm`, has already set up Node.js.
 

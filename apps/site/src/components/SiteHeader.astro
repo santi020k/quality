@@ -10,7 +10,7 @@ import {
   SearchDialogTrigger,
   ThemeToggle,
 } from "@santi020k/lumen-astro";
-import { docsGroups } from "../lib/docs-navigation";
+import { docsGroups, docsItems } from "../lib/docs-navigation";
 
 const path = Astro.url.pathname;
 const links = [
@@ -18,8 +18,9 @@ const links = [
   { label: "Documentation", href: "/getting-started/" },
   { label: "Adapters", href: "/adapters/" },
 ];
+const isGuide = docsItems.some((item) => path === `/${item.slug}/`);
 const isCurrent = (href: string) =>
-  href === "/getting-started/" ? path !== "/" && path !== "/overview/" && path !== "/adapters/" : path === href;
+  href === "/getting-started/" ? isGuide && path !== "/overview/" && path !== "/adapters/" : path === href;
 ---
 
 <header class="site-header" data-site-header>

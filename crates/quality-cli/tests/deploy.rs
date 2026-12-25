@@ -863,6 +863,11 @@ fn site_evidence_is_external_and_binds_every_file_to_revision_and_run() {
     assert!(out.status.success(), "{out:?}");
     let text = fs::read_to_string(&evidence).unwrap();
     let digest = text.trim().strip_prefix("digest=").unwrap();
+    // Keep the digest compatible with artifacts produced by earlier CLI versions.
+    assert_eq!(
+        digest,
+        "b392247c91df2badc2e2528148390640fb922412574f57acee9b74b1b8d99ef9"
+    );
     let verify = || {
         let mut cmd = run("verify");
         cmd.env("QUALITY_ARTIFACT_DIGEST", digest);

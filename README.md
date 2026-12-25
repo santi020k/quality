@@ -1,8 +1,10 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
-    <img src="docs/assets/readme/hero-light.svg" alt="Quality by santi020k" width="536">
-  </picture>
+  <a href="https://quality.santi020k.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.svg">
+      <img src="docs/assets/readme/hero-light.svg" alt="Quality by santi020k" width="536">
+    </picture>
+  </a>
 </h1>
 
 <p align="center">
@@ -10,6 +12,8 @@
   <a href="https://github.com/santi020k/quality/actions/workflows/ci.yml"><img src="https://github.com/santi020k/quality/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/santi020k/quality/actions/workflows/codeql.yml"><img src="https://github.com/santi020k/quality/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
   <a href="https://github.com/santi020k/quality/releases/latest"><img src="https://img.shields.io/github/v/release/santi020k/quality" alt="GitHub release"></a>
+  <a href="https://www.npmjs.com/package/@santi020k/quality"><img src="https://img.shields.io/npm/v/@santi020k/quality" alt="npm version"></a>
+  <a href="https://crates.io/crates/quality"><img src="https://img.shields.io/crates/v/quality" alt="crates.io version"></a>
 </p>
 
 `quality` is one fast, predictable code-quality workflow for repositories that
@@ -17,13 +21,12 @@ contain Rust, Swift, Android/Kotlin, Python, JavaScript, and Astro projects. It 
 ecosystem's best analyzers. It detects, runs, and explains them through one CLI.
 Add your type-check, test, and build scripts as repository tasks to bring the
 full validation gate together. [Pawl](https://pawl.santi020k.com) is the linting and
-formatting companion that the JavaScript presets set up; Quality also works with
-your existing tools.
-
-Website and documentation: <https://quality.santi020k.com>
+formatting companion that the JavaScript presets set up, and it replaces the earlier
+ESLint Config packages ([migrate](https://pawl.santi020k.com/guide/migrate/)). Quality
+also works with your existing tools.
 
 [Documentation](https://quality.santi020k.com) ·
-[GitHub Action](#github-action) ·
+[Install](#install) ·
 [Compatibility](https://quality.santi020k.com/compatibility/) ·
 [Releases](https://github.com/santi020k/quality/releases) ·
 [Changelog](CHANGELOG.md) ·
@@ -33,18 +36,18 @@ Website and documentation: <https://quality.santi020k.com>
 > Status: stable. The CLI, configuration, reports, and Action follow the documented
 > [compatibility policy](https://quality.santi020k.com/compatibility/).
 
-**Explore:** [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Install](#install) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
+[GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 
 ## GitHub Action
 
 ```yaml
-- uses: actions/checkout@v6
+- uses: actions/checkout@v7
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v4.5.1
+- uses: santi020k/quality@v4.6.0
   with:
-    version: v4.5.1
+    version: v4.6.0
     changed-only: true
     fail-fast: true
     report-level: warning
@@ -135,7 +138,7 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v4.5.1`, or set `$env:QUALITY_VERSION = "v4.5.1"` before PowerShell runs
+`sh -s -- v4.6.0`, or set `$env:QUALITY_VERSION = "v4.6.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
@@ -169,6 +172,8 @@ quality preset apply recommended # Generate configs without overwriting existing
 quality preset apply strict --install # Generate strict configs and install pinned JS tools
 quality doctor          # Explain what is enabled, installed, or missing
 quality stack check     # Compare santi020k tools and versions with the recommended stack
+quality stack update --dry-run # Preview raising outdated tools to the recommended versions
+quality stack update    # Write those versions to manifests, catalogs, and workflows
 quality check           # Run applicable linters concurrently
 quality check --format agent # Emit compact Markdown for an AI coding agent
 quality --root ~/Projects repositories audit # Audit a folder of repositories
@@ -278,7 +283,7 @@ executes an impact plan through the same pool. See the
 
 ## Impact planning
 
-Quality 2 adds `quality impact plan` and `quality impact verify` for committed-source
+`quality impact plan` and `quality impact verify` work on committed-source
 validation graphs. Plans explain affected tasks, prerequisites, and parallel batches;
 verification requires a successful result for every selected task. Turbo and native
 tools retain execution and caching. See [Impact pipelines](docs/impact-pipelines.md)
@@ -586,7 +591,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.5.1 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.6.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:
@@ -621,9 +626,9 @@ when a complete, versioned JSON report is needed. That explicit report can
 contain command output and should not be committed when checks may print
 sensitive data.
 
-Quality 2 and newer enforce project pins. Write the version shown by
+Quality enforces project pins. Write the version shown by
 `quality --version` without the `quality ` prefix to `.quality-version` in the
-selected project root. Older binaries ignore this file.
+selected project root.
 A mismatch stops before checks run and prints the exact
 checksum-verified installation command on macOS and Linux or the matching
 Windows release location, keeping hooks reproducible across a team.
@@ -661,7 +666,7 @@ The repository keeps the Rust CLI and its website/documentation together:
 quality/
 ├── crates/quality-cli/       # The `quality` crate and binary
 ├── crates/quality-cli-alias/ # The `quality-cli` crate, which installs the same binary
-├── apps/site/                # Astro + Starlight website and docs
+├── apps/site/                # Astro website and documentation
 ├── Cargo.toml                # Cargo workspace
 ├── pnpm-workspace.yaml
 └── turbo.json

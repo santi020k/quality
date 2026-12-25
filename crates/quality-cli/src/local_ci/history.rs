@@ -411,7 +411,7 @@ fn compare_runs(base: &StoredRun, head: &StoredRun) -> LocalCiComparison {
         head: history_entry(&head.id, &head.report),
         duration_delta_ms,
         duration_delta_percent: (base.report.duration_ms > 0)
-            .then(|| duration_delta_ms as f64 / base.report.duration_ms as f64 * 100.0),
+            .then_some(duration_delta_ms as f64 / base.report.duration_ms as f64 * 100.0),
         steps,
     }
 }
