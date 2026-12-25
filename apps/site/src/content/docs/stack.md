@@ -135,10 +135,11 @@ changes when the lookup fails.
 
 Some places need a person. The command lists them and exits with 1:
 
-- A range such as `>=6 <8`, or a tag such as `latest`.
+- An old version that comes from a range such as `>=6 <8`, or from a tag such as `latest`.
 - A catalog entry that a frozen application shares with a current one.
 - A deprecated package, such as `@santi020k/eslint-config-*`.
 - An installer in a workflow, where the address and the version change together.
+- An Action that follows a branch, beside a comment with an old version.
 
 It does not install a `missing` tool, fix the setup in `quality.yml`, or change versions in
 documentation.

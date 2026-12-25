@@ -5,7 +5,7 @@
 //! which a binary cannot know, comes from the network.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +14,7 @@ use yaml_serde::Value;
 
 use super::{
     Dependency, Frozen, Repository, StackPolicy, Status, Tool, catalog, catalog_version, classify,
-    matches, numbers, portable, read,
+    inspect, matches, numbers, portable, read,
 };
 use crate::project::Project;
 
@@ -33,6 +33,9 @@ pub fn run(root: &Path, only: &[String], dry_run: bool) -> Result<bool> {
         bail!("{error}");
     }
     let policy = repository.policy()?;
+    // An exception that matches nothing, such as one with a mistyped path, freezes nothing.
+    // The check refuses it, and an update would raise the version that it was meant to keep.
+    inspect(root, &tools)?;
     let project = Project::discover(root)?;
     let mut plan = Plan::new(root);
     for tool in &tools {
@@ -141,9 +144,21 @@ impl<'a> Plan<'a> {
         repository: &Repository,
         policy: &StackPolicy,
     ) -> Result<()> {
-        let left = self.by_hand.len();
+        // Manifests that stay on another version of the tool, which has its own requirements.
+        let mut held: BTreeSet<&str> = packages
+            .iter()
+            .filter(|package| {
+                frozen(policy, package).is_some()
+                    || matches!(
+                        classify(tool, base(&package.version)),
+                        Status::Newer | Status::Unknown
+                    )
+            })
+            .map(|package| package.manifest.as_str())
+            .collect();
         let mut replaced = BTreeSet::new();
         for uses in by_place(packages.iter().copied()) {
+            let left = self.by_hand.len();
             let stale: Vec<_> = uses
                 .iter()
                 .filter(|package| {
@@ -160,7 +175,9 @@ impl<'a> Plan<'a> {
             if stale.is_empty() {
                 continue;
             }
-            if numbers(base(declared)).is_some() && !is_outdated(tool, declared) {
+            // A short range such as `^1` also accepts the old version of the lockfile.
+            let is_complete = numbers(base(declared)).is_some_and(|(parts, _)| parts.len() == 3);
+            if is_complete && !is_outdated(tool, declared) {
                 // The manifest is right, and only the lockfile is behind it.
                 self.install = true;
                 continue;
@@ -171,18 +188,25 @@ impl<'a> Plan<'a> {
                      project its own catalog.",
                     pin.path, pin.version
                 ));
+                held.extend(uses.iter().map(|package| package.manifest.as_str()));
                 continue;
             }
             let Some(next) = raise(declared, recommended) else {
                 self.by_hand.push(format!(
-                    "{name} is `{declared}` in {source}. Change it to allow {recommended}."
+                    "{name} {} comes from `{declared}` in {source}. Choose a range that starts at \
+                     {recommended}.",
+                    stale[0].version
                 ));
+                held.extend(uses.iter().map(|package| package.manifest.as_str()));
                 continue;
             };
             replaced.insert(base(declared).to_owned());
             replaced.extend(stale.iter().map(|package| package.version.clone()));
             self.note_major(tool, base(declared), recommended);
             self.set_package(&tool.name, package, &next)?;
+            if self.by_hand.len() > left {
+                held.extend(uses.iter().map(|package| package.manifest.as_str()));
+            }
         }
         self.update_release_ages(&tool.name, &replaced, recommended, |name, version| {
             is_family(tool, name)
@@ -192,18 +216,12 @@ impl<'a> Plan<'a> {
                     .any(|pin| pin.package == name && pin.version == version)
         })?;
         // The tool needs exact versions of other packages only at its recommended version.
-        let settled = !packages.is_empty()
-            && self.by_hand.len() == left
-            && packages.iter().all(|package| {
-                frozen(policy, package).is_none()
-                    && !matches!(
-                        classify(tool, base(&package.version)),
-                        Status::Newer | Status::Unknown
-                    )
-            });
-        if settled {
+        if packages
+            .iter()
+            .any(|package| !held.contains(package.manifest.as_str()))
+        {
             for (name, version) in &tool.requires {
-                self.set_requirement(name, version, repository)?;
+                self.set_requirement(tool, name, version, repository, &held)?;
             }
         }
         Ok(())
@@ -211,18 +229,35 @@ impl<'a> Plan<'a> {
 
     fn set_requirement(
         &mut self,
+        tool: &Tool,
         name: &str,
         version: &str,
         repository: &Repository,
+        held: &BTreeSet<&str>,
     ) -> Result<()> {
-        let wrong = repository
+        let all = repository
             .dependencies
             .iter()
-            .filter(|package| package.name == name && package.version != version);
+            .filter(|package| package.name == name);
+        let is_held = |package: &Dependency| held.contains(package.manifest.as_str());
         let mut replaced = BTreeSet::new();
-        for uses in by_place(wrong) {
+        for uses in by_place(all) {
+            if uses
+                .iter()
+                .all(|package| is_held(package) || package.version == version)
+            {
+                continue;
+            }
             if uses[0].declared == version {
                 self.install = true;
+                continue;
+            }
+            if let Some(other) = uses.iter().find(|package| is_held(package)) {
+                self.by_hand.push(format!(
+                    "{name} in {} also serves {}, which stays on another {}. Give that project \
+                     its own catalog.",
+                    other.source, other.manifest, tool.name
+                ));
                 continue;
             }
             replaced.insert(base(&uses[0].declared).to_owned());
@@ -340,7 +375,9 @@ impl<'a> Plan<'a> {
         commit: &mut Option<String>,
     ) -> Result<()> {
         let text = self.text(path)?;
-        if !text.contains(&tool.repository) {
+        let has_installer =
+            tool.id == "quality" && text.contains("//quality.santi020k.com/install");
+        if !text.contains(&tool.repository) && !has_installer {
             return Ok(());
         }
         let mut updated = String::with_capacity(text.len());
@@ -375,6 +412,13 @@ impl<'a> Plan<'a> {
                         }
                         commit.clone()
                     } else {
+                        if let Some(comment) = comment {
+                            self.by_hand.push(format!(
+                                "{path} follows `{reference}` of {}, marked {comment}. Pin it to \
+                                 {recommended}, or correct the comment.",
+                                tool.repository
+                            ));
+                        }
                         None
                     };
                     if let Some(next) = next {
@@ -395,11 +439,8 @@ impl<'a> Plan<'a> {
             } else if let Some((_, action)) = &step {
                 // The version that the Action installs, when a workflow names it.
                 let input = version_input().captures(line).filter(|input| {
-                    let names_tool = match &input["key"] {
-                        "version" => matches!(action.as_str(), "" | "/actions/setup-quality"),
-                        _ => tool.id == "quality",
-                    };
-                    names_tool && is_outdated(tool, &input["version"])
+                    names_version(tool, action, &input["key"])
+                        && is_outdated(tool, &input["version"])
                 });
                 if let Some(input) = input {
                     let version = input.name("version").expect("a named group");
@@ -414,13 +455,28 @@ impl<'a> Plan<'a> {
             installers.extend(
                 installer_line()
                     .captures_iter(line)
-                    .filter(|installer| {
-                        installer["repository"] == tool.repository
-                            && is_outdated(tool, &installer["version"])
+                    .filter(|installer| match installer.name("repository") {
+                        Some(repository) => repository.as_str() == tool.repository,
+                        None => tool.id == "quality",
                     })
-                    .map(|installer| installer["version"].to_owned()),
+                    .filter_map(|installer| {
+                        let version = installer.name("version").or(installer.name("argument"))?;
+                        Some(version.as_str().to_owned())
+                    })
+                    .filter(|version| is_outdated(tool, version)),
             );
             updated.push_str(line);
+        }
+        // YAML can also give the inputs on one line, or before `uses`.
+        let mut inputs = BTreeSet::new();
+        if let Ok(workflow) = yaml_serde::from_str(&updated) {
+            old_inputs(tool, &workflow, &mut inputs);
+        }
+        for (key, version) in inputs {
+            self.by_hand.push(format!(
+                "{path} asks for {} {version} in `{key}`. Change it to {recommended}.",
+                tool.name
+            ));
         }
         for version in installers {
             self.by_hand.push(format!(
@@ -471,10 +527,21 @@ impl<'a> Plan<'a> {
     }
 
     fn write(&self) -> Result<()> {
+        let root = resolve(self.root)?;
+        let mut files = Vec::new();
         for (path, (current, planned)) in &self.files {
             if current != planned {
-                crate::atomic::write(&self.root.join(path), planned.as_bytes())?;
+                // Writing to a symlink would replace the link and leave its target as it was.
+                let target = resolve(&self.root.join(path))?;
+                ensure!(
+                    target.starts_with(&root),
+                    "{path} is a link to a file outside this repository; no file was changed"
+                );
+                files.push((target, planned));
             }
+        }
+        for (path, planned) in files {
+            crate::atomic::write(&path, planned.as_bytes())?;
         }
         Ok(())
     }
@@ -560,6 +627,11 @@ impl<'a> Plan<'a> {
     }
 }
 
+fn resolve(path: &Path) -> Result<PathBuf> {
+    path.canonicalize()
+        .with_context(|| format!("could not resolve {}", path.display()))
+}
+
 /// Dependencies that one line declares, such as every use of a catalog entry.
 fn by_place<'a>(packages: impl Iterator<Item = &'a Dependency>) -> Vec<Vec<&'a Dependency>> {
     let mut places: BTreeMap<_, Vec<&Dependency>> = BTreeMap::new();
@@ -622,6 +694,45 @@ fn same_precision(reference: &str, recommended: &str) -> String {
     }
     let short: Vec<_> = recommended.split('.').take(parts).collect();
     same_prefix(reference, &short.join("."))
+}
+
+/// Whether an input of one of the tool's Actions is the version that the Action installs.
+fn names_version(tool: &Tool, action: &str, input: &str) -> bool {
+    match input {
+        "version" => matches!(action, "" | "/actions/setup-quality"),
+        "quality-version" | "quality-range" => tool.id == "quality",
+        _ => false,
+    }
+}
+
+/// The outdated versions that a workflow still gives to the tool's Actions.
+fn old_inputs(tool: &Tool, value: &Value, found: &mut BTreeSet<(String, String)>) {
+    for item in value.as_sequence().into_iter().flatten() {
+        old_inputs(tool, item, found);
+    }
+    let Some(mapping) = value.as_mapping() else {
+        return;
+    };
+    for item in mapping.values() {
+        old_inputs(tool, item, found);
+    }
+    let action = value
+        .get("uses")
+        .and_then(Value::as_str)
+        .and_then(|uses| uses.split('@').next())
+        .and_then(|uses| uses.strip_prefix(tool.repository.as_str()))
+        .filter(|path| path.is_empty() || path.starts_with('/'));
+    let inputs = value.get("with").and_then(Value::as_mapping);
+    let (Some(action), Some(inputs)) = (action, inputs) else {
+        return;
+    };
+    for (key, version) in inputs {
+        if let (Some(key), Some(version)) = (key.as_str(), version.as_str()) {
+            if names_version(tool, action, key) && is_outdated(tool, version) {
+                found.insert((key.to_owned(), version.to_owned()));
+            }
+        }
+    }
 }
 
 fn is_commit(reference: &str) -> bool {
@@ -750,8 +861,10 @@ fn version_input() -> &'static Regex {
 fn installer_line() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
-        Regex::new(r#"(?:^|[\s/"'])(?P<repository>[\w.-]+/[\w.-]+)[/\s]+v(?P<version>\d[^/\s"']*)"#)
-            .expect("valid installer regular expression")
+        Regex::new(
+            r#"(?:^|[\s/"'])(?P<repository>[\w.-]+/[\w.-]+)[/\s]+v(?P<version>\d[^/\s"']*)|//quality\.santi020k\.com/install\.(?:sh|ps1)\b.*?\sv(?P<argument>\d[^\s"']*)"#,
+        )
+        .expect("valid installer regular expression")
     })
 }
 

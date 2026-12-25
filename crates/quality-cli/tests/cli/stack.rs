@@ -537,7 +537,7 @@ fn stack_update_keeps_frozen_versions_and_reports_what_a_person_decides() {
     assert_eq!(read("pnpm-workspace.yaml"), before);
     for expected in [
         "also serves archive/package.json, which quality.yml keeps at 5.3.0",
-        "@santi020k/tilde is `>=0.1.0 <1` in docs/package.json",
+        "@santi020k/tilde 0.1.0 comes from `>=0.1.0 <1` in docs/package.json",
         "@santi020k/eslint-config-basic is deprecated. Replace it with pawl",
     ] {
         assert!(output.contains(expected), "{expected}\n{output}");
@@ -720,4 +720,141 @@ fn stack_update_moves_actions_to_the_commit_of_the_release() {
         "{output}"
     );
     assert_eq!(read(ci), installer);
+}
+
+#[test]
+fn stack_update_stops_at_an_exception_that_freezes_nothing() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let manifest = r#"{"dependencies":{"@santi020k/lumen":"5.3.0"}}"#;
+    fs::create_dir_all(root.join("apps/archive")).unwrap();
+    fs::write(root.join("apps/archive/package.json"), manifest).unwrap();
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nstack:\n  exceptions:\n    - {path: apps/archived/package.json, package: '@santi020k/lumen', version: 5.3.0, reason: frozen}\n",
+    )
+    .unwrap();
+    let (code, output) = update(root, &[]);
+    assert!(!matches!(code, Some(0 | 1)), "{output}");
+    assert!(output.contains("unused stack exception"), "{output}");
+    assert_eq!(
+        fs::read_to_string(root.join("apps/archive/package.json")).unwrap(),
+        manifest
+    );
+}
+
+#[test]
+fn stack_update_keeps_biome_beside_the_pawl_that_needs_it() {
+    let stack: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/stack.json")).unwrap();
+    let biome = stack_tool(&stack, "pawl")["requires"]["@biomejs/biome"]
+        .as_str()
+        .unwrap();
+    let pawl = recommended("pawl");
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    let manifest = |pawl: &str, biome: &str| {
+        format!(
+            r#"{{"devDependencies":{{"@santi020k/pawl":"{pawl}","@biomejs/biome":"{biome}"}}}}"#
+        )
+    };
+    write("apps/archive/package.json", &manifest("1.0.0", "2.6.10"));
+    write("apps/web/package.json", &manifest("1.0.0", "2.6.10"));
+    // The range accepts the installed 1.0.0, so an install alone would change nothing.
+    write("apps/docs/package.json", &manifest("^1", "2.6.10"));
+    write(
+        "package-lock.json",
+        r#"{"packages":{"node_modules/@santi020k/pawl":{"version":"1.0.0"},"node_modules/@biomejs/biome":{"version":"2.6.10"}}}"#,
+    );
+    write(
+        "quality.yml",
+        "version: 1\nstack:\n  exceptions:\n    - {path: apps/archive/package.json, package: '@santi020k/pawl', version: 1.0.0, reason: frozen}\n",
+    );
+    let (code, output) = update(root, &["pawl"]);
+    assert_eq!(code, Some(0), "{output}");
+    assert_eq!(
+        read("apps/archive/package.json"),
+        manifest("1.0.0", "2.6.10")
+    );
+    assert_eq!(read("apps/web/package.json"), manifest(&pawl, biome));
+    assert_eq!(
+        read("apps/docs/package.json"),
+        manifest(&format!("^{pawl}"), biome)
+    );
+
+    // Biome stays when a person has to raise Pawl.
+    write("apps/docs/package.json", &manifest(">=1 <2", "2.6.10"));
+    let (code, output) = update(root, &["pawl"]);
+    assert_eq!(code, Some(1), "{output}");
+    assert!(
+        output.contains("@santi020k/pawl 1.0.0 comes from `>=1 <2`"),
+        "{output}"
+    );
+    assert_eq!(read("apps/docs/package.json"), manifest(">=1 <2", "2.6.10"));
+}
+
+#[test]
+fn stack_update_reports_every_workflow_version_that_it_cannot_change() {
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path().join(".github/workflows/ci.yml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    for (step, expected) in [
+        (
+            format!("uses: santi020k/quality@v{version}\n        with: {{ version: v1.0.0 }}"),
+            "asks for Quality v1.0.0 in `version`",
+        ),
+        (
+            format!("with:\n          version: v1.0.0\n        uses: santi020k/quality@v{version}"),
+            "asks for Quality v1.0.0 in `version`",
+        ),
+        (
+            "run: curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v1.0.0".to_owned(),
+            "installs Quality 1.0.0",
+        ),
+        (
+            "uses: santi020k/quality@main # v1.0.0".to_owned(),
+            "follows `main` of santi020k/quality, marked v1.0.0",
+        ),
+    ] {
+        let text = format!("jobs:\n  check:\n    steps:\n      - name: Quality\n        {step}\n");
+        fs::write(&path, &text).unwrap();
+        let (code, output) = update(repo.path(), &[]);
+        assert_eq!(code, Some(1), "{step}\n{output}");
+        assert!(output.contains(expected), "{step}\n{output}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stack_update_writes_through_a_link_inside_the_repository_only() {
+    let repo = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let manifest =
+        |tilde: &str| format!(r#"{{"devDependencies":{{"@santi020k/tilde":"{tilde}"}}}}"#);
+    fs::write(root.join("shared.json"), manifest("0.1.0")).unwrap();
+    std::os::unix::fs::symlink("shared.json", root.join("package.json")).unwrap();
+    let (code, output) = update(root, &[]);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(root.join("package.json").is_symlink());
+    assert_eq!(
+        fs::read_to_string(root.join("shared.json")).unwrap(),
+        manifest(&recommended("tilde"))
+    );
+
+    let target = outside.path().join("package.json");
+    fs::write(&target, manifest("0.1.0")).unwrap();
+    fs::remove_file(root.join("package.json")).unwrap();
+    std::os::unix::fs::symlink(&target, root.join("package.json")).unwrap();
+    let (code, output) = update(root, &[]);
+    assert!(!matches!(code, Some(0)), "{output}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), manifest("0.1.0"));
 }
