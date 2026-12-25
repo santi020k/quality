@@ -619,9 +619,13 @@ Compare a repository with the recommended santi020k tools and versions:
 quality stack check                # Versions and setup; exits 1 when something needs attention
 quality stack check --format json
 quality stack list                 # The recommended tools and versions
+quality stack update --dry-run     # Preview raising outdated versions
+quality stack update               # Write them; exits 1 when something is left to do by hand
+quality stack update pawl lumen    # Only these tools
 ```
 
-Both commands are offline and change no files. See [the santi020k stack](/stack/) for the
+`check` and `list` are offline and change no files. `update` edits manifests, pnpm catalogs,
+`.quality-version`, and workflows, and asks GitHub only for the commit of a release tag. See [the santi020k stack](/stack/) for the
 tools, what the check reads, and what each status means.
 
 All commands accept `--root PATH` when the target repository is not the current directory.

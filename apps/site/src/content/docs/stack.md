@@ -102,6 +102,47 @@ something needs attention and 0 otherwise. `--format json` follows a
 The stack check is separate from `quality check`, so a new recommendation never breaks
 an existing gate.
 
+## Update the versions
+
+Raise everything that the check calls `outdated` or `incompatible` to the recommended version:
+
+```bash
+quality stack update --dry-run
+quality stack update
+```
+
+Name tools to update only those, such as `quality stack update pawl lumen`. The names are the
+`id` values in `quality stack list --format json`.
+
+The command uses the recommended versions of the Quality that runs it. Install the new
+Quality release first, then run the command in each repository. It changes:
+
+- Versions in `package.json` files and in the catalogs of `pnpm-workspace.yaml`. A range keeps
+  its operator, so `^6.1.0` becomes `^7.0.0`. Biome moves to the exact version that Pawl needs.
+- `minimumReleaseAgeExclude` entries for a version that it replaced.
+- `.quality-version`.
+- Actions, reusable workflows, and their Quality version inputs in `.github/workflows` and
+  `.github/actions`. An Action pinned to a commit gets the commit of the new release and a
+  new comment. A moving tag such as `v4` stays a moving tag.
+
+It keeps comments and formatting, never lowers a `newer` version, and leaves
+[exceptions](#require-tools-and-preserve-a-frozen-application) alone. It does not install
+packages, so run your package manager and then `quality stack check` afterwards. Read the
+release notes of a major version before you commit it.
+
+Git looks up the commit of a release tag on GitHub. Nothing else uses the network, and no file
+changes when the lookup fails.
+
+Some places need a person. The command lists them and exits with 1:
+
+- A range such as `>=6 <8`, or a tag such as `latest`.
+- A catalog entry that a frozen application shares with a current one.
+- A deprecated package, such as `@santi020k/eslint-config-*`.
+- An installer in a workflow, where the address and the version change together.
+
+It does not install a `missing` tool, fix the setup in `quality.yml`, or change versions in
+documentation.
+
 ## Require tools and preserve a frozen application
 
 Declare the tools a project needs in `quality.yml`. A missing required tool fails

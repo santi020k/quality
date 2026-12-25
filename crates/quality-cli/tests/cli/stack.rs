@@ -1,6 +1,8 @@
 use std::fs;
 
-use crate::support::{assert_matches_published_schema, quality};
+use crate::support::{
+    assert_matches_published_schema, git, initialize_git, isolated_command, quality,
+};
 
 fn stack_report(root: &std::path::Path) -> (Option<i32>, serde_json::Value) {
     let output = quality(root, &["stack", "check", "--format", "json"]);
@@ -389,4 +391,333 @@ fn an_exception_needs_a_complete_version_and_an_exact_resolution() {
         stack_tool(&report, "lumen")["found"][0]["exception"],
         "frozen"
     );
+}
+
+/// The version that this build recommends, so that a new release of a tool breaks no test.
+fn recommended(id: &str) -> String {
+    let stack: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/stack.json")).unwrap();
+    stack_tool(&stack, id)["recommended"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn update(root: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
+    let output = quality(root, &[&["stack", "update"], args].concat());
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.code(), text)
+}
+
+#[test]
+fn stack_update_raises_every_declared_version_and_nothing_else() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+    let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    let manifest = |pawl: &str, tilde: &str, biome: &str| {
+        // Tabs, the order and the spacing are the repository's own.
+        format!(
+            "{{\n\t\"name\": \"demo\",\n\t\"packageManager\": \"pnpm@12.30.1\",\n\t\"scripts\": {{ \"lint\": \"pawl check\" }},\n\t\"devDependencies\": {{\n\t\t\"@santi020k/tilde\": \"{tilde}\",\n\t\t\"@santi020k/pawl\" : \"{pawl}\",\n\t\t\"@santi020k/commitprompt\": \"catalog:\",\n\t\t\"@santi020k/og\": \"99.0.0\",\n\t\t\"@biomejs/biome\": \"{biome}\"\n\t}}\n}}\n"
+        )
+    };
+    let workspace = |pawl: &str, commitprompt: &str| {
+        format!(
+            "packages: [.]\n# Tools\ncatalog:\n  '@santi020k/commitprompt': ^{commitprompt} # one line\nminimumReleaseAgeExclude:\n  - '@santi020k/pawl@{pawl}'\n  - \"@santi020k/pawl-eslint@0.1.0 || {pawl}\"\n  - '@other/pawl@1.0.0'\noverrides:\n  '@santi020k/commitprompt': 1.0.0\n"
+        )
+    };
+    let stack: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/stack.json")).unwrap();
+    let biome = stack_tool(&stack, "pawl")["requires"]["@biomejs/biome"]
+        .as_str()
+        .unwrap();
+    let (pawl, tilde) = (recommended("pawl"), recommended("tilde"));
+    write("package.json", &manifest("1.0.0", "^0.1.0", "2.0.0"));
+    write("pnpm-workspace.yaml", &workspace("1.0.0", "1.0.0"));
+    write(".quality-version", "1.0.0\n");
+    write(
+        "quality.yml",
+        "version: 1\ntasks:\n  lint:\n    command: pnpm\n    args: [run, lint]\nhooks:\n  commit-msg:\n    steps:\n      - command: quality\n        args: [commit, check]\n",
+    );
+
+    let before = (read("package.json"), read("pnpm-workspace.yaml"));
+    let (code, preview) = update(root, &["--dry-run"]);
+    assert_eq!(code, Some(0), "{preview}");
+    assert!(
+        preview.contains("Would update 7 versions in 3 files."),
+        "{preview}"
+    );
+    assert_eq!(before, (read("package.json"), read("pnpm-workspace.yaml")));
+    assert_eq!(read(".quality-version"), "1.0.0\n");
+
+    // Only the named tool changes.
+    let (code, output) = update(root, &["tilde"]);
+    assert_eq!(code, Some(0), "{output}");
+    assert_eq!(
+        read("package.json"),
+        manifest("1.0.0", &format!("^{tilde}"), "2.0.0")
+    );
+
+    let (code, output) = update(root, &[]);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(output.contains("Run `pnpm install`"), "{output}");
+    assert_eq!(
+        read("package.json"),
+        manifest(&pawl, &format!("^{tilde}"), biome)
+    );
+    // An override and a package of another scope are not the tool's version.
+    assert_eq!(
+        read("pnpm-workspace.yaml"),
+        workspace(&pawl, &recommended("commitprompt"))
+    );
+    assert_eq!(
+        read(".quality-version"),
+        format!("{}\n", env!("CARGO_PKG_VERSION"))
+    );
+    // The check agrees, and a newer OG was not lowered.
+    let (code, report) = stack_report(root);
+    assert_eq!(code, Some(0), "{report:#}");
+    assert_eq!(stack_tool(&report, "og")["status"], "newer");
+    let (code, again) = update(root, &[]);
+    assert_eq!(code, Some(0));
+    assert!(again.contains("Nothing to update."), "{again}");
+}
+
+#[test]
+fn stack_update_keeps_frozen_versions_and_reports_what_a_person_decides() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    let lumen = recommended("lumen");
+    write(
+        "pnpm-workspace.yaml",
+        "catalogs:\n  archive:\n    '@santi020k/lumen': 5.3.0\n  current:\n    '@santi020k/lumen': 5.3.0\nminimumReleaseAgeExclude:\n  - '@santi020k/lumen@5.3.0'\n",
+    );
+    let uses =
+        |catalog: &str| format!(r#"{{"dependencies":{{"@santi020k/lumen":"catalog:{catalog}"}}}}"#);
+    write("archive/package.json", &uses("archive"));
+    write("web/package.json", &uses("current"));
+    write(
+        "quality.yml",
+        "version: 1\nstack:\n  exceptions:\n    - {path: archive/package.json, package: '@santi020k/lumen', version: 5.3.0, reason: frozen}\n",
+    );
+    let (code, output) = update(root, &[]);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(output.contains("is a major version"), "{output}");
+    // The archive still needs its own release age entry.
+    assert_eq!(
+        read("pnpm-workspace.yaml"),
+        format!(
+            "catalogs:\n  archive:\n    '@santi020k/lumen': 5.3.0\n  current:\n    '@santi020k/lumen': {lumen}\nminimumReleaseAgeExclude:\n  - '@santi020k/lumen@5.3.0'\n"
+        )
+    );
+
+    // One catalog entry cannot serve a frozen project and a current one.
+    write("web/package.json", &uses("archive"));
+    write(
+        "docs/package.json",
+        r#"{"dependencies":{"@santi020k/tilde":">=0.1.0 <1","@santi020k/eslint-config-basic":"^3.0.0"}}"#,
+    );
+    write(
+        "docs/package-lock.json",
+        r#"{"packages":{"node_modules/@santi020k/tilde":{"version":"0.1.0"},"node_modules/@santi020k/eslint-config-basic":{"version":"3.0.0"}}}"#,
+    );
+    let before = read("pnpm-workspace.yaml");
+    let (code, output) = update(root, &[]);
+    assert_eq!(code, Some(1), "{output}");
+    assert_eq!(read("pnpm-workspace.yaml"), before);
+    for expected in [
+        "also serves archive/package.json, which quality.yml keeps at 5.3.0",
+        "@santi020k/tilde is `>=0.1.0 <1` in docs/package.json",
+        "@santi020k/eslint-config-basic is deprecated. Replace it with pawl",
+    ] {
+        assert!(output.contains(expected), "{expected}\n{output}");
+    }
+}
+
+#[test]
+fn stack_update_only_asks_for_an_install_when_the_lockfile_is_behind() {
+    let repo = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(repo.path().join(name), text).unwrap();
+    let manifest = format!(
+        r#"{{"devDependencies":{{"@santi020k/tilde":"{}"}}}}"#,
+        recommended("tilde")
+    );
+    write("package.json", &manifest);
+    write(
+        "pnpm-lock.yaml",
+        "importers:\n  .:\n    devDependencies:\n      '@santi020k/tilde':\n        version: 0.1.0\n",
+    );
+    let (code, output) = update(repo.path(), &[]);
+    assert_eq!(code, Some(0), "{output}");
+    assert!(output.contains("Run `pnpm install`"), "{output}");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("package.json")).unwrap(),
+        manifest
+    );
+}
+
+#[test]
+fn stack_update_refuses_an_unknown_tool_a_broken_policy_and_a_newer_pin() {
+    let repo = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(repo.path().join(name), text).unwrap();
+    let manifest = r#"{"devDependencies":{"@santi020k/tilde":"0.1.0"}}"#;
+    write("package.json", manifest);
+    let fails_with = |args: &[&str], expected: &str| {
+        let (code, output) = update(repo.path(), args);
+        assert!(!matches!(code, Some(0 | 1)), "{output}");
+        assert!(output.contains(expected), "{output}");
+        assert_eq!(
+            fs::read_to_string(repo.path().join("package.json")).unwrap(),
+            manifest
+        );
+    };
+    fails_with(&["eslint"], "unknown stack tool `eslint`");
+    // The versions to keep are in this file, so an unreadable one stops the update.
+    write("quality.yml", "stack: [");
+    fails_with(&[], "invalid YAML");
+    write("quality.yml", "version: 1\n");
+    write(".quality-version", "99.0.0\n");
+    fails_with(&[], "this project pins quality 99.0.0");
+}
+
+#[test]
+fn stack_update_moves_actions_to_the_commit_of_the_release() {
+    let version = env!("CARGO_PKG_VERSION");
+    // A local copy of the repository on GitHub, so that the test needs no network.
+    let github = tempfile::tempdir().unwrap();
+    let remote = github.path().join("santi020k/quality");
+    fs::create_dir_all(&remote).unwrap();
+    initialize_git(&remote);
+    git(
+        &remote,
+        &["commit", "--quiet", "--allow-empty", "-m", "release"],
+    );
+    let commit = isolated_command("git")
+        .arg("-C")
+        .arg(&remote)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let commit = String::from_utf8(commit.stdout).unwrap().trim().to_owned();
+
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let update = || {
+        let base = github.path().to_string_lossy().replace('\\', "/");
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(root)
+            .args(["stack", "update", "quality"])
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.file:///{}/.insteadOf", base.trim_start_matches('/')),
+            )
+            .env("GIT_CONFIG_VALUE_0", "https://github.com/")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.code(), text)
+    };
+    let major = version.split('.').next().unwrap();
+    let old = "a".repeat(40);
+    let workflow = |commit: &str, version: &str, tag: &str, moving: &str| {
+        format!(
+            "jobs:
+  check:
+    steps:
+      # - uses: santi020k/quality@{old} # v1.0.0
+      - uses: santi020k/quality/actions/setup-pnpm@{commit} # v{version}
+        with:
+          version: 1.0.0
+      - name: Title
+        uses: \"santi020k/quality/actions/check-pr-title@{commit}\" # v{version}
+        with:
+          quality-version: \"{version}\"
+      - uses: santi020k/quality@{tag}
+        with:
+          version: v{version} # the CLI
+      - uses: santi020k/quality@{moving}
+      - uses: other/action@{old} # v1.0.0
+        with:
+          version: 1.0.0
+  title:
+    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@{commit} # v{version}
+    with:
+      quality-range: '{version}'
+"
+        )
+    };
+    let action = |commit: &str, version: &str| {
+        format!(
+            "runs:\n  steps:\n    - uses: santi020k/quality/actions/setup-quality@{commit} # v{version}\n"
+        )
+    };
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    let (ci, local) = (
+        ".github/workflows/ci.yml",
+        ".github/actions/setup/action.yml",
+    );
+    write(ci, &workflow(&old, "1.0.0", "v1.0.0", "v1"));
+    write(local, &action(&old, "1.0.0"));
+    write(".quality-version", "1.0.0");
+
+    // Without a release there is no commit to pin, and a half-finished update helps nobody.
+    let (code, output) = update();
+    assert!(!matches!(code, Some(0 | 1)), "{output}");
+    assert!(
+        output.contains(&format!("has no v{version} release")),
+        "{output}"
+    );
+    assert_eq!(read(".quality-version"), "1.0.0");
+
+    // An annotated tag is an object of its own, and Actions need the commit behind it.
+    git(
+        &remote,
+        &["tag", "-a", &format!("v{version}"), "-m", "release"],
+    );
+    let (code, output) = update();
+    assert_eq!(code, Some(0), "{output}");
+    assert_eq!(
+        read(ci),
+        workflow(
+            &commit,
+            version,
+            &format!("v{version}"),
+            &format!("v{major}")
+        )
+    );
+    assert_eq!(read(local), action(&commit, version));
+    assert_eq!(read(".quality-version"), version);
+
+    // An installer's address and argument go together, so a person changes them.
+    let installer = "steps:\n  - run: curl https://raw.githubusercontent.com/santi020k/quality/v1.0.0/install.sh | sh -s -- santi020k/quality v1.0.0\n";
+    write(ci, installer);
+    let (code, output) = update();
+    assert_eq!(code, Some(1), "{output}");
+    assert_eq!(
+        output.matches("installs Quality 1.0.0").count(),
+        1,
+        "{output}"
+    );
+    assert_eq!(read(ci), installer);
 }

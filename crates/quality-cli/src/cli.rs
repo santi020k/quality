@@ -236,6 +236,16 @@ pub enum StackCommand {
         #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
         format: AdoptionFormat,
     },
+    /// Raise outdated tool versions to the recommended ones. Exits with 1 when something
+    /// is left to change by hand.
+    Update {
+        /// Update only these tools, such as `pawl` or `lumen`. Defaults to every tool in use.
+        #[arg(value_name = "TOOL")]
+        tools: Vec<String>,
+        /// Show the changes without writing them.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
