@@ -80,4 +80,4 @@
 
 ## Local browser check
 
-Run `pnpm --dir apps/site exec astro dev --ignore-lock --host 127.0.0.1 --port 4322` from the repository root. Open `http://127.0.0.1:4322` and confirm the page belongs to this checkout. The launch profile is in `.claude/launch.json`.
+Run `pnpm --dir apps/site exec astro dev --ignore-lock --host 127.0.0.1 --port 4322` from the repository root. Open `http://127.0.0.1:4322` and confirm the page belongs to this checkout. The launch profile is in `.agents/launch.json`.
