@@ -210,11 +210,18 @@ quality format --changed
 quality fix --changed
 ```
 
+Quality includes a staged path even when an unstaged edit restores its original
+contents. Tools read the current files on disk. With partial staging, those
+contents can differ from what you commit.
+
 File-capable tools receive only relevant changed files. Project analyzers such
 as Android Lint still run at project scope when Android files change. Changing
 a rules or configuration file—including deleting one—triggers the corresponding
-full check. Deleted source paths can trigger project-wide checks but are never
-passed to file-scoped tools.
+full check. This includes changes to the targets of tracked configuration
+symlinks inside the project. When formatting rules change, `format --changed`
+and `fix --changed` can rewrite the entire affected workspace.
+Deleted source paths can trigger project-wide checks but are never passed
+to file-scoped tools.
 
 Preview check commands without executing analyzers:
 

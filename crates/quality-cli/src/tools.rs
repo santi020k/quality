@@ -182,7 +182,7 @@ impl Tool {
             let check_workspace = changes.workspace_link_changed(workspace)
                 || changes
                     .selection_paths()
-                    .any(|path| self.configuration_path(path));
+                    .any(|path| self.configuration_path(path, workspace));
             if relevant.is_empty() && !check_workspace {
                 return None;
             }
@@ -425,11 +425,18 @@ impl Tool {
         }
     }
 
-    fn configuration_path(&self, path: &Path) -> bool {
+    fn configuration_path(&self, path: &Path, workspace: &Path) -> bool {
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             return false;
         };
         if name == "quality.yml" {
+            return true;
+        }
+        // Referenced TypeScript projects often split app, test and build settings.
+        if matches!(self.id, "astro-check" | "eslint" | "oxlint" | "knip")
+            && name.starts_with("tsconfig.")
+            && name.ends_with(".json")
+        {
             return true;
         }
         match self.id {
@@ -441,7 +448,6 @@ impl Tool {
             ),
             "astro-check" => {
                 name == "package.json"
-                    || name == "tsconfig.json"
                     || name.starts_with("astro.config.")
                     || javascript_workspace_configuration(name)
             }
@@ -467,7 +473,11 @@ impl Tool {
                     || javascript_workspace_configuration(name)
             }
             "prettier" => {
+                let directory = path.parent().unwrap_or(Path::new(""));
                 name == "package.json"
+                    || (name == ".prettierignore" && directory == workspace)
+                    || (name == ".editorconfig"
+                        && (directory.starts_with(workspace) || workspace.starts_with(directory)))
                     || name.starts_with(".prettierrc")
                     || name.starts_with("prettier.config.")
                     || javascript_workspace_configuration(name)
@@ -2070,6 +2080,35 @@ jobs: {}
 
     fn find(id: &str) -> Tool {
         catalog().into_iter().find(|tool| tool.id == id).unwrap()
+    }
+
+    #[test]
+    fn prettier_uses_workspace_ignores_and_inherited_editor_settings() {
+        let prettier = find("prettier");
+        let selects = |file: &str, workspace: &str| {
+            prettier.configuration_path(Path::new(file), Path::new(workspace))
+        };
+        assert!(selects(".prettierignore", ""));
+        assert!(selects("app/.prettierignore", "app"));
+        assert!(!selects("app/.prettierignore", ""));
+        assert!(selects(".editorconfig", "app"));
+        assert!(selects("app/src/.editorconfig", "app"));
+        assert!(!selects("other/.editorconfig", "app"));
+    }
+
+    #[test]
+    fn split_typescript_configs_select_project_analyzers_without_expanding_prettier() {
+        let workspace = Path::new("");
+        let config = Path::new("app/tsconfig.app.json");
+        for id in ["astro-check", "eslint", "oxlint", "knip"] {
+            let tool = find(id);
+            assert!(tool.configuration_path(config, workspace), "{id}");
+            assert!(
+                !tool.configuration_path(Path::new("tsconfiguration.json"), workspace),
+                "{id}"
+            );
+        }
+        assert!(!find("prettier").configuration_path(config, workspace));
     }
 
     #[test]

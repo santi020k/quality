@@ -195,10 +195,7 @@ fn preset(project: impl Fn() -> Result<Project>, command: PresetCommand) -> Resu
 fn check(root: &Path, args: CheckArgs) -> Result<bool> {
     let config = Config::load_or_default(root)?;
     let adapters = prepare_selection(&config, args.adapters)?;
-    let mut changes = discover_changes(root, args.changed.as_deref())?;
-    if let Some(changes) = &mut changes {
-        changes.include_link_targets(root)?;
-    }
+    let changes = discover_changes(root, args.changed.as_deref())?;
     if args.github_output || matches!(args.format, Some(cli::OutputFormat::Json)) && args.dry_run {
         runner::write_check_plan(
             &Project::discover(root)?,
@@ -605,7 +602,12 @@ fn execution_settings(
 }
 
 fn discover_changes(root: &Path, base: Option<&str>) -> Result<Option<changes::ChangeSet>> {
-    base.map(|base| changes::discover(root, base)).transpose()
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    let mut changes = changes::discover(root, base)?;
+    changes.include_link_targets(root)?;
+    Ok(Some(changes))
 }
 
 fn present_run(
