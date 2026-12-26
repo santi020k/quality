@@ -2,7 +2,6 @@ languages = ["en"]
 min-word-length = 4
 words = [
     "aaronmgz",
-    "ACDMRT",
     "astrojs",
     "asynckit",
     "autobuild",

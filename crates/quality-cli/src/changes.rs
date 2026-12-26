@@ -179,14 +179,8 @@ struct DiffPaths {
 fn collect_diff(root: &Path, comparison: &[&str], changes: &mut DiffPaths) -> Result<()> {
     // Keep rename reporting as a deletion and an addition. Raw mode identifies
     // symlinks and submodules even after deletion or replacement by a file.
-    let mut args = vec![
-        "diff",
-        "--no-renames",
-        "--relative",
-        "--raw",
-        "-z",
-        "--diff-filter=ACDMRTU",
-    ];
+    // Keep every status, including unmerged paths in the index.
+    let mut args = vec!["diff", "--no-renames", "--relative", "--raw", "-z"];
     args.extend_from_slice(comparison);
     args.extend(["--", "."]);
     let output = git::output(root, &args)?;

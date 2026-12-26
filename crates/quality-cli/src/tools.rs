@@ -2104,7 +2104,7 @@ jobs: {}
             let tool = find(id);
             assert!(tool.configuration_path(config, workspace), "{id}");
             assert!(
-                !tool.configuration_path(Path::new("tsconfiguration.json"), workspace),
+                !tool.configuration_path(Path::new("tsconfig-example.json"), workspace),
                 "{id}"
             );
         }
