@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  formatDuration,
   gate,
   githubApi,
   globToRegExp,
@@ -430,7 +431,6 @@ test("the pull request context comes from the GitHub event payload", () => {
       GITHUB_EVENT_NAME: "pull_request",
       GITHUB_REPOSITORY: repository,
       GITHUB_RUN_ID: "900",
-      INCREMENTAL_CI_FULL: "true",
     },
     {
       pull_request: {
@@ -440,8 +440,41 @@ test("the pull request context comes from the GitHub event payload", () => {
         labels: [{ name: "ci:full" }, {}],
       },
     },
+    { full: true },
   );
   assert.deepEqual(result, { ...context, labels: ["ci:full"], force: true });
+});
+
+test("the pull request context forces a full run only through the full option", () => {
+  const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: "900" };
+  assert.equal(pullRequestContext(env, {}).force, false);
+  assert.equal(pullRequestContext(env, {}, { full: false }).force, false);
+  assert.equal(pullRequestContext(env, {}, { full: true }).force, true);
+  assert.equal(pullRequestContext({ ...env, INCREMENTAL_CI_FULL: "" }, {}).force, false);
+  assert.equal(pullRequestContext({ ...env, INCREMENTAL_CI_FULL: "false" }, {}).force, false);
+});
+
+test("the pull request context rejects the legacy INCREMENTAL_CI_FULL variable", () => {
+  const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: "900" };
+  for (const value of ["true", "TRUE", "1", "yes"]) {
+    for (const options of [undefined, { full: true }]) {
+      assert.throws(
+        () => pullRequestContext({ ...env, INCREMENTAL_CI_FULL: value }, {}, options),
+        /INCREMENTAL_CI_FULL is no longer read\. Pass --full .* full input/u,
+      );
+    }
+  }
+});
+
+test("the pull request context Action routes full through --full", () => {
+  const action = readFileSync(new URL("../actions/incremental-ci/action.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(action, /INCREMENTAL_CI_FULL/u);
+  assert.match(action, /FULL: \$\{\{ inputs\.full \}\}/u);
+  assert.match(action, /true\) args\+=\(--full\) ;;/u);
+  assert.match(action, /false\) ;;/u);
+  assert.match(action, /Set full to true or false\./u);
+  assert.doesNotMatch(action, /run: .*\$\{\{ inputs\./u);
+  assert.match(action, /incremental-ci\.mjs" "\$\{args\[@\]\}"/u);
 });
 
 test("the gate requires plan success and every selected job", () => {
@@ -1417,6 +1450,234 @@ test("an oversized run is rejected before reading further pages", async () => {
     requested.filter((path) => path.startsWith(pagedJobsPath)),
     [pagedJobsPath],
   );
+});
+
+// Observability: rerun and reuse counts, rerun causes and the estimated runner time saved.
+
+const startedAt = Date.parse("2026-01-01T00:00:00Z");
+
+function timed(item, seconds) {
+  return {
+    ...item,
+    started_at: new Date(startedAt).toISOString(),
+    completed_at: new Date(startedAt + seconds * 1000).toISOString(),
+  };
+}
+
+// Adds a job duration and, for named steps, step durations to a step record.
+function timedRecord(record, seconds, stepSeconds = {}) {
+  const steps = record.steps?.map((step) =>
+    Object.hasOwn(stepSeconds, step.name) ? timed(step, stepSeconds[step.name]) : step,
+  );
+  return timed({ ...record, ...(steps && { steps }) }, seconds);
+}
+
+test("metrics count reruns and reuses and sum the durations of reused jobs", async () => {
+  const durations = { lint: 60, "Test (20)": 120, "Test (22)": 90, Docs: 30, "Publish dry run": 45 };
+  const results = jobs(previous, allPassed);
+  results.jobs = results.jobs.map((record) => timed(record, durations[record.name]));
+  const { api } = scenario({ jobResults: { 800: results }, comparison: compare("identical") });
+  const result = await plan({ config, context, api, inputs });
+  assert.deepEqual(result.metrics, {
+    jobs: { total: 4, rerun: 1, reused: 3 },
+    units: { total: 4, rerun: 1, reused: 3 },
+    misses: { fresh: 1 },
+    // Both matrix records of test count as one reused job.
+    saved: { seconds: 300, measured: 3, unmeasured: 0 },
+  });
+  const lines = outputLines(result);
+  assert.deepEqual(lines.at(-1), `metrics=${JSON.stringify(result.metrics)}`);
+  assert.deepEqual(JSON.parse(lines.find((line) => line.startsWith("selection=")).slice(10)).metrics, result.metrics);
+  const summary = summaryMarkdown(result);
+  assert.match(summary, /Reran 1 of 4 units and reused 3\. Estimated runner time saved: 5m from 3 reused results\./u);
+  assert.match(summary, /\| fresh \| 1 \|/u);
+});
+
+test("metrics classify every rerun cause", async () => {
+  const changed = await plan({
+    config,
+    context,
+    api: scenario({ comparison: compare("ahead", ["src/a.ts"]) }).api,
+    inputs,
+  });
+  assert.deepEqual(changed.metrics.misses, { "input-changed": 2, fresh: 1 });
+  const shared = await plan({
+    config,
+    context,
+    api: scenario({ comparison: compare("ahead", ["pnpm-lock.yaml"]) }).api,
+    inputs,
+  });
+  assert.deepEqual(shared.metrics.misses, { "shared-input": 3, fresh: 1 });
+  const unknown = await plan({
+    config,
+    context,
+    api: scenario({ comparison: compare("ahead", ["mystery.txt"]) }).api,
+    inputs,
+  });
+  assert.deepEqual(unknown.metrics.misses, { "unclassified-path": 3, fresh: 1 });
+  const rebased = await plan({ config, context, api: scenario({ comparison: compare("diverged") }).api, inputs });
+  assert.deepEqual(rebased.metrics.misses, { "comparison-unavailable": 3, fresh: 1 });
+  const failed = await plan({
+    config,
+    context,
+    api: scenario({
+      jobResults: { 800: jobs(previous, { ...allPassed, lint: "failure", Docs: "skipped" }) },
+      comparison: compare("identical"),
+    }).api,
+    inputs,
+  });
+  assert.deepEqual(failed.metrics.misses, { fresh: 1, "previous-failure": 1, "no-history": 1 });
+  const duplicate = jobs(previous, allPassed);
+  duplicate.jobs.push({ name: "lint", conclusion: "success", head_sha: previous });
+  const ambiguous = await plan({
+    config,
+    context,
+    api: scenario({ jobResults: { 800: duplicate }, comparison: compare("identical") }).api,
+    inputs,
+  });
+  assert.equal(ambiguous.metrics.misses.ambiguous, 1);
+  const expired = await plan({
+    config,
+    context,
+    api: scenario({ runs: [run(800, previous, { created_at: new Date(0).toISOString() })], comparison: {} }).api,
+    inputs,
+  });
+  assert.deepEqual(expired.metrics.misses, { fresh: 1, expired: 3 });
+  const needs = await planPipeline(compare("ahead", ["tests/unit/a.ts"]));
+  assert.deepEqual(needs.metrics.misses, { needs: 1, "input-changed": 1 });
+});
+
+test("full runs and unavailable history report every unit as rerun and nothing saved", async () => {
+  const { api } = fixture({});
+  const full = await plan({ config: laneSteps, context: { ...context, eventName: "push" }, api, inputs });
+  assert.deepEqual(full.metrics, {
+    jobs: { total: 1, rerun: 1, reused: 0 },
+    units: { total: 4, rerun: 4, reused: 0 },
+    misses: { "full-run": 4 },
+    saved: { seconds: 0, measured: 0, unmeasured: 0 },
+  });
+  assert.match(summaryMarkdown(full), /Reran 4 of 4 units and reused 0\. Nothing was reused/u);
+  const failing = () => Promise.reject(new Error("GitHub API request failed (HTTP 502)"));
+  const fallback = await plan({ config, context, api: failing, inputs });
+  assert.deepEqual(fallback.metrics.misses, { "history-unavailable": 4 });
+});
+
+test("reused results without timing are counted but not estimated", async () => {
+  const { api } = scenario({ comparison: compare("identical") });
+  const result = await plan({ config, context, api, inputs });
+  assert.deepEqual(result.metrics.saved, { seconds: 0, measured: 0, unmeasured: 3 });
+  assert.match(summaryMarkdown(result), /No reused result had timing/u);
+  const partial = jobs(previous, allPassed);
+  partial.jobs = partial.jobs.map((record) =>
+    record.name === "Test (20)" ? timed(record, 50) : { ...record, started_at: "later", completed_at: "x" },
+  );
+  const halfTimed = await plan({
+    config,
+    context,
+    api: scenario({ jobResults: { 800: partial }, comparison: compare("identical") }).api,
+    inputs,
+  });
+  // One matrix record without timing makes the whole test job unmeasured.
+  assert.deepEqual(halfTimed.metrics.saved, { seconds: 0, measured: 0, unmeasured: 3 });
+});
+
+test("a partly reused job saves its reused steps and a fully reused job saves its record once", async () => {
+  const timedCheck = (sha) => ({
+    jobs: [
+      timedRecord(stepRecord("Check", sha, "success", passedSteps), 500, {
+        Build: 100,
+        "Unit tests": 80,
+        "End-to-end": 40,
+        Lint: 20,
+      }),
+    ],
+  });
+  const partial = await planSteps({
+    results: { 800: timedCheck(previous) },
+    comparison: compare("ahead", ["tests/unit/a.test.ts"]),
+  });
+  assert.deepEqual(partial.result.metrics, {
+    jobs: { total: 1, rerun: 1, reused: 0 },
+    units: { total: 4, rerun: 2, reused: 2 },
+    misses: { needs: 1, "input-changed": 1 },
+    saved: { seconds: 60, measured: 2, unmeasured: 0 },
+  });
+  const reused = await planSteps({
+    results: { 800: timedCheck(previous) },
+    comparison: compare("ahead", ["README.md"]),
+  });
+  assert.deepEqual(reused.result.metrics.saved, { seconds: 500, measured: 1, unmeasured: 0 });
+  assert.deepEqual(reused.result.metrics.units, { total: 4, rerun: 0, reused: 4 });
+});
+
+test("lanes save their own record, or only their reused steps when part of the lane runs", async () => {
+  const steps = { Checkout: "success", Unit: "success", Smoke: "success" };
+  const timedLanes = (sha) => ({
+    jobs: [
+      timedRecord(stepRecord("Test (linux)", sha, "success", steps), 300, { Unit: 120, Smoke: 60 }),
+      timedRecord(stepRecord("Test (mac)", sha, "success", steps), 600, { Unit: 240, Smoke: 90 }),
+    ],
+  });
+  const mac = await planSteps({
+    policy: laneSteps,
+    results: { 800: timedLanes(previous) },
+    comparison: compare("ahead", ["mac/brew.sh"]),
+  });
+  assert.deepEqual(mac.result.metrics.saved, { seconds: 300, measured: 1, unmeasured: 0 });
+  assert.deepEqual(mac.result.metrics.units, { total: 4, rerun: 2, reused: 2 });
+  const smoke = await planSteps({
+    policy: laneSteps,
+    results: { 800: timedLanes(previous) },
+    comparison: compare("ahead", ["smoke/run.sh"]),
+  });
+  assert.deepEqual(smoke.result.metrics.saved, { seconds: 360, measured: 2, unmeasured: 0 });
+
+  const laneOnly = await plan({
+    config: laneConfig,
+    context,
+    api: scenario({
+      jobResults: {
+        800: {
+          jobs: [
+            timed({ name: "lint", conclusion: "success", head_sha: previous }, 10),
+            timed({ name: "Test (20)", conclusion: "success", head_sha: previous }, 200),
+            timed({ name: "Test (22)", conclusion: "success", head_sha: previous }, 250),
+          ],
+        },
+      },
+      comparison: compare("ahead", ["node22/setup.ts"]),
+    }).api,
+    inputs,
+  });
+  assert.deepEqual(laneOnly.metrics.saved, { seconds: 210, measured: 2, unmeasured: 0 });
+  assert.deepEqual(laneOnly.metrics.jobs, { total: 2, rerun: 1, reused: 1 });
+});
+
+test("units reused from different runs use the duration recorded in each baseline", async () => {
+  const timedJobs = (sha, seconds) => {
+    const results = jobs(sha, allPassed);
+    results.jobs = results.jobs.map((record) => timed(record, seconds));
+    return results;
+  };
+  const latest = timedJobs(previous, 10);
+  latest.jobs = latest.jobs.map((record) => (record.name === "Docs" ? { ...record, conclusion: "skipped" } : record));
+  const { api } = scenario({
+    runs: [run(800, previous), run(700, older)],
+    jobResults: { 800: latest, 700: timedJobs(older, 1000) },
+    comparison: { ...compare("identical"), ...compare("ahead", ["README.md"], older) },
+  });
+  const result = await plan({ config, context, api, inputs });
+  assert.deepEqual(result.jobs, { lint: false, test: false, docs: false, publish: true });
+  // lint 10 + test (two records) 20 + docs from run 700: 1000.
+  assert.deepEqual(result.metrics.saved, { seconds: 1030, measured: 3, unmeasured: 0 });
+});
+
+test("durations format as hours, minutes and seconds", () => {
+  assert.equal(formatDuration(0), "0s");
+  assert.equal(formatDuration(59), "59s");
+  assert.equal(formatDuration(60), "1m");
+  assert.equal(formatDuration(3605), "1h 5s");
+  assert.equal(formatDuration(3725), "1h 2m 5s");
 });
 
 test("jobs without lanes or steps keep the previous result shape", async () => {

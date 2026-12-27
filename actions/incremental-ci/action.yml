@@ -26,6 +26,9 @@ outputs:
   matrix:
     description: JSON object mapping each job with configured lanes to a strategy matrix that includes only the lanes to run.
     value: ${{ steps.plan.outputs.matrix }}
+  metrics:
+    description: JSON counts of reruns and reused results, reasons for reruns and estimated runner seconds saved.
+    value: ${{ steps.plan.outputs.metrics }}
   selection:
     description: Versioned JSON report of every job, lane and step decision with its reason.
     value: ${{ steps.plan.outputs.selection }}
@@ -48,8 +51,18 @@ runs:
       env:
         GITHUB_TOKEN: ${{ github.token }}
         CONFIG: ${{ inputs.config }}
-        INCREMENTAL_CI_FULL: ${{ inputs.full }}
-      run: node "$GITHUB_ACTION_PATH/../../crates/quality-cli/templates/incremental-ci.mjs" plan --config "$CONFIG"
+        FULL: ${{ inputs.full }}
+      run: |
+        args=(plan --config "$CONFIG")
+        case "$FULL" in
+          true) args+=(--full) ;;
+          false) ;;
+          *)
+            echo "::error::Set full to true or false."
+            exit 1
+            ;;
+        esac
+        node "$GITHUB_ACTION_PATH/../../crates/quality-cli/templates/incremental-ci.mjs" "${args[@]}"
     - if: inputs.command == 'gate'
       shell: bash
       env:

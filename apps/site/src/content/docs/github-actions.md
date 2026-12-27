@@ -518,8 +518,10 @@ and every selectable job. The gate fails if the plan fails or a selected job
 doesn't pass. Keep independent security requirements in place.
 
 A changed base, missing evidence, an unknown path or an unavailable Actions API
-can trigger a full run. The plan summary explains each decision. Set
-`INCREMENTAL_CI_FULL=true` to request a fresh run of every job.
+can trigger a full run. The plan summary explains each decision. Set the
+Action's `full` input to `true`, or pass `--full` to `plan`, to request a fresh
+run of every job. The planner no longer reads `INCREMENTAL_CI_FULL` and fails
+with guidance when it is set.
 
 ## Cost-aware CI
 

@@ -125,20 +125,74 @@ Written to `$GITHUB_OUTPUT`:
 | `steps`     | JSON object for jobs with `steps`: step id to boolean, or lane id to step id to boolean when the job also has `lanes`. |
 | `matrix`    | JSON object for jobs with `lanes`: a strategy matrix, `{"include": [...]}`, of the lanes to run.                       |
 | `selection` | Versioned JSON report (`version: 1`) with `full`, `jobs`, `reasons`, `steps`, `matrix` and per-unit `units` decisions. |
+| `metrics`   | Rerun and reuse counts, rerun causes and estimated runner time saved. See [Metrics](#metrics).                         |
 
-Every value is single-line JSON. Jobs without lanes or steps do not appear in `steps`, `matrix` or
+`selection` also includes `metrics`. Every value is single-line JSON. Jobs without lanes or steps do not appear in `steps`, `matrix` or
 `selection.units`. Read `selection` from tools, not from shell scripts: its reasons include file names
 from the pull request, so never interpolate them into a `run:` command.
 
 A reason table, with one row per job and one row per lane or step, goes to `$GITHUB_STEP_SUMMARY`
-and standard output.
+and standard output. A metrics line and a table of rerun causes follow it.
+
+### Metrics
+
+```json
+{
+  "jobs": { "total": 4, "rerun": 1, "reused": 3 },
+  "units": { "total": 6, "rerun": 2, "reused": 4 },
+  "misses": { "input-changed": 1, "fresh": 1 },
+  "saved": { "seconds": 300, "measured": 3, "unmeasured": 0 }
+}
+```
+
+- `jobs`: configured jobs. A job counts as rerun when any of its lanes or steps runs.
+- `units`: jobs, lanes and steps as the planner decides them. See
+  [Lanes, steps and needs](#lanes-steps-and-needs).
+- `misses`: rerun units by cause. Causes with no units are omitted.
+- `saved`: runner time of reused results, in whole seconds, measured from the earlier run that
+  authorized each reuse.
+
+Rerun causes:
+
+- `full-run`: a non-`pull_request` event, `--full` (the Action's `full` input) or a full label.
+- `history-unavailable`: the Actions API could not be read, so every unit runs.
+- `fresh`: the job, lane or step is `fresh`.
+- `no-history`: no earlier run with the same base passed the unit, or its creation time is unreadable.
+- `expired`: the only earlier results are older than `maxAgeHours`.
+- `previous-failure`: the earlier result failed, was cancelled, missing or incomplete.
+- `ambiguous`: the earlier run reported the job or step name more than once.
+- `comparison-unavailable`: the earlier head cannot be compared, for example after a force push or
+  rebase, or when 300 or more files changed.
+- `shared-input`: a `shared`, workflow, configuration or impact graph input changed.
+- `input-changed`: a path or impact input of the unit changed.
+- `unclassified-path`: a changed file matches no configured path or `ignore` glob.
+- `needs`: a configured `needs` edge pulled the unit in.
+
+The saving is an estimate from the `started_at` and `completed_at` times the Actions API reported
+for the reused result. It is never counted twice:
+
+- When nothing in a job (or in one lane) runs, the whole record is saved once, including setup
+  steps such as checkout and install. Its steps are not added on top. A job without lanes that
+  reports several matrix names counts each record. When its units reuse different runs, the
+  newest of those runs supplies the duration.
+- When part of a job or lane runs, only its reused steps count, because the job still starts and
+  runs its setup steps.
+
+`saved.measured` is the number of estimates that had timing. `saved.unmeasured` is the number of
+reused jobs, lanes or steps without readable times, which add nothing to `seconds`. Full runs
+report `0` for all three. The metrics never affect which units run.
 
 ### Environment
 
 `plan` reads only GitHub-provided values: `GITHUB_TOKEN` (or `GH_TOKEN`), `GITHUB_REPOSITORY`,
 `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_RUN_ID`, `GITHUB_OUTPUT`,
-`GITHUB_STEP_SUMMARY`, and optionally `GITHUB_API_URL`. `INCREMENTAL_CI_FULL=true` forces a full run.
-The token needs `actions: read` and `contents: read`.
+`GITHUB_STEP_SUMMARY`, and optionally `GITHUB_API_URL`. The token needs `actions: read` and
+`contents: read`.
+
+To force a full run, pass `--full` to `plan` or set the Action's `full` input to `true`. The Action
+accepts only `true` or `false` for `full`. `plan` no longer reads `INCREMENTAL_CI_FULL`, and fails
+with guidance when it is set to anything other than an empty value or `false`, so a requested full
+run is never silently skipped.
 
 `gate` reads `INCREMENTAL_CI_NEEDS`, which must be `${{ toJSON(needs) }}`.
 
@@ -224,7 +278,7 @@ The plan runs every job when any of these hold:
 
 - The event is not `pull_request` (pushes, `workflow_dispatch`, `merge_group`, release and publish
   workflows always verify the full commit).
-- `--full`, `INCREMENTAL_CI_FULL=true`, or a configured full label is present.
+- `--full` (the Action's `full: true` input) or a configured full label is present.
 - The Actions API cannot be read, or returns an unexpected response. The plan still succeeds, so
   the failure costs time, not correctness. This includes inconsistent job pages and runs with more
   than 1000 jobs (see [Large workflows](#large-workflows)).

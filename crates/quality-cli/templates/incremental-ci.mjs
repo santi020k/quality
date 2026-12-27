@@ -424,7 +424,13 @@ export function loadConfig(raw, graph) {
   };
 }
 
-export function pullRequestContext(env, event) {
+export function pullRequestContext(env, event, { full = false } = {}) {
+  const legacyFull = env.INCREMENTAL_CI_FULL;
+  if (legacyFull !== undefined && legacyFull !== "" && legacyFull !== "false") {
+    throw new Error(
+      "INCREMENTAL_CI_FULL is no longer read. Pass --full to incremental-ci.mjs plan, or set the incremental-ci Action's full input to true.",
+    );
+  }
   const pullRequest = event?.pull_request;
   return {
     eventName: env.GITHUB_EVENT_NAME ?? "",
@@ -438,7 +444,7 @@ export function pullRequestContext(env, event) {
     labels: Array.isArray(pullRequest?.labels)
       ? pullRequest.labels.map((label) => label?.name).filter((name) => typeof name === "string")
       : [],
-    force: env.INCREMENTAL_CI_FULL === "true",
+    force: full === true,
   };
 }
 
@@ -477,7 +483,84 @@ function unitName(unit) {
   return unit.lane === undefined ? `step ${unit.step}` : `step ${unit.step} in lane ${unit.lane}`;
 }
 
-function shapeResult(config, units, decisions, full) {
+// Seconds between started_at and completed_at, or undefined when either is missing or unreadable.
+function durationSeconds(item) {
+  const start = Date.parse(item?.started_at);
+  const end = Date.parse(item?.completed_at);
+  return Number.isFinite(start) && Number.isFinite(end) && end >= start ? (end - start) / 1000 : undefined;
+}
+
+// The summed duration of items, or undefined when there are none or any has no duration.
+function totalSeconds(items) {
+  if (items.length === 0) return;
+  let sum = 0;
+  for (const item of items) {
+    const seconds = durationSeconds(item);
+    if (seconds === undefined) return;
+    sum += seconds;
+  }
+  return sum;
+}
+
+// Counts reruns and reuses, groups rerun causes and estimates the runner time reuse saved.
+// timing holds the baseline of each reused unit and the job records of each inspected run.
+function observe(config, units, decisions, timing) {
+  const count = (list) => {
+    const rerun = list.filter(Boolean).length;
+    return { total: list.length, rerun, reused: list.length - rerun };
+  };
+  const runs = (unit) => decisions.get(unit.key).run;
+  const misses = {};
+  for (const unit of units.filter(runs)) {
+    const cause = decisions.get(unit.key).cause ?? "unknown";
+    misses[cause] = (misses[cause] ?? 0) + 1;
+  }
+  // A job without lanes, or one lane, is a single record per display name. Its steps share that record,
+  // so a fully reused record is counted once and a partly reused one counts only its reused steps.
+  const groups = new Map();
+  for (const unit of units) {
+    const key = JSON.stringify([unit.job, unit.lane ?? null]);
+    groups.set(key, [...(groups.get(key) ?? []), unit]);
+  }
+  const baseline = (unit) => timing?.baselines.get(unit.key);
+  const records = (unit) =>
+    (timing?.runRecords.get(baseline(unit)?.runId) ?? []).filter((record) => unit.names.includes(record?.name));
+  const estimates = [];
+  for (const group of groups.values()) {
+    const reused = group.filter((unit) => !runs(unit));
+    if (reused.length === 0) continue;
+    if (reused.length === group.length) {
+      const newest = reused.reduce((best, unit) =>
+        (baseline(unit)?.runId ?? 0) > (baseline(best)?.runId ?? 0) ? unit : best,
+      );
+      const found = records(newest);
+      estimates.push(found.length === newest.names.length ? totalSeconds(found) : undefined);
+      continue;
+    }
+    for (const unit of reused) {
+      const found = records(unit);
+      const entries = found.flatMap((record) =>
+        Array.isArray(record.steps) ? record.steps.filter((step) => step?.name === unit.stepName) : [],
+      );
+      estimates.push(
+        found.length === unit.names.length && entries.length === found.length ? totalSeconds(entries) : undefined,
+      );
+    }
+  }
+  const measured = estimates.filter((seconds) => seconds !== undefined);
+  return {
+    jobs: count(Object.keys(config.jobs).map((id) => units.some((unit) => unit.job === id && runs(unit)))),
+    units: count(units.map(runs)),
+    misses,
+    saved: {
+      seconds: Math.round(measured.reduce((sum, seconds) => sum + seconds, 0)),
+      measured: measured.length,
+      unmeasured: estimates.length - measured.length,
+    },
+  };
+}
+
+function shapeResult(config, units, decisions, full, timing) {
   const jobs = {};
   const reasons = {};
   const steps = {};
@@ -515,12 +598,20 @@ function shapeResult(config, units, decisions, full) {
       matrix[id] = { include: listed.map((lane) => ({ ...job.lanes[lane].matrix, [laneKey]: lane })) };
     }
   }
-  return { full, jobs, reasons, steps, matrix, units: details };
+  return {
+    full,
+    jobs,
+    reasons,
+    steps,
+    matrix,
+    units: details,
+    metrics: observe(config, units, decisions, timing),
+  };
 }
 
-function everyJob(config, reason, full) {
+function everyJob(config, reason, full, cause) {
   const units = configUnits(config);
-  return shapeResult(config, units, new Map(units.map((unit) => [unit.key, { run: true, reason }])), full);
+  return shapeResult(config, units, new Map(units.map((unit) => [unit.key, { run: true, reason, cause }])), full);
 }
 
 // "A needs B": when B runs, A runs (its input changed); when A runs, B runs (A consumes B's output in
@@ -530,7 +621,7 @@ function propagateNeeds(config, units, decisions) {
   const runs = (key) => decisions.get(key).run;
   const force = (key, reason) => {
     if (runs(key)) return false;
-    decisions.set(key, { run: true, reason });
+    decisions.set(key, { run: true, reason, cause: "needs" });
     return true;
   };
   const jobUnits = (id) => units.filter((unit) => unit.job === id);
@@ -577,16 +668,21 @@ function propagateNeeds(config, units, decisions) {
 // inputs: implicit shared files (the configuration, the workflow and this script).
 export async function plan({ config, context, api, inputs = [] }) {
   if (context.eventName !== "pull_request") {
-    return everyJob(config, `The ${context.eventName || "unknown"} event runs every job.`, true);
+    return everyJob(config, `The ${context.eventName || "unknown"} event runs every job.`, true, "full-run");
   }
-  if (context.force) return everyJob(config, "A full run was requested.", true);
+  if (context.force) return everyJob(config, "A full run was requested.", true, "full-run");
   const label = config.fullLabels.find((name) => context.labels.includes(name));
-  if (label) return everyJob(config, `The ${label} label requests a full run.`, true);
+  if (label) return everyJob(config, `The ${label} label requests a full run.`, true, "full-run");
   try {
     return await selectJobs({ config, context, api, inputs });
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown error";
-    return everyJob(config, `Previous results are unavailable (${message}), so every job runs.`, true);
+    return everyJob(
+      config,
+      `Previous results are unavailable (${message}), so every job runs.`,
+      true,
+      "history-unavailable",
+    );
   }
 }
 
@@ -648,11 +744,14 @@ async function selectJobs({ config, context, api, inputs }) {
   const baselines = new Map();
   const pending = new Map();
   for (const unit of units) {
-    if (unit.fresh) decisions.set(unit.key, { run: true, reason: `Fresh ${unitKind(unit)}s always run.` });
-    else pending.set(unit.key, unit);
+    if (unit.fresh) {
+      decisions.set(unit.key, { run: true, reason: `Fresh ${unitKind(unit)}s always run.`, cause: "fresh" });
+    } else pending.set(unit.key, unit);
   }
   const maxAge = config.maxAgeHours * 60 * 60 * 1000;
+  const runRecords = new Map();
   let missing = "No earlier run of this pull request";
+  let missingCause = "no-history";
   // Read older runs only when a skipped job, lane or step still needs a baseline.
   async function inspectRun(index) {
     const run = runs[index];
@@ -665,26 +764,32 @@ async function selectJobs({ config, context, api, inputs }) {
     // An unreadable or future creation time cannot prove the run is recent, but it is not expired.
     if (!(age >= 0)) {
       missing = "No earlier run of this pull request with a valid creation time";
+      missingCause = "no-history";
       return;
     }
     if (age >= maxAge) {
       const ageWindow = config.maxAgeHours === 1 ? "hour" : `${config.maxAgeHours} hours`;
       missing = `No run of this pull request in the last ${ageWindow}`;
+      missingCause = "expired";
       return;
     }
     const records = await runJobs(api, prefix, run.id);
+    runRecords.set(run.id, records);
     for (const [key, unit] of pending) {
       const evidence = evaluate(unit, config.jobs[unit.job], run, records);
       if (evidence.kind === "absent") continue;
       pending.delete(key);
       if (evidence.kind === "pass") baselines.set(key, { sha: run.head_sha, runId: run.id });
-      else decisions.set(key, { run: true, reason: evidence.reason });
+      else {
+        const cause = evidence.kind === "ambiguous" ? "ambiguous" : "previous-failure";
+        decisions.set(key, { run: true, reason: evidence.reason, cause });
+      }
     }
     await inspectRun(index + 1);
   }
   await inspectRun(0);
   for (const [key, unit] of pending) {
-    decisions.set(key, { run: true, reason: `${missing} passed this ${unitKind(unit)}.` });
+    decisions.set(key, { run: true, reason: `${missing} passed this ${unitKind(unit)}.`, cause: missingCause });
   }
 
   const isShared = matcher([...config.shared, workflowPath, ...inputs]);
@@ -702,32 +807,39 @@ async function selectJobs({ config, context, api, inputs }) {
       const change = await comparison;
       const short = baseline.sha.slice(0, 7);
       if (change.reason) {
-        decisions.set(key, { run: true, reason: change.reason });
+        decisions.set(key, { run: true, reason: change.reason, cause: "comparison-unavailable" });
         return;
       }
       const readsPath = matcher(unit.paths);
       let reason = "";
+      let cause;
       for (const file of change.files) {
-        if (isShared(file) || matchesImpact(config.impactShared, file))
+        if (isShared(file) || matchesImpact(config.impactShared, file)) {
           reason = `Shared input ${file} changed since ${short}.`;
-        else if (readsPath(file) || matchesImpact(unit.inputs, file)) reason = `${file} changed since ${short}.`;
-        else if (
+          cause = "shared-input";
+        } else if (readsPath(file) || matchesImpact(unit.inputs, file)) {
+          reason = `${file} changed since ${short}.`;
+          cause = "input-changed";
+        } else if (
           !isIgnored(file) &&
           !matchesImpact(config.impactIgnore, file) &&
           !isKnown(file) &&
           !matchesImpact(knownInputs, file)
-        )
+        ) {
           reason = `${file} matches no configured path, so it runs every job.`;
+          cause = "unclassified-path";
+        }
         if (reason) break;
       }
       decisions.set(key, {
         run: reason !== "",
         reason: reason || `Reusing the success of ${short} in run ${baseline.runId}; no input changed.`,
+        ...(cause && { cause }),
       });
     }),
   );
   propagateNeeds(config, units, decisions);
-  return shapeResult(config, units, decisions, false);
+  return shapeResult(config, units, decisions, false, { baselines, runRecords });
 }
 
 // Reads every job record of one run in pages of jobsPerPage, up to maxRunJobs records.
@@ -966,6 +1078,36 @@ export function outputLines(result) {
     `selection=${JSON.stringify({ version: 1, ...result })}`,
   ];
   for (const [id, selected] of Object.entries(result.jobs)) lines.push(`run-${id}=${selected}`);
+  if (result.metrics) lines.push(`metrics=${JSON.stringify(result.metrics)}`);
+  return lines;
+}
+
+export function formatDuration(seconds) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const parts = [hours > 0 && `${hours}h`, minutes > 0 && `${minutes}m`, `${seconds % 60}s`].filter(Boolean);
+  return parts.length > 1 && parts.at(-1) === "0s" ? parts.slice(0, -1).join(" ") : parts.join(" ");
+}
+
+function metricsMarkdown(metrics) {
+  const { units, saved, misses } = metrics;
+  const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  let savedText = "No reused result had timing, so no runner time saving is estimated.";
+  if (saved.measured > 0) {
+    savedText =
+      `Estimated runner time saved: ${formatDuration(saved.seconds)} from ${plural(saved.measured, "reused result")}` +
+      (saved.unmeasured > 0 ? ` (${saved.unmeasured} more without timing).` : ".");
+  } else if (saved.unmeasured === 0) savedText = "Nothing was reused, so no runner time was saved.";
+  const lines = ["", `Reran ${units.rerun} of ${plural(units.total, "unit")} and reused ${units.reused}. ${savedText}`];
+  const causes = Object.entries(misses).sort(([left], [right]) => left.localeCompare(right));
+  if (causes.length > 0) {
+    lines.push(
+      "",
+      "| Rerun cause | Units |",
+      "| --- | --- |",
+      ...causes.map(([cause, count]) => `| ${cause} | ${count} |`),
+    );
+  }
   return lines;
 }
 
@@ -978,7 +1120,10 @@ export function summaryMarkdown(result) {
       row([id, unit.lane, unit.step].filter((part) => part !== undefined).join(" / "), unit.run, unit.reason),
     ),
   ]);
-  return ["## Incremental CI", "", "| Job | Decision | Reason |", "| --- | --- | --- |", ...rows, ""].join("\n");
+  const metrics = result.metrics ? metricsMarkdown(result.metrics) : [];
+  return ["## Incremental CI", "", "| Job | Decision | Reason |", "| --- | --- | --- |", ...rows, ...metrics, ""].join(
+    "\n",
+  );
 }
 
 function repositoryPath(path) {
@@ -1003,8 +1148,7 @@ async function main(argv, env) {
   const graph = raw?.impact === undefined ? undefined : JSON.parse(await readFile(impactPath(raw.impact), "utf8"));
   const config = loadConfig(raw, graph);
   const event = env.GITHUB_EVENT_PATH ? JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8")) : {};
-  const context = pullRequestContext(env, event);
-  if (options.full) context.force = true;
+  const context = pullRequestContext(env, event, { full: options.full });
   const script = repositoryPath(relative(process.cwd(), fileURLToPath(import.meta.url)));
   const inputs = [repositoryPath(options.config), `.github/workflows/${config.workflow}`];
   if (!script.startsWith("..")) inputs.push(script);
