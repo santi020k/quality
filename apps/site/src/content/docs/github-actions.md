@@ -458,6 +458,42 @@ jobs:
           limit: "25"
 ```
 
+## Reuse jobs across pull request updates
+
+Suppose a pull request changes the CLI and the docs. The CLI tests pass, but a
+link check fails. After you fix the link, `--affected` still sees both changes
+against the base branch. Incremental CI compares each job with its last successful
+run on this pull request. It can rerun the link check and skip the CLI tests
+before GitHub assigns a runner.
+
+### Migrate to Quality 5
+
+In `.github/incremental-ci.json`, give each job a nonempty list of `paths`, an
+impact graph `node`, or `fresh: true`. Match the display name of every job and
+matrix lane exactly. Each name must identify a single job.
+
+```json
+{
+  "workflow": "ci.yml",
+  "shared": ["package.json", "pnpm-lock.yaml", ".node-version"],
+  "jobs": {
+    "cli": { "name": "CLI tests", "paths": ["src/**", "tests/**"] },
+    "links": { "name": "Link check", "paths": ["docs/**"] },
+    "security": { "name": "Security audit", "fresh": true }
+  }
+}
+```
+
+Follow the [plan and gate example](https://github.com/santi020k/quality/blob/main/docs/incremental-ci.md#workflow)
+to connect the jobs. Give the planner read access to Actions and contents.
+Keep the required check name on an always-running gate that depends on the plan
+and every selectable job. The gate fails if the plan fails or a selected job
+doesn't pass. Keep independent security requirements in place.
+
+A changed base, missing evidence, an unknown path or an unavailable Actions API
+can trigger a full run. The plan summary explains each decision. Set
+`INCREMENTAL_CI_FULL=true` to request a fresh run of every job.
+
 ## Cost-aware CI
 
 Run JavaScript, Android, Kotlin, and Rust jobs on Linux whenever platform requirements permit. Reserve macOS runners for Swift and Xcode work.

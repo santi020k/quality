@@ -15,8 +15,10 @@ on:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - ".github/workflows/platform-compatibility.yml"
+      - ".github/platform-compatibility-ci.json"
       - install.ps1
       - "npm/**"
+      - "scripts/incremental-ci.mjs"
       - "scripts/npm-launcher.test.mjs"
       - "scripts/install-ps1.test.mjs"
   workflow_dispatch: {}
@@ -28,9 +30,53 @@ concurrency:
   group: platform-compatibility-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# .github/platform-compatibility-ci.json lists what the matrix reads. `plan` reuses the matrix
+# when every lane already passed for an earlier commit of this PR and none of those files changed.
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/platform-compatibility-ci.json
+            scripts/incremental-ci.mjs
+          sparse-checkout-cone-mode: false
+      - name: Find reusable jobs
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/incremental-ci.mjs plan --config .github/platform-compatibility-ci.json
+
+  gate:
+    name: Platform compatibility
+    needs: [plan, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/incremental-ci.mjs
+          sparse-checkout-cone-mode: false
+      - name: Require every selected lane
+        env:
+          INCREMENTAL_CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/incremental-ci.mjs gate
+
   test:
     name: ${{ matrix.os }}
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).test
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:

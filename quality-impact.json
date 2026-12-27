@@ -35,7 +35,13 @@
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/action"]
     },
     "rust": {
-      "inputs": ["crates/quality-cli/", "crates/quality-cli-alias/", "playground/"],
+      "inputs": [
+        "crates/quality-cli/",
+        "crates/quality-cli-alias/",
+        "playground/",
+        "apps/site/package.json",
+        "packages/action/package.json"
+      ],
       "command": "pnpm",
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/cli"]
     },
