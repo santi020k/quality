@@ -109,7 +109,25 @@ fn audit(root: &Path) -> Vec<Finding> {
     findings.extend(configuration(root));
     findings.push(knip(root));
     findings.extend(incremental(root));
+    findings.extend(hooks(root));
     findings
+}
+
+/// Launchers from Quality 4 start the first `quality` on PATH, which may not be the pin.
+fn hooks(root: &Path) -> Option<Finding> {
+    // An unreadable or invalid quality.yml is reported by the configuration check.
+    let config = Config::parse_yaml(&fs::read_to_string(root.join("quality.yml")).ok()?).ok()?;
+    let events = crate::hooks::outdated(root, &config)?;
+    (!events.is_empty()).then(|| {
+        Finding::action(
+            "hooks",
+            format!(
+                "Managed launcher(s) {} were written by an older quality.",
+                events.join(", ")
+            ),
+            "Run `quality hooks install` after upgrading, then `quality hooks status`.",
+        )
+    })
 }
 
 fn render(findings: &[Finding]) -> String {

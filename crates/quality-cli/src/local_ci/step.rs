@@ -110,7 +110,17 @@ pub(super) fn execute_step(
     let passed_args = if step.pass_hook_args { hook_args } else { &[] };
     let display = command_display(step, &[]);
     let requires_hook_args = step.pass_hook_args && !hook_args.is_empty();
-    let mut command = Command::new(&step.command);
+    // A managed hook may have selected an explicitly named executable outside PATH.
+    // A nested Quality step should use it too, without exposing its siblings to PATH.
+    let program = if step.command == Path::new("quality")
+        && std::env::var_os(crate::hooks::HOOK_VARIABLE).is_some()
+        && std::env::var_os(crate::pin_resolver::BINARY_VARIABLE).is_some()
+    {
+        std::env::current_exe().unwrap_or_else(|_| step.command.clone())
+    } else {
+        step.command.clone()
+    };
+    let mut command = Command::new(program);
     command
         .args(&step.args)
         .args(passed_args)

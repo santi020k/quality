@@ -50,7 +50,8 @@ data only. Without Node.js, this check reports `review`.
 | Duplicate display name                     | Give each job and matrix lane a unique `name` that matches the workflow.                                                  |
 | Workflow runs a copied planner script      | Use `quality ci incremental plan` and `gate`, or the pinned Actions.                                                      |
 
-The audit also checks pnpm catalogs, `scripts/incremental-*.json` files that
+The audit flags outdated managed hook launchers. Reinstall them with the Quality 5 binary
+after resolving configuration issues. It also checks pnpm catalogs, `scripts/incremental-*.json` files that
 declare a workflow and jobs, and workflows setting `INCREMENTAL_CI_FULL`.
 Use `--full` or the Action's `full` input instead. For old lane and step
 fields, follow the [upgrade guide](../apps/site/src/content/docs/upgrading-to-quality-5.md).

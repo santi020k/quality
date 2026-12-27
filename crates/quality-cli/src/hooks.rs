@@ -202,6 +202,25 @@ pub fn inactive(root: &Path, config: &Config) -> Option<Vec<String>> {
     )
 }
 
+/// The configured Git hooks whose managed launcher an older release wrote. Read only. `None` when
+/// this is not a Git repository, nothing is configured, or another manager owns core.hooksPath.
+pub fn outdated(root: &Path, config: &Config) -> Option<Vec<String>> {
+    native_events(config).next()?;
+    if configured_hooks_path(root).ok()?.is_some() {
+        return None;
+    }
+    let directory = hooks_directory(root).ok()?;
+    Some(
+        native_events(config)
+            .filter(|event| {
+                let path = directory.join(event);
+                path.is_file() && is_managed(&path).unwrap_or(false) && !is_current(&path, event)
+            })
+            .cloned()
+            .collect(),
+    )
+}
+
 pub fn uninstall(root: &Path, config: &Config) -> Result<()> {
     if native_events(config).next().is_none() {
         return clean_legacy_launchers(root);
@@ -282,7 +301,11 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-/// The launcher picks which installed `quality` runs the hook, in this order of candidates:
+/// The launcher picks which installed `quality` runs the hook. With a pin, `QUALITY_PIN_BINARY`
+/// comes first, as in `pin_resolver`: an absolute executable that reports exactly the pin runs,
+/// and anything else stops the hook without falling back, as does combining it with
+/// `QUALITY_PIN_RESOLUTION=off`. Its folder is not added to `PATH`; nested commands inherit the
+/// variable instead. Otherwise, in this order of candidates:
 ///
 /// 1. The project's npm install in node_modules/.bin, which Git does not search, when Node.js is
 ///    available and the checkout does not commit node_modules. The project chose that version.
@@ -356,6 +379,25 @@ consider() {
     newer="$1"
   fi
 }
+
+explicit="${QUALITY_PIN_BINARY-}"
+if [ -n "$pin" ] && [ -n "$explicit" ]; then
+  refuse() {
+    printf '%s\n' "quality: $1" >&2
+    exit 2
+  }
+  [ "${QUALITY_PIN_RESOLUTION-auto}" != off ] || refuse "QUALITY_PIN_BINARY is set, but QUALITY_PIN_RESOLUTION=off turns resolution off; unset one of them."
+  case "$explicit" in
+    /*) ;;
+    [A-Za-z]:[\\/]*) command -v cygpath >/dev/null 2>&1 || refuse "QUALITY_PIN_BINARY must be an absolute path, not \`$explicit\`." ;;
+    *) refuse "QUALITY_PIN_BINARY must be an absolute path, not \`$explicit\`." ;;
+  esac
+  [ -f "$explicit" ] && [ -x "$explicit" ] || refuse "QUALITY_PIN_BINARY names $explicit, which is not an executable file."
+  version="$("$explicit" --version 2>/dev/null </dev/null)"
+  version="${version#quality }"
+  [ "$version" = "$pin" ] || refuse "QUALITY_PIN_BINARY names $explicit, which reports ${version:-no version}, not the pinned quality $pin."
+  exec "$explicit" --root "$root" hooks run @EVENT@ "$@"
+fi
 
 bin="$(cd "$root/node_modules/.bin" 2>/dev/null && pwd)"
 if [ "${QUALITY_PIN_RESOLUTION-auto}" = auto ] && [ -n "$bin" ] && [ -x "$bin/quality" ] && command -v node >/dev/null 2>&1; then

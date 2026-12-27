@@ -33,8 +33,8 @@ automatic resolution. Without a matching binary, a newer stable release of the
 same major version can still run with a warning. See
 [the local CLI notes](https://github.com/santi020k/quality/blob/main/docs/local-cli.md).
 
-Update the pin before using other Quality 5 commands. A Quality 4 hook can
-reject `revision_file` before running any checks. After converting your
+Update the pin before using other Quality 5 commands. Quality 4.5.1 rejects
+`revision_file`, and Quality 4.7.0 rejects `external_revision`. After converting your
 configuration, reinstall managed hooks once per clone with the Quality 5
 binary. For a project that installs Quality with pnpm, run the following.
 
@@ -151,6 +151,6 @@ failure.
 ## Roll back
 
 Restore the previous `.quality-version`, `quality.yml`, Action pin and workflow
-files from Git, then reinstall Quality 4. Remove both `revision_file` and
-`external_revision` when restoring the old deploy steps. Restore any planner
+files from Git, then reinstall Quality 4. Remove `external_revision` and restore the
+revision settings and deploy steps supported by the previous version. Restore any planner
 scripts that your Quality 4 workflows imported.

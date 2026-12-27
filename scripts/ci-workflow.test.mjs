@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
-import { gate, loadConfig, plan } from "../crates/quality-cli/templates/incremental-ci.mjs";
+import { gate, loadConfig, plan, pullRequestContext } from "../crates/quality-cli/templates/incremental-ci.mjs";
 
 const repository = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(repository, path), "utf8");
@@ -583,6 +583,64 @@ test("CI runs every job on manual runs, full labels, first runs and unreadable h
     api: () => Promise.reject(new Error("HTTP 502")),
   });
   assert.ok(unreadable.full && everything(unreadable));
+});
+
+test("release pull requests and manual runs pass the full scope to job reuse", async (t) => {
+  // QUALITY_CI_FULL is the one switch for release branches and manual runs. The reuse step must
+  // receive it, or earlier successes on the release branch skip jobs the full graph selected.
+  assert.match(
+    ciWorkflow,
+    /^ {2}QUALITY_CI_FULL: \$\{\{ github\.event_name == 'workflow_dispatch' \|\| startsWith\(github\.head_ref, 'release\/'\) \}\}\n/m,
+  );
+  assert.match(
+    ciJobs.plan,
+    / {6}- name: Find reusable jobs\n {8}id: reuse\n {8}uses: \.\/actions\/incremental-ci\n {8}with:\n {10}full: \$\{\{ env\.QUALITY_CI_FULL \}\}\n/,
+  );
+
+  // The action turns full=true into --full, which the plan reads as a forced full run.
+  const directory = await mkdtemp(join(tmpdir(), "quality-ci-reuse-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "node"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$FAKE_ARGS"\n');
+  await chmod(join(directory, "node"), 0o755);
+  const action = read("actions/incremental-ci/action.yml");
+  const step = action.split(/(?=^ {4}- )/m).find((part) => part.includes("id: plan\n"));
+  const script = step
+    .split("      run: |\n")[1]
+    .split("\n")
+    .filter((line) => line.startsWith("        "))
+    .map((line) => line.slice(8))
+    .join("\n");
+  const argsFor = async (full) => {
+    const args = join(directory, "args");
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", script], {
+      env: {
+        ...process.env,
+        PATH: `${directory}${delimiter}${process.env.PATH}`,
+        FAKE_ARGS: args,
+        CONFIG: ".github/incremental-ci.json",
+        FULL: full,
+        GITHUB_ACTION_PATH: resolve(repository, "actions/incremental-ci"),
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return (await readFile(args, "utf8")).trim().split("\n").slice(1);
+  };
+  assert.deepEqual(await argsFor("true"), ["plan", "--config", ".github/incremental-ci.json", "--full"]);
+  assert.deepEqual(await argsFor("false"), ["plan", "--config", ".github/incremental-ci.json"]);
+  assert.equal(pullRequestContext({}, {}, { full: true }).force, true);
+
+  // Only the forwarded input tells the plan about a release branch. Without it, an earlier commit
+  // that passed every job is reused; with it, every job runs again.
+  const reused = await planFor(ciConfig, { changed: ["docs/quality-ci.md"] });
+  assert.deepEqual(reused.jobs, heavyReused);
+  const forced = await planFor(ciConfig, {
+    context: prContext({ force: true }),
+    changed: ["docs/quality-ci.md"],
+  });
+  assert.equal(forced.full, true);
+  assert.deepEqual(forced.jobs, Object.fromEntries(Object.keys(ciConfig.jobs).map((id) => [id, true])));
+  assert.equal(forced.reasons.site, "A full run was requested.");
 });
 
 test("Platform Compatibility reuses its matrix with a gate of its own", () => {

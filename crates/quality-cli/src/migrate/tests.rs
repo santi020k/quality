@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn area<'a>(findings: &'a [Finding], name: &str) -> Vec<&'a Finding> {
@@ -393,6 +392,46 @@ fn flags_enabled_legacy_full_variable_in_workflows() {
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].status, Status::Action);
     assert!(findings[0].fix.as_deref().unwrap().contains("--full"));
+}
+
+#[test]
+fn flags_outdated_managed_launchers_only_where_git_runs_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let hooks_yml = "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n  pre-pull:\n    steps:\n      - command: git\n";
+    write(root, "quality.yml", hooks_yml);
+    // Outside Git there is nothing to inspect.
+    assert!(hooks(root).is_none());
+    let git = |args: &[&str]| {
+        let output = crate::git::command(root).args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "--quiet"]);
+    assert!(hooks(root).is_none());
+    // Another manager's hook is not Quality's to update.
+    write(root, ".git/hooks/pre-commit", "#!/bin/sh\necho mine\n");
+    assert!(hooks(root).is_none());
+    let legacy =
+        "#!/bin/sh\n# Managed by quality. Do not edit.\nexec quality hooks run pre-commit \"$@\"\n";
+    write(root, ".git/hooks/pre-commit", legacy);
+    write(root, ".git/hooks/pre-pull", legacy);
+    let finding = hooks(root).unwrap();
+    assert_eq!(finding.status, Status::Action);
+    assert!(
+        finding.message.contains("pre-commit"),
+        "{}",
+        finding.message
+    );
+    assert!(!finding.message.contains("pre-pull"), "{}", finding.message);
+    assert!(finding.fix.unwrap().contains("quality hooks install"));
+    assert_eq!(area(&audit(root), "hooks").len(), 1);
+    // Git ignores the hooks folder while core.hooksPath is set.
+    git(&["config", "core.hooksPath", ".husky"]);
+    assert!(hooks(root).is_none());
+    git(&["config", "--unset", "core.hooksPath"]);
+    let config = Config::parse_yaml(hooks_yml).unwrap();
+    crate::hooks::install(root, &config).unwrap();
+    assert!(hooks(root).is_none());
 }
 
 #[test]

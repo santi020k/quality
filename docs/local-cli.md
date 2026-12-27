@@ -9,7 +9,7 @@ it runs only binaries it can trust.
 ## What happens when a command starts
 
 Every project command, and every hook that a managed launcher starts, reads `.quality-version`
-first. `quality stack` is the exception, because it reports an outdated pin.
+first. `quality stack` and `quality migrate --dry-run` can inspect outdated pins without switching binaries.
 
 1. Without `.quality-version`, nothing changes: the running binary handles the command.
 2. A pin that is empty or not `MAJOR.MINOR.PATCH` (with optional prerelease or build metadata)
@@ -90,8 +90,8 @@ against the current folder.
 
 ### In the project, with npm or pnpm
 
-Add the exact version as a development dependency, with optional dependencies enabled so that
-the platform package is installed:
+For a project still pinned to 4.7.0, install that exact release with optional dependencies
+enabled so the platform package is installed.
 
 ```sh
 pnpm add -D --save-exact @santi020k/quality@4.7.0
@@ -113,16 +113,19 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/santi020
 On Windows, verify the release archive against its SHA-256 file and extract `quality.exe` into
 `%LOCALAPPDATA%\quality\versions\4.7.0\`.
 
-Keep your usual global install on `PATH` as well. Any version of it hands pinned projects to the
+Keep your usual global install on `PATH` as well. Quality 5 can hand pinned projects to the
 cache, and projects without a pin use it directly.
 
 ## Hooks
 
-Managed launchers need no reinstall. A launcher starts `quality hooks run <event>` with the
-project's `node_modules/.bin/quality` when Node.js is available, or the `quality` on `PATH`
-otherwise. Either binary then resolves the pin as described above, so a hook runs the exact
-pinned release whenever one is installed, even when Node.js is missing. `QUALITY_HOOK` and the
-other variables a launcher sets reach the pinned release unchanged.
+After updating the pin and migrating the configuration, run `quality hooks install`
+once per clone with the Quality 5 binary. A launcher from Quality 4 can start an
+older global binary that cannot resolve the new pin. Check `quality hooks status`
+with Quality 5 to find those launchers.
+
+The [upgraded launcher](hook-upgrade.md) looks for the pinned version in the project
+install, per-user cache and on `PATH`. An explicit `QUALITY_PIN_BINARY` takes precedence
+for pinned projects. Nested Quality commands use the selected release too.
 
 ## Migration
 
@@ -133,7 +136,7 @@ other variables a launcher sets reach the pinned release unchanged.
 - **A team that switches between projects** can install each pinned release into the cache once
   and keep one global Quality on `PATH`, instead of reinstalling Quality for each project.
 - **CI** installs the exact pinned release already, so the running version matches and nothing
-  is looked up. Set `QUALITY_PIN_RESOLUTION=off` to make a mismatch fail as before.
+  is looked up. Set `QUALITY_PIN_RESOLUTION=off` to disable automatic handover.
 - **Vendored `node_modules`.** A repository that commits `node_modules` no longer has its Quality
   binary picked up automatically. Point `QUALITY_PIN_BINARY` at it after reviewing it, or install
   the release into the cache.

@@ -51,11 +51,13 @@ jobs:
             target
           key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
-      # Only job conclusions from the Actions API are trusted. A first run, a manual run, or an
-      # unreadable API runs every job.
+      # Only job conclusions from the Actions API are trusted. A first run, a manual run, a release
+      # pull request, or an unreadable API runs every job.
       - name: Find reusable jobs
         id: reuse
         uses: ./actions/incremental-ci
+        with:
+          full: ${{ env.QUALITY_CI_FULL }}
       - name: Plan affected checks
         env:
           FORCE_FULL: ${{ steps.reuse.outputs.full }}

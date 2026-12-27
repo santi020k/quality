@@ -510,6 +510,106 @@ fn a_launcher_runs_an_installed_release_of_the_pin_instead_of_a_stale_one_on_pat
 
 #[cfg(unix)]
 #[test]
+fn a_launcher_runs_only_an_explicit_pin_binary_that_reports_the_pin() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    initialize_git(&root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+    assert!(quality(&root, &["hooks", "install"]).status.success());
+    fs::write(root.join(".quality-version"), "77.1.0\n").unwrap();
+
+    // Each fake records its label and the PATH it was started with.
+    let fake = |folder: &Path, reported: &str, label: &str| {
+        fs::create_dir_all(folder).unwrap();
+        let binary = folder.join("quality");
+        fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'quality {reported}'; exit 0; fi\nprintf '%s\\n' {label} \"$PATH\" > used.txt\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        binary
+    };
+    let tools = temp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for tool in ["git", "find", "id"] {
+        std::os::unix::fs::symlink(which::which(tool).unwrap(), tools.join(tool)).unwrap();
+    }
+    let release = fake(&temp.path().join("release"), "77.1.0", "release");
+    let chosen = fake(&temp.path().join("chosen"), "77.1.0", "chosen");
+    let stale = fake(&temp.path().join("stale"), "4.9.0", "stale");
+    let path = std::env::join_paths([release.parent().unwrap(), tools.as_path()]).unwrap();
+    let commit = |variables: &[(&str, &std::ffi::OsStr)]| {
+        let _ = fs::remove_file(root.join("used.txt"));
+        let mut command = isolated_command("git");
+        command
+            .current_dir(&root)
+            .args(["commit", "-q", "--allow-empty", "-m", "try the hook"])
+            .env("PATH", &path)
+            .env("QUALITY_HOME", crate::support::empty_quality_home());
+        for (name, value) in variables {
+            command.env(name, value);
+        }
+        let output = command.output().unwrap();
+        let used = fs::read_to_string(root.join("used.txt")).unwrap_or_default();
+        (output, used)
+    };
+    fn binary(value: &Path) -> [(&'static str, &std::ffi::OsStr); 1] {
+        [("QUALITY_PIN_BINARY", value.as_os_str())]
+    }
+
+    // The explicit binary wins over the pin on PATH, and its folder is not added to PATH.
+    let (output, used) = commit(&binary(&chosen));
+    assert!(output.status.success(), "{output:?}");
+    assert!(used.starts_with("chosen\n"), "{used}");
+    let chosen_folder = chosen.parent().unwrap().display().to_string();
+    assert!(!used.contains(&chosen_folder), "{used}");
+
+    // An explicit binary that cannot be honored stops the hook; nothing else runs.
+    let refused = |variables: &[(&str, &std::ffi::OsStr)], expected: &str| {
+        let (output, used) = commit(variables);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(used.is_empty(), "{used}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+    };
+    refused(
+        &binary(&stale),
+        "reports 4.9.0, not the pinned quality 77.1.0",
+    );
+    refused(
+        &binary(Path::new("chosen/quality")),
+        "must be an absolute path",
+    );
+    refused(
+        &binary(&temp.path().join("missing/quality")),
+        "is not an executable file",
+    );
+    let off = [
+        ("QUALITY_PIN_BINARY", chosen.as_os_str()),
+        ("QUALITY_PIN_RESOLUTION", std::ffi::OsStr::new("off")),
+    ];
+    refused(&off, "QUALITY_PIN_RESOLUTION=off");
+
+    // Without a pin, the variable has nothing to select.
+    fs::remove_file(root.join(".quality-version")).unwrap();
+    let (output, used) = commit(&binary(&stale));
+    assert!(output.status.success(), "{output:?}");
+    assert!(used.starts_with("release\n"), "{used}");
+}
+
+#[cfg(unix)]
+#[test]
 fn hooks_install_updates_launchers_from_an_older_release_and_removes_a_stale_pre_pull() {
     use std::os::unix::fs::PermissionsExt;
 

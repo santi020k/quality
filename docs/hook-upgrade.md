@@ -17,7 +17,7 @@ Run Quality 5 explicitly, since `quality` may still resolve to 4.x:
 
 ```sh
 # The project's npm install
-pnpm exec quality hooks install       # or: npx quality hooks install
+pnpm exec quality hooks install
 
 # A per-user copy of the pinned release
 "${XDG_DATA_HOME:-$HOME/.local/share}/quality/versions/5.0.0/quality" hooks install
@@ -41,8 +41,10 @@ advice to run `quality hooks install`. The old launcher still runs, so the statu
 ## How the new launcher picks a binary
 
 The launcher contains no absolute paths. It keeps working after you upgrade or move
-Quality, in another clone, and from Git for Windows. Each time Git runs a hook, it
-considers these, in order:
+Quality, in another clone, and from Git for Windows. With a pin and an explicit
+`QUALITY_PIN_BINARY`, the launcher requires that absolute executable to report the
+pin. Combining it with `QUALITY_PIN_RESOLUTION=off` fails. Otherwise the launcher
+considers these locations in order.
 
 1. **The project's npm install**: `node_modules/.bin/quality`. It is used only when
    Node.js is available and the repository does not commit `node_modules`.
@@ -52,7 +54,7 @@ considers these, in order:
    and must be outside the checkout. On Unix, it and its folder must be owned by you or
    root and must not be writable by every user.
 3. **Every `quality` on `PATH`**: The launcher skips relative entries, such as `.`, and
-   folders inside the checkout. A repository can't supply the binary that runs its hooks.
+   folders inside the checkout. The selected folder comes first for nested Quality commands.
 
 When the project has no `.quality-version`, the first candidate runs, as before. With a
 pin, each candidate answers `quality --version`, and the launcher runs:
