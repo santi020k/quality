@@ -248,3 +248,51 @@ fn duplicates_identify_shared_scripts_without_printing_the_command() {
     assert!(!text.contains("private"));
     assert!(!text.contains("alias/"));
 }
+
+#[test]
+fn audit_finds_workflow_improvements_without_echoing_commands() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("workspace");
+    fs::create_dir_all(root.join(".github")).unwrap();
+    initialize_git(&root);
+    fs::write(
+        root.join("quality.yml"),
+        r#"version: 1
+deploy:
+  targets:
+    site:
+      inputs: [apps/docs]
+      steps:
+        - command: sh
+          args: [-c, 'echo "$QUALITY_DEPLOY_REVISION" > private-output.json']
+        - command: wrangler
+          args: [deploy]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("quality-impact.json"),
+        r#"{"schema_version":1,"nodes":{"site":{"inputs":["apps/docs/"],"command":"pnpm"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join(".github/incremental-ci.json"),
+        r#"{"workflow":"ci.yml","jobs":{"site":{"paths":["apps/docs/**"]}}}"#,
+    )
+    .unwrap();
+    let result = quality(
+        parent.path(),
+        &["repositories", "audit", "--format", "json"],
+    );
+    assert!(result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_matches_published_schema(
+        &report,
+        include_str!("../../../../apps/site/public/quality-repositories.schema.json"),
+    );
+    assert_eq!(report["summary"]["with_improvements"], 1);
+    let suggestions = report["repositories"][0]["config_improvements"].to_string();
+    assert!(suggestions.contains("revision_file"));
+    assert!(suggestions.contains("quality-impact.json"));
+    assert!(!suggestions.contains("private-output"));
+}

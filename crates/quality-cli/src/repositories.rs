@@ -36,6 +36,8 @@ struct RepositoryEntry {
     status: &'static str,
     detected_adapters: Vec<String>,
     generated_tasks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    config_improvements: Vec<String>,
     doctor_errors: usize,
     missing_toolchains: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,6 +47,7 @@ struct RepositoryEntry {
 #[derive(Debug, Default, Serialize)]
 struct AdoptionSummary {
     total: usize,
+    with_improvements: usize,
     configured: usize,
     needs_configuration: usize,
     invalid: usize,
@@ -99,6 +102,10 @@ fn inspect(
     }
     let summary = AdoptionSummary {
         total: entries.len(),
+        with_improvements: entries
+            .iter()
+            .filter(|entry| !entry.config_improvements.is_empty())
+            .count(),
         configured: entries.iter().filter(|entry| entry.configured).count(),
         needs_configuration: entries
             .iter()
@@ -166,6 +173,7 @@ fn inspect_one(parent: &Path, root: &Path, apply: bool, dry_run: bool) -> Reposi
             status: "needs_configuration",
             detected_adapters,
             generated_tasks,
+            config_improvements: Vec::new(),
             doctor_errors: 0,
             missing_toolchains: Vec::new(),
             error: None,
@@ -204,10 +212,47 @@ fn inspect_one(parent: &Path, root: &Path, apply: bool, dry_run: bool) -> Reposi
         },
         detected_adapters,
         generated_tasks,
+        config_improvements: workflow_improvements(root, &config),
         doctor_errors,
         missing_toolchains,
         error: None,
     }
+}
+
+/// Advisory only. Never copy shell arguments or workflow contents into a report.
+pub(crate) fn workflow_improvements(root: &Path, config: &Config) -> Vec<String> {
+    let mut suggestions = Vec::new();
+    if let Some(deploy) = &config.deploy {
+        for (id, target) in &deploy.targets {
+            if target.revision_file.is_none()
+                && target.steps.iter().any(|step| {
+                    matches!(step.command.as_str(), "sh" | "bash")
+                        && step.args.iter().any(|arg| {
+                            arg.contains("QUALITY_DEPLOY_REVISION")
+                                && arg.contains('>')
+                                && arg.contains(".json")
+                        })
+                })
+            {
+                suggestions.push(format!("Review deploy.targets.{id} for revision_file."));
+            }
+        }
+    }
+    if root.join("quality-impact.json").is_file()
+        && fs::read_to_string(root.join(".github/incremental-ci.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|policy| {
+                policy.get("impact").is_none()
+                    && policy["jobs"]
+                        .as_object()
+                        .is_some_and(|jobs| jobs.values().any(|job| job["paths"].is_array()))
+            })
+    {
+        suggestions
+            .push("Review incremental CI job paths for reuse of quality-impact.json.".to_owned());
+    }
+    suggestions
 }
 
 fn invalid_entry(path: String, error: String) -> RepositoryEntry {
@@ -230,6 +275,7 @@ fn invalid_entry_with_detection(
         status: "invalid",
         detected_adapters,
         generated_tasks,
+        config_improvements: Vec::new(),
         doctor_errors: 0,
         missing_toolchains: Vec::new(),
         error: Some(error),
@@ -387,6 +433,9 @@ fn print_report(report: &AdoptionReport, format: AdoptionFormat) -> Result<()> {
                     ""
                 };
                 println!("  {marker} {:<24} {status}{created}", entry.path);
+                for suggestion in &entry.config_improvements {
+                    println!("    {suggestion}");
+                }
                 if let Some(pins) = &entry.action_pins {
                     for pin in pins {
                         let status = if pin.needs_update {
@@ -409,6 +458,12 @@ fn print_report(report: &AdoptionReport, format: AdoptionFormat) -> Result<()> {
                 if !entry.missing_toolchains.is_empty() {
                     println!("    missing: {}", entry.missing_toolchains.join(", "));
                 }
+            }
+            if report.summary.with_improvements > 0 {
+                println!(
+                    "{} repositories have configuration improvements.",
+                    report.summary.with_improvements
+                );
             }
             println!();
             println!(
