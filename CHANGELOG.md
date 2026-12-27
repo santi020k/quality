@@ -3,6 +3,22 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 4.7.0
+
+### Minor Changes
+
+- Check release readiness, compare local tools with CI requirements and diagnose failing pull request jobs using GitHub or offline evidence.
+
+- Incremental CI can use quality-impact.json to select jobs. Deployments can write the planned commit to a JSON file before a chosen step. Task and hook presets reduce repeated commands, and doctor and repository audits suggest configuration improvements.
+
+- Incremental CI lets pull requests reuse successful GitHub Actions jobs when their inputs are unchanged, including on release branches.
+
+### Patch Changes
+
+- Changed-file mode keeps staged paths when local edits undo them. Formatting and fixes now follow linked configuration files like checks do. Prettier reruns for changes to .editorconfig and .prettierignore, and TypeScript analyzers recognize split project configurations.
+
+- Git hooks run the Quality that a project installs from npm, even when `quality` is not on `PATH`. Before, that project could not commit. Run `quality hooks install` again to update the launchers.
+
 ## 4.6.0
 
 ### Minor Changes

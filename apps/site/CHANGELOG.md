@@ -1,5 +1,11 @@
 # @quality/site
 
+## 4.6.1
+
+### Patch Changes
+
+- Git hooks run the Quality that a project installs from npm, even when `quality` is not on `PATH`. Before, that project could not commit. Run `quality hooks install` again to update the launchers.
+
 ## 4.6.0
 
 ### Minor Changes

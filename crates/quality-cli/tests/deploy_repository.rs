@@ -161,15 +161,25 @@ fn the_site_check_reads_the_revision_that_its_step_writes() {
         site["check"]["revision_url"],
         format!("https://{host}/release.json")
     );
+    // Quality writes `{"revision": <head>}` natively into the directory that Wrangler
+    // uploads, so the live marker is the file that `revision_url` reads.
     let assets = wrangler["assets"]["directory"].as_str().unwrap();
     let file = format!("{}/release.json", assets.trim_start_matches("./"));
+    assert_eq!(site["revision_file"], file.as_str());
+    // It is written just before the step that publishes it, which defaults to the first.
     let steps = site["steps"].as_array().unwrap();
+    let before = site["revision_before_step"].as_u64().unwrap_or(1);
+    let index = usize::try_from(before - 1).unwrap();
+    let publish = &steps[index];
+    assert_eq!(publish["command"], "wrangler");
+    assert_eq!(publish["args"][0], "deploy");
+    // Wrangler reads wrangler.jsonc, and its assets path, from the repository root.
+    assert!(publish["working_directory"].is_null());
     assert!(
-        steps[0]["args"][1]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("\"$QUALITY_DEPLOY_REVISION\" > {file}")),
-        "the first step must write {file}"
+        steps
+            .iter()
+            .all(|step| step["command"] != "sh" && step["command"] != "bash"),
+        "the revision is written by Quality, not by a shell step"
     );
     assert_eq!(steps.last().unwrap()["args"][0], "deploy");
 }
