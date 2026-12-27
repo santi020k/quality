@@ -1,0 +1,215 @@
+// Offline scenario runner for incremental CI job selection. Node 20+, no dependencies.
+// It feeds the real planner a synthetic GitHub API: no network, no token, no repository commands.
+// Documentation: docs/testing-incremental-ci.md
+import { readFile } from "node:fs/promises";
+import { relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadConfig, plan } from "./incremental-ci.mjs";
+
+const repository = "offline/fixture";
+const branch = "offline-fixture";
+const head = "a".repeat(40);
+const base = "b".repeat(40);
+const previous = "c".repeat(40);
+const usage = "Usage: test-incremental-ci.mjs --fixtures <path> [--config <path>]";
+
+/** Raised for invalid arguments, configuration or fixtures (exit code 2). */
+export class FixtureError extends Error {}
+
+const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+function rejectUnknownKeys(object, allowed, field) {
+  const unknown = Object.keys(object).filter((key) => !allowed.includes(key));
+  if (unknown.length > 0) throw new FixtureError(`${field} has unknown field ${unknown.join(", ")}.`);
+}
+
+export function parseArguments(argv) {
+  const options = { config: ".github/incremental-ci.json", fixtures: undefined };
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (flag !== "--config" && flag !== "--fixtures") throw new FixtureError(`Unknown argument ${flag}. ${usage}`);
+    const value = argv[index + 1];
+    if (!value || value.startsWith("--")) throw new FixtureError(`${flag} needs a path. ${usage}`);
+    options[flag.slice(2)] = value;
+    index += 1;
+  }
+  if (!options.fixtures) throw new FixtureError(`--fixtures is required. ${usage}`);
+  return options;
+}
+
+async function readJson(path, label) {
+  try {
+    const value = JSON.parse(await readFile(path, "utf8"));
+    if (!isObject(value)) throw new FixtureError("Expected a JSON object.");
+    return { ...value };
+  } catch (error) {
+    throw new FixtureError(`Cannot read ${label} ${path}: ${error instanceof Error ? error.message : error}`, {
+      cause: error,
+    });
+  }
+}
+
+const repositoryPath = (root, path) => relative(root, resolve(root, path)).split(sep).join("/");
+
+/** Loads a configuration (and its impact graph) exactly as the planner does, plus its implicit inputs. */
+export async function readConfig(path, root = process.cwd()) {
+  const raw = await readJson(resolve(root, path), "configuration");
+  const impact = raw?.impact;
+  const unsafe =
+    typeof impact !== "string" || impact.startsWith("/") || /[\\:]/u.test(impact) || impact.split("/").includes("..");
+  if (impact !== undefined && unsafe) {
+    throw new FixtureError(`Invalid configuration ${path}: impact must be a repository path.`);
+  }
+  const graph = impact === undefined ? undefined : await readJson(resolve(root, impact), "impact graph");
+  let config;
+  try {
+    config = loadConfig(raw, graph);
+  } catch (error) {
+    throw new FixtureError(`Invalid configuration ${path}: ${error instanceof Error ? error.message : error}`, {
+      cause: error,
+    });
+  }
+  const inputs = [repositoryPath(root, path), `.github/workflows/${config.workflow}`];
+  const script = repositoryPath(root, fileURLToPath(new URL("./incremental-ci.mjs", import.meta.url)));
+  if (!script.startsWith("..")) inputs.push(script);
+  return { config, inputs };
+}
+
+function stringList(value, field, jobs) {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || item.length === 0)) {
+    throw new FixtureError(`${field} must be a list of non-empty strings.`);
+  }
+  if (new Set(value).size !== value.length) throw new FixtureError(`${field} has duplicate entries.`);
+  const unknown = jobs ? value.filter((id) => !Object.hasOwn(jobs, id)) : [];
+  if (unknown.length > 0) {
+    throw new FixtureError(
+      `${field} names unknown job ${unknown.join(", ")}; the fixture has drifted from the configuration ` +
+        `(jobs: ${Object.keys(jobs).join(", ")}).`,
+    );
+  }
+  return value;
+}
+
+/** Validates fixture scenarios against the configuration's job ids. */
+export function loadScenarios(raw, config) {
+  if (!isObject(raw)) throw new FixtureError("Fixtures must be an object.");
+  rejectUnknownKeys(raw, ["$comment", "scenarios"], "Fixtures");
+  if (!Array.isArray(raw.scenarios) || raw.scenarios.length === 0) {
+    throw new FixtureError("Fixtures must list at least one scenario.");
+  }
+  const names = new Set();
+  return raw.scenarios.map((scenario, index) => {
+    if (!isObject(scenario)) throw new FixtureError(`scenarios[${index}] must be an object.`);
+    const { name } = scenario;
+    if (typeof name !== "string" || !name.trim()) throw new FixtureError(`scenarios[${index}].name is required.`);
+    if (names.has(name)) throw new FixtureError(`Scenario "${name}" is defined twice.`);
+    names.add(name);
+    const field = `Scenario "${name}"`;
+    rejectUnknownKeys(scenario, ["name", "changed", "failed", "run"], field);
+    const changed = stringList(scenario.changed, `${field} changed`);
+    if (changed.length === 0) throw new FixtureError(`${field} changed must list at least one path.`);
+    for (const path of changed) {
+      const parts = path.split("/");
+      if (/^\/|\\|\p{Cc}/u.test(path) || parts.some((part) => !part || part === "." || part === "..")) {
+        throw new FixtureError(`${field} changed path "${path}" must be relative to the repository root.`);
+      }
+    }
+    return {
+      name,
+      changed,
+      failed: stringList(scenario.failed ?? [], `${field} failed`, config.jobs),
+      run: stringList(scenario.run, `${field} run`, config.jobs),
+    };
+  });
+}
+
+// One earlier run on the same base: every job passed except the named failures,
+// and the head differs from it by exactly the changed paths.
+function syntheticApi(config, scenario) {
+  const prefix = `/repos/${repository}`;
+  const jobs = Object.entries(config.jobs).flatMap(([id, job]) =>
+    job.names.map((name) => ({
+      name,
+      conclusion: scenario.failed.includes(id) ? "failure" : "success",
+      head_sha: previous,
+    })),
+  );
+  const run = {
+    id: 1,
+    event: "pull_request",
+    path: `.github/workflows/${config.workflow}`,
+    head_sha: previous,
+    head_branch: branch,
+    head_repository: { full_name: repository },
+    created_at: new Date().toISOString(),
+    pull_requests: [{ number: 1, head: { sha: previous }, base: { sha: base } }],
+  };
+  const runs = `${prefix}/actions/workflows/${encodeURIComponent(config.workflow)}/runs?event=pull_request&branch=${branch}&per_page=${config.maxRuns}`;
+  const files = scenario.changed.map((filename) => ({ filename }));
+  const responses = new Map([
+    [runs, { workflow_runs: [run] }],
+    [`${prefix}/actions/runs/1/jobs?filter=latest&per_page=100`, { total_count: jobs.length, jobs }],
+    [`${prefix}/compare/${previous}...${head}`, { status: "ahead", files }],
+  ]);
+  return (path) => {
+    if (!responses.has(path)) throw new Error(`unexpected offline request ${path}`);
+    return Promise.resolve(structuredClone(responses.get(path)));
+  };
+}
+
+/** Plans one scenario with the real planner and compares the selected job ids. */
+export async function runScenario({ config, inputs = [], scenario }) {
+  const context = {
+    eventName: "pull_request",
+    repository,
+    runId: 2,
+    number: 1,
+    headSha: head,
+    headRef: branch,
+    headRepo: repository,
+    baseSha: base,
+    labels: [],
+    force: false,
+  };
+  const result = await plan({ config, context, api: syntheticApi(config, scenario), inputs });
+  const actual = Object.keys(result.jobs).filter((id) => result.jobs[id]);
+  const expected = Object.keys(config.jobs).filter((id) => scenario.run.includes(id));
+  let problem = "";
+  if (result.full) problem = `the planner fell back to a full run: ${Object.values(result.reasons)[0]}`;
+  else if (actual.join() !== expected.join()) problem = "the selected jobs differ";
+  return { name: scenario.name, passed: !problem, problem, expected, actual, reasons: result.reasons };
+}
+
+export async function runFixtures({ config: configPath, fixtures, root = process.cwd() }) {
+  const { config, inputs } = await readConfig(configPath, root);
+  const scenarios = loadScenarios(await readJson(resolve(root, fixtures), "fixtures"), config);
+  return Promise.all(scenarios.map((scenario) => runScenario({ config, inputs, scenario })));
+}
+
+export function formatResult(result) {
+  if (result.passed) return `ok - ${result.name}`;
+  const lines = [`not ok - ${result.name}: ${result.problem}`];
+  lines.push(`  expected run: ${result.expected.join(", ") || "(none)"}`);
+  lines.push(`  actual run:   ${result.actual.join(", ") || "(none)"}`);
+  for (const [id, reason] of Object.entries(result.reasons)) {
+    if (result.expected.includes(id) !== result.actual.includes(id)) lines.push(`  ${id}: ${reason}`);
+  }
+  return lines.join("\n");
+}
+
+/** Returns 0 when every scenario passes, 1 when any fails and 2 for invalid input. */
+export async function main(argv, { root = process.cwd(), stdout = process.stdout, stderr = process.stderr } = {}) {
+  try {
+    const results = await runFixtures({ ...parseArguments(argv), root });
+    const failed = results.filter((result) => !result.passed).length;
+    stdout.write(`${results.map(formatResult).join("\n")}\n${results.length - failed} passed, ${failed} failed\n`);
+    return failed === 0 ? 0 : 1;
+  } catch (error) {
+    stderr.write(`${error instanceof Error ? error.message : error}\n`);
+    return 2;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await main(process.argv.slice(2));
+}
