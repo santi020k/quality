@@ -581,6 +581,11 @@ step builds the site, set `revision_before_step: 2` to write it before the secon
 The output directory must already exist inside the repository. Pair the file with
 `check.revision_url` to verify the published commit.
 
+In Quality 5, each `check.revision_url` needs a `revision_file` or an explicit
+`external_revision: true` for a marker served by your platform. Preview old shell
+steps with `quality deploy migrate`, then run `quality deploy migrate --write` to
+convert recognized steps. [Migrate custom steps by hand](apps/site/src/content/docs/deployments.md#migrate-revision-checks-to-quality-5).
+
 A failed target stays pending until it succeeds. See the
 [deployments guide](https://quality.santi020k.com/deployments/).
 

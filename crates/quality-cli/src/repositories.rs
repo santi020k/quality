@@ -238,6 +238,7 @@ pub(crate) fn workflow_improvements(root: &Path, config: &Config) -> Vec<String>
     if let Some(deploy) = &config.deploy {
         for (id, target) in &deploy.targets {
             if target.revision_file.is_none()
+                && !target.external_revision
                 && target.steps.iter().any(|step| {
                     matches!(step.command.as_str(), "sh" | "bash")
                         && step.args.iter().any(|arg| {

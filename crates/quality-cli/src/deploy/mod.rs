@@ -10,6 +10,7 @@ mod github;
 mod graph;
 mod history;
 mod lockfile;
+pub mod migrate;
 mod plan;
 mod run;
 mod settings;
@@ -88,7 +89,8 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
     match command {
         DeployCommand::CacheKey { .. }
         | DeployCommand::Artifact { .. }
-        | DeployCommand::History { .. } => unreachable!(),
+        | DeployCommand::History { .. }
+        | DeployCommand::Migrate { .. } => unreachable!(),
         DeployCommand::Plan {
             selection,
             head,

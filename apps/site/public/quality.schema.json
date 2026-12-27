@@ -354,20 +354,32 @@
         }
       }
     },
+    "commitRuleLevel": {
+      "description": "0 disables the rule, 1 warns, and 2 fails.",
+      "enum": [0, 1, 2]
+    },
+    "commitRuleMode": { "enum": ["always", "never"] },
     "commitRule": {
       "type": "array",
-      "minItems": 1,
-      "maxItems": 3,
-      "prefixItems": [
+      "oneOf": [
         {
-          "description": "0 disables the rule, 1 warns, and 2 fails.",
-          "enum": [0, 1, 2]
+          "minItems": 1,
+          "maxItems": 1,
+          "prefixItems": [{ "$ref": "#/$defs/commitRuleLevel" }]
         },
         {
-          "enum": ["always", "never"]
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [{ "$ref": "#/$defs/commitRuleLevel" }, { "$ref": "#/$defs/commitRuleMode" }]
         },
         {
-          "description": "The limit, name or list that the rule needs."
+          "minItems": 3,
+          "maxItems": 3,
+          "prefixItems": [
+            { "$ref": "#/$defs/commitRuleLevel" },
+            { "$ref": "#/$defs/commitRuleMode" },
+            { "description": "The limit, name or list that the rule needs." }
+          ]
         }
       ]
     },
@@ -467,8 +479,10 @@
           "required": ["packages"],
           "properties": {
             "packages": {
+              "type": "object",
               "minProperties": 1,
               "additionalProperties": {
+                "type": "object",
                 "required": ["version"],
                 "dependentRequired": {
                   "title": ["tag"],
@@ -861,6 +875,22 @@
     },
     "deployTarget": {
       "dependentRequired": { "revision_before_step": ["revision_file"] },
+      "if": {
+        "required": ["external_revision"],
+        "properties": { "external_revision": { "const": true } }
+      },
+      "then": {
+        "required": ["check"],
+        "properties": { "check": { "type": "object", "required": ["revision_url"] } },
+        "not": { "required": ["revision_file"] }
+      },
+      "else": {
+        "if": {
+          "required": ["check"],
+          "properties": { "check": { "type": "object", "required": ["revision_url"] } }
+        },
+        "then": { "required": ["revision_file"] }
+      },
       "type": "object",
       "additionalProperties": false,
       "anyOf": [
@@ -896,6 +926,11 @@
           "type": "string",
           "pattern": "\\.json$",
           "description": "Write the planned revision to this repository-relative JSON file after building."
+        },
+        "external_revision": {
+          "type": "boolean",
+          "default": false,
+          "description": "A platform or custom step supplies the revision checked by check.revision_url. Mutually exclusive with revision_file when true."
         },
         "revision_before_step": {
           "type": "integer",

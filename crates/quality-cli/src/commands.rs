@@ -44,6 +44,11 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
         Command::Cache { command } => passed(cache::run(root, &config()?.cache, command)),
         Command::Commit { command } => commit::run(root, config()?.commit.as_ref(), command),
         Command::Release { command } => release::run(root, config()?.release.as_ref(), command),
+        // The legacy file may violate the new revision policy. The migrator
+        // reads it directly and verifies the proposed rewrite before saving.
+        Command::Deploy {
+            command: cli::DeployCommand::Migrate { write },
+        } => deploy::migrate::run(root, write),
         Command::Deploy { command } => deploy::run(root, &config()?, command),
         Command::Init {
             force,

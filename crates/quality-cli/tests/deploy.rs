@@ -792,7 +792,7 @@ deploy:
         write(
             remote.root(),
             "quality.yml",
-            "version: 1\ndeploy:\n  targets:\n    docs:\n      inputs: [manual]\n      steps: [{command: sh, args: [steps.sh, docs]}]\n      check:\n        urls: [https://docs.test/]\n        revision_url: https://docs.test/release.json\n",
+            "version: 1\ndeploy:\n  targets:\n    docs:\n      inputs: [manual]\n      external_revision: true\n      steps: [{command: sh, args: [steps.sh, docs]}]\n      check:\n        urls: [https://docs.test/]\n        revision_url: https://docs.test/release.json\n",
         );
         let head = commit(remote.root(), "Check the site");
         let live = |status: &str, revision: &str| {
@@ -954,5 +954,70 @@ fn site_evidence_is_external_and_binds_every_file_to_revision_and_run() {
         )
         .unwrap();
         assert!(!run("create").output().unwrap().status.success());
+    }
+}
+
+#[test]
+fn migrate_recovers_a_legacy_config_before_normal_validation() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("quality.yml");
+    let source = include_str!("fixtures/deploy/legacy.yml");
+    fs::write(&file, source).unwrap();
+    let invalid = command(root.path(), &["plan", "--force"]).output().unwrap();
+    let reason = error(&invalid);
+    assert!(
+        reason.contains("docs") && reason.contains("quality deploy migrate"),
+        "{reason}"
+    );
+
+    let preview = command(root.path(), &["migrate"]).output().unwrap();
+    assert!(preview.status.success(), "{preview:?}");
+    assert!(String::from_utf8_lossy(&preview.stdout).contains("docs"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    let apply = || {
+        command(root.path(), &["migrate", "--write"])
+            .output()
+            .unwrap()
+    };
+    let first = apply();
+    assert!(first.status.success(), "{first:?}");
+    let migrated = fs::read_to_string(&file).unwrap();
+    assert!(migrated.contains("# Preserve the workspace build and upload order."));
+    let mut expected: Value = yaml_serde::from_str(source).unwrap();
+    let docs = &mut expected["deploy"]["targets"]["docs"];
+    docs["steps"].as_array_mut().unwrap().remove(1);
+    docs["revision_file"] = "apps/docs/dist/release.json".into();
+    docs["revision_before_step"] = 2.into();
+    assert_eq!(yaml_serde::from_str::<Value>(&migrated).unwrap(), expected);
+    assert!(apply().status.success());
+    assert_eq!(fs::read_to_string(file).unwrap(), migrated);
+}
+
+#[test]
+fn migration_leaves_custom_marker_commands_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("quality.yml");
+    let original = include_str!("fixtures/deploy/legacy.yml");
+    for source in [
+        original.replace("printf ", "prepare && printf "),
+        original.replace("release.json']", "release.json && notify']"),
+        original.replace("apps/docs/dist", "$OUTPUT"),
+        original.replace("command: sh", "command: custom-script"),
+    ] {
+        assert_ne!(source, original);
+        fs::write(&file, &source).unwrap();
+        let output = command(root.path(), &["migrate", "--write"])
+            .output()
+            .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        let feedback = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            feedback.contains("docs") && feedback.contains("revision_file"),
+            "{feedback}"
+        );
     }
 }

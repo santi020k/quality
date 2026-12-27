@@ -508,6 +508,13 @@ pub enum DeployCommand {
         #[arg(short, long, value_name = "COUNT")]
         jobs: Option<NonZeroUsize>,
     },
+    /// Convert shell steps that write QUALITY_DEPLOY_REVISION to `revision_file`.
+    /// Shows the changes without writing them unless --write is given.
+    Migrate {
+        /// Write the converted quality.yml.
+        #[arg(long)]
+        write: bool,
+    },
     /// Record that the current commit was deployed by other means.
     Record {
         /// Deployed target. Repeat it for several.
