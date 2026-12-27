@@ -25,7 +25,14 @@ runs:
   steps:
     - if: inputs.command != 'plan' && inputs.command != 'gate'
       shell: bash
-      run: exit 1
+      run: |
+        echo "::error::Set command to plan or gate."
+        exit 1
+    - if: inputs.command == 'gate' && inputs.needs == ''
+      shell: bash
+      run: |
+        echo "::error::The gate requires the needs input. Set it to the JSON of the workflow needs context (toJSON(needs))."
+        exit 1
     - id: plan
       if: inputs.command == 'plan'
       shell: bash
