@@ -555,6 +555,12 @@ quality deploy plan   # Show what needs a deployment, and why
 quality deploy run    # Build, deploy, and record it
 ```
 
+Set `revision_file: apps/site/dist/release.json` on a deploy target to write the planned
+commit as `{"revision":"<commit>"}` after the shared build, just before step 1. If a custom
+step builds the site, set `revision_before_step: 2` to write it before the second step.
+The output directory must already exist inside the repository. Pair the file with
+`check.revision_url` to verify the published commit.
+
 A failed target stays pending until it succeeds. See the
 [deployments guide](https://quality.santi020k.com/deployments/).
 
