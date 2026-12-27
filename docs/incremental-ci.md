@@ -196,3 +196,26 @@ reruns only jobs whose inputs changed (for example, version manifests). Add chan
 only if no job reads them. Mark publish-readiness jobs, such as package dry runs, `fresh: true` so
 they always run against the exact commit. The publish workflow itself runs on push or release
 events, which always run every job.
+
+### Use the repository impact graph
+
+To share file ownership with `quality impact plan`, point `impact` at the repository-relative
+version 1 graph and map each job to its node. The planner reads the graph locally and never
+runs its commands.
+
+```json
+{
+  "workflow": "ci.yml",
+  "impact": "quality-impact.json",
+  "jobs": {
+    "cli": { "node": "rust" },
+    "website": { "node": "site-build", "paths": ["screens/**"] }
+  }
+}
+```
+
+Changes to the graph or its global inputs run every job. Node inputs use exact file names
+and directory prefixes ending in `/`. Job globs add inputs. A changed node selects its
+consumers and the prerequisites they need. An `always` node makes those jobs fresh on every
+run. Unclassified changes still run every job unless explicitly ignored. Missing nodes,
+cycles and unreadable graphs fail the planning step.
