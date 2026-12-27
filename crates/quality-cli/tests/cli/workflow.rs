@@ -206,22 +206,36 @@ fn shared_ci_generates_turbo_cache_and_an_event_specific_command_on_request() {
     assert_eq!(inputs["task-cache-save"], "default-branch");
 
     // The project's pin decides the version, and a tag needs no comment.
-    fs::write(root.join(".quality-version"), "4.0.1\n").unwrap();
+    let current = env!("CARGO_PKG_VERSION");
+    fs::write(root.join(".quality-version"), format!("{current}\n")).unwrap();
     let mut forced = args.to_vec();
     forced.push("--force");
     assert!(quality(root, &forced).status.success());
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("reusable-pnpm-ci.yml@v3.0.0\n"), "{text}");
     let workflow: serde_json::Value = yaml_serde::from_str(&text).unwrap();
-    assert_eq!(workflow["jobs"]["ci"]["with"]["quality-version"], "v4.0.1");
+    assert_eq!(
+        workflow["jobs"]["ci"]["with"]["quality-version"],
+        format!("v{current}").as_str()
+    );
 
-    // A prerelease pin installs its own release tag.
-    fs::write(root.join(".quality-version"), "4.1.0-rc.1\n").unwrap();
+    // A prerelease pin installs its own release tag, even when it differs from the running
+    // release. It precedes the running stable release within the same major, so it is accepted.
+    let prerelease = concat!(
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        ".",
+        env!("CARGO_PKG_VERSION_MINOR"),
+        ".",
+        env!("CARGO_PKG_VERSION_PATCH"),
+        "-rc.1"
+    );
+    assert_ne!(prerelease, current);
+    fs::write(root.join(".quality-version"), format!("{prerelease}\n")).unwrap();
     assert!(quality(root, &forced).status.success());
     let workflow: serde_json::Value = yaml_serde::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(
         workflow["jobs"]["ci"]["with"]["quality-version"],
-        "v4.1.0-rc.1"
+        format!("v{prerelease}").as_str()
     );
 
     // A pin that names no release fails before it reaches CI.

@@ -648,11 +648,32 @@ fn init_converts_changesets_and_detects_tags() {
     assert!(fails(root, &["workflow"], 2).contains("--force"));
 
     // The pin decides the release, and a release job installs no analyzers.
-    write(root, ".quality-version", "4.0.1\n");
+    // An earlier prerelease of the running major is accepted and differs from the default above.
+    let pinned = concat!(
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        ".",
+        env!("CARGO_PKG_VERSION_MINOR"),
+        ".",
+        env!("CARGO_PKG_VERSION_PATCH"),
+        "-rc.1"
+    );
+    assert_ne!(pinned, env!("CARGO_PKG_VERSION"));
+    write(root, ".quality-version", &format!("{pinned}\n"));
     write(root, ".github/workflows/ci.yml", "on: push\n");
     succeeds(root, &["workflow", "--force"]);
     let workflow = read(root, ".github/workflows/release.yml");
-    assert!(workflow.contains("santi020k/quality v4.0.1"), "{workflow}");
+    assert!(
+        workflow.contains(&format!("santi020k/quality v{pinned}\n")),
+        "{workflow}"
+    );
+    assert!(
+        !workflow.contains(concat!(
+            "santi020k/quality v",
+            env!("CARGO_PKG_VERSION"),
+            "\n"
+        )),
+        "{workflow}"
+    );
     assert!(!workflow.contains("actionlint"), "{workflow}");
 }
 
