@@ -792,7 +792,7 @@ deploy:
         write(
             remote.root(),
             "quality.yml",
-            "version: 1\ndeploy:\n  targets:\n    docs:\n      inputs: [manual]\n      steps: [{command: sh, args: [steps.sh, docs]}]\n      check:\n        urls: [https://docs.test/]\n        revision_url: https://docs.test/release.json\n",
+            "version: 1\ndeploy:\n  targets:\n    docs:\n      inputs: [manual]\n      external_revision: true\n      steps: [{command: sh, args: [steps.sh, docs]}]\n      check:\n        urls: [https://docs.test/]\n        revision_url: https://docs.test/release.json\n",
         );
         let head = commit(remote.root(), "Check the site");
         let live = |status: &str, revision: &str| {

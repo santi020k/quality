@@ -42,6 +42,9 @@ pub struct Target {
     /// Repository-relative JSON file written just before publication.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision_file: Option<PathBuf>,
+    /// A platform or custom command serves the planned revision itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub external_revision: bool,
     /// One-based step number, defaulting to the first step after the shared build.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision_before_step: Option<usize>,
@@ -182,6 +185,18 @@ impl DeploySettings {
             if let Some(check) = &target.check {
                 check.validate(id)?;
             }
+            let checks_revision = target
+                .check
+                .as_ref()
+                .is_some_and(|check| check.revision_url.is_some());
+            ensure!(
+                !target.external_revision || (checks_revision && target.revision_file.is_none()),
+                "deploy target `{id}` can use `external_revision: true` only with `check.revision_url` and without `revision_file`"
+            );
+            ensure!(
+                !checks_revision || target.revision_file.is_some() || target.external_revision,
+                "deploy target `{id}` checks `check.revision_url` but has no `revision_file`. Run `quality deploy migrate` to review shell markers. Set `external_revision: true` only if your platform or custom step supplies the revision."
+            );
             for other in &target.after {
                 ensure!(
                     self.targets.contains_key(other),
@@ -224,6 +239,26 @@ mod tests {
     #[test]
     fn accepts_the_shortest_target() {
         parse("targets: {web: {package: '@app/web'}}").unwrap();
+    }
+
+    #[test]
+    fn revision_checks_require_one_marker_source() {
+        for fields in [
+            "revision_file: dist/release.json",
+            "external_revision: true",
+        ] {
+            parse(&format!("targets: {{web: {{package: app, {fields}, check: {{revision_url: https://example.org/release.json}}}}}}")).unwrap();
+        }
+        parse("targets: {web: {package: app, check: {urls: [https://example.org/]}}}").unwrap();
+        for fields in [
+            "",
+            "external_revision: false,",
+            "external_revision: true, revision_file: release.json,",
+        ] {
+            let err = parse(&format!("targets: {{web: {{package: app, {fields} check: {{revision_url: https://example.org/release.json}}}}}}")).unwrap_err();
+            assert!(err.to_string().contains("revision_file"), "{err}");
+        }
+        assert!(parse("targets: {web: {package: app, external_revision: true}}").is_err());
     }
 
     #[test]
