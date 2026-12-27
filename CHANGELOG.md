@@ -3,6 +3,77 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 5.0.0
+
+### Major Changes
+
+- Deploy targets with check.revision_url must declare revision_file or explicitly set external_revision: true when the platform supplies the marker. Run quality deploy migrate to preview shell marker conversions and add --write to apply them.
+
+- Incremental CI no longer reads `INCREMENTAL_CI_FULL`. Pass `--full` to `plan` or set the Action's
+  `full` input to `true` to force a full run. The Action accepts only `true` or `false` for `full` and
+  passes it to `plan` as `--full`, so an inherited environment variable can no longer change the
+  selection. `plan` fails with guidance when `INCREMENTAL_CI_FULL` is set to anything other than an
+  empty value or `false`, so a requested full run is never silently skipped.
+
+- Preview workflow policies with `quality ci readiness` and review unresolved job names before writing. On a version mismatch, Quality looks for the exact installed project release or a cached binary. Use `QUALITY_PIN_RESOLUTION=cache` to restrict resolution to your cache or `off` to retain the previous behavior.
+
+- Incremental CI now requires each job to declare input paths, map to impact nodes with inputs or
+  set `fresh: true`. Give each job and matrix lane a unique display name. The gate rejects empty
+  or malformed selections.
+
+  Jobs covering several nodes can use `"nodes": ["rust", "site-build"]` to combine their inputs.
+  An always-run prerequisite forces a fresh run. Keep `node` for single mappings. The existing
+  `plan` and `gate` commands, outputs and version 1 graphs still work. See the migration table in
+  `docs/incremental-ci.md`.
+
+- Upgrade Knip to 5.64.0 or later before using the default adapter. Quality now requests
+  the GitHub Actions reporter for structured findings without checking the installed
+  version first. Custom `check_args` still replace the defaults.
+
+- Share worker capacity automatically between concurrent checks and propagate the tightest limits to nested tools. Set QUALITY_MACHINE_JOBS for shared capacity and QUALITY_JOB_BUDGET for a single run. Release validation records command timeouts and accepts explicit failure causes from reporters. Inspect the infrastructure and classification fields in flaky reports before retrying a failure.
+
+- Quality now validates `.quality-version` with the release parser. Remove leading zeros
+  from version numbers and numeric prerelease identifiers, for example by changing
+  `05.0.0-rc.01` to `5.0.0-rc.1`. Oversized major, minor, or patch numbers now produce
+  an error instead of being skipped during comparison.
+
+- Incremental CI rejects job, lane, step and matrix keys that differ from a sibling only by case,
+  such as `Lint` and `lint`. GitHub Actions treats them as the same output or expression key. `plan`
+  and the matrix key `lane` are reserved in any case. The gate also rejects selections that repeat
+  a job id in a different case. Unique mixed-case ids still work. See the migration table in
+  `docs/incremental-ci.md`.
+
+- Run incremental CI planning, required gates and offline scenarios with `quality ci incremental`. Use the shared impact-jobs Action to assign and execute graph commands. Replace direct imports of repository scripts with the CLI or pinned Actions. The incremental commands require Node.js 20 or newer.
+
+### Minor Changes
+
+- Incremental CI now reports how many jobs, lanes and steps it reran or reused, why each rerun was
+  needed, and an estimate of the runner time saved. The estimate uses the job and step durations
+  from the earlier run that allowed the reuse, and counts each job or lane only once. The plan adds a
+  `metrics` output, includes `metrics` in `selection`, and shows a summary under the reason table.
+  Existing outputs are unchanged.
+
+- Git hooks now run an installed release that satisfies `.quality-version`, even when an older Quality comes first on `PATH`. A project that pins 5.0.0 no longer fails every commit because 4.x is installed globally. The launcher tries the project's npm install, the per-user cache in `$QUALITY_HOME/versions/<pin>`, and then each `quality` on `PATH`. It skips binaries inside the checkout, a committed `node_modules`, and cached binaries that other users could replace. `quality hooks status` reports launchers written by older releases, `quality hooks install` reports them as `Updated`, and it removes a leftover managed `pre-pull` launcher, which Git never runs. Run `quality hooks install` once with Quality 5 to update existing launchers. See `docs/hook-upgrade.md`.
+
+- Incremental CI can now reuse results from workflow runs with up to 1000 jobs. The planner reads
+  job results in pages of 100. If the pages disagree on the job count, are incomplete or list a job
+  twice, it runs every job. Offline fixtures simulate the same pages.
+
+- Set `maxAgeHours` from 1 to 168 to control how long incremental CI can reuse successful pull
+  request checks. The default stays at four hours. Use `ageHours` in offline scenarios to test
+  when a job or matrix lane will run again.
+
+- When `.quality-version` is invalid only because of a `v` prefix or leading zeros, the error now names the corrected version and the command that writes it, for example `5.0.0-rc.1` for `05.0.0-rc.01`.
+
+- Test incremental CI rules offline with pull request scenarios that specify changed files, previous failures and expected jobs.
+
+- Run `quality migrate --dry-run` to see what a repository needs before it moves from Quality 4 to 5.
+  It checks the `.quality-version` format, previews the deploy revision conversion, validates
+  `quality.yml`, checks the installed Knip version, and validates `.github/incremental-ci.json`
+  with the bundled planner. It never changes files, and it runs even when the pin is invalid or
+  names Quality 4. Add `--format json` for machine-readable output. It exits with 1 while any
+  action remains.
+
 ## 4.7.0
 
 ### Minor Changes

@@ -94,8 +94,10 @@ upstream analyzer requires a different invocation.
 
 Pin exact release tags in CI for reproducibility. Review the changelog, update the pinned version, then run `quality doctor` and the full
 repository gate. Keep the previous binary and configuration available. To
-[roll back](/upgrading-to-quality-4/#roll-back), restore the working
+[roll back](/upgrading-to-quality-5/#roll-back), restore the working
 `quality.yml`, scripts and version pins together, then rerun the full gate.
 
+For a 4.x repository, run `quality migrate --dry-run` with the Quality 5 binary
+and follow [Upgrade to Quality 5](/upgrading-to-quality-5/).
 To move from 3.x, follow [Upgrade to Quality 4](/upgrading-to-quality-4/). From
 2.x, start with [Upgrade to Quality 3](/upgrading-to-quality-3/).

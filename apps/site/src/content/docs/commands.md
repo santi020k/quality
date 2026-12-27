@@ -4,6 +4,16 @@ title: Commands
 description: Every Quality CLI command, from init and check to hooks, release, and deploy.
 ---
 
+## `quality migrate`
+
+Run `quality migrate --dry-run` with Quality 5 before changing a 4.x pin.
+The audit checks the pin, configuration, deploy markers, Knip and incremental CI.
+It leaves repository files untouched and works even with an invalid pin.
+Use `--format json` for automation. Exit code 1 means there are actions to
+take. Review items need a manual check even when the exit code is 0.
+
+Follow [Upgrade to Quality 5](/upgrading-to-quality-5/) to apply the changes.
+
 ## `quality init`
 
 Detect intentionally configured analyzers and write a starter `quality.yml`.
@@ -551,7 +561,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.7.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v5.0.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

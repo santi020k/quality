@@ -1,5 +1,17 @@
 # @quality/site
 
+## 5.0.0
+
+### Major Changes
+
+- Follow the Quality 5 guide to reuse successful jobs on pull request updates while keeping a required check for the complete result.
+
+### Minor Changes
+
+- Learn how to migrate job, matrix lane and step selection to Quality, generate readiness policies, test pull request changes offline and manage simultaneous checks.
+
+- Follow the Upgrade to Quality 5 guide to move a repository from Quality 4. It covers the version pin, deploy revision checks, Knip, incremental CI, shared worker limits and how to roll back.
+
 ## 4.6.1
 
 ### Patch Changes
