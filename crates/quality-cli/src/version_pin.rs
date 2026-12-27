@@ -1,11 +1,10 @@
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
-use regex::Regex;
 
 use crate::pin_resolver::{self, Resolution};
+use crate::release::Version;
 
 const VERSION_FILE: &str = ".quality-version";
 
@@ -24,7 +23,7 @@ pub enum Leniency {
 /// this function does not return. Otherwise the pin is judged as before.
 pub fn enforce(root: &Path, leniency: Leniency) -> Result<()> {
     let actual = env!("CARGO_PKG_VERSION");
-    let Some(required) = read(root)? else {
+    let Some((required, pinned)) = read(root)? else {
         return Ok(());
     };
     let mut notes = Vec::new();
@@ -39,7 +38,7 @@ pub fn enforce(root: &Path, leniency: Leniency) -> Result<()> {
         }
         home = settings.home;
     }
-    match compare(&required, actual, leniency) {
+    match compare(&required, pinned, actual, leniency) {
         Ok(None) => Ok(()),
         Ok(Some(warning)) => {
             eprintln!("warning: {warning}{}", listed(&notes));
@@ -63,13 +62,15 @@ fn listed(notes: &[String]) -> String {
 #[cfg(test)]
 fn check(root: &Path, actual: &str, leniency: Leniency) -> Result<Option<String>> {
     match read(root)? {
-        Some(required) => compare(&required, actual, leniency).map_err(anyhow::Error::msg),
+        Some((required, pinned)) => {
+            compare(&required, pinned, actual, leniency).map_err(anyhow::Error::msg)
+        }
         None => Ok(None),
     }
 }
 
 /// The validated pin, or `None` when the project has no `.quality-version`.
-fn read(root: &Path) -> Result<Option<String>> {
+fn read(root: &Path) -> Result<Option<(String, Version)>> {
     let path = root.join(VERSION_FILE);
     if !path.is_file() {
         return Ok(None);
@@ -83,22 +84,33 @@ fn read(root: &Path) -> Result<Option<String>> {
     if required.is_empty() {
         anyhow::bail!("{VERSION_FILE} is empty; write a version such as `2.0.0`");
     }
-    if !version_pattern().is_match(required) {
-        anyhow::bail!(
-            "invalid version `{required}` in {VERSION_FILE}; use `MAJOR.MINOR.PATCH` with optional prerelease or build metadata"
-        );
-    }
-    Ok(Some(required.to_owned()))
+    let pinned = Version::parse(required).map_err(|error| {
+        anyhow::anyhow!(
+            "invalid version `{required}` in {VERSION_FILE}: {error}\n\
+             Use MAJOR.MINOR.PATCH without a v prefix or leading zeros (for example, 5.0.0 or 5.0.0-rc.1)."
+        )
+    })?;
+    Ok(Some((required.to_owned(), pinned)))
 }
 
 /// Judges a pin against the running version: `Ok(None)` when they match, a warning when an older
 /// pin is accepted, and the refusal with recovery guidance otherwise.
-fn compare(required: &str, actual: &str, leniency: Leniency) -> Result<Option<String>, String> {
+fn compare(
+    required: &str,
+    mut pinned: Version,
+    actual: &str,
+    leniency: Leniency,
+) -> Result<Option<String>, String> {
     if required == actual {
         return Ok(None);
     }
-    let newer = newer_than(actual, required);
-    let same_major = major(actual) == major(required);
+    let mut running = Version::parse(actual)
+        .map_err(|error| format!("the running quality version `{actual}` is invalid: {error}"))?;
+    // Build metadata matters for an exact pin but cannot make a release newer.
+    running.build = None;
+    pinned.build = None;
+    let newer = !running.is_prerelease() && running > pinned;
+    let same_major = running.major == pinned.major;
     if newer && (same_major || leniency == Leniency::AnyNewer) {
         return Ok(Some(format!(
             "this project pins quality {required} in {VERSION_FILE}, and quality {actual} is running; update the pin when the project is ready: {}",
@@ -141,37 +153,6 @@ fn pin_command(version: &str) -> String {
     format!("printf '%s\\n' {version} > {VERSION_FILE}")
 }
 
-/// The numbers of a version and whether it is a prerelease, ignoring build metadata.
-fn parts(version: &str) -> (Vec<u64>, bool) {
-    let version = version.split('+').next().unwrap_or(version);
-    let (core, prerelease) = match version.split_once('-') {
-        Some((core, _)) => (core, true),
-        None => (version, false),
-    };
-    (
-        core.split('.')
-            .filter_map(|part| part.parse().ok())
-            .collect(),
-        prerelease,
-    )
-}
-
-fn major(version: &str) -> Option<u64> {
-    parts(version).0.first().copied()
-}
-
-/// Whether `version` is a later release than `other`. A prerelease is never newer
-/// than its own release, and two prereleases of one version are not ordered.
-fn newer_than(version: &str, other: &str) -> bool {
-    let (numbers, prerelease) = parts(version);
-    let (other_numbers, other_prerelease) = parts(other);
-    match numbers.cmp(&other_numbers) {
-        std::cmp::Ordering::Greater => !prerelease,
-        std::cmp::Ordering::Equal => !prerelease && other_prerelease,
-        std::cmp::Ordering::Less => false,
-    }
-}
-
 #[cfg(not(windows))]
 fn install_guidance(required: &str) -> String {
     format!(
@@ -186,16 +167,6 @@ fn install_guidance(required: &str) -> String {
         "Download the Windows archive and its SHA-256 file from the quality v{required} release, verify the checksum, and replace the active quality.exe:\n\
          https://github.com/santi020k/quality/releases/tag/v{required}"
     )
-}
-
-fn version_pattern() -> &'static Regex {
-    static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| {
-        Regex::new(
-            r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$",
-        )
-            .expect("valid quality version regular expression")
-    })
 }
 
 #[cfg(test)]
@@ -304,5 +275,65 @@ mod tests {
             "{guidance}"
         );
         assert!(guidance.contains("santi020k/quality v4.2.0"), "{guidance}");
+    }
+
+    #[test]
+    fn rejects_invalid_pins_even_for_hooks() {
+        let temporary = tempfile::tempdir().unwrap();
+        for pin in [
+            "04.0.0",
+            "5.0.0-rc.01",
+            "4.18446744073709551616.0",
+            "v5.0.0",
+        ] {
+            fs::write(temporary.path().join(VERSION_FILE), pin).unwrap();
+            let error = check(temporary.path(), "5.0.0", Leniency::AnyNewer)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("invalid version `{pin}` in {VERSION_FILE}")),
+                "{error}"
+            );
+            assert!(error.contains("MAJOR.MINOR.PATCH"));
+        }
+    }
+
+    #[test]
+    fn orders_pins_by_semantic_precedence() {
+        let temporary = tempfile::tempdir().unwrap();
+        let pin = |text: &str, actual: &str, leniency: Leniency| {
+            fs::write(temporary.path().join(VERSION_FILE), text).unwrap();
+            check(temporary.path(), actual, leniency)
+        };
+
+        // Numbers compare numerically, not as text.
+        assert!(
+            pin("5.9.0\n", "5.10.0", Leniency::SameMajor)
+                .unwrap()
+                .is_some()
+        );
+        assert!(pin("5.10.0\n", "5.9.0", Leniency::AnyNewer).is_err());
+
+        // Build metadata never makes a release newer, even for hooks.
+        assert!(pin("5.0.0+a\n", "5.0.0+b", Leniency::AnyNewer).is_err());
+        assert!(pin("5.0.0+a\n", "5.0.0", Leniency::AnyNewer).is_err());
+        assert!(
+            pin("5.0.0+a\n", "5.0.1", Leniency::SameMajor)
+                .unwrap()
+                .is_some()
+        );
+
+        // Only a stable binary is newer, and a prerelease never replaces another.
+        assert!(pin("5.0.0-rc.1\n", "5.0.0-rc.2", Leniency::AnyNewer).is_err());
+        assert!(pin("5.0.0-rc.1\n", "5.1.0-rc.0", Leniency::AnyNewer).is_err());
+        assert!(
+            pin("5.0.0-rc.1\n", "6.0.0", Leniency::AnyNewer)
+                .unwrap()
+                .is_some()
+        );
+        let refused = pin("5.0.0-rc.1\n", "6.0.0", Leniency::SameMajor)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Or move the project to quality 6.0.0"));
     }
 }
