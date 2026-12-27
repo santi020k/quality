@@ -158,12 +158,7 @@ deploy:
   targets:
     web:
       package: "@app/web"
-      steps:
-        - name: Write the revision
-          command: sh
-          args: [-c, 'echo "{\"revision\":\"$QUALITY_DEPLOY_REVISION\"}" > apps/web/dist/release.json']
-        - command: pnpm
-          args: [--filter, "@app/web", run, deploy]
+      revision_file: apps/web/dist/release.json
       check:
         urls: [https://example.com/, https://example.com/docs/]
         revision_url: https://example.com/release.json
@@ -173,10 +168,12 @@ deploy:
   login page, fails.
 - **`revision_url`** is a JSON file whose `revision` must be the deployed commit. An old
   version of a site also responds, so this is what proves that the new one is live.
-  Write the file in a step, as above. Turborepo can restore a build from an older commit,
-  so a file written during the build may be out of date. Serve it uncached, for example
-  with `Cache-Control: no-store` in Cloudflare's `_headers` or Vercel's `headers`, or a
-  CDN may answer with the previous revision until the check gives up.
+- **`revision_file`** writes `{"revision":"<commit>"}` to that path after the shared
+  build, just before step 1. When a step builds the site, set `revision_before_step` to
+  the 1-based step that publishes it, such as `2`. Its folder must already exist. Writing
+  at deploy time avoids a stale file from a Turborepo build restored from an older commit.
+  Serve the file uncached, for example with `Cache-Control: no-store` in Cloudflare's
+  `_headers` or Vercel's `headers`, or a CDN may answer with the previous revision until the check gives up.
 
 Quality tries for up to one minute. Set `QUALITY_DEPLOY_WAIT_SECONDS` to change that. If
 a check fails, the new version stays live, the job fails, and the target stays pending.
