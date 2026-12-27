@@ -524,8 +524,12 @@ A target needs a `package`, or `inputs` and `steps`:
 | `build`                | Turbo task that builds the package. Defaults to `build` when `turbo.json` defines it. Use `false` if the steps build. |
 | `steps`                | Commands to run in order. Defaults to the package's `deploy` script.                                                  |
 | `revision_file`        | Repository-relative JSON file that receives the deployed commit before publishing. Its folder must already exist.     |
+| `external_revision`    | Set to `true` when a platform or custom command supplies the checked revision instead of `revision_file`.             |
 | `revision_before_step` | One-based step that `revision_file` is written before. Defaults to `1`, right after the shared build.                 |
 | `check`                | `urls` that must respond in production, and a `revision_url` that must show the deployed commit. Use either or both.  |
+
+In Quality 5, `check.revision_url` requires either `revision_file` or `external_revision: true`.
+Use [the migration guide](/deployments/#migrate-revision-checks-to-quality-5) to convert old shell steps.
 
 Paths are repository-relative files, directories, or glob patterns. A step has a
 `command`, and optionally `args`, a `name`, and a `working_directory`. It runs without a

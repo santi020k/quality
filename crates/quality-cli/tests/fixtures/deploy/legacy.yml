@@ -1,0 +1,19 @@
+version: 1
+# Preserve the workspace build and upload order.
+deploy:
+  targets:
+    docs:
+      inputs: [manual]
+      steps:
+        - name: Build the site
+          command: pnpm
+          args: [build]
+        - name: Write the deployed revision
+          command: sh
+          args: [-c, 'printf ''{"revision":"%s"}\n'' "$QUALITY_DEPLOY_REVISION" > apps/docs/dist/release.json']
+        - name: Publish the site
+          command: wrangler
+          working_directory: apps/docs
+          args: [deploy]
+      check:
+        revision_url: https://docs.example.org/release.json
