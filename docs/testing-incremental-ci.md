@@ -38,6 +38,8 @@ Each scenario simulates one earlier run of the same pull request on the same bas
 - `failed`: optional job ids that failed in that run. Every other job passed.
 - `run`: every job id the planner must select. All other jobs must be reused. Fresh jobs and jobs whose
   impact node is `always` run in every scenario, so list them too.
+- `ageHours`: optional age of that run in whole hours, from 0 to 336. It defaults to 0. A run as old as the
+  configuration's `maxAgeHours` or older gives no baseline, so every non-fresh job, lane and step reruns.
 
 ## Results
 

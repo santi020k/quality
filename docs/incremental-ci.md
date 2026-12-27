@@ -61,6 +61,7 @@ The planning job id must be `plan`, and `plan` cannot be a configured job.
 | `ignore`          | no        | Globs no job reads. A change to only these runs nothing.                                                                                                                                              |
 | `fullLabels`      | no        | Pull request labels that force every job. Default `["ci:full"]`.                                                                                                                                      |
 | `maxRuns`         | no        | Earlier runs inspected for a reusable success. Default `30`, maximum `100`.                                                                                                                           |
+| `maxAgeHours`     | no        | Hours an earlier run stays reusable, counted from when it was created. A whole number from `1` to `168`. Default `4`. See [Slow workflows](#slow-workflows).                                          |
 
 The configuration file and workflow file are shared inputs, including changes to the Action pin.
 
@@ -225,7 +226,8 @@ The plan runs every job when any of these hold:
 Otherwise each job is decided on its own:
 
 1. Look up earlier runs by workflow, PR number, head repository and branch. Require the same
-   base SHA and a matching head SHA in GitHub's PR metadata. Results expire after four hours.
+   base SHA and a matching head SHA in GitHub's PR metadata. Results expire `maxAgeHours` after
+   the run was created (four hours by default).
 2. Each required display name must appear exactly once for a pass to count. Duplicate names in
    GitHub's results force a fresh run of the affected job. Every matrix lane must have succeeded
    on that run's head. A failed, missing, cancelled or
@@ -463,7 +465,33 @@ only if no job reads them. Mark publish-readiness jobs, such as package dry runs
 they always run against the exact commit. The publish workflow itself runs on push or release
 events, which always run every job.
 
-### Use the repository impact graph
+## Slow workflows
+
+Quality measures `maxAgeHours` from the time GitHub creates a run. With the four-hour default,
+a two-hour Apple build has about two hours of reuse left when it finishes. To reuse that build
+after an overnight review, set a longer window and declare the inputs each job reads.
+
+```json
+{
+  "workflow": "ci.yml",
+  "maxAgeHours": 24,
+  "ignore": ["docs/**"],
+  "jobs": {
+    "apple": { "name": "Apple build", "paths": ["apple/**", "Package.resolved"] },
+    "a11y": { "name": "Accessibility", "paths": ["src/**", "tests/a11y/**"] }
+  }
+}
+```
+
+With this configuration, a docs-only push ten hours later can reuse both successful jobs.
+Changing `src/button.ts` reruns Accessibility. A new base commit invalidates both results.
+Use [offline fixtures](testing-incremental-ci.md) with `ageHours` to test the cutoff.
+
+A longer window also accepts older results for external inputs such as runner images, simulator
+runtimes or unpinned downloads. Mark jobs that need to check those inputs on every push
+`fresh: true`.
+
+## Use the repository impact graph
 
 To share file ownership with `quality impact plan`, point `impact` at the repository-relative
 version 1 graph and map each job to its node. The planner reads the graph locally and never

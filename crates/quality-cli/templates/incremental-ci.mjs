@@ -310,7 +310,7 @@ export function loadConfig(raw, graph) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Configuration must be an object.");
   rejectUnknownKeys(
     raw,
-    ["$schema", "impact", "workflow", "jobs", "shared", "ignore", "fullLabels", "maxRuns"],
+    ["$schema", "impact", "workflow", "jobs", "shared", "ignore", "fullLabels", "maxRuns", "maxAgeHours"],
     "Configuration",
   );
   if (typeof raw.workflow !== "string" || !/^[\w.-]+\.ya?ml$/u.test(raw.workflow)) {
@@ -382,6 +382,10 @@ export function loadConfig(raw, graph) {
   checkNeeds(new Map(Object.entries(jobs).map(([id, job]) => [id, job.needs ?? []])), "jobs", "job");
   const maxRuns = raw.maxRuns ?? 30;
   if (!Number.isSafeInteger(maxRuns) || maxRuns < 1 || maxRuns > 100) throw new Error("maxRuns must be 1 to 100.");
+  const { maxAgeHours = 4 } = raw;
+  if (!Number.isSafeInteger(maxAgeHours) || maxAgeHours < 1 || maxAgeHours > 168) {
+    throw new Error("maxAgeHours must be a whole number of hours from 1 to 168.");
+  }
   return {
     workflow: raw.workflow,
     ...(impact && { impactShared: impact.shared, impactIgnore: impact.ignore }),
@@ -390,6 +394,7 @@ export function loadConfig(raw, graph) {
     ignore: globList(raw.ignore, "ignore"),
     fullLabels: stringList(raw.fullLabels, "fullLabels", ["ci:full"]),
     maxRuns,
+    maxAgeHours,
   };
 }
 
@@ -620,14 +625,27 @@ async function selectJobs({ config, context, api, inputs }) {
     if (unit.fresh) decisions.set(unit.key, { run: true, reason: `Fresh ${unitKind(unit)}s always run.` });
     else pending.set(unit.key, unit);
   }
+  const maxAge = config.maxAgeHours * 60 * 60 * 1000;
+  let missing = "No earlier run of this pull request";
   // Read older runs only when a skipped job, lane or step still needs a baseline.
   async function inspectRun(index) {
     const run = runs[index];
     if (!run || pending.size === 0) return;
     const pr = run.pull_requests.find((item) => item?.number === number);
     // A PR workflow tests the synthetic merge. A different base invalidates every remaining baseline.
+    if (pr.base?.sha !== baseSha || pr.head?.sha !== run.head_sha) return;
+    // The age counts from when the run was created, so a slow run must start inside the window.
     const age = Date.now() - Date.parse(run.created_at);
-    if (pr.base?.sha !== baseSha || pr.head?.sha !== run.head_sha || !(age >= 0 && age < 4 * 60 * 60 * 1000)) return;
+    // An unreadable or future creation time cannot prove the run is recent, but it is not expired.
+    if (!(age >= 0)) {
+      missing = "No earlier run of this pull request with a valid creation time";
+      return;
+    }
+    if (age >= maxAge) {
+      const ageWindow = config.maxAgeHours === 1 ? "hour" : `${config.maxAgeHours} hours`;
+      missing = `No run of this pull request in the last ${ageWindow}`;
+      return;
+    }
     const result = await api(`${prefix}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
     if (!Array.isArray(result?.jobs) || result.total_count > result.jobs.length)
       throw new Error(`the jobs of run ${run.id} are unreadable`);
@@ -642,7 +660,7 @@ async function selectJobs({ config, context, api, inputs }) {
   }
   await inspectRun(0);
   for (const [key, unit] of pending) {
-    decisions.set(key, { run: true, reason: `No earlier run of this pull request passed this ${unitKind(unit)}.` });
+    decisions.set(key, { run: true, reason: `${missing} passed this ${unitKind(unit)}.` });
   }
 
   const isShared = matcher([...config.shared, workflowPath, ...inputs]);

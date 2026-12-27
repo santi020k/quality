@@ -95,4 +95,5 @@ API.
   that change only changelogs, `.changeset/` or `docs/` reuse the heavy jobs.
 - Runs started by `workflow_dispatch` always run every job, and later pull request runs cannot
   reuse their results.
-- Results expire after four hours, and a new base commit invalidates them.
+- Results expire after four hours, the default `maxAgeHours`, and a new base commit invalidates
+  them.

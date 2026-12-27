@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { loadConfig } from "../crates/quality-cli/templates/incremental-ci.mjs";
 import {
   FixtureError,
   formatResult,
@@ -77,6 +78,10 @@ test("invalid fixtures, typos and drift exit with code 2", async () => {
     [{ scenarios: [{ name: "a", changed: ["../x"], run: [] }] }, /must be relative/u],
     [{ scenarios: [{ name: "a", changed: [], run: [] }] }, /at least one path/u],
     [{ scenarios: [{ name: "a", changed: ["x"], run: ["site", "site"] }] }, /duplicate entries/u],
+    ...[-1, 1.5, "6", null, 337].map((ageHours) => [
+      { scenarios: [{ name: "a", changed: ["x"], run: [], ageHours }] },
+      /Scenario "a" ageHours must be a whole number of hours from 0 to 336/u,
+    ]),
     [
       {
         scenarios: [
@@ -121,6 +126,42 @@ test("a planner fallback to a full run fails even when every job was expected", 
     () => loadScenarios({ scenarios: [{ name: "a", changed: ["a\nb"], run }] }, config),
     (error) => error instanceof FixtureError && /must be relative/u.test(error.message),
   );
+});
+
+test("ageHours simulates an old run against the configured maxAgeHours window", async () => {
+  const raw = {
+    workflow: "ci.yml",
+    ignore: ["docs/**"],
+    jobs: {
+      accessibility: {
+        paths: ["apps/site/**"],
+        lanes: { one: { name: "Accessibility (1/2)" }, two: { name: "Accessibility (2/2)" } },
+      },
+    },
+  };
+  const scenario = {
+    name: "six-hour-old shard failure",
+    changed: ["docs/guide.md"],
+    failedUnits: ["accessibility.one"],
+    run: ["accessibility"],
+    ageHours: 6,
+  };
+  const check = async (config, runUnits, reason) => {
+    const [loaded] = loadScenarios({ scenarios: [{ ...scenario, runUnits }] }, config);
+    assert.equal(loaded.ageHours, 6);
+    const result = await runScenario({ config, scenario: loaded });
+    assert.ok(result.passed, formatResult(result));
+    assert.match(result.reasons.accessibility, reason);
+  };
+  await check(loadConfig(raw), ["accessibility.one", "accessibility.two"], /in the last 4 hours/u);
+  await check(
+    loadConfig({ ...raw, maxAgeHours: 6 }),
+    ["accessibility.one", "accessibility.two"],
+    /in the last 6 hours/u,
+  );
+  await check(loadConfig({ ...raw, maxAgeHours: 12 }), ["accessibility.one"], /^Runs /u);
+  const [current] = loadScenarios({ scenarios: [{ ...scenario, ageHours: undefined }] }, loadConfig(raw));
+  assert.equal(current.ageHours, 0);
 });
 
 test("platform fixtures verify individual steps in individual matrix lanes", async () => {

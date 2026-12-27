@@ -131,6 +131,21 @@ test("configuration is validated strictly", () => {
   assert.throws(() => loadConfig({ workflow: "ci.yml", jobs: { a: { name: " ", fresh: true } } }), /name is empty/u);
   assert.throws(() => loadConfig({ workflow: "ci.yml", jobs: { a: { name: ["A", " "], fresh: true } } }), /non-empty/u);
   assert.throws(() => loadConfig({ workflow: "ci.yml", maxRuns: 101, jobs: { a: { fresh: true } } }), /maxRuns/u);
+  assert.equal(config.maxAgeHours, 4);
+  assert.equal(loadConfig({ workflow: "ci.yml", jobs: { a: { fresh: true } } }).maxAgeHours, 4);
+  for (const maxAgeHours of [1, 168]) {
+    assert.equal(
+      loadConfig({ workflow: "ci.yml", maxAgeHours, jobs: { a: { fresh: true } } }).maxAgeHours,
+      maxAgeHours,
+    );
+  }
+  for (const maxAgeHours of [0, 169, 1.5, "24", null]) {
+    assert.throws(
+      () => loadConfig({ workflow: "ci.yml", maxAgeHours, jobs: { a: { fresh: true } } }),
+      /maxAgeHours must be a whole number of hours from 1 to 168/u,
+      String(maxAgeHours),
+    );
+  }
 });
 
 test("reusable jobs must declare inputs or opt into fresh runs", () => {
@@ -457,6 +472,59 @@ test("expired runs and malformed file records cannot authorize reuse", async () 
     [expired, invalid].map(async ({ api }) => {
       const result = await plan({ config, context, api, inputs });
       assert.ok(Object.values(result.jobs).every(Boolean));
+    }),
+  );
+});
+
+test("maxAgeHours lets slow workflows reuse older evidence and reports expiry", async () => {
+  const hoursAgo = (hours) => new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+  const overnight = [run(800, previous, { created_at: hoursAgo(10) })];
+
+  const defaultWindow = scenario({ runs: overnight, comparison: compare("ahead", ["src/a.ts"]) });
+  const expired = await plan({ config, context, api: defaultWindow.api, inputs });
+  assert.ok(Object.values(expired.jobs).every(Boolean));
+  assert.equal(expired.reasons.docs, "No run of this pull request in the last 4 hours passed this job.");
+  assert.ok(!defaultWindow.requested.some((path) => path.includes("/jobs?")), "expired runs are not inspected");
+
+  const slow = loadConfig({
+    workflow: "ci.yml",
+    maxAgeHours: 24,
+    shared: ["pnpm-lock.yaml"],
+    jobs: {
+      lint: { paths: ["src/**"] },
+      apple: { name: "Apple build", paths: ["apple/**"] },
+    },
+  });
+  const extended = scenario({
+    runs: overnight,
+    jobResults: { 800: jobs(previous, { lint: "success", "Apple build": "success" }) },
+    comparison: compare("ahead", ["src/a.ts"]),
+  });
+  const reused = await plan({ config: slow, context, api: extended.api, inputs });
+  assert.deepEqual(reused.jobs, { lint: true, apple: false });
+  assert.match(reused.reasons.apple, /Reusing the success of ccccccc in run 800/u);
+
+  const stale = scenario({ runs: [run(800, previous, { created_at: hoursAgo(25) })], comparison: {} });
+  const rerun = await plan({ config: slow, context, api: stale.api, inputs });
+  assert.deepEqual(rerun.jobs, { lint: true, apple: true });
+  assert.equal(rerun.reasons.apple, "No run of this pull request in the last 24 hours passed this job.");
+
+  const hourly = loadConfig({ workflow: "ci.yml", maxAgeHours: 1, jobs: { lint: { paths: ["src/**"] } } });
+  const lastHour = scenario({ runs: [run(800, previous, { created_at: hoursAgo(2) })], comparison: {} });
+  const hourlyPlan = await plan({ config: hourly, context, api: lastHour.api, inputs });
+  assert.equal(hourlyPlan.reasons.lint, "No run of this pull request in the last hour passed this job.");
+});
+
+test("invalid or future run creation times are not reported as expired", async () => {
+  const undated = "No earlier run of this pull request with a valid creation time passed this job.";
+  const times = ["not a date", new Date(Date.now() + 60 * 60 * 1000).toISOString()];
+  await Promise.all(
+    times.map(async (created_at) => {
+      const { api, requested } = scenario({ runs: [run(800, previous, { created_at })], comparison: {} });
+      const result = await plan({ config, context, api, inputs });
+      assert.ok(Object.values(result.jobs).every(Boolean), created_at);
+      assert.equal(result.reasons.docs, undated, created_at);
+      assert.ok(!requested.some((path) => path.includes("/jobs?")), created_at);
     }),
   );
 });

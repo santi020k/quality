@@ -11,6 +11,8 @@ const branch = "offline-fixture";
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const previous = "c".repeat(40);
+// Twice the planner's largest maxAgeHours (168), so fixtures can simulate a run past any window.
+const maxScenarioAgeHours = 336;
 const usage = "Usage: test-incremental-ci.mjs --fixtures <path> [--config <path>]";
 
 /** Raised for invalid arguments, configuration or fixtures (exit code 2). */
@@ -119,7 +121,11 @@ export function loadScenarios(raw, config) {
     if (names.has(name)) throw new FixtureError(`Scenario "${name}" is defined twice.`);
     names.add(name);
     const field = `Scenario "${name}"`;
-    rejectUnknownKeys(scenario, ["name", "changed", "failed", "run", "failedUnits", "runUnits"], field);
+    rejectUnknownKeys(scenario, ["name", "changed", "failed", "run", "failedUnits", "runUnits", "ageHours"], field);
+    const { ageHours = 0 } = scenario;
+    if (!Number.isSafeInteger(ageHours) || ageHours < 0 || ageHours > maxScenarioAgeHours) {
+      throw new FixtureError(`${field} ageHours must be a whole number of hours from 0 to ${maxScenarioAgeHours}.`);
+    }
     const changed = stringList(scenario.changed, `${field} changed`);
     if (changed.length === 0) throw new FixtureError(`${field} changed must list at least one path.`);
     for (const path of changed) {
@@ -135,6 +141,7 @@ export function loadScenarios(raw, config) {
       failedUnits: unitList(scenario.failedUnits ?? [], `${field} failedUnits`),
       runUnits: scenario.runUnits === undefined ? undefined : unitList(scenario.runUnits, `${field} runUnits`),
       run: stringList(scenario.run, `${field} run`, config.jobs),
+      ageHours,
     };
   });
 }
@@ -169,7 +176,7 @@ function syntheticApi(config, scenario) {
     head_sha: previous,
     head_branch: branch,
     head_repository: { full_name: repository },
-    created_at: new Date().toISOString(),
+    created_at: new Date(Date.now() - (scenario.ageHours ?? 0) * 60 * 60 * 1000).toISOString(),
     pull_requests: [{ number: 1, head: { sha: previous }, base: { sha: base } }],
   };
   const runs = `${prefix}/actions/workflows/${encodeURIComponent(config.workflow)}/runs?event=pull_request&branch=${branch}&per_page=${config.maxRuns}`;
