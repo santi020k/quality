@@ -39,19 +39,44 @@ The planning job id must be `plan`, and `plan` cannot be a configured job.
 }
 ```
 
-| Field             | Required | Meaning                                                                                                                                                        |
-| ----------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workflow`        | yes      | Workflow file name in `.github/workflows/`. Only runs of this file count.                                                                                      |
-| `jobs`            | yes      | Keys are the workflow's job ids (the keys of `needs`).                                                                                                         |
-| `jobs.<id>.paths` | no       | Globs the job reads. A change to one runs the job.                                                                                                             |
-| `jobs.<id>.name`  | no       | Display name, or every matrix display name, as the Actions API reports it. Defaults to the id. All names must have succeeded in one run for that run to count. |
-| `jobs.<id>.fresh` | no       | `true` runs the job on every event and never reuses a result.                                                                                                  |
-| `shared`          | no       | Dependency, toolchain and shared-input globs. A change runs every job.                                                                                         |
-| `ignore`          | no       | Globs no job reads. A change to only these runs nothing.                                                                                                       |
-| `fullLabels`      | no       | Pull request labels that force every job. Default `["ci:full"]`.                                                                                               |
-| `maxRuns`         | no       | Earlier runs inspected for a reusable success. Default `30`, maximum `100`.                                                                                    |
+| Field             | Required  | Meaning                                                                                                                                                                                               |
+| ----------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow`        | yes       | Workflow file name in `.github/workflows/`. Only runs of this file count.                                                                                                                             |
+| `jobs`            | yes       | Keys are the workflow's job ids (the keys of `needs`).                                                                                                                                                |
+| `jobs.<id>.paths` | see below | Globs the job reads. A change to one runs the job.                                                                                                                                                    |
+| `jobs.<id>.node`  | see below | Impact graph node whose inputs the job reads. Requires `impact`.                                                                                                                                      |
+| `jobs.<id>.name`  | no        | Display name, or every matrix display name, as the Actions API reports it. Defaults to the id. All names must have succeeded in one run for that run to count. Each name must belong to one job only. |
+| `jobs.<id>.fresh` | see below | `true` runs the job on every event and never reuses a result.                                                                                                                                         |
+| `shared`          | no        | Dependency, toolchain and shared-input globs. A change runs every job.                                                                                                                                |
+| `ignore`          | no        | Globs no job reads. A change to only these runs nothing.                                                                                                                                              |
+| `fullLabels`      | no        | Pull request labels that force every job. Default `["ci:full"]`.                                                                                                                                      |
+| `maxRuns`         | no        | Earlier runs inspected for a reusable success. Default `30`, maximum `100`.                                                                                                                           |
 
 The configuration file, the workflow file and the script itself are always treated as `shared`.
+
+Every job must say what it reads, or that it never reuses a result. Give it non-empty `paths`, map
+it with `node` to an impact node that has inputs (its own, its consumers' or its prerequisites'),
+or set `fresh: true`. An `always` impact node counts as `fresh`. A job with none of these fails the
+plan step, because a reused result could hide a regression.
+
+Display names must identify exactly one job. Two jobs that report the same name, including a job
+whose default name (its id) equals another job's `name`, fail the plan step. So does a name listed
+twice for one job. Give each workflow job, and each matrix lane, a unique `name`.
+
+#### Migrating from version 4
+
+Version 5 checks the configuration before looking up earlier results. Use this table to resolve plan errors.
+
+| Error                                                       | Fix                                                                                       |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `jobs.<id> declares no inputs`                              | Add the globs the job reads to `paths`, map it to an impact `node`, or set `fresh: true`. |
+| `jobs.<id> maps to impact node <node>, which has no inputs` | Add `inputs` to the node, add `paths` to the job, or set `fresh: true`.                   |
+| `jobs.<a> and jobs.<b> both use the display name`           | Rename one workflow job and update its `name` in the configuration.                       |
+| `jobs.<id>.name lists "<name>" twice`                       | Remove the duplicate entry.                                                               |
+| `jobs.<id>.node requires a top-level "impact"`              | Add `"impact": "quality-impact.json"` or remove `node`.                                   |
+
+The `plan` and `gate` commands, their options and their outputs are unchanged, and version 1
+impact graphs are still supported.
 
 Globs are matched against repository-relative paths: `*` and `?` stay within one path segment,
 `**` spans segments, and a pattern without wildcards matches that file or everything below that
@@ -147,6 +172,11 @@ it passes only when `plan` succeeded, every selected job succeeded, and every un
 skipped or succeeded. Every configured job must be listed in the gate's `needs`, and any other job
 listed there must succeed.
 
+The gate requires a nonempty JSON object in the `plan` job's `jobs` output. Each selectable job
+id must occur once with a boolean value. The gate rejects reserved ids such as `plan`. An object
+with all values set to `false` is valid when every job can reuse a result. The action also
+requires the `needs` input.
+
 A selectable job that needs another selectable job must not inherit its skip. Use
 `if: ${{ !cancelled() && !failure() && fromJSON(needs.plan.outputs.jobs).build }}` for it.
 
@@ -167,13 +197,15 @@ Otherwise each job is decided on its own:
 
 1. Look up earlier runs by workflow, PR number, head repository and branch. Require the same
    base SHA and a matching head SHA in GitHub's PR metadata. Results expire after four hours.
-2. Every matrix lane must have succeeded on that run's head. A failed, missing, cancelled or
+2. Each required display name must appear exactly once for a pass to count. Duplicate names in
+   GitHub's results force a fresh run of the affected job. Every matrix lane must have succeeded
+   on that run's head. A failed, missing, cancelled or
    incomplete result forces a retry. Only a skipped job can lead to an older success.
 3. Compare against the earlier successful head. If it is no longer an ancestor, run the job.
 4. Count both sides of renames. A changed base invalidates the result because PR jobs test a merge.
-5. The job runs when a changed file matches `shared`, matches the job's `paths`, or matches no
-   job, `shared` or `ignore` glob (unknown paths run). A comparison reaching GitHub's 300-file
-   limit runs the job.
+5. The job runs when a changed file matches `shared`, matches the job's `paths` or impact inputs,
+   or matches no job, `shared` or `ignore` glob (unknown paths run). A comparison reaching
+   GitHub's 300-file limit runs the job.
 6. `fresh` jobs always run.
 
 Consecutive pushes work because a skipped job is never a success: the next push compares against
@@ -218,4 +250,5 @@ Changes to the graph or its global inputs run every job. Node inputs use exact f
 and directory prefixes ending in `/`. Job globs add inputs. A changed node selects its
 consumers and the prerequisites they need. An `always` node makes those jobs fresh on every
 run. Unclassified changes still run every job unless explicitly ignored. Missing nodes,
-cycles and unreadable graphs fail the planning step.
+nodes without inputs on a job that has no `paths` and is not `fresh`, cycles and unreadable
+graphs fail the planning step.

@@ -42,7 +42,7 @@ function matcher(patterns) {
 
 function stringList(value, field, fallback) {
   if (value === undefined) return fallback;
-  if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || item.length === 0)) {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || item.trim().length === 0)) {
     throw new Error(`${field} must be a list of non-empty strings.`);
   }
   return value;
@@ -51,7 +51,7 @@ function stringList(value, field, fallback) {
 function globList(value, field) {
   const list = stringList(value, field, []);
   for (const pattern of list) {
-    if (pattern.startsWith("/") || pattern.startsWith("./")) {
+    if (pattern.startsWith("/") || pattern.startsWith("./") || pattern.split("/").includes("..")) {
       throw new Error(`${field} pattern "${pattern}" must be relative to the repository root.`);
     }
   }
@@ -68,7 +68,7 @@ function impactPath(path, directory = false) {
   if (
     typeof value !== "string" ||
     /[\\*?[\]:]/u.test(value) ||
-    value.split("/").some((part) => !part || part === "." || part === "..") ||
+    value.split("/").some((part) => !part.trim() || part === "." || part === "..") ||
     /\p{Cc}/u.test(value)
   )
     throw new Error(`Invalid impact path: ${path}`);
@@ -138,6 +138,10 @@ function impactGraph(graph, path) {
   };
 }
 
+function isSelectableId(id) {
+  return jobIdPattern.test(id) && id !== planJob && !Object.hasOwn(Object.prototype, id);
+}
+
 function matchesImpact(inputs, file) {
   return inputs?.some((input) => (input.endsWith("/") ? file.startsWith(input) : file === input));
 }
@@ -157,21 +161,48 @@ export function loadConfig(raw, graph) {
   }
   const impact = raw.impact === undefined ? undefined : impactGraph(graph, raw.impact);
   const jobs = {};
+  /** @type {Map<string, string>} */
+  const owners = new Map();
   for (const [id, job] of Object.entries(raw.jobs)) {
-    if (!jobIdPattern.test(id) || id === planJob || Object.hasOwn(Object.prototype, id))
-      throw new Error(`"${id}" is not a selectable job id.`);
+    if (!isSelectableId(id)) throw new Error(`"${id}" is not a selectable job id.`);
     if (!job || typeof job !== "object" || Array.isArray(job)) throw new Error(`jobs.${id} must be an object.`);
     rejectUnknownKeys(job, ["name", "paths", "fresh", "node"], `jobs.${id}`);
     if (job.fresh !== undefined && typeof job.fresh !== "boolean")
       throw new Error(`jobs.${id}.fresh must be a boolean.`);
     const names = typeof job.name === "string" ? [job.name] : stringList(job.name, `jobs.${id}.name`, [id]);
-    if (names.length === 0 || names.some((name) => name.length === 0)) throw new Error(`jobs.${id}.name is empty.`);
+    if (names.length === 0 || names.some((name) => name.trim().length === 0))
+      throw new Error(`jobs.${id}.name is empty.`);
+    for (const name of names) {
+      const owner = owners.get(name);
+      if (owner === id) throw new Error(`jobs.${id}.name lists "${name}" twice. Remove the duplicate display name.`);
+      if (owner !== undefined) {
+        throw new Error(
+          `jobs.${id} and jobs.${owner} both use the display name "${name}", so their results cannot be told apart. ` +
+            `Give each workflow job a unique name and list it in jobs.<id>.name.`,
+        );
+      }
+      owners.set(name, id);
+    }
+    if (job.node !== undefined && (typeof job.node !== "string" || !impact)) {
+      throw new Error(`jobs.${id}.node requires a top-level "impact" graph path and a node id string.`);
+    }
     const selection = impact?.selections.get(job.node);
     if (job.node !== undefined && !selection) throw new Error(`Unknown impact node ${job.node} for ${id}.`);
+    const paths = globList(job.paths, `jobs.${id}.paths`);
+    const fresh = job.fresh === true || selection?.fresh === true;
+    if (!fresh && paths.length === 0 && !selection?.inputs.size) {
+      throw new Error(
+        selection
+          ? `jobs.${id} maps to impact node ${job.node}, which has no inputs, so a reused result could hide a regression. ` +
+              `Add inputs to the node, add "paths" to the job, or set "fresh": true to run it every time.`
+          : `jobs.${id} declares no inputs, so a reused result could hide a regression. ` +
+              `Add "paths" with the globs it reads, map it to an impact node with "node", or set "fresh": true to run it every time.`,
+      );
+    }
     jobs[id] = {
       names,
-      paths: globList(job.paths, `jobs.${id}.paths`),
-      fresh: job.fresh === true || selection?.fresh === true,
+      paths,
+      fresh,
       ...(selection && { inputs: [...selection.inputs] }),
     };
   }
@@ -245,10 +276,15 @@ function samePullRequest(run, context, workflowPath) {
   );
 }
 
+// A name reported more than once cannot be tied to one result, whatever the conclusions.
+function duplicateName(jobs, names) {
+  return names.find((name) => jobs.filter((job) => job?.name === name).length > 1);
+}
+
 function succeeded(jobs, names, headSha) {
   return names.every((name) => {
     const matching = jobs.filter((job) => job?.name === name);
-    return matching.length > 0 && matching.every((job) => job.conclusion === "success" && job.head_sha === headSha);
+    return matching.length === 1 && matching[0].conclusion === "success" && matching[0].head_sha === headSha;
   });
 }
 
@@ -304,7 +340,12 @@ async function selectJobs({ config, context, api, inputs }) {
     if (!Array.isArray(result?.jobs) || result.total_count > result.jobs.length)
       throw new Error(`the jobs of run ${run.id} are unreadable`);
     for (const id of pending) {
-      if (succeeded(result.jobs, config.jobs[id].names, run.head_sha)) {
+      const duplicate = duplicateName(result.jobs, config.jobs[id].names);
+      if (duplicate !== undefined) {
+        jobs[id] = true;
+        reasons[id] = `Run ${run.id} reported "${duplicate}" more than once, so its result is ambiguous.`;
+        pending.delete(id);
+      } else if (succeeded(result.jobs, config.jobs[id].names, run.head_sha)) {
         baselines.set(id, { sha: run.head_sha, runId: run.id });
         pending.delete(id);
       } else {
@@ -406,22 +447,35 @@ export function gate(needs) {
   if (!needs || typeof needs !== "object" || Array.isArray(needs)) return ["The gate received no needs context."];
   const planned = needs[planJob];
   if (planned?.result !== "success") return [`The ${planJob} job ended ${planned?.result ?? "missing"}.`];
+  const output = planned.outputs?.jobs;
+  if (typeof output !== "string" || output.trim() === "") {
+    return [`The ${planJob} job has no jobs output. Map outputs.jobs to the plan step's jobs output.`];
+  }
   let selection;
   try {
-    selection = JSON.parse(planned.outputs?.jobs ?? "");
+    selection = JSON.parse(output);
   } catch {
-    return [`The ${planJob} job has no jobs output.`];
+    return [`The ${planJob} job's jobs output is not valid JSON.`];
   }
   if (!selection || typeof selection !== "object" || Array.isArray(selection)) {
     return [`The ${planJob} job output is not a job selection.`];
   }
+  if (Object.keys(selection).length === 0) {
+    return [`The ${planJob} job selected no jobs. Its jobs output must list every configured job.`];
+  }
   const problems = [];
   for (const [id, selected] of Object.entries(selection)) {
-    const result = needs[id]?.result;
-    if (typeof selected !== "boolean") problems.push(`The selection for ${id} is not a boolean.`);
+    const result = Object.hasOwn(needs, id) ? needs[id]?.result : undefined;
+    if (!isSelectableId(id)) problems.push(`The selection lists "${id}", which is not a selectable job id.`);
+    else if (typeof selected !== "boolean") problems.push(`The selection for ${id} is not a boolean.`);
     else if (result === undefined) problems.push(`${id} is not listed in the gate's needs.`);
     else if (selected && result !== "success") problems.push(`${id} was selected and ended ${result}.`);
     else if (!selected && result !== "skipped" && result !== "success") problems.push(`${id} ended ${result}.`);
+  }
+  // JSON.parse drops earlier duplicate keys. A flat map of job ids to booleans
+  // has exactly one colon per id, independent of whitespace or escape sequences.
+  if (problems.length === 0 && output.split(":").length - 1 !== Object.keys(selection).length) {
+    return [`The ${planJob} job's jobs output repeats a key. List each job id once.`];
   }
   for (const [id, need] of Object.entries(needs)) {
     if (id === planJob || Object.hasOwn(selection, id)) continue;
