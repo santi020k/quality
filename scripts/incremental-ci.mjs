@@ -146,6 +146,33 @@ function matchesImpact(inputs, file) {
   return inputs?.some((input) => (input.endsWith("/") ? file.startsWith(input) : file === input));
 }
 
+// A job maps to one impact node with "node" or to several with "nodes", never both.
+function mappedNodes(job, id, impact) {
+  if (job.node !== undefined && job.nodes !== undefined) {
+    throw new Error(`jobs.${id} sets both "node" and "nodes". Use "nodes" alone to map several impact nodes.`);
+  }
+  if (job.node !== undefined && (typeof job.node !== "string" || !impact)) {
+    throw new Error(`jobs.${id}.node requires a top-level "impact" graph path and a node id string.`);
+  }
+  const ids = job.node === undefined ? stringList(job.nodes, `jobs.${id}.nodes`, []) : [job.node];
+  if (job.nodes !== undefined && !impact) throw new Error(`jobs.${id}.nodes requires a top-level "impact" graph path.`);
+  if (job.nodes !== undefined && ids.length === 0)
+    throw new Error(`jobs.${id}.nodes must list at least one impact node id.`);
+  const seen = new Set();
+  const inputs = new Set();
+  let fresh = job.fresh === true;
+  for (const node of ids) {
+    if (seen.has(node)) throw new Error(`jobs.${id}.nodes lists "${node}" twice. Remove the duplicate.`);
+    seen.add(node);
+    const selection = impact.selections.get(node);
+    if (!selection) throw new Error(`Unknown impact node ${node} for ${id}.`);
+    // Each selection already includes the prerequisites and consumers of this node.
+    fresh ||= selection.fresh;
+    for (const input of selection.inputs) inputs.add(input);
+  }
+  return { ids, inputs, fresh };
+}
+
 export function loadConfig(raw, graph) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Configuration must be an object.");
   rejectUnknownKeys(
@@ -166,7 +193,7 @@ export function loadConfig(raw, graph) {
   for (const [id, job] of Object.entries(raw.jobs)) {
     if (!isSelectableId(id)) throw new Error(`"${id}" is not a selectable job id.`);
     if (!job || typeof job !== "object" || Array.isArray(job)) throw new Error(`jobs.${id} must be an object.`);
-    rejectUnknownKeys(job, ["name", "paths", "fresh", "node"], `jobs.${id}`);
+    rejectUnknownKeys(job, ["name", "paths", "fresh", "node", "nodes"], `jobs.${id}`);
     if (job.fresh !== undefined && typeof job.fresh !== "boolean")
       throw new Error(`jobs.${id}.fresh must be a boolean.`);
     const names = typeof job.name === "string" ? [job.name] : stringList(job.name, `jobs.${id}.name`, [id]);
@@ -183,17 +210,16 @@ export function loadConfig(raw, graph) {
       }
       owners.set(name, id);
     }
-    if (job.node !== undefined && (typeof job.node !== "string" || !impact)) {
-      throw new Error(`jobs.${id}.node requires a top-level "impact" graph path and a node id string.`);
-    }
-    const selection = impact?.selections.get(job.node);
-    if (job.node !== undefined && !selection) throw new Error(`Unknown impact node ${job.node} for ${id}.`);
+    const { ids: nodeIds, inputs, fresh } = mappedNodes(job, id, impact);
     const paths = globList(job.paths, `jobs.${id}.paths`);
-    const fresh = job.fresh === true || selection?.fresh === true;
-    if (!fresh && paths.length === 0 && !selection?.inputs.size) {
+    if (!fresh && paths.length === 0 && inputs.size === 0) {
+      const target =
+        nodeIds.length === 1
+          ? `impact node ${nodeIds[0]}, which has`
+          : `impact nodes ${nodeIds.join(", ")}, which have`;
       throw new Error(
-        selection
-          ? `jobs.${id} maps to impact node ${job.node}, which has no inputs, so a reused result could hide a regression. ` +
+        nodeIds.length > 0
+          ? `jobs.${id} maps to ${target} no inputs, so a reused result could hide a regression. ` +
               `Add inputs to the node, add "paths" to the job, or set "fresh": true to run it every time.`
           : `jobs.${id} declares no inputs, so a reused result could hide a regression. ` +
               `Add "paths" with the globs it reads, map it to an impact node with "node", or set "fresh": true to run it every time.`,
@@ -203,7 +229,7 @@ export function loadConfig(raw, graph) {
       names,
       paths,
       fresh,
-      ...(selection && { inputs: [...selection.inputs] }),
+      ...(nodeIds.length > 0 && { inputs: [...inputs] }),
     };
   }
   const maxRuns = raw.maxRuns ?? 30;

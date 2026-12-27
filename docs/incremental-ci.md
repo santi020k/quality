@@ -45,6 +45,7 @@ The planning job id must be `plan`, and `plan` cannot be a configured job.
 | `jobs`            | yes       | Keys are the workflow's job ids (the keys of `needs`).                                                                                                                                                |
 | `jobs.<id>.paths` | see below | Globs the job reads. A change to one runs the job.                                                                                                                                                    |
 | `jobs.<id>.node`  | see below | Impact graph node whose inputs the job reads. Requires `impact`.                                                                                                                                      |
+| `jobs.<id>.nodes` | see below | Several impact graph nodes, for a job that covers more than one. A nonempty list of unique node ids. Cannot be combined with `node`. Requires `impact`.                                               |
 | `jobs.<id>.name`  | no        | Display name, or every matrix display name, as the Actions API reports it. Defaults to the id. All names must have succeeded in one run for that run to count. Each name must belong to one job only. |
 | `jobs.<id>.fresh` | see below | `true` runs the job on every event and never reuses a result.                                                                                                                                         |
 | `shared`          | no        | Dependency, toolchain and shared-input globs. A change runs every job.                                                                                                                                |
@@ -55,8 +56,8 @@ The planning job id must be `plan`, and `plan` cannot be a configured job.
 The configuration file, the workflow file and the script itself are always treated as `shared`.
 
 Every job must say what it reads, or that it never reuses a result. Give it non-empty `paths`, map
-it with `node` to an impact node that has inputs (its own, its consumers' or its prerequisites'),
-or set `fresh: true`. An `always` impact node counts as `fresh`. A job with none of these fails the
+it with `node` (or `nodes`) to impact nodes that have inputs (their own, their consumers' or their
+prerequisites'), or set `fresh: true`. An `always` impact node counts as `fresh`. A job with none of these fails the
 plan step, because a reused result could hide a regression.
 
 Display names must identify exactly one job. Two jobs that report the same name, including a job
@@ -74,6 +75,13 @@ Version 5 checks the configuration before looking up earlier results. Use this t
 | `jobs.<a> and jobs.<b> both use the display name`           | Rename one workflow job and update its `name` in the configuration.                       |
 | `jobs.<id>.name lists "<name>" twice`                       | Remove the duplicate entry.                                                               |
 | `jobs.<id>.node requires a top-level "impact"`              | Add `"impact": "quality-impact.json"` or remove `node`.                                   |
+| `jobs.<id> sets both "node" and "nodes"`                    | Move the `node` id into `nodes` and remove `node`.                                        |
+| `jobs.<id>.nodes must list at least one impact node id`     | List the node ids, or remove `nodes`.                                                     |
+| `jobs.<id>.nodes lists "<node>" twice`                      | Remove the duplicate entry.                                                               |
+
+If a job checks both the CLI and site, use `"nodes": ["rust", "site-build"]`. Remove any
+`paths` already covered by those nodes and keep extra globs for files outside the graph.
+Existing single-node jobs can keep `node`.
 
 The `plan` and `gate` commands, their options and their outputs are unchanged, and version 1
 impact graphs are still supported.
@@ -241,14 +249,20 @@ runs its commands.
   "impact": "quality-impact.json",
   "jobs": {
     "cli": { "node": "rust" },
-    "website": { "node": "site-build", "paths": ["screens/**"] }
+    "website": { "node": "site-build", "paths": ["screens/**"] },
+    "integration": { "nodes": ["rust", "site-build"] }
   }
 }
 ```
+
+A job that covers several nodes lists them in `nodes`. It reads the union of every listed node's
+inputs, including their consumers and prerequisites, and is fresh when any listed node, or any node
+it depends on, is `always`. Each id must exist in the graph and appear once, and `nodes` cannot be
+combined with `node`.
 
 Changes to the graph or its global inputs run every job. Node inputs use exact file names
 and directory prefixes ending in `/`. Job globs add inputs. A changed node selects its
 consumers and the prerequisites they need. An `always` node makes those jobs fresh on every
 run. Unclassified changes still run every job unless explicitly ignored. Missing nodes,
-nodes without inputs on a job that has no `paths` and is not `fresh`, cycles and unreadable
+mappings without inputs on a job that has no `paths` and is not `fresh`, cycles and unreadable
 graphs fail the planning step.

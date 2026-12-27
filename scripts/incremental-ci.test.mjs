@@ -505,3 +505,68 @@ test("impact nodes without inputs need paths or fresh", () => {
   assert.equal(only({ node: "audit" }).jobs.a.fresh, true);
   assert.ok(only({ node: "cli" }).jobs.a.inputs.includes("crates/"));
 });
+
+const multi = {
+  workflow: "ci.yml",
+  impact: "quality-impact.json",
+  jobs: {
+    combo: { nodes: ["cli", "browser"], name: "lint" },
+    test: { node: "cli", name: ["Test (20)", "Test (22)"] },
+  },
+};
+
+test("a job mapped to several impact nodes reads the union of their inputs", async () => {
+  const policy = loadConfig(multi, workspace);
+  assert.deepEqual(new Set(policy.jobs.combo.inputs), new Set(["crates/", "packages/", "tests/", "apps/site/"]));
+  assert.equal(policy.jobs.combo.fresh, false);
+  const cases = [
+    ["crates/main.rs", [true, true]],
+    ["tests/mobile.ts", [true, false]],
+    ["apps/site/index.astro", [true, false]],
+    ["packages/core.ts", [true, true]],
+    ["README.md", [false, false]],
+  ];
+  await Promise.all(
+    cases.map(async ([file, expected]) => {
+      const { api } = scenario({ comparison: compare("ahead", [file]) });
+      const result = await plan({ config: policy, context, api });
+      assert.deepEqual(Object.values(result.jobs), expected, file);
+    }),
+  );
+});
+
+function singleJobPolicy(job, graph = workspace) {
+  return loadConfig({ workflow: "ci.yml", impact: "quality-impact.json", jobs: { a: job } }, graph);
+}
+
+test("several impact nodes propagate fresh from any node or prerequisite", () => {
+  assert.equal(singleJobPolicy({ nodes: ["cli", "audit"] }).jobs.a.fresh, true);
+  const graph = structuredClone(workspace);
+  graph.nodes.generate = { command: "pnpm", always: true };
+  graph.nodes.cli.depends_on = ["build", "generate"];
+  assert.equal(singleJobPolicy({ nodes: ["browser", "cli"] }, graph).jobs.a.fresh, true);
+  assert.equal(singleJobPolicy({ nodes: ["browser"] }, graph).jobs.a.fresh, false);
+  assert.equal(singleJobPolicy({ node: "cli" }, graph).jobs.a.fresh, true);
+});
+
+test("invalid node lists cannot authorize reuse", () => {
+  assert.throws(() => singleJobPolicy({ node: "cli", nodes: ["browser"] }), /jobs\.a sets both "node" and "nodes"/u);
+  assert.throws(() => singleJobPolicy({ nodes: [] }), /jobs\.a\.nodes must list at least one/u);
+  assert.throws(() => singleJobPolicy({ nodes: "cli" }), /jobs\.a\.nodes must be a list of non-empty strings/u);
+  assert.throws(() => singleJobPolicy({ nodes: ["cli", ""] }), /jobs\.a\.nodes must be a list of non-empty strings/u);
+  assert.throws(() => singleJobPolicy({ nodes: ["cli", 1] }), /jobs\.a\.nodes must be a list of non-empty strings/u);
+  assert.throws(() => singleJobPolicy({ nodes: ["cli", "cli"] }), /jobs\.a\.nodes lists "cli" twice/u);
+  assert.throws(() => singleJobPolicy({ nodes: ["cli", "absent"] }), /Unknown impact node absent for a/u);
+  assert.throws(
+    () => loadConfig({ workflow: "ci.yml", jobs: { a: { nodes: ["cli"] } } }),
+    /jobs\.a\.nodes requires a top-level "impact"/u,
+  );
+  const graph = structuredClone(workspace);
+  graph.nodes.empty = { command: "pnpm" };
+  graph.nodes.blank = { command: "pnpm" };
+  assert.throws(
+    () => singleJobPolicy({ nodes: ["empty", "blank"] }, graph),
+    /impact nodes empty, blank, which have no inputs/u,
+  );
+  assert.deepEqual(singleJobPolicy({ nodes: ["empty", "blank"], paths: ["src/**"] }, graph).jobs.a.paths, ["src/**"]);
+});
