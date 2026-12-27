@@ -170,6 +170,7 @@ quality preset list      # Compare built-in setup profiles
 quality preset apply recommended --dry-run # Preview language configs and dependencies
 quality preset apply recommended # Generate configs without overwriting existing files
 quality preset apply strict --install # Generate strict configs and install pinned JS tools
+quality migrate --dry-run # Inspect a project before upgrading to Quality 5
 quality doctor          # Explain what is enabled, installed, or missing
 quality stack check     # Compare santi020k tools and versions with the recommended stack
 quality stack update --dry-run # Preview raising outdated tools to the recommended versions
@@ -756,6 +757,7 @@ playground workflow automatically.
 
 | Resource                                                                      | Use it for                                              |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------- |
+| [Upgrade to Quality 5](https://quality.santi020k.com/upgrading-to-quality-5/) | Moving a repository from Quality 4.x to 5.0.            |
 | [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/) | Moving a repository from Quality 3.x to 4.0.            |
 | [Releases](https://quality.santi020k.com/releases/)                           | Versioning, tagging, and publishing packages.           |
 | [Deployments](https://quality.santi020k.com/deployments/)                     | Deploying only the apps that changed.                   |

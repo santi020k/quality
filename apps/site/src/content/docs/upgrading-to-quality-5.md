@@ -4,8 +4,14 @@ title: Upgrade to Quality 5
 description: Move a repository from Quality 4 to 5. Fix the version pin, deploy revision checks, Knip and incremental CI, then roll back if needed.
 ---
 
-Before you change the version pin, check which parts of the upgrade apply to
-your repository.
+Run the Quality 5 binary from the repository root before you change the pin.
+The migration report leaves project files untouched.
+
+```bash
+quality migrate --dry-run
+```
+
+Use the report to decide which steps apply to your repository.
 
 - [Check the format of `.quality-version`](#check-the-pin-format).
 - [Declare who writes the revision](#declare-who-writes-the-revision) for deploy
@@ -27,9 +33,19 @@ automatic resolution. Without a matching binary, a newer stable release of the
 same major version can still run with a warning. See
 [the local CLI notes](https://github.com/santi020k/quality/blob/main/docs/local-cli.md).
 
-Before adding new keys to `quality.yml`, run `quality --version` in the
-environment your Git hooks use. A Quality 4 hook can reject `revision_file`
-before it runs any checks. Make sure the hook can find Quality 5 on `PATH`.
+Update the pin before using other Quality 5 commands. A Quality 4 hook can
+reject `revision_file` before running any checks. After converting your
+configuration, reinstall managed hooks once per clone with the Quality 5
+binary. For a project that installs Quality with pnpm, run the following.
+
+```bash
+pnpm exec quality hooks install
+pnpm exec quality hooks status
+```
+
+The new launchers look for the pinned release even if Quality 4 appears
+first on `PATH`. See [Upgrading Git hooks](https://github.com/santi020k/quality/blob/main/docs/hook-upgrade.md)
+for cache and standalone installs.
 
 After you complete the applicable steps below, run the full gate.
 
@@ -96,6 +112,19 @@ Replace direct imports of those scripts with the CLI or the pinned Actions.
   Quality reserves `plan` for the planning job and `lane` for the matrix key,
   including capitalization variants.
 - The gate rejects empty or malformed selections instead of passing them.
+
+For workflows that used a custom planner, move each lane’s display name and
+paths into its entry in `lanes`. Keep job-wide inputs on the job. If a job has
+no declared inputs, use `fresh: true` until you know which files it reads.
+
+If your old planner required specific steps to pass, keep that requirement in
+the workflow gate. A successful job alone cannot prove that a step ran. Use
+`fresh: true` while migrating those jobs and test a skipped step before enabling reuse.
+
+Replace `INCREMENTAL_CI_FULL=true` with `quality ci incremental plan --full`
+or set the Action’s `full` input to `true`. The plan summary reports reuse,
+reasons for rerunning checks and estimated runner time saved. Parallel jobs
+can save more runner time than the elapsed time of the workflow.
 
 Run the built-in examples first. Then pass your own scenarios to test your workflow.
 

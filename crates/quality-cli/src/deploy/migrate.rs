@@ -41,6 +41,29 @@ pub fn run(root: &Path, write: bool) -> Result<bool> {
     Ok(true)
 }
 
+/// What the conversion would do, for `quality migrate --dry-run`. Nothing is written.
+pub(crate) struct Preview {
+    /// The converted text, or the original when nothing converts.
+    pub text: String,
+    /// Targets that the conversion edits.
+    pub targets: Vec<String>,
+    /// Targets left for a person, with guidance.
+    pub manual: Vec<String>,
+}
+
+pub(crate) fn preview(text: &str) -> Result<Preview> {
+    let report = migrate(text)?;
+    Ok(Preview {
+        text: report.text,
+        targets: report
+            .changes
+            .into_iter()
+            .map(|change| change.target)
+            .collect(),
+        manual: report.manual,
+    })
+}
+
 #[derive(Debug)]
 struct Report {
     text: String,

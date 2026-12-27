@@ -75,7 +75,7 @@ fn check(root: &Path, actual: &str, leniency: Leniency) -> Result<Option<String>
 }
 
 /// The validated pin, or `None` when the project has no `.quality-version`.
-fn read(root: &Path) -> Result<Option<(String, Version)>> {
+pub(crate) fn read(root: &Path) -> Result<Option<(String, Version)>> {
     let path = root.join(VERSION_FILE);
     if !path.is_file() {
         return Ok(None);
@@ -194,7 +194,7 @@ fn cache_guidance(home: &Path, required: &str) -> String {
     )
 }
 
-fn pin_command(version: &str) -> String {
+pub(crate) fn pin_command(version: &str) -> String {
     format!("printf '%s\\n' {version} > {VERSION_FILE}")
 }
 

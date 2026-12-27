@@ -34,7 +34,7 @@ pub fn install(root: &Path, config: &Config) -> Result<()> {
         println!("Run the pre-pull gate with `quality pull`.");
     }
     if native_events(config).next().is_none() {
-        return Ok(());
+        return clean_legacy_launchers(root);
     }
     if let Some(path) = configured_hooks_path(root)? {
         anyhow::bail!(
@@ -58,6 +58,9 @@ pub fn install(root: &Path, config: &Config) -> Result<()> {
     for event in native_events(config) {
         let path = directory.join(event);
         let previous = path.exists().then(|| fs::read(&path)).transpose()?;
+        let outdated = previous
+            .as_deref()
+            .is_some_and(|contents| contents != launcher(event).as_bytes());
         if let Err(error) = write_launcher(&path, event) {
             for (installed_path, previous) in installed.into_iter().rev() {
                 match previous {
@@ -77,7 +80,36 @@ pub fn install(root: &Path, config: &Config) -> Result<()> {
             });
         }
         installed.push((path, previous));
-        println!("Installed {event}");
+        if outdated {
+            println!("Updated {event}");
+        } else {
+            println!("Installed {event}");
+        }
+    }
+    remove_legacy_launchers(&directory)?;
+    Ok(())
+}
+
+/// Git never runs `pre-pull`; `quality pull` dispatches it. A managed launcher with that name
+/// is left over from an older install and only misleads, so it is removed. Launchers for
+/// events that this checkout no longer configures stay: Git shares one hooks directory between
+/// worktrees, and another branch may still configure them.
+fn clean_legacy_launchers(root: &Path) -> Result<()> {
+    // Another manager's core.hooksPath folder is never touched, and outside Git there is none.
+    if !matches!(configured_hooks_path(root), Ok(None)) {
+        return Ok(());
+    }
+    match hooks_directory(root) {
+        Ok(directory) => remove_legacy_launchers(&directory),
+        Err(_) => Ok(()),
+    }
+}
+
+fn remove_legacy_launchers(directory: &Path) -> Result<()> {
+    let path = directory.join("pre-pull");
+    if path.is_file() && is_managed(&path)? {
+        fs::remove_file(&path).with_context(|| format!("could not remove {}", path.display()))?;
+        println!("Removed the unused pre-pull launcher");
     }
     Ok(())
 }
@@ -125,6 +157,13 @@ pub fn status(root: &Path, config: &Config) -> Result<()> {
                 term.mark(crate::term::Mark::Fail)
             );
             missing.push(event);
+        } else if !is_current(&path, event) {
+            // An older launcher still runs, but it starts the first `quality` on PATH, which
+            // may be a release older than the project's pin.
+            println!(
+                "  {} {event} (installed by an older quality; run `quality hooks install` to update it)",
+                term.mark(crate::term::Mark::Warn)
+            );
         } else {
             println!("  {} {event}", term.mark(crate::term::Mark::Pass));
         }
@@ -165,7 +204,7 @@ pub fn inactive(root: &Path, config: &Config) -> Option<Vec<String>> {
 
 pub fn uninstall(root: &Path, config: &Config) -> Result<()> {
     if native_events(config).next().is_none() {
-        return Ok(());
+        return clean_legacy_launchers(root);
     }
     let directory = hooks_directory(root)?;
     for event in native_events(config) {
@@ -176,7 +215,7 @@ pub fn uninstall(root: &Path, config: &Config) -> Result<()> {
             println!("Removed {event}");
         }
     }
-    Ok(())
+    clean_legacy_launchers(root)
 }
 
 /// What to do about another hook manager's `core.hooksPath`. A removed Husky, for
@@ -221,10 +260,17 @@ fn hooks_directory(root: &Path) -> Result<PathBuf> {
     })
 }
 
+/// Another manager's hook may be a binary, which is simply not managed rather than unreadable.
 fn is_managed(path: &Path) -> Result<bool> {
-    let text =
-        fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
-    Ok(text.lines().any(|line| line == MARKER))
+    let contents = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    Ok(contents
+        .split(|byte| *byte == b'\n')
+        .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == MARKER.as_bytes()))
+}
+
+/// Whether the launcher is the one this release writes for `event`.
+fn is_current(path: &Path, event: &str) -> bool {
+    fs::read(path).is_ok_and(|contents| contents == launcher(event).as_bytes())
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -236,24 +282,157 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-/// A project that installs the npm package has `quality` only in node_modules/.bin, which Git does
-/// not search. That version also wins over one on PATH, because the project chose it. It needs
-/// Node.js, which some Git apps do not find. `pwd` gives a path without a colon on Windows.
-fn write_launcher(path: &Path, event: &str) -> Result<()> {
-    let script = format!(
-        r#"#!/bin/sh
-{MARKER}
-export {HOOK_VARIABLE}={event}
-root="$(git rev-parse --show-toplevel)"
-bin="$(cd "$root/node_modules/.bin" 2>/dev/null && pwd)"
-if [ -x "$bin/quality" ] && command -v node >/dev/null 2>&1; then
-  PATH="$bin:$PATH"
-  export PATH
+/// The launcher picks which installed `quality` runs the hook, in this order of candidates:
+///
+/// 1. The project's npm install in node_modules/.bin, which Git does not search, when Node.js is
+///    available and the checkout does not commit node_modules. The project chose that version.
+///    `pwd` gives a path without a colon on Windows.
+/// 2. The per-user cache, `$QUALITY_HOME/versions/<pin>/quality`, as `pin_resolver` trusts it:
+///    outside the checkout, not a link, and on Unix owned by the user or root and not writable
+///    by every user.
+/// 3. Every `quality` in an absolute `PATH` folder outside the checkout.
+///
+/// Without `.quality-version`, the first candidate runs, as before. With a pin, each candidate
+/// answers `--version`: the first that reports the pin runs, or else the first later release,
+/// which may hand over to the pin itself. So a stale release earlier on `PATH`, such as 4.x for a
+/// project that pins 5.0.0, no longer blocks every commit. When none qualifies, the first runs
+/// anyway and reports the pin, after a note on how to recover. Nothing absolute is written into
+/// the launcher, so it keeps working after an upgrade or in another copy of the repository.
+const LAUNCHER: &str = r#"#!/bin/sh
+@MARKER@
+export @VARIABLE@=@EVENT@
+root="$(git rev-parse --show-toplevel)" || exit
+here="$(cd "$root" && pwd -P)" || exit
+pin=
+if [ -f "$root/.quality-version" ]; then
+  { IFS= read -r pin || :; } < "$root/.quality-version"
+  pin="${pin#"${pin%%[0-9]*}"}"
+  pin="${pin%%[!0-9A-Za-z.+-]*}"
 fi
-exec quality --root "$root" hooks run {event} "$@"
-"#
-    );
-    crate::atomic::write_executable(path, script.as_bytes())
+
+# Splits MAJOR.MINOR.PATCH into major, minor and patch, or fails.
+version_parts() {
+  case "$1" in ''|*[!0-9A-Za-z.+-]*) return 1 ;; esac
+  numbers="${1%%[-+]*}"
+  case "$numbers" in *.*.*.*) return 1 ;; *.*.*) ;; *) return 1 ;; esac
+  major="${numbers%%.*}"
+  minor="${numbers#*.}"
+  patch="${minor#*.}"
+  minor="${minor%%.*}"
+  for number in "$major" "$minor" "$patch"; do
+    case "$number" in ''|*[!0-9]*|??????????*) return 1 ;; esac
+  done
+}
+
+# Whether the release $1 comes after the pin $2. A prerelease is never later.
+is_later() {
+  case "${1%%+*}" in *-*) return 1 ;; esac
+  version_parts "$1" || return 1
+  set -- "$major" "$minor" "$patch" "$2"
+  version_parts "$4" || return 1
+  [ "$1" -eq "$major" ] || { [ "$1" -gt "$major" ]; return; }
+  [ "$2" -eq "$minor" ] || { [ "$2" -gt "$minor" ]; return; }
+  [ "$3" -eq "$patch" ] || { [ "$3" -gt "$patch" ]; return; }
+  case "${4%%+*}" in *-*) return 0 ;; esac
+  return 1
+}
+
+first= exact= newer= reported=
+consider() {
+  [ -z "$exact" ] || return 0
+  if [ -z "$pin" ]; then
+    exact="$1"
+    return 0
+  fi
+  version="$("$1" --version 2>/dev/null </dev/null)"
+  version="${version#quality }"
+  if [ -z "$first" ]; then
+    first="$1"
+    reported="$version"
+  fi
+  if [ "$version" = "$pin" ]; then
+    exact="$1"
+  elif [ -z "$newer" ] && is_later "$version" "$pin"; then
+    newer="$1"
+  fi
+}
+
+bin="$(cd "$root/node_modules/.bin" 2>/dev/null && pwd)"
+if [ "${QUALITY_PIN_RESOLUTION-auto}" = auto ] && [ -n "$bin" ] && [ -x "$bin/quality" ] && command -v node >/dev/null 2>&1; then
+  tracked="$(git -C "$root" ls-files -- node_modules 2>/dev/null)" && [ -z "$tracked" ] && consider "$bin/quality"
+fi
+
+if [ -n "$pin" ] && [ "${QUALITY_PIN_RESOLUTION-auto}" != off ]; then
+  windows=
+  command -v cygpath >/dev/null 2>&1 && windows=1
+  home="${QUALITY_HOME-}"
+  if [ -z "$home" ]; then
+    if [ -n "$windows" ]; then
+      home="${LOCALAPPDATA:+$LOCALAPPDATA/quality}"
+    else
+      case "${XDG_DATA_HOME-}" in
+        /*) home="$XDG_DATA_HOME/quality" ;;
+        *) case "${HOME-}" in /*) home="$HOME/.local/share/quality" ;; esac ;;
+      esac
+    fi
+  fi
+  [ -z "$home" ] || [ -z "$windows" ] || home="$(cygpath -u "$home")"
+  folder=
+  case "$home" in /*) folder="$(cd "$home/versions/$pin" 2>/dev/null && pwd -P)" ;; esac
+  for name in quality quality.exe; do
+    cached="$folder/$name"
+    [ -n "$folder" ] && [ -f "$cached" ] && [ -x "$cached" ] && [ ! -h "$cached" ] || continue
+    case "$folder/" in "$here"/*) break ;; esac
+    if [ -z "$windows" ]; then
+      uid="$(id -u)" || break
+      shared="$(find "$folder" "$cached" -prune \( -perm -0002 -o ! -user "$uid" ! -user 0 \) 2>/dev/null)" || break
+      [ -z "$shared" ] || break
+    fi
+    consider "$cached"
+    break
+  done
+fi
+
+set -f
+saved="$IFS"
+IFS=:
+for dir in $PATH; do
+  IFS="$saved"
+  [ -z "$exact" ] || break
+  case "$dir" in /*) ;; *) continue ;; esac
+  for name in quality quality.exe; do
+    [ -f "$dir/$name" ] && [ -x "$dir/$name" ] || continue
+    real="$(cd "$dir" 2>/dev/null && pwd -P)" || break
+    case "$real/" in "$here"/*) ;; *) consider "$dir/$name" ;; esac
+    break
+  done
+done
+IFS="$saved"
+set +f
+
+chosen="${exact:-${newer:-$first}}"
+if [ -z "$chosen" ]; then
+  printf '%s\n' "quality: no installed quality was found to run the @EVENT@ hook. Install quality${pin:+ $pin} on PATH, then retry." >&2
+  exit 127
+fi
+if [ -z "$exact$newer" ]; then
+  printf '%s\n' "quality: .quality-version pins quality $pin, but no installed quality reports it or a later release; $first reports ${reported:-no version}. Install quality $pin on PATH or in \$QUALITY_HOME/versions/$pin, then retry." >&2
+fi
+# Resolve nested quality commands (such as commit check) to the same release.
+PATH="${chosen%/*}:$PATH"
+export PATH
+exec "$chosen" --root "$root" hooks run @EVENT@ "$@"
+"#;
+
+fn launcher(event: &str) -> String {
+    LAUNCHER
+        .replace("@MARKER@", MARKER)
+        .replace("@VARIABLE@", HOOK_VARIABLE)
+        .replace("@EVENT@", event)
+}
+
+fn write_launcher(path: &Path, event: &str) -> Result<()> {
+    crate::atomic::write_executable(path, launcher(event).as_bytes())
         .with_context(|| format!("could not write {}", path.display()))
 }
 
@@ -299,5 +478,41 @@ pub fn check_recovery(root: &Path, before: &[u8]) {
                 "quality: inspect candidate `git stash show -p {id}`. Only for a matching backup, restore in a clean checkout with `git stash apply --index {id}`."
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_launcher_fills_every_placeholder_and_names_its_event() {
+        let script = launcher("commit-msg");
+        for placeholder in ["@MARKER@", "@VARIABLE@", "@EVENT@"] {
+            assert!(!script.contains(placeholder), "{script}");
+        }
+        assert!(script.starts_with(&format!("#!/bin/sh\n{MARKER}\n")));
+        assert!(script.contains("export QUALITY_HOOK=commit-msg\n"));
+        assert!(script.ends_with("hooks run commit-msg \"$@\"\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_launcher_is_valid_posix_shell() {
+        let checked = std::process::Command::new("sh")
+            .args(["-n", "-c", &launcher("pre-commit")])
+            .output()
+            .unwrap();
+        assert!(checked.status.success(), "{checked:?}");
+    }
+
+    #[test]
+    fn a_hook_that_is_not_text_is_not_managed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("pre-commit");
+        fs::write(&path, [0xff, 0xfe, b'\n']).unwrap();
+        assert!(!is_managed(&path).unwrap());
+        fs::write(&path, format!("#!/bin/sh\r\n{MARKER}\r\n")).unwrap();
+        assert!(is_managed(&path).unwrap());
     }
 }

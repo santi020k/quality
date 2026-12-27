@@ -100,6 +100,14 @@ pub enum Command {
         #[command(subcommand)]
         command: StackCommand,
     },
+    /// Audit what moving this repository from Quality 4 to 5 needs, without changing files.
+    Migrate {
+        /// Report the required changes. Nothing is written; this is currently the only mode.
+        #[arg(long, required = true)]
+        dry_run: bool,
+        #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
+        format: AdoptionFormat,
+    },
     /// Plan affected validation and verify complete, revision-bound results.
     Impact {
         #[command(subcommand)]

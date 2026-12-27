@@ -20,8 +20,9 @@ use crate::{
 
 /// Runs a command that works on a repository. Returns whether it passed.
 pub fn run(root: &Path, command: Command) -> Result<bool> {
-    // The stack check reports an old pin, so it must also run where another version is pinned.
-    if !matches!(command, Command::Stack { .. }) {
+    // The stack check and the migration audit report an old or invalid pin, so they must also
+    // run where another version is pinned.
+    if !matches!(command, Command::Stack { .. } | Command::Migrate { .. }) {
         // A hook must not block the merge or the commit that moves the pin forward.
         let leniency = if matches!(
             command,
@@ -39,6 +40,8 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
     let project = || Project::discover(root);
     match command {
         Command::Stack { command } => stack::run(root, command),
+        // `dry_run` is required, so the audit is always read-only.
+        Command::Migrate { dry_run: _, format } => crate::migrate::run(root, format),
         Command::Repositories { command } => passed(repositories::run(root, command)),
         Command::Impact { command } => passed(impact::run(root, command)),
         Command::Cache { command } => passed(cache::run(root, &config()?.cache, command)),
