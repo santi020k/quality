@@ -699,3 +699,86 @@ fn plan_accepts_a_schema_key_and_writes_github_outputs() {
         "{missing:?}"
     );
 }
+
+#[test]
+fn release_validation_keeps_failed_attempts_and_limits_scope() {
+    let script = r#"if test -e first.log; then status=passed; else touch first.log; status=failed; fi
+printf '{"test":"watch","status":"%s"}\n' "$status" > "$QUALITY_TEST_RESULTS"
+test "$status" = passed"#;
+    let (repo, base) = repository(json!({
+        "unit":node(shell(script),json!({"inputs":["app/"]})),
+        "docs":node(shell("touch unexpected.log"),json!({"inputs":["docs/"]}))
+    }));
+    let root = repo.path();
+    let args = [
+        "release",
+        "validate",
+        "--base",
+        &base,
+        "--config",
+        "quality-impact.json",
+        "--repeat",
+        "2",
+        "--history",
+        "history.log",
+        "--environment",
+        "linux",
+        "--format",
+        "json",
+    ];
+    let result = quality(root, &args);
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["samples"], 2);
+    assert!(!root.join("unexpected.log").exists());
+    let flaky = quality(
+        root,
+        &[
+            "ci",
+            "flaky",
+            "--history",
+            "history.log",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(flaky.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&flaky.stdout).unwrap();
+    assert_eq!(value["counts"]["flaky"], 1);
+    assert_eq!(value["flaky"][0]["test"], "watch");
+    let history = fs::read(root.join("history.log")).unwrap();
+    assert!(!quality(root, &args).status.success());
+    assert_eq!(history, fs::read(root.join("history.log")).unwrap());
+}
+
+#[test]
+fn release_validation_rejects_invalid_records_and_checkout_changes() {
+    for script in [
+        r#"echo invalid > "$QUALITY_TEST_RESULTS""#,
+        "touch surprise.ts",
+    ] {
+        let (repo, _) = repository(json!({"unit":node(shell(script),json!({"inputs":["app/"]}))}));
+        let result = quality(
+            repo.path(),
+            &[
+                "release",
+                "validate",
+                "--full",
+                "--config",
+                "quality-impact.json",
+                "--history",
+                "history.log",
+                "--environment",
+                "linux",
+            ],
+        );
+        assert!(!result.status.success());
+        assert!(!repo.path().join("history.log").exists());
+    }
+}

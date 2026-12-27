@@ -17,6 +17,7 @@ mod deploy;
 mod diagnostics;
 mod ecosystem_presets;
 mod environment;
+mod flaky;
 mod gh;
 mod git;
 mod github_workflow;

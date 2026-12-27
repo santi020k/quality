@@ -328,6 +328,7 @@ fn rewrite(
 
 fn ci(root: &Path, command: CiCommand) -> Result<bool> {
     match command {
+        CiCommand::Flaky { history, format } => return crate::flaky::run(root, &history, format),
         CiCommand::Parity { options, evidence } => {
             return crate::readiness_cli::parity(root, options, evidence.as_deref());
         }

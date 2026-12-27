@@ -302,6 +302,8 @@ executes an impact plan through the same pool. See the
 
 ## Release readiness
 
+[Continuous validation](docs/continuous-validation.md) repeats release checks and identifies flaky tests on the same commit.
+
 Run `quality ci parity` to compare local tools with CI, `quality release doctor --pr NUMBER`
 to check a candidate, and `quality ci diagnose --pr NUMBER` to find what to rerun.
 See [release readiness](docs/release-readiness.md) for the policy and offline reports.

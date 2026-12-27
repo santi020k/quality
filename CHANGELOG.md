@@ -7,6 +7,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 ### Minor Changes
 
+- Run fresh release checks with `quality release validate` and find tests that both pass and fail on the same commit with `quality ci flaky`.
+
 - Check release readiness, compare local tools with CI requirements and diagnose failing pull request jobs using GitHub or offline evidence.
 
 - Incremental CI can use quality-impact.json to select jobs. Deployments can write the planned commit to a JSON file before a chosen step. Task and hook presets reduce repeated commands, and doctor and repository audits suggest configuration improvements.
