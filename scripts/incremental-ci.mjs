@@ -63,31 +63,123 @@ function rejectUnknownKeys(object, allowed, field) {
   if (unknown.length > 0) throw new Error(`${field} has unknown field ${unknown.join(", ")}.`);
 }
 
-export function loadConfig(raw) {
+function impactPath(path, directory = false) {
+  const value = directory && typeof path === "string" ? path.replace(/\/$/u, "") : path;
+  if (
+    typeof value !== "string" ||
+    /[\\*?[\]:]/u.test(value) ||
+    value.split("/").some((part) => !part || part === "." || part === "..") ||
+    /\p{Cc}/u.test(value)
+  )
+    throw new Error(`Invalid impact path: ${path}`);
+  return path;
+}
+
+function impactInputs(inputs, field) {
+  return stringList(inputs, field, []).map((path) => impactPath(path, true));
+}
+
+// Propagate changes to dependents first, then include their prerequisites.
+// A change to one consumer must not invalidate siblings sharing a build.
+function impactGraph(graph, path) {
+  if (
+    graph?.schema_version !== 1 ||
+    !graph.nodes ||
+    typeof graph.nodes !== "object" ||
+    Array.isArray(graph.nodes) ||
+    !Object.keys(graph.nodes).length
+  )
+    throw new Error("Expected a version 1 impact graph.");
+  rejectUnknownKeys(graph, ["$schema", "schema_version", "global_inputs", "ignored_inputs", "nodes"], "impact");
+  /** @type {Map<string, {dependencies: Set<string>, inputs: string[], always: boolean}>} */
+  const resolved = new Map();
+  const visiting = new Set();
+  function visit(id) {
+    const cached = resolved.get(id);
+    if (cached) return { ...cached };
+    if (visiting.has(id)) throw new Error(`Cycle at impact node ${id}.`);
+    if (!Object.hasOwn(graph.nodes, id)) throw new Error(`Unknown impact node ${id}.`);
+    visiting.add(id);
+    const node = graph.nodes[id];
+    if (
+      !/^[a-z0-9_-]+$/u.test(id) ||
+      typeof node?.command !== "string" ||
+      !node.command.trim() ||
+      (node.always !== undefined && typeof node.always !== "boolean")
+    )
+      throw new Error(`Invalid impact node ${id}.`);
+    rejectUnknownKeys(node, ["command", "args", "working_directory", "inputs", "depends_on", "always"], id);
+    const dependencies = new Set([id]);
+    for (const dep of stringList(node.depends_on, "depends_on", [])) {
+      for (const ancestor of visit(dep).dependencies) dependencies.add(ancestor);
+    }
+    const result = { dependencies, inputs: impactInputs(node.inputs, "inputs"), always: node.always === true };
+    visiting.delete(id);
+    resolved.set(id, result);
+    return result;
+  }
+  const selections = new Map();
+  for (const id of Object.keys(graph.nodes)) {
+    const node = visit(id);
+    const sources = Array.from(node.dependencies, visit);
+    for (const key of node.dependencies) {
+      if (!selections.has(key)) selections.set(key, { inputs: new Set(), fresh: false });
+      const selection = selections.get(key);
+      for (const source of sources) {
+        selection.fresh ||= source.always;
+        for (const input of source.inputs) selection.inputs.add(input);
+      }
+    }
+  }
+  return {
+    shared: [impactPath(path), ...impactInputs(graph.global_inputs, "global_inputs")],
+    ignore: impactInputs(graph.ignored_inputs, "ignored_inputs"),
+    selections,
+  };
+}
+
+function matchesImpact(inputs, file) {
+  return inputs?.some((input) => (input.endsWith("/") ? file.startsWith(input) : file === input));
+}
+
+export function loadConfig(raw, graph) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Configuration must be an object.");
-  rejectUnknownKeys(raw, ["$schema", "workflow", "jobs", "shared", "ignore", "fullLabels", "maxRuns"], "Configuration");
+  rejectUnknownKeys(
+    raw,
+    ["$schema", "impact", "workflow", "jobs", "shared", "ignore", "fullLabels", "maxRuns"],
+    "Configuration",
+  );
   if (typeof raw.workflow !== "string" || !/^[\w.-]+\.ya?ml$/u.test(raw.workflow)) {
     throw new Error("workflow must be a workflow file name such as ci.yml.");
   }
   if (!raw.jobs || typeof raw.jobs !== "object" || Array.isArray(raw.jobs) || Object.keys(raw.jobs).length === 0) {
     throw new Error("jobs must map at least one workflow job id.");
   }
+  const impact = raw.impact === undefined ? undefined : impactGraph(graph, raw.impact);
   const jobs = {};
   for (const [id, job] of Object.entries(raw.jobs)) {
     if (!jobIdPattern.test(id) || id === planJob || Object.hasOwn(Object.prototype, id))
       throw new Error(`"${id}" is not a selectable job id.`);
     if (!job || typeof job !== "object" || Array.isArray(job)) throw new Error(`jobs.${id} must be an object.`);
-    rejectUnknownKeys(job, ["name", "paths", "fresh"], `jobs.${id}`);
+    rejectUnknownKeys(job, ["name", "paths", "fresh", "node"], `jobs.${id}`);
     if (job.fresh !== undefined && typeof job.fresh !== "boolean")
       throw new Error(`jobs.${id}.fresh must be a boolean.`);
     const names = typeof job.name === "string" ? [job.name] : stringList(job.name, `jobs.${id}.name`, [id]);
     if (names.length === 0 || names.some((name) => name.length === 0)) throw new Error(`jobs.${id}.name is empty.`);
-    jobs[id] = { names, paths: globList(job.paths, `jobs.${id}.paths`), fresh: job.fresh === true };
+    const selection = impact?.selections.get(job.node);
+    if (job.node !== undefined && !selection) throw new Error(`Unknown impact node ${job.node} for ${id}.`);
+    jobs[id] = {
+      names,
+      paths: globList(job.paths, `jobs.${id}.paths`),
+      fresh: job.fresh === true || selection?.fresh === true,
+      ...(selection && { inputs: [...selection.inputs] }),
+    };
   }
   const maxRuns = raw.maxRuns ?? 30;
   if (!Number.isSafeInteger(maxRuns) || maxRuns < 1 || maxRuns > 100) throw new Error("maxRuns must be 1 to 100.");
   return {
     workflow: raw.workflow,
+    ...(impact && { impactShared: impact.shared, impactIgnore: impact.ignore }),
     jobs,
     shared: globList(raw.shared, "shared"),
     ignore: globList(raw.ignore, "ignore"),
@@ -243,6 +335,7 @@ async function selectJobs({ config, context, api, inputs }) {
 
   const isShared = matcher([...config.shared, workflowPath, ...inputs]);
   const isIgnored = matcher(config.ignore);
+  const knownInputs = ids.flatMap((id) => config.jobs[id].inputs ?? []);
   const isKnown = matcher(ids.flatMap((id) => config.jobs[id].paths));
   /** @type {Map<string, ReturnType<typeof changedFiles>>} */
   const comparisons = new Map();
@@ -260,9 +353,16 @@ async function selectJobs({ config, context, api, inputs }) {
       const readsPath = matcher(config.jobs[id].paths);
       let reason = "";
       for (const file of change.files) {
-        if (isShared(file)) reason = `Shared input ${file} changed since ${short}.`;
-        else if (readsPath(file)) reason = `${file} changed since ${short}.`;
-        else if (!isIgnored(file) && !isKnown(file))
+        if (isShared(file) || matchesImpact(config.impactShared, file))
+          reason = `Shared input ${file} changed since ${short}.`;
+        else if (readsPath(file) || matchesImpact(config.jobs[id].inputs, file))
+          reason = `${file} changed since ${short}.`;
+        else if (
+          !isIgnored(file) &&
+          !matchesImpact(config.impactIgnore, file) &&
+          !isKnown(file) &&
+          !matchesImpact(knownInputs, file)
+        )
           reason = `${file} matches no configured path, so it runs every job.`;
         if (reason) break;
       }
@@ -379,7 +479,9 @@ async function main(argv, env) {
     process.stdout.write("Every selected job passed.\n");
     return;
   }
-  const config = loadConfig(JSON.parse(await readFile(options.config, "utf8")));
+  const raw = JSON.parse(await readFile(options.config, "utf8"));
+  const graph = raw?.impact === undefined ? undefined : JSON.parse(await readFile(impactPath(raw.impact), "utf8"));
+  const config = loadConfig(raw, graph);
   const event = env.GITHUB_EVENT_PATH ? JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const context = pullRequestContext(env, event);
   if (options.full) context.force = true;

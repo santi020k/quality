@@ -11,6 +11,7 @@
     "root": { "type": "string" },
     "config": { "type": "string" },
     "environment": { "type": "array", "items": { "type": "string" } },
+    "config_improvements": { "type": "array", "items": { "type": "string" } },
     "inactive_hooks": { "type": "array", "items": { "type": "string" } },
     "tools": {
       "type": "array",

@@ -248,3 +248,102 @@ fn duplicates_identify_shared_scripts_without_printing_the_command() {
     assert!(!text.contains("private"));
     assert!(!text.contains("alias/"));
 }
+
+#[test]
+fn audit_finds_workflow_improvements_without_echoing_commands() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("workspace");
+    fs::create_dir_all(root.join(".github")).unwrap();
+    initialize_git(&root);
+    fs::write(
+        root.join("quality.yml"),
+        r#"version: 1
+deploy:
+  targets:
+    site:
+      inputs: [apps/docs]
+      steps:
+        - command: sh
+          args: [-c, 'echo "$QUALITY_DEPLOY_REVISION" > private-output.json']
+        - command: wrangler
+          args: [deploy]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("quality-impact.json"),
+        r#"{"schema_version":1,"nodes":{"site":{"inputs":["apps/docs/"],"command":"pnpm"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join(".github/incremental-ci.json"),
+        r#"{"workflow":"ci.yml","jobs":{"site":{"paths":["apps/docs/**"]}}}"#,
+    )
+    .unwrap();
+    let result = quality(
+        parent.path(),
+        &["repositories", "audit", "--format", "json"],
+    );
+    assert!(result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_matches_published_schema(
+        &report,
+        include_str!("../../../../apps/site/public/quality-repositories.schema.json"),
+    );
+    assert_eq!(report["summary"]["with_improvements"], 1);
+    let suggestions = report["repositories"][0]["config_improvements"].to_string();
+    assert!(suggestions.contains("revision_file"));
+    assert!(suggestions.contains("quality-impact.json"));
+    assert!(!suggestions.contains("private-output"));
+}
+
+#[test]
+fn a_workspace_can_preview_preset_migration_without_changing_local_policy() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("website");
+    fs::create_dir_all(root.join("apps/website")).unwrap();
+    initialize_git(&root);
+    let source = include_str!("../fixtures/ecosystem/website.yml");
+    let path = root.join("quality.yml");
+    fs::write(&path, source).unwrap();
+    let audit = quality(
+        parent.path(),
+        &["repositories", "audit", "--format", "json"],
+    );
+    let report: serde_json::Value = serde_json::from_slice(&audit.stdout).unwrap();
+    assert_eq!(report["summary"]["invalid"], 0, "{report}");
+    assert_eq!(report["summary"]["with_improvements"], 1, "{report}");
+    let preview = quality(&root, &["tasks", "presets"]);
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    let migrate = quality(&root, &["tasks", "presets", "--write"]);
+    assert!(
+        migrate.status.success(),
+        "{}",
+        String::from_utf8_lossy(&migrate.stderr)
+    );
+    let changed = fs::read_to_string(&path).unwrap();
+    assert!(changed.contains("uses: pawl"), "{changed}");
+    assert!(changed.contains("uses: stack-check"), "{changed}");
+    assert!(changed.contains("uses: actionlint"), "{changed}");
+    for line in [
+        "# Workspace imports resolve",
+        "depends_on: [packages]",
+        "args: [--silent, run, audit:seo:json]",
+        "CI: \"true\"",
+        "tag: v{version}",
+        "revision_file: apps/website/dist/release.json",
+    ] {
+        assert!(changed.contains(line), "{changed}");
+    }
+    assert!(
+        quality(&root, &["tasks", "presets", "--write"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), changed);
+}

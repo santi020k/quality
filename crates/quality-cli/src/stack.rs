@@ -405,7 +405,16 @@ impl Repository {
                 .and_then(|text| cargo_repository(&text))
                 .unwrap_or_default();
         }
-        let (config, config_error) = match read_yaml(&root.join("quality.yml")) {
+        // A `uses` preset runs its command, so the commands it fills in count as configured.
+        let quality_yml = read_yaml(&root.join("quality.yml")).and_then(|config| {
+            config
+                .map(|mut config| {
+                    crate::ecosystem_presets::expand(&mut config)?;
+                    Ok(config)
+                })
+                .transpose()
+        });
+        let (config, config_error) = match quality_yml {
             Ok(config) => (config, None),
             Err(error) => (None, Some(format!("{error:#}"))),
         };

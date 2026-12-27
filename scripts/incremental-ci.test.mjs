@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   gate,
@@ -365,4 +366,47 @@ test("expired runs and malformed file records cannot authorize reuse", async () 
       assert.ok(Object.values(result.jobs).every(Boolean));
     }),
   );
+});
+
+const workspace = JSON.parse(readFileSync(new URL("./fixtures/workspace-impact.json", import.meta.url), "utf8"));
+const mapped = {
+  workflow: "ci.yml",
+  impact: "quality-impact.json",
+  jobs: {
+    lint: { node: "build" },
+    test: { node: "cli", name: ["Test (20)", "Test (22)"] },
+    docs: { node: "browser", name: "Docs", paths: ["screens/**"] },
+    publish: { node: "audit" },
+  },
+};
+
+test("workspace impact includes prerequisites and transitive consumers without invalidating siblings", async () => {
+  const policy = loadConfig(mapped, workspace);
+  const cases = [
+    ["tests/mobile.ts", [true, false, true, true]],
+    ["crates/main.rs", [true, true, false, true]],
+    ["packages/core.ts", [true, true, true, true]],
+    ["screens/test.png", [false, false, true, true]],
+    ["README.md", [false, false, false, true]],
+    ["notes/a.md", [false, false, false, true]],
+    ["README.md/extra", [true, true, true, true]],
+    ["pnpm-lock.yaml", [true, true, true, true]],
+    ["quality-impact.json", [true, true, true, true]],
+  ];
+  await Promise.all(
+    cases.map(async ([file, expected]) => {
+      const { api } = scenario({ comparison: compare("ahead", [file]) });
+      const result = await plan({ config: policy, context, api });
+      assert.deepEqual(Object.values(result.jobs), expected, file);
+    }),
+  );
+});
+
+test("invalid impact mappings cannot authorize reuse", () => {
+  assert.throws(() => loadConfig(mapped), /impact graph/u);
+  assert.throws(() => loadConfig({ ...mapped, impact: "../graph.json" }, workspace), /Invalid impact path/u);
+  assert.throws(() => loadConfig({ ...mapped, jobs: { lint: { node: "absent" } } }, workspace), /Unknown impact node/u);
+  const graph = structuredClone(workspace);
+  graph.nodes.build.depends_on = ["browser"];
+  assert.throws(() => loadConfig(mapped, graph), /Cycle/u);
 });

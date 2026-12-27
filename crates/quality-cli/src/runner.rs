@@ -338,6 +338,8 @@ pub struct DoctorReport {
     /// the report: CI never installs hooks.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inactive_hooks: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub config_improvements: Vec<String>,
 }
 
 impl DoctorReport {
@@ -498,6 +500,13 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
             "automatic defaults (run `quality init` to make them explicit)".to_owned()
         },
         environment: crate::environment::inspect(project, config),
+        config_improvements: crate::ecosystem_presets::doctor_hints(config)
+            .into_iter()
+            .chain(crate::repositories::workflow_improvements(
+                &project.root,
+                config,
+            ))
+            .collect(),
         tools: entries,
         preset: crate::presets::doctor_status(project),
         pawl: crate::tools::detects_pawl(project),

@@ -735,6 +735,58 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
     }
 
     #[test]
+    fn a_link_outside_the_build_stops_publication() {
+        let remote = Remote::new();
+        let outside = tempfile::tempdir().unwrap();
+        write(
+            remote.root(),
+            "quality.yml",
+            r#"version: 1
+deploy:
+  targets:
+    docs:
+      inputs: [manual]
+      revision_file: dist/release.json
+      steps: [{command: sh, args: [steps.sh, docs]}]
+"#,
+        );
+        commit(remote.root(), "Check the build path");
+        std::os::unix::fs::symlink(outside.path(), remote.root().join("dist")).unwrap();
+        assert!(remote.failed(&["run"]).contains("could not write revision"));
+        assert!(!outside.path().join("release.json").exists());
+        assert_eq!(remote.calls(), ["read"]);
+    }
+
+    #[test]
+    fn revision_is_written_after_a_custom_build_and_before_upload() {
+        let remote = Remote::new();
+        write(
+            remote.root(),
+            "quality.yml",
+            r#"version: 1
+deploy:
+  targets:
+    docs:
+      inputs: [manual]
+      revision_file: dist/release.json
+      revision_before_step: 2
+      steps:
+        - command: mkdir
+          args: [dist]
+        - command: sh
+          args: [-c, 'grep -q "$QUALITY_DEPLOY_REVISION" dist/release.json']
+"#,
+        );
+        let head = commit(remote.root(), "Build then publish");
+        remote.ok(&["run"]);
+        let file = fs::read(remote.root().join("dist/release.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&file).unwrap(),
+            serde_json::json!({"revision":head})
+        );
+    }
+
+    #[test]
     fn a_target_is_recorded_only_after_its_production_check() {
         let remote = Remote::new();
         write(

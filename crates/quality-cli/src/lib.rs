@@ -15,6 +15,7 @@ mod commit_rules;
 mod config;
 mod deploy;
 mod diagnostics;
+mod ecosystem_presets;
 mod environment;
 mod gh;
 mod git;

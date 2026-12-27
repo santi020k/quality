@@ -39,6 +39,12 @@ pub struct Target {
     /// Turbo task that builds the package, or false when the steps build it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<Build>,
+    /// Repository-relative JSON file written just before publication.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision_file: Option<PathBuf>,
+    /// One-based step number, defaulting to the first step after the shared build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision_before_step: Option<usize>,
     /// Commands to run in order. Defaults to the package's `deploy` script.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<DeployStep>,
@@ -147,6 +153,23 @@ impl DeploySettings {
             for pattern in &target.inputs {
                 crate::config::validate_input(id, pattern)?;
             }
+            if let Some(file) = &target.revision_file {
+                ensure!(
+                    file.extension().is_some_and(|ext| ext == "json")
+                        && file
+                            .components()
+                            .all(|part| matches!(part, std::path::Component::Normal(_)))
+                        && !file.to_string_lossy().contains(['\\', ':']),
+                    "deploy target `{id}` needs a relative JSON path for `revision_file`"
+                );
+            }
+            if let Some(step) = target.revision_before_step {
+                ensure!(
+                    target.revision_file.is_some()
+                        && (1..=target.steps.len().max(1)).contains(&step),
+                    "deploy target `{id}` needs a revision_file and a valid `revision_before_step`"
+                );
+            }
             for step in &target.steps {
                 ensure!(
                     !step.command.trim().is_empty(),
@@ -206,6 +229,22 @@ mod tests {
     #[test]
     fn explains_invalid_sections() {
         for (text, expected) in [
+            (
+                "targets: {a: {package: a, revision_file: ../release.json}}",
+                "relative JSON",
+            ),
+            (
+                "targets: {a: {package: a, revision_file: /release.json}}",
+                "relative JSON",
+            ),
+            (
+                "targets: {a: {package: a, revision_before_step: 1}}",
+                "revision_before_step",
+            ),
+            (
+                "targets: {a: {package: a, revision_file: release.json, revision_before_step: 2}}",
+                "revision_before_step",
+            ),
             ("targets: {}", "at least one"),
             ("targets: {web: {}}", "needs a `package` or `inputs`"),
             ("targets: {web: {inputs: [site]}}", "needs `steps`"),
