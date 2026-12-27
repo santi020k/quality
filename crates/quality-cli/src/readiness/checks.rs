@@ -346,26 +346,50 @@ pub(super) fn version_numbers(version: &str) -> Option<Vec<u64>> {
         .collect()
 }
 
-/// A pin such as `22` or `1.92` matches when the version starts with the same numbers.
+/// The prerelease that directly follows the first dotted number: `4.7.0-rc.1` reads as `rc.1`.
+/// Build metadata after `+` and text after a space, such as `rustc 1.92.0 (…)`, are not part of it.
+fn prerelease(version: &str) -> Option<&str> {
+    let start = version.find(|character: char| character.is_ascii_digit())?;
+    let rest = &version[start..];
+    let end = rest
+        .find(|character: char| !character.is_ascii_digit() && character != '.')
+        .unwrap_or(rest.len());
+    let identifier = rest[end..].strip_prefix('-')?;
+    let length = identifier
+        .find(|character: char| {
+            !character.is_ascii_alphanumeric() && character != '.' && character != '-'
+        })
+        .unwrap_or(identifier.len());
+    Some(&identifier[..length]).filter(|identifier| !identifier.is_empty())
+}
+
+/// A pin such as `22` or `1.92` matches when the version starts with the same numbers. A pin
+/// with a prerelease, such as `4.7.0-rc.1`, also needs that exact prerelease.
 fn satisfies(version: &str, pin: &str) -> bool {
     match (version_numbers(version), version_numbers(pin)) {
-        (Some(version), Some(pin)) => {
-            version.len() >= pin.len() && version.iter().zip(&pin).all(|(a, b)| a == b)
+        (Some(numbers), Some(pinned)) => {
+            numbers.len() >= pinned.len()
+                && numbers.iter().zip(&pinned).all(|(a, b)| a == b)
+                && prerelease(pin).is_none_or(|expected| prerelease(version) == Some(expected))
         }
         _ => false,
     }
 }
 
+/// Exact comparison also requires the same prerelease, so `4.7.0-rc.1` is not `4.7.0`.
 fn same_version(local: &str, ci: &str, compare: VersionMatch) -> bool {
-    let (Some(local), Some(ci)) = (version_numbers(local), version_numbers(ci)) else {
+    let (Some(local_numbers), Some(ci_numbers)) = (version_numbers(local), version_numbers(ci))
+    else {
         return false;
     };
     let depth = match compare {
         VersionMatch::Major => 1,
         VersionMatch::Minor => 2,
-        VersionMatch::Exact => local.len().max(ci.len()),
+        VersionMatch::Exact => local_numbers.len().max(ci_numbers.len()),
     };
-    (0..depth).all(|index| local.get(index).unwrap_or(&0) == ci.get(index).unwrap_or(&0))
+    (0..depth)
+        .all(|index| local_numbers.get(index).unwrap_or(&0) == ci_numbers.get(index).unwrap_or(&0))
+        && (compare != VersionMatch::Exact || prerelease(local) == prerelease(ci))
 }
 
 #[cfg(test)]
@@ -410,7 +434,7 @@ mod tests {
 
     #[test]
     fn fresh_complete_evidence_for_the_revision_is_ready() {
-        let source = EvidenceSource::Loaded(evidence(PASSING));
+        let source = EvidenceSource::Loaded(Box::new(evidence(PASSING)));
         let report = doctor(&source, REVISION, CREATED + 3600);
         assert!(report.ok, "{}", report.render_human());
         assert_eq!(codes(&report), [FindingCode::HostedOnly]);
@@ -435,7 +459,7 @@ mod tests {
         );
         assert_eq!(codes(&invalid), [FindingCode::EvidenceInvalid]);
 
-        let source = EvidenceSource::Loaded(evidence(PASSING));
+        let source = EvidenceSource::Loaded(Box::new(evidence(PASSING)));
         let stale = doctor(&source, REVISION, CREATED + 25 * 3600);
         assert!(codes(&stale).contains(&FindingCode::EvidenceStale));
         assert!(stale.findings[0].message.contains("1d 1h old"));
@@ -458,7 +482,7 @@ mod tests {
             evidence(r#"[{"name":"Rust","status":"success"},{"name":"Site","status":"queued"}]"#);
         run.workflow.name = "Nightly".to_owned();
         run.workflow.event = Some("push".to_owned());
-        let report = doctor(&EvidenceSource::Loaded(run), REVISION, CREATED);
+        let report = doctor(&EvidenceSource::Loaded(Box::new(run)), REVISION, CREATED);
         let codes = codes(&report);
         assert_eq!(
             codes
@@ -477,14 +501,18 @@ mod tests {
             r#"[{"name":"Rust","status":"success"},{"name":"Site","status":"skipped"},
                 {"name":"Windows","status":"success"}]"#,
         );
-        let report = doctor(&EvidenceSource::Loaded(skipped), REVISION, CREATED);
+        let report = doctor(
+            &EvidenceSource::Loaded(Box::new(skipped)),
+            REVISION,
+            CREATED,
+        );
         assert!(!report.ok);
         assert!(self::codes(&report).contains(&FindingCode::JobSkipped));
     }
 
     #[test]
     fn parity_distinguishes_missing_tools_and_mismatches() {
-        let source = EvidenceSource::Loaded(evidence(PASSING));
+        let source = EvidenceSource::Loaded(Box::new(evidence(PASSING)));
         let report = ci_parity(&policy(), &local(), &source);
         assert!(report.ok, "{}", report.render_human());
         assert_eq!(codes(&report), [FindingCode::HostedOnly]);
@@ -530,7 +558,11 @@ mod tests {
         evidence
             .environment
             .insert("TZ".to_owned(), "Europe/Madrid".to_owned());
-        let report = doctor(&EvidenceSource::Loaded(evidence), REVISION, CREATED);
+        let report = doctor(
+            &EvidenceSource::Loaded(Box::new(evidence)),
+            REVISION,
+            CREATED,
+        );
         let codes = codes(&report);
         assert!(codes.contains(&FindingCode::ToolMissingCi));
         assert!(codes.contains(&FindingCode::EnvironmentMismatch));
@@ -554,6 +586,73 @@ mod tests {
         assert!(!same_version("1.91.0", "1.92.0", VersionMatch::Minor));
         assert!(same_version("1.92", "1.92.0", VersionMatch::Exact));
         assert!(!same_version("1.92.0", "1.92.1", VersionMatch::Exact));
+    }
+
+    #[test]
+    fn exact_versions_keep_prereleases() {
+        assert_eq!(prerelease("4.7.0-rc.1"), Some("rc.1"));
+        assert_eq!(prerelease("v4.7.0-rc.1+build.5"), Some("rc.1"));
+        assert_eq!(prerelease("quality 4.7.0-beta-2 (abc)"), Some("beta-2"));
+        assert_eq!(prerelease("rustc 1.92.0 (abc 2026-01-01)"), None);
+        assert_eq!(prerelease("4.7.0+build.5"), None);
+        assert_eq!(prerelease("4.7.0-"), None);
+        assert_eq!(prerelease("none"), None);
+
+        assert!(!same_version("4.7.0-rc.1", "4.7.0", VersionMatch::Exact));
+        assert!(!same_version("4.7.0", "4.7.0-rc.1", VersionMatch::Exact));
+        assert!(!same_version(
+            "4.7.0-rc.1",
+            "4.7.0-rc.2",
+            VersionMatch::Exact
+        ));
+        assert!(same_version(
+            "v4.7.0-rc.1",
+            "quality 4.7.0-rc.1",
+            VersionMatch::Exact
+        ));
+        assert!(same_version("4.7.0+a", "4.7.0+b", VersionMatch::Exact));
+        assert!(same_version("4.7.0-rc.1", "4.7.0", VersionMatch::Minor));
+        assert!(same_version(
+            "rustc 1.92.0 (abc)",
+            "1.92.0",
+            VersionMatch::Exact
+        ));
+
+        assert!(satisfies("4.7.0-rc.1", "4.7"));
+        assert!(satisfies("4.7.0-rc.1", "4.7.0-rc.1"));
+        assert!(!satisfies("4.7.0", "4.7.0-rc.1"));
+        assert!(!satisfies("4.7.0-rc.2", "4.7.0-rc.1"));
+    }
+
+    #[test]
+    fn an_exact_pin_rejects_a_prerelease() {
+        let mut policy = policy();
+        let tool = policy
+            .tools
+            .first_mut()
+            .expect("the fixture policy has a tool");
+        tool.compare = VersionMatch::Exact;
+        tool.version = Some("4.7.0".to_owned());
+        let name = tool.name.clone();
+
+        let mut snapshot = local();
+        snapshot.tools.insert(name.clone(), "4.7.0-rc.1".to_owned());
+        let findings = tool_findings(&policy, Some(&snapshot), None);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.code == FindingCode::ToolMismatch),
+            "{findings:?}"
+        );
+
+        snapshot.tools.insert(name, "4.7.0".to_owned());
+        let findings = tool_findings(&policy, Some(&snapshot), None);
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| finding.code == FindingCode::ToolMismatch),
+            "{findings:?}"
+        );
     }
 
     #[test]

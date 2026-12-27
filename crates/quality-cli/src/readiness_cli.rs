@@ -333,7 +333,9 @@ fn sources(policies: &[Policy], evidence: Vec<Evidence>) -> Result<Vec<EvidenceS
         .map(|p| {
             by_path
                 .remove(&p.workflow.path)
-                .map_or(EvidenceSource::Missing, EvidenceSource::Loaded)
+                .map_or(EvidenceSource::Missing, |run| {
+                    EvidenceSource::Loaded(Box::new(run))
+                })
         })
         .collect())
 }
