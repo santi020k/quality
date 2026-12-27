@@ -258,10 +258,15 @@
     "hookStep": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["command"],
+      "anyOf": [{ "required": ["command"] }, { "required": ["uses"] }],
       "properties": {
+        "uses": {
+          "description": "Start from a shared hook step preset. Fields written beside it replace the preset's values.",
+          "type": "string",
+          "enum": ["frozen-lockfile", "stack-check", "actionlint"]
+        },
         "name": {
-          "type": "string"
+          "type": ["string", "null"]
         },
         "command": {
           "type": "string",
@@ -514,12 +519,17 @@
     "task": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["command"],
+      "anyOf": [{ "required": ["command"] }, { "required": ["uses"] }],
       "properties": {
+        "uses": {
+          "description": "Start from a shared task preset. Fields written beside it replace the preset's values.",
+          "type": "string",
+          "enum": ["pawl", "astro-doctor", "og-audit"]
+        },
         "outputs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
         "requires_files": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
         "name": {
-          "type": "string"
+          "type": ["string", "null"]
         },
         "command": {
           "type": "string",

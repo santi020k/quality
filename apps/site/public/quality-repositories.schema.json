@@ -37,6 +37,7 @@
         "status": { "type": "string", "enum": ["ready", "needs_configuration", "invalid", "missing_toolchains"] },
         "detected_adapters": { "type": "array", "items": { "type": "string" } },
         "generated_tasks": { "type": "array", "items": { "type": "string" } },
+        "adopted_presets": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "config_improvements": { "type": "array", "items": { "type": "string" } },
         "doctor_errors": { "type": "integer", "minimum": 0 },
         "missing_toolchains": { "type": "array", "items": { "type": "string" } },

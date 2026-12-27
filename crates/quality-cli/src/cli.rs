@@ -540,6 +540,14 @@ pub enum TasksCommand {
         #[arg(long, value_enum, default_value_t = GateProfile::Auto)]
         gate: GateProfile,
     },
+    /// List tasks and hook steps that run exactly what a `uses` preset runs.
+    Presets {
+        /// Rewrite those entries in quality.yml to name the preset, keeping their overrides.
+        #[arg(long)]
+        write: bool,
+        #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
+        format: AdoptionFormat,
+    },
 }
 
 #[derive(Debug, Subcommand)]

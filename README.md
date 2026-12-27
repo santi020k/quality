@@ -269,6 +269,18 @@ quality check --report quality.sarif
 quality check --format github --report artifacts/quality.sarif
 ```
 
+## Reuse task and hook commands
+
+Use [task and hook presets](docs/ecosystem-presets.md) to share commands while keeping
+working directories, dependencies and other project settings in `quality.yml`.
+Run `quality doctor` to find matching commands. For a folder of projects, run
+`quality --root ~/Projects repositories audit --format json`. Each entry can list
+`adopted_presets` and `config_improvements`. The summary counts repositories with
+suggestions in `with_improvements`. Suggestions are advisory and leave files untouched.
+
+[Incremental CI](docs/incremental-ci.md) can also share the file and dependency graph
+from `quality-impact.json` with the local CLI.
+
 ## Faster gates
 
 A gate imported as one `pnpm run verify` task is a single process: nothing in it

@@ -1,0 +1,60 @@
+version: 1
+tasks:
+  packages:
+    command: pnpm
+    args: [run, verify:packages]
+  pawl:
+    name: Check workspace imports
+    command: pnpm
+    args: [--silent, exec, pawl, check, --ci, --format, json]
+    # Workspace imports resolve after the packages are built.
+    depends_on: [packages]
+    required: true
+    parser: pawl-json
+  astro-doctor:
+    command: pnpm
+    args: [--silent, exec, astro-doctor, --require-files, --format, github, --no-telemetry, --fail-on, warning]
+    working_directory: apps/website
+    required: true
+    extensions: [astro]
+    config_files: [package.json, astro.config.mjs, pnpm-lock.yaml]
+    parser: github-annotations
+  og-audit:
+    command: pnpm
+    args: [--silent, run, audit:seo:json]
+    working_directory: apps/website
+    depends_on: [packages]
+    parser: santi-og-json
+hooks:
+  pre-push:
+    steps:
+      - name: Check the frozen lockfile
+        command: pnpm
+        args: [install, --lockfile-only, --frozen-lockfile, --ignore-scripts]
+      - name: Check tool versions
+        command: quality
+        args: [stack, check]
+      - name: Lint workflows
+        command: quality
+        args: [check, --only, actionlint, --require-checks]
+      - command: pnpm
+        args: [run, verify:website]
+        env:
+          CI: "true"
+release:
+  repository: example/website
+  checks: [ci.yml]
+  workspace:
+    tag: v{version}
+deploy:
+  targets:
+    website:
+      package: "@example/website"
+      build: false
+      revision_file: apps/website/dist/release.json
+      steps:
+        - command: wrangler
+          working_directory: apps/website
+          args: [deploy]
+      check:
+        revision_url: https://example.com/release.json

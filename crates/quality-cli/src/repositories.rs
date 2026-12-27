@@ -38,6 +38,8 @@ struct RepositoryEntry {
     generated_tasks: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     config_improvements: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    adopted_presets: Vec<String>,
     doctor_errors: usize,
     missing_toolchains: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,7 +150,7 @@ fn inspect_one(parent: &Path, root: &Path, apply: bool, dry_run: bool) -> Reposi
         .collect();
     let generated = config::initial_text(&project)
         .ok()
-        .and_then(|text| yaml_serde::from_str::<Config>(&text).ok());
+        .and_then(|text| Config::parse_yaml(&text).ok());
     let generated_tasks = generated
         .as_ref()
         .map(|config| config.tasks.keys().cloned().collect())
@@ -174,6 +176,7 @@ fn inspect_one(parent: &Path, root: &Path, apply: bool, dry_run: bool) -> Reposi
             detected_adapters,
             generated_tasks,
             config_improvements: Vec::new(),
+            adopted_presets: Vec::new(),
             doctor_errors: 0,
             missing_toolchains: Vec::new(),
             error: None,
@@ -212,7 +215,17 @@ fn inspect_one(parent: &Path, root: &Path, apply: bool, dry_run: bool) -> Reposi
         },
         detected_adapters,
         generated_tasks,
-        config_improvements: workflow_improvements(root, &config),
+        config_improvements: doctor.config_improvements,
+        adopted_presets: config
+            .presets
+            .tasks
+            .values()
+            .chain(config.presets.hook_steps.values())
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         doctor_errors,
         missing_toolchains,
         error: None,
@@ -276,6 +289,7 @@ fn invalid_entry_with_detection(
         detected_adapters,
         generated_tasks,
         config_improvements: Vec::new(),
+        adopted_presets: Vec::new(),
         doctor_errors: 0,
         missing_toolchains: Vec::new(),
         error: Some(error),
@@ -433,6 +447,9 @@ fn print_report(report: &AdoptionReport, format: AdoptionFormat) -> Result<()> {
                     ""
                 };
                 println!("  {marker} {:<24} {status}{created}", entry.path);
+                if !entry.adopted_presets.is_empty() {
+                    println!("    presets: {}", entry.adopted_presets.join(", "));
+                }
                 for suggestion in &entry.config_improvements {
                     println!("    {suggestion}");
                 }

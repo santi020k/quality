@@ -37,6 +37,9 @@ pub struct Config {
     /// What `quality deploy` can deploy, and which files each target is made from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deploy: Option<DeploySettings>,
+    /// The tasks and hook steps that named a `uses` preset, which is already expanded.
+    #[serde(skip)]
+    pub(crate) presets: crate::ecosystem_presets::PresetUses,
 }
 
 /// Changes to the conventional commit message rules, in Commitlint's rule format.
@@ -86,6 +89,7 @@ impl Default for Config {
             commit: None,
             release: None,
             deploy: None,
+            presets: crate::ecosystem_presets::PresetUses::default(),
         }
     }
 }
@@ -285,7 +289,12 @@ impl Config {
         }
         let text = fs::read_to_string(&path)
             .with_context(|| format!("could not read {}", path.display()))?;
-        let mut config: Self = yaml_serde::from_str(&text)
+        Self::from_text(&text, &path)
+    }
+
+    /// Loads quality.yml text read from `path`, expanding presets and validating the result.
+    pub(crate) fn from_text(text: &str, path: &Path) -> Result<Self> {
+        let mut config = Self::parse_yaml(text)
             .with_context(|| format!("invalid configuration in {}", path.display()))?;
         if config.version != 1 {
             anyhow::bail!(
@@ -296,6 +305,24 @@ impl Config {
         config.link_artifacts()?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// Deserializes quality.yml text without validating it. A `uses` preset fills in the
+    /// fields that its task or hook step leaves out; text without presets parses as before.
+    pub(crate) fn parse_yaml(text: &str) -> Result<Self> {
+        if let Some((value, presets)) = crate::ecosystem_presets::expand_text(text)? {
+            let mut config: Self = yaml_serde::from_value(value)?;
+            config.presets = presets;
+            return Ok(config);
+        }
+        Ok(yaml_serde::from_str(text)?)
+    }
+
+    /// The configuration as YAML, with each preset entry written as `uses` plus its overrides.
+    pub(crate) fn to_yaml(&self) -> Result<String> {
+        let mut value = yaml_serde::to_value(self).context("could not serialize configuration")?;
+        crate::ecosystem_presets::compact(&mut value, &self.presets);
+        yaml_serde::to_string(&value).context("could not serialize configuration")
     }
 
     fn link_artifacts(&mut self) -> Result<()> {
@@ -816,7 +843,7 @@ pub fn merge_preset_text_with_gate(
     if let Some(script) = &split {
         text.push_str(&split_gate_comment(script));
     }
-    text.push_str(&yaml_serde::to_string(&config).context("could not serialize configuration")?);
+    text.push_str(&config.to_yaml()?);
     Ok(text)
 }
 

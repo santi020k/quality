@@ -13,8 +13,9 @@ use crate::cli::{
 use crate::config::{self, Config};
 use crate::project::Project;
 use crate::{
-    baseline, cache, changes, commit, deploy, github_workflow, hooks, impact, local_ci, output,
-    presets, progress, release, repositories, runner, stack, task_import, term, version_pin,
+    baseline, cache, changes, commit, deploy, ecosystem_presets, github_workflow, hooks, impact,
+    local_ci, output, presets, progress, release, repositories, runner, stack, task_import, term,
+    version_pin,
 };
 
 /// Runs a command that works on a repository. Returns whether it passed.
@@ -441,14 +442,17 @@ fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
 }
 
 fn import_tasks(root: &Path, command: TasksCommand) -> Result<()> {
-    let TasksCommand::Import {
-        script,
-        dry_run,
-        independent,
-        independent_known,
-        force,
-        gate,
-    } = command;
+    let (script, dry_run, independent, independent_known, force, gate) = match command {
+        TasksCommand::Import {
+            script,
+            dry_run,
+            independent,
+            independent_known,
+            force,
+            gate,
+        } => (script, dry_run, independent, independent_known, force, gate),
+        TasksCommand::Presets { write, format } => return task_presets(root, write, format),
+    };
     let config = Config::load_or_default(root)?;
     let plan = task_import::plan(
         &Project::discover(root)?,
@@ -476,6 +480,81 @@ fn import_tasks(root: &Path, command: TasksCommand) -> Result<()> {
         );
     }
     println!("Next: quality check --dry-run --explain && quality check");
+    Ok(())
+}
+
+/// Lists the `uses` presets that quality.yml entries match exactly, and with `write`
+/// rewrites those entries in place. Nothing changes without `write`.
+fn task_presets(root: &Path, write: bool, format: cli::AdoptionFormat) -> Result<()> {
+    let report = ecosystem_presets::report(root)?;
+    let migration = if write && !report.suggestions.is_empty() {
+        let path = root.join("quality.yml");
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("could not read {}", display_path(&path)))?;
+        let migration = ecosystem_presets::migrate_text(&text, &path)?;
+        if !migration.applied.is_empty() {
+            crate::atomic::write(&path, migration.text.as_bytes())
+                .with_context(|| format!("could not write {}", display_path(&path)))?;
+        }
+        Some(migration)
+    } else {
+        None
+    };
+    if matches!(format, cli::AdoptionFormat::Json) {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "adopted": report.adopted,
+                "suggestions": report.suggestions,
+                "applied": migration.as_ref().map(|migration| &migration.applied),
+                "skipped": migration.as_ref().map(|migration| &migration.skipped),
+            }))?
+        );
+        return Ok(());
+    }
+    if !report.adopted.is_empty() {
+        println!("Using presets:");
+        for adopted in &report.adopted {
+            println!("  {}: uses {}", adopted.location, adopted.preset);
+        }
+    }
+    if report.suggestions.is_empty() {
+        let other = if report.adopted.is_empty() {
+            ""
+        } else {
+            " other"
+        };
+        println!("No{other} task or hook step matches a preset exactly.");
+        return Ok(());
+    }
+    if let Some(migration) = migration {
+        if !migration.applied.is_empty() {
+            println!("Updated quality.yml; comments and formatting elsewhere are kept:");
+            for applied in &migration.applied {
+                println!("  {}: uses {}", applied.location, applied.preset);
+            }
+        }
+        if !migration.skipped.is_empty() {
+            println!("Left unchanged, because a comment or the layout would not survive the edit:");
+            for skipped in &migration.skipped {
+                println!("  {}: uses {}", skipped.location, skipped.preset);
+            }
+        }
+        return Ok(());
+    }
+    println!("Can name a preset without changing what runs:");
+    for suggestion in &report.suggestions {
+        let keeps = if suggestion.overrides.is_empty() {
+            String::new()
+        } else {
+            format!(" (keeps {})", suggestion.overrides.join(", "))
+        };
+        println!(
+            "  {}: uses {}{keeps}",
+            suggestion.location, suggestion.preset
+        );
+    }
+    println!("Run `quality tasks presets --write` to rewrite them in quality.yml.");
     Ok(())
 }
 
