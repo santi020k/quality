@@ -8,6 +8,7 @@ import { loadConfig } from "../crates/quality-cli/templates/incremental-ci.mjs";
 import {
   FixtureError,
   formatResult,
+  jobPages,
   loadScenarios,
   main,
   parseArguments,
@@ -162,6 +163,49 @@ test("ageHours simulates an old run against the configured maxAgeHours window", 
   await check(loadConfig({ ...raw, maxAgeHours: 12 }), ["accessibility.one"], /^Runs /u);
   const [current] = loadScenarios({ scenarios: [{ ...scenario, ageHours: undefined }] }, loadConfig(raw));
   assert.equal(current.ageHours, 0);
+});
+
+test("offline job pages hold 100 records each with unique ids and a shared count", () => {
+  assert.deepEqual(jobPages("/jobs", [{ name: "a" }]), [["/jobs", { total_count: 1, jobs: [{ id: 1, name: "a" }] }]]);
+  const records = Array.from({ length: 205 }, (_, index) => ({ name: `Job ${index}` }));
+  const pages = jobPages("/jobs", records);
+  assert.deepEqual(
+    pages.map(([path, body]) => [path, body.total_count, body.jobs.length]),
+    [
+      ["/jobs", 205, 100],
+      ["/jobs&page=2", 205, 100],
+      ["/jobs&page=3", 205, 5],
+    ],
+  );
+  const ids = pages.flatMap(([, body]) => body.jobs.map((job) => job.id));
+  assert.equal(new Set(ids).size, 205);
+});
+
+test("large matrices are simulated over several job pages", async () => {
+  const lanes = Object.fromEntries(
+    Array.from({ length: 150 }, (_, index) => [`shard${index + 1}`, { name: `Shard (${index + 1}/150)` }]),
+  );
+  const config = loadConfig({
+    workflow: "ci.yml",
+    ignore: ["docs/**"],
+    jobs: { lint: { paths: ["src/**"] }, shards: { paths: ["tests/**"], lanes } },
+  });
+  const [scenario] = loadScenarios(
+    {
+      scenarios: [
+        {
+          name: "a failed shard on the second page",
+          changed: ["docs/guide.md"],
+          failedUnits: ["shards.shard140"],
+          run: ["shards"],
+          runUnits: ["shards.shard140"],
+        },
+      ],
+    },
+    config,
+  );
+  const result = await runScenario({ config, scenario });
+  assert.ok(result.passed, formatResult(result));
 });
 
 test("platform fixtures verify individual steps in individual matrix lanes", async () => {

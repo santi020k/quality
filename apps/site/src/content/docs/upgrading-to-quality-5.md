@@ -1,0 +1,127 @@
+---
+
+title: Upgrade to Quality 5
+description: Move a repository from Quality 4 to 5. Fix the version pin, deploy revision checks, Knip and incremental CI, then roll back if needed.
+---
+
+Before you change the version pin, check which parts of the upgrade apply to
+your repository.
+
+- [Check the format of `.quality-version`](#check-the-pin-format).
+- [Declare who writes the revision](#declare-who-writes-the-revision) for deploy
+  targets with `check.revision_url`.
+- [Upgrade Knip](#upgrade-knip) if you use the default adapter.
+- [Move incremental CI to the CLI](#move-incremental-ci-to-the-cli) if your
+  workflows import planner scripts.
+- [Review worker limits](#review-worker-limits) on shared machines.
+
+## Change the version
+
+Update `.quality-version`, the Action and its `version` input, reusable workflows
+and install commands in one change. Check CI images and onboarding scripts too.
+
+When the running CLI differs from the pin, Quality 5 looks for the exact release
+in the project's installed `@santi020k/quality` package and a per-version cache.
+Set `QUALITY_PIN_RESOLUTION=cache` to skip the package lookup or `off` to disable
+automatic resolution. Without a matching binary, a newer stable release of the
+same major version can still run with a warning. See
+[the local CLI notes](https://github.com/santi020k/quality/blob/main/docs/local-cli.md).
+
+Before adding new keys to `quality.yml`, run `quality --version` in the
+environment your Git hooks use. A Quality 4 hook can reject `revision_file`
+before it runs any checks. Make sure the hook can find Quality 5 on `PATH`.
+
+After you complete the applicable steps below, run the full gate.
+
+```bash
+quality doctor
+quality check
+```
+
+## Check the pin format
+
+Quality 5 reads `.quality-version` with the same parser as release versions.
+Quality 4 accepted leading zeros, such as `05.0.0-rc.01`, and skipped numbers
+too large to compare. Quality 5 refuses these pins everywhere, including in the Git
+hooks:
+
+```text
+invalid version `05.0.0-rc.01` in .quality-version: `05.0.0-rc.01` is not a semantic version
+Use MAJOR.MINOR.PATCH without a v prefix or leading zeros (for example, 5.0.0 or 5.0.0-rc.1).
+Write `5.0.0-rc.1` instead: printf '%s\n' 5.0.0-rc.1 > .quality-version
+```
+
+When the only problem is a `v` prefix or leading zeros, the error shows the
+corrected pin and the command that writes it. Leading zeros in build metadata,
+such as `+build.01`, are valid and stay as they are. A number too large for an
+unsigned 64-bit integer has no automatic correction. Write the release you
+actually use.
+
+## Declare who writes the revision
+
+Every deploy target with `check.revision_url` must set `revision_file`, or set
+`external_revision: true` when the platform or a custom command serves the
+marker. Preview the conversion, apply it, and review the result:
+
+```bash
+quality deploy migrate
+quality deploy migrate --write
+git diff -- quality.yml
+```
+
+Follow [Migrate revision checks to Quality 5](/deployments/#migrate-revision-checks-to-quality-5)
+for the steps the migration cannot convert.
+
+## Upgrade Knip
+
+The Knip adapter now always requests Knip's GitHub Actions reporter and no longer
+reads the installed version first. Install Knip 5.64.0 or later before you
+upgrade. Custom `check_args` still replace the defaults. See
+[Knip](/adapters/).
+
+## Move incremental CI to the CLI
+
+`quality ci incremental plan`, `gate` and `test` replace the planner and gate
+scripts that repositories copied or imported. They need Node.js 20 or later.
+Replace direct imports of those scripts with the CLI or the pinned Actions.
+
+`.github/incremental-ci.json` is stricter:
+
+- Each job declares nonempty `paths`, maps to impact graph nodes with inputs
+  through `node` or `nodes`, or sets `fresh: true`.
+- Each job and matrix lane has a unique display name that matches the workflow.
+- Job IDs, lane IDs, step IDs and matrix keys must be unique within their
+  group even when you ignore case. Rename `Test` and `test` to distinct IDs
+  such as `unit` and `integration`. Update workflow references and `needs`.
+  Quality reserves `plan` for the planning job and `lane` for the matrix key,
+  including capitalization variants.
+- The gate rejects empty or malformed selections instead of passing them.
+
+Run the built-in examples first. Then pass your own scenarios to test your workflow.
+
+```bash
+quality ci incremental test
+quality ci incremental test --fixtures ci/scenarios.json
+```
+
+Follow [Migrate to Quality 5](/github-actions/#migrate-to-quality-5) in the
+GitHub Actions guide for an example configuration, matrix lanes and steps.
+
+## Review worker limits
+
+Concurrent checks, and other Quality runs on the same machine, now share one pool
+of worker slots. Nested tools receive the smallest limit that applies. If a machine
+ran several gates at full width before, set `QUALITY_MACHINE_JOBS` for the shared
+pool or `QUALITY_JOB_BUDGET` for a single run. See
+[Control diagnostics and worker counts](/configuration/#control-diagnostics-and-worker-counts).
+
+Release validation now records command timeouts, and flaky reports include
+infrastructure and classification fields. Read those fields before you retry a
+failure.
+
+## Roll back
+
+Restore the previous `.quality-version`, `quality.yml`, Action pin and workflow
+files from Git, then reinstall Quality 4. Remove both `revision_file` and
+`external_revision` when restoring the old deploy steps. Restore any planner
+scripts that your Quality 4 workflows imported.

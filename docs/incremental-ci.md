@@ -94,6 +94,9 @@ Version 5 checks the configuration before looking up earlier results. Use this t
 | `jobs.<id>.steps.<a> and jobs.<id>.steps.<b> both use`      | Give each workflow step a unique `name:` and list it in `steps.<step>.name`.              |
 | `... needs lists unknown job` or `unknown step`             | Use a configured job id, or a step id of the same job. `plan` is never a configured job.  |
 | `jobs needs form a cycle` or `jobs.<id>.steps needs form`   | Remove the edge that closes the loop shown in the message.                                |
+| `which differ only by case`                                 | Rename one job, lane, step or matrix key. Actions matches these keys case-insensitively.  |
+| `"<id>" is not a selectable job id`                         | Rename the job. `plan` is reserved in any case, such as `Plan`.                           |
+| `matrix cannot set "<key>"`                                 | Rename the matrix key. `lane` is reserved in any case, such as `Lane`.                    |
 
 If a job checks both the CLI and site, use `"nodes": ["rust", "site-build"]`. Remove any
 `paths` already covered by those nodes and keep extra globs for files outside the graph.
@@ -101,8 +104,10 @@ Existing single-node jobs can keep `node`.
 
 The `plan` and `gate` commands, their options and their existing outputs (`jobs`, `full` and
 `run-<id>`) are unchanged, and version 1 impact graphs are still supported. A configuration
-without `lanes`, `steps` or `needs` selects exactly as before. The new `steps`, `matrix` and
+that passes validation can still omit `lanes`, `steps` and `needs`. The new `steps`, `matrix` and
 `selection` outputs are additive. See [Adopting lanes, steps and needs](#adopting-lanes-steps-and-needs).
+Runs with more than 100 jobs can now reuse results without any configuration change. See
+[Large workflows](#large-workflows).
 
 Globs are matched against repository-relative paths: `*` and `?` stay within one path segment,
 `**` spans segments, and a pattern without wildcards matches that file or everything below that
@@ -221,7 +226,8 @@ The plan runs every job when any of these hold:
   workflows always verify the full commit).
 - `--full`, `INCREMENTAL_CI_FULL=true`, or a configured full label is present.
 - The Actions API cannot be read, or returns an unexpected response. The plan still succeeds, so
-  the failure costs time, not correctness.
+  the failure costs time, not correctness. This includes inconsistent job pages and runs with more
+  than 1000 jobs (see [Large workflows](#large-workflows)).
 
 Otherwise each job is decided on its own:
 
@@ -490,6 +496,22 @@ Use [offline fixtures](testing-incremental-ci.md) with `ageHours` to test the cu
 A longer window also accepts older results for external inputs such as runner images, simulator
 runtimes or unpinned downloads. Mark jobs that need to check those inputs on every push
 `fresh: true`.
+
+## Large workflows
+
+The plan reads the jobs of an earlier run in pages of 100 and accepts up to 1000 job records,
+counting each expanded matrix lane. It runs every job instead of reusing a result when:
+
+- the run reports more than 1000 jobs, a negative count or a fractional count;
+- a full first page omits `total_count`;
+- a later page reports a different `total_count`, or a page lists more than 100 jobs;
+- a page is missing, or lists fewer or more records than the count requires;
+- a job record on a run with several pages has no `id`, or one `id` appears more than once.
+
+Version 4 stopped at 100 records and ran every job for larger runs. No configuration change is
+needed to migrate. To get reuse for a workflow with more than 1000 jobs, split it into several
+workflows, each with its own configuration. Offline fixtures split the simulated records into the same
+pages, so a [scenario](testing-incremental-ci.md) can verify a lane that appears on a later page.
 
 ## Use the repository impact graph
 

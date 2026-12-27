@@ -7,6 +7,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const commitPattern = /^[0-9a-f]{40}$/u;
 const jobIdPattern = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
 const compareFileLimit = 300;
+const jobsPerPage = 100;
+// Bounds the job pages read for one earlier run to ten requests.
+const maxRunJobs = 1000;
 const planJob = "plan";
 // The planner adds this key to every matrix entry so step conditions can read matrix.lane.
 const laneKey = "lane";
@@ -147,7 +150,21 @@ function isUnitId(id) {
 }
 
 function isSelectableId(id) {
-  return isUnitId(id) && id !== planJob;
+  return isUnitId(id) && id.toLowerCase() !== planJob;
+}
+
+// Actions compares output and expression keys case-insensitively, so sibling keys
+// that differ only by case are ambiguous. seen maps each lowercased key to its spelling.
+function claimKey(seen, key, field, kind) {
+  const folded = key.toLowerCase();
+  const owner = seen.get(folded);
+  if (owner !== undefined) {
+    throw new Error(
+      `${field} lists the ${kind} "${key}" and "${owner}", which differ only by case. ` +
+        `GitHub Actions treats them as the same key, so rename one.`,
+    );
+  }
+  seen.set(folded, key);
 }
 
 function matchesImpact(inputs, file) {
@@ -240,9 +257,12 @@ function checkNeeds(entries, field, kind) {
 function matrixValues(value, field) {
   if (value === undefined) return {};
   if (!isObject(value)) throw new Error(`${field}.matrix must be an object of matrix values.`);
+  const seen = new Map();
   for (const [key, item] of Object.entries(value)) {
-    if (key === laneKey) throw new Error(`${field}.matrix cannot set "${laneKey}"; the planner adds it.`);
+    if (key.toLowerCase() === laneKey)
+      throw new Error(`${field}.matrix cannot set "${key}"; the planner adds "${laneKey}".`);
     if (!isUnitId(key)) throw new Error(`${field}.matrix key "${key}" is not a valid matrix key.`);
+    claimKey(seen, key, `${field}.matrix`, "matrix key");
     if (typeof item !== "string" && typeof item !== "boolean" && !(typeof item === "number" && Number.isFinite(item)))
       throw new Error(`${field}.matrix.${key} must be a string, number or boolean.`);
   }
@@ -254,9 +274,11 @@ function parseLanes(raw, id, impact) {
     throw new Error(`jobs.${id}.lanes must map at least one lane id.`);
   }
   const lanes = new Map();
+  const seen = new Map();
   for (const [laneId, lane] of Object.entries(raw)) {
     const label = `${id}.lanes.${laneId}`;
     if (!isUnitId(laneId)) throw new Error(`"${laneId}" in jobs.${id}.lanes is not a valid lane id.`);
+    claimKey(seen, laneId, `jobs.${id}.lanes`, "lane id");
     if (!isObject(lane)) throw new Error(`jobs.${label} must be an object.`);
     rejectUnknownKeys(lane, ["name", "matrix", "paths", "fresh", "node", "nodes"], `jobs.${label}`);
     if (typeof lane.name !== "string" || lane.name.trim().length === 0) {
@@ -274,9 +296,11 @@ function parseSteps(raw, id, impact) {
   }
   const steps = new Map();
   const owners = new Map();
+  const seen = new Map();
   for (const [stepId, step] of Object.entries(raw)) {
     const label = `${id}.steps.${stepId}`;
     if (!isUnitId(stepId)) throw new Error(`"${stepId}" in jobs.${id}.steps is not a valid step id.`);
+    claimKey(seen, stepId, `jobs.${id}.steps`, "step id");
     if (!isObject(step)) throw new Error(`jobs.${label} must be an object.`);
     rejectUnknownKeys(step, ["name", "paths", "fresh", "node", "nodes", "needs"], `jobs.${label}`);
     const name = step.name ?? stepId;
@@ -323,8 +347,10 @@ export function loadConfig(raw, graph) {
   const jobs = {};
   /** @type {Map<string, string>} */
   const owners = new Map();
+  const seen = new Map();
   for (const [id, job] of Object.entries(raw.jobs)) {
     if (!isSelectableId(id)) throw new Error(`"${id}" is not a selectable job id.`);
+    claimKey(seen, id, "jobs", "job id");
     if (!job || typeof job !== "object" || Array.isArray(job)) throw new Error(`jobs.${id} must be an object.`);
     rejectUnknownKeys(job, ["name", "paths", "fresh", "node", "nodes", "needs", "lanes", "steps"], `jobs.${id}`);
     if (job.fresh !== undefined && typeof job.fresh !== "boolean")
@@ -646,11 +672,9 @@ async function selectJobs({ config, context, api, inputs }) {
       missing = `No run of this pull request in the last ${ageWindow}`;
       return;
     }
-    const result = await api(`${prefix}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
-    if (!Array.isArray(result?.jobs) || result.total_count > result.jobs.length)
-      throw new Error(`the jobs of run ${run.id} are unreadable`);
+    const records = await runJobs(api, prefix, run.id);
     for (const [key, unit] of pending) {
-      const evidence = evaluate(unit, config.jobs[unit.job], run, result.jobs);
+      const evidence = evaluate(unit, config.jobs[unit.job], run, records);
       if (evidence.kind === "absent") continue;
       pending.delete(key);
       if (evidence.kind === "pass") baselines.set(key, { sha: run.head_sha, runId: run.id });
@@ -704,6 +728,52 @@ async function selectJobs({ config, context, api, inputs }) {
   );
   propagateNeeds(config, units, decisions);
   return shapeResult(config, units, decisions, false);
+}
+
+// Reads every job record of one run in pages of jobsPerPage, up to maxRunJobs records.
+// Any inconsistency throws, so the planner falls back to running every job.
+async function runJobs(api, prefix, runId) {
+  const path = `${prefix}/actions/runs/${runId}/jobs?filter=latest&per_page=${jobsPerPage}`;
+  const unreadable = (detail) => new Error(`the jobs of run ${runId} are unreadable (${detail})`);
+  const readPage = async (page) => {
+    const result = await api(page === 1 ? path : `${path}&page=${page}`);
+    if (!Array.isArray(result?.jobs)) throw unreadable(`page ${page} has no job list`);
+    if (result.jobs.length > jobsPerPage) throw unreadable(`page ${page} lists more than ${jobsPerPage} jobs`);
+    return result;
+  };
+  const first = await readPage(1);
+  let total = first.total_count;
+  if (total === undefined) {
+    // Without a count only a short first page proves that no further page exists.
+    if (first.jobs.length >= jobsPerPage) throw unreadable("the job count is missing");
+    total = first.jobs.length;
+  } else if (!Number.isSafeInteger(total) || total < 0) {
+    throw unreadable("the job count is invalid");
+  }
+  if (total > maxRunJobs) throw unreadable(`it has ${total} jobs, more than the limit of ${maxRunJobs}`);
+  const pages = Math.max(1, Math.ceil(total / jobsPerPage));
+  const records = [];
+  const ids = new Set();
+  // Validate each page before requesting the next one.
+  async function collectPage(page, result) {
+    if (page > 1 && result.total_count !== total) throw unreadable(`page ${page} reports a different job count`);
+    const expected = Math.min(jobsPerPage, total - records.length);
+    if (result.jobs.length !== expected) {
+      throw unreadable(`page ${page} lists ${result.jobs.length} of ${expected} expected jobs`);
+    }
+    for (const record of result.jobs) {
+      const id = record?.id;
+      if (id !== undefined || pages > 1) {
+        if (!Number.isSafeInteger(id) || id < 1) throw unreadable("a job record has no valid id");
+        if (ids.has(id)) throw unreadable(`job ${id} is listed more than once`);
+        ids.add(id);
+      }
+      records.push(record);
+    }
+    if (page < pages) await collectPage(page + 1, await readPage(page + 1));
+  }
+  await collectPage(1, first);
+  return records;
 }
 
 // GitHub can report a skipped matrix once, without expanded lane names.
@@ -830,9 +900,14 @@ export function gate(needs) {
     return [`The ${planJob} job selected no jobs. Its jobs output must list every configured job.`];
   }
   const problems = [];
+  const seen = new Map();
   for (const [id, selected] of Object.entries(selection)) {
     const result = Object.hasOwn(needs, id) ? needs[id]?.result : undefined;
+    const twin = seen.get(id.toLowerCase());
+    seen.set(id.toLowerCase(), id);
     if (!isSelectableId(id)) problems.push(`The selection lists "${id}", which is not a selectable job id.`);
+    else if (twin !== undefined)
+      problems.push(`The selection lists "${id}" and "${twin}", which differ only by case. List each job id once.`);
     else if (typeof selected !== "boolean") problems.push(`The selection for ${id} is not a boolean.`);
     else if (result === undefined) problems.push(`${id} is not listed in the gate's needs.`);
     else if (selected && result !== "success") problems.push(`${id} was selected and ended ${result}.`);

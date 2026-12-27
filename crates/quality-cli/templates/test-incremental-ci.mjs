@@ -13,6 +13,8 @@ const base = "b".repeat(40);
 const previous = "c".repeat(40);
 // Twice the planner's largest maxAgeHours (168), so fixtures can simulate a run past any window.
 const maxScenarioAgeHours = 336;
+// Matches the planner's page size for the jobs of one run.
+const jobsPerPage = 100;
 const usage = "Usage: test-incremental-ci.mjs --fixtures <path> [--config <path>]";
 
 /** Raised for invalid arguments, configuration or fixtures (exit code 2). */
@@ -146,6 +148,17 @@ export function loadScenarios(raw, config) {
   });
 }
 
+/** Splits job records into the pages GitHub returns, with a unique id on every record. */
+export function jobPages(path, jobs) {
+  const records = jobs.map((job, index) => ({ id: index + 1, ...job }));
+  const pages = [];
+  for (let page = 1; page === 1 || (page - 1) * jobsPerPage < records.length; page += 1) {
+    const slice = records.slice((page - 1) * jobsPerPage, page * jobsPerPage);
+    pages.push([page === 1 ? path : `${path}&page=${page}`, { total_count: records.length, jobs: slice }]);
+  }
+  return pages;
+}
+
 // One earlier run on the same base: every job passed except the named failures,
 // and the head differs from it by exactly the changed paths.
 function syntheticApi(config, scenario) {
@@ -183,7 +196,7 @@ function syntheticApi(config, scenario) {
   const files = scenario.changed.map((filename) => ({ filename }));
   const responses = new Map([
     [runs, { workflow_runs: [run] }],
-    [`${prefix}/actions/runs/1/jobs?filter=latest&per_page=100`, { total_count: jobs.length, jobs }],
+    ...jobPages(`${prefix}/actions/runs/1/jobs?filter=latest&per_page=${jobsPerPage}`, jobs),
     [`${prefix}/compare/${previous}...${head}`, { status: "ahead", files }],
   ]);
   return (path) => {

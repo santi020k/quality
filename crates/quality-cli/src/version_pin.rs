@@ -90,12 +90,52 @@ fn read(root: &Path) -> Result<Option<(String, Version)>> {
         anyhow::bail!("{VERSION_FILE} is empty; write a version such as `2.0.0`");
     }
     let pinned = Version::parse(required).map_err(|error| {
+        let correction = corrected_pin(required)
+            .map(|fixed| format!("\nWrite `{fixed}` instead: {}", pin_command(&fixed)))
+            .unwrap_or_default();
         anyhow::anyhow!(
             "invalid version `{required}` in {VERSION_FILE}: {error}\n\
-             Use MAJOR.MINOR.PATCH without a v prefix or leading zeros (for example, 5.0.0 or 5.0.0-rc.1)."
+             Use MAJOR.MINOR.PATCH without a v prefix or leading zeros (for example, 5.0.0 or 5.0.0-rc.1).{correction}"
         )
     })?;
     Ok(Some((required.to_owned(), pinned)))
+}
+
+/// Suggest a valid pin only when removing a version prefix or leading zeros is enough.
+/// Preserve alphanumeric identifiers and build metadata exactly.
+fn corrected_pin(text: &str) -> Option<String> {
+    fn trimmed(identifier: &str) -> &str {
+        if identifier.is_empty() || !identifier.bytes().all(|byte| byte.is_ascii_digit()) {
+            return identifier;
+        }
+        match identifier.trim_start_matches('0') {
+            "" => "0",
+            number => number,
+        }
+    }
+    fn joined(part: &str) -> String {
+        part.split('.').map(trimmed).collect::<Vec<_>>().join(".")
+    }
+    let unprefixed = text.strip_prefix(['v', 'V']).unwrap_or(text);
+    let (rest, build) = match unprefixed.split_once('+') {
+        Some((rest, build)) => (rest, Some(build)),
+        None => (unprefixed, None),
+    };
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let mut candidate = joined(core);
+    if let Some(pre) = pre {
+        candidate.push('-');
+        candidate.push_str(&joined(pre));
+    }
+    if let Some(build) = build {
+        // Build metadata may keep leading zeros, so it is copied unchanged.
+        candidate.push('+');
+        candidate.push_str(build);
+    }
+    (candidate != text && Version::parse(&candidate).is_ok()).then_some(candidate)
 }
 
 /// Judges a pin against the running version: `Ok(None)` when they match, a warning when an older
@@ -301,6 +341,35 @@ mod tests {
             );
             assert!(error.contains("MAJOR.MINOR.PATCH"));
         }
+
+        fs::write(temporary.path().join(VERSION_FILE), "05.0.0-rc.01\n").unwrap();
+        let error = check(temporary.path(), "5.0.0", Leniency::AnyNewer)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Write `5.0.0-rc.1` instead"), "{error}");
+        assert!(error.contains("printf '%s\\n' 5.0.0-rc.1 > .quality-version"));
+        fs::write(temporary.path().join(VERSION_FILE), "../4.0.0\n").unwrap();
+        let error = read(temporary.path()).unwrap_err().to_string();
+        assert!(!error.contains("instead"), "{error}");
+    }
+
+    #[test]
+    fn corrects_only_prefixes_and_leading_zeros() {
+        let fixed = corrected_pin;
+        assert_eq!(fixed("05.0.0-rc.01").as_deref(), Some("5.0.0-rc.1"));
+        assert_eq!(fixed("v5.0.0").as_deref(), Some("5.0.0"));
+        assert_eq!(fixed("V5.00.010").as_deref(), Some("5.0.10"));
+        assert_eq!(fixed("00.0.0").as_deref(), Some("0.0.0"));
+        // Alphanumeric identifiers and build metadata keep their zeros.
+        assert_eq!(
+            fixed("5.0.0-rc-01.02+007").as_deref(),
+            Some("5.0.0-rc-01.2+007")
+        );
+        assert_eq!(fixed("5.0.0"), None);
+        assert_eq!(fixed("4.18446744073709551616.0"), None);
+        assert_eq!(fixed("../4.0.0"), None);
+        assert_eq!(fixed("5.0"), None);
+        assert_eq!(fixed("5.0.0-"), None);
     }
 
     #[test]

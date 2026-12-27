@@ -148,6 +148,51 @@ test("configuration is validated strictly", () => {
   }
 });
 
+test("sibling keys must differ by more than case", () => {
+  const load = (entries) => loadConfig({ workflow: "ci.yml", jobs: entries });
+  const lane = (matrix) => ({ name: "Lane", fresh: true, ...(matrix && { matrix }) });
+  for (const id of ["Plan", "PLAN"]) assert.throws(() => load({ [id]: { fresh: true } }), /selectable/u, id);
+  assert.throws(
+    () => load({ Lint: { fresh: true }, lint: { name: "lint 2", fresh: true } }),
+    /jobs lists the job id "lint" and "Lint", which differ only by case/u,
+  );
+  assert.throws(
+    () => load({ a: { lanes: { Linux: lane(), linux: { ...lane(), name: "Lane 2" } } } }),
+    /jobs\.a\.lanes lists the lane id "linux" and "Linux"/u,
+  );
+  assert.throws(
+    () => load({ a: { fresh: true, steps: { Build: {}, build: { name: "build 2" } } } }),
+    /jobs\.a\.steps lists the step id "build" and "Build"/u,
+  );
+  assert.throws(
+    () => load({ a: { lanes: { linux: lane({ OS: "ubuntu", os: "linux" }) } } }),
+    /jobs\.a\.lanes\.linux\.matrix lists the matrix key "os" and "OS"/u,
+  );
+  for (const key of ["Lane", "LANE"]) {
+    assert.throws(() => load({ a: { lanes: { linux: lane({ [key]: "x" }) } } }), /cannot set/u, key);
+  }
+  const mixed = load({
+    Lint: { fresh: true },
+    buildApp: { lanes: { LinuxX64: lane({ OS: "ubuntu" }) }, steps: { RunTests: {} } },
+  });
+  assert.deepEqual(Object.keys(mixed.jobs), ["Lint", "buildApp"]);
+  assert.deepEqual(mixed.jobs.buildApp.lanes.LinuxX64.matrix, { OS: "ubuntu" });
+  assert.deepEqual(Object.keys(mixed.jobs.buildApp.steps), ["RunTests"]);
+
+  const needs = (selection, extra = {}) => ({
+    plan: { result: "success", outputs: { jobs: JSON.stringify(selection) } },
+    ...extra,
+  });
+  assert.deepEqual(
+    gate(needs({ Lint: true, lint: true }, { Lint: { result: "success" }, lint: { result: "success" } })),
+    [`The selection lists "lint" and "Lint", which differ only by case. List each job id once.`],
+  );
+  assert.deepEqual(gate(needs({ Plan: true }, { Plan: { result: "success" } })), [
+    `The selection lists "Plan", which is not a selectable job id.`,
+  ]);
+  assert.deepEqual(gate(needs({ Lint: true }, { Lint: { result: "success" } })), []);
+});
+
 test("reusable jobs must declare inputs or opt into fresh runs", () => {
   for (const job of [{}, { paths: [] }, { fresh: false }, { name: "A" }]) {
     assert.throws(
@@ -1242,6 +1287,136 @@ test("outputs expose job, step and matrix selections as single-line JSON", async
   assert.match(summary, /\| check \| run \| Runs step build, step unit\. \|/u);
   assert.match(summary, /\| check \/ unit \| run \| tests\/unit\/a\\\|b\.ts changed/u);
   assert.match(summary, /\| check \/ lint \| reuse \|/u);
+});
+
+// Large workflows: the jobs of one run arrive in pages of 100, up to 1000 records.
+
+const pagedJobsPath = jobsPath(800);
+
+function largeRecords(count, conclusions = allPassed) {
+  const named = Object.entries(conclusions).map(([name, conclusion]) => ({ name, conclusion, head_sha: previous }));
+  const filler = Array.from({ length: count - named.length }, (_, index) => ({
+    name: `Extra ${index + 1}`,
+    conclusion: "success",
+    head_sha: previous,
+  }));
+  // Configured jobs come last, so their results sit on the final page.
+  return [...filler, ...named].map((record, index) => ({ id: index + 1, ...record }));
+}
+
+function pagedScenario(records, edit = (pages) => pages) {
+  const pages = [];
+  for (let page = 1; page === 1 || (page - 1) * 100 < records.length; page += 1) {
+    pages.push({ total_count: records.length, jobs: records.slice((page - 1) * 100, page * 100) });
+  }
+  const responses = { [runsPath]: { workflow_runs: [run(800, previous)] }, ...compare("identical") };
+  edit(pages).forEach((body, index) => {
+    responses[index === 0 ? pagedJobsPath : `${pagedJobsPath}&page=${index + 1}`] = body;
+  });
+  return fixture(responses);
+}
+
+test("job records spread over several pages authorize reuse up to 1000 jobs", async () => {
+  const counts = [100, 101, 250, 1000];
+  const runs = await Promise.all(
+    counts.map(async (count) => {
+      const { api, requested } = pagedScenario(largeRecords(count));
+      return { count, requested, result: await plan({ config, context, api, inputs }) };
+    }),
+  );
+  for (const { count, requested, result } of runs) {
+    assert.equal(result.full, false, String(count));
+    assert.deepEqual(result.jobs, { lint: false, test: false, docs: false, publish: true }, String(count));
+    const pages = requested.filter((path) => path.startsWith(pagedJobsPath));
+    assert.deepEqual(
+      pages,
+      Array.from({ length: Math.ceil(count / 100) }, (_, index) =>
+        index === 0 ? pagedJobsPath : `${pagedJobsPath}&page=${index + 1}`,
+      ),
+      String(count),
+    );
+  }
+});
+
+test("a failure on a later page reruns that job", async () => {
+  const { api } = pagedScenario(largeRecords(230, { ...allPassed, "Test (22)": "failure" }));
+  const result = await plan({ config, context, api, inputs });
+  assert.equal(result.full, false);
+  assert.deepEqual(result.jobs, { lint: false, test: true, docs: false, publish: true });
+});
+
+test("inconsistent, incomplete or oversized job pages run every job", async () => {
+  const cases = [
+    ["more than 1000 jobs", largeRecords(150), (pages) => [{ ...pages[0], total_count: 1001 }], /limit of 1000/u],
+    ["a negative count", largeRecords(50), () => [{ total_count: -1, jobs: [] }], /job count is invalid/u],
+    ["a fractional count", largeRecords(50), (pages) => [{ ...pages[0], total_count: 50.5 }], /job count is invalid/u],
+    ["a missing count on a full page", largeRecords(100), (pages) => [{ jobs: pages[0].jobs }], /count is missing/u],
+    [
+      "a count that changes between pages",
+      largeRecords(150),
+      (pages) => [pages[0], { ...pages[1], total_count: 151 }],
+      /page 2 reports a different job count/u,
+    ],
+    [
+      "a short middle page",
+      largeRecords(250),
+      (pages) => [pages[0], { ...pages[1], jobs: pages[1].jobs.slice(1) }, pages[2]],
+      /page 2 lists 99 of 100/u,
+    ],
+    [
+      "a first page longer than the count",
+      largeRecords(10),
+      (pages) => [{ ...pages[0], total_count: 8 }],
+      /page 1 lists 10 of 8/u,
+    ],
+    [
+      "a page longer than 100 jobs",
+      largeRecords(150),
+      (pages) => [{ ...pages[0], jobs: [...pages[0].jobs, ...pages[1].jobs] }],
+      /more than 100 jobs/u,
+    ],
+    ["a missing page", largeRecords(150), (pages) => [pages[0], { message: "nope" }], /page 2 has no job list/u],
+    [
+      "a job listed on two pages",
+      largeRecords(150),
+      (pages) => [pages[0], { ...pages[1], jobs: [pages[0].jobs[0], ...pages[1].jobs.slice(1)] }],
+      /job 1 is listed more than once/u,
+    ],
+    [
+      "a job without an id across pages",
+      largeRecords(150),
+      (pages) => [pages[0], { ...pages[1], jobs: [{ ...pages[1].jobs[0], id: undefined }, ...pages[1].jobs.slice(1)] }],
+      /no valid id/u,
+    ],
+    [
+      "a duplicate id on one page",
+      largeRecords(20),
+      (pages) => [{ ...pages[0], jobs: [...pages[0].jobs.slice(0, -1), pages[0].jobs[0]] }],
+      /job 1 is listed more than once/u,
+    ],
+  ];
+  const runs = await Promise.all(
+    cases.map(async ([label, records, edit, reason]) => {
+      const { api, requested } = pagedScenario(records, edit);
+      return { label, reason, requested, result: await plan({ config, context, api, inputs }) };
+    }),
+  );
+  for (const { label, reason, requested, result } of runs) {
+    assert.equal(result.full, true, label);
+    assert.ok(Object.values(result.jobs).every(Boolean), label);
+    assert.match(result.reasons.lint, /jobs of run 800 are unreadable/u, label);
+    assert.match(result.reasons.lint, reason, label);
+    assert.ok(requested.filter((path) => path.startsWith(pagedJobsPath)).length <= 10, label);
+  }
+});
+
+test("an oversized run is rejected before reading further pages", async () => {
+  const { api, requested } = pagedScenario(largeRecords(150), (pages) => [{ ...pages[0], total_count: 5000 }]);
+  assert.equal((await plan({ config, context, api, inputs })).full, true);
+  assert.deepEqual(
+    requested.filter((path) => path.startsWith(pagedJobsPath)),
+    [pagedJobsPath],
+  );
 });
 
 test("jobs without lanes or steps keep the previous result shape", async () => {

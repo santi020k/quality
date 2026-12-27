@@ -140,7 +140,9 @@ Quality 5 validates the pin using the same rules as release versions. Remove
 leading zeros from version numbers and numeric prerelease identifiers. For
 example, change `05.0.0-rc.01` to `5.0.0-rc.1`. The major, minor, and patch
 numbers must each fit in an unsigned 64-bit integer. If the release includes
-build metadata such as `+build.01`, copy it exactly.
+build metadata such as `+build.01`, copy it exactly. When only a `v` prefix or
+leading zeros make the pin invalid, the error prints the corrected version and
+the command that writes it. See [Upgrade to Quality 5](/upgrading-to-quality-5/).
 
 ## Initialize a repository
 
