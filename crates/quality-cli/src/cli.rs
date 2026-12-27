@@ -296,6 +296,8 @@ pub enum CommitCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ReleaseCommand {
+    /// Check release readiness for this checkout or an exact pull request revision.
+    Doctor(ReadinessArgs),
     /// Add a `release` section to quality.yml, converting Changesets when present.
     Init {
         /// Print the section without writing it.
@@ -643,6 +645,16 @@ pub struct GithubWorkflowOptions {
 
 #[derive(Debug, Subcommand)]
 pub enum CiCommand {
+    /// Compare local tool versions with the CI requirements.
+    Parity {
+        #[command(flatten)]
+        options: ParityArgs,
+        /// Compare against observed tool versions from a normalized CI report.
+        #[arg(long, value_name = "PATH")]
+        evidence: Option<PathBuf>,
+    },
+    /// Find failing jobs, dependent failures and focused reproduction commands.
+    Diagnose(ReadinessArgs),
     /// Generate a GitHub Actions workflow.
     Github(GithubWorkflowOptions),
     /// Inspect pull-request workflow coverage before running a local gate.
@@ -1011,4 +1023,25 @@ pub enum CiOutputFormat {
 pub enum InstructionsFormat {
     #[default]
     Agents,
+}
+
+#[derive(Debug, Args)]
+pub struct ParityArgs {
+    /// Read the project's readiness policy from a different JSON file.
+    #[arg(long, default_value = "quality-readiness.json")]
+    pub policy: PathBuf,
+    #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+    pub format: CiOutputFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct ReadinessArgs {
+    #[command(flatten)]
+    pub options: ParityArgs,
+    /// Read job results from a local JSON report for HEAD.
+    #[arg(long, value_name = "PATH", conflicts_with = "pr")]
+    pub evidence: Option<PathBuf>,
+    /// Read the current pull request head and its jobs using the GitHub CLI.
+    #[arg(long, value_name = "NUMBER")]
+    pub pr: Option<NonZeroU64>,
 }

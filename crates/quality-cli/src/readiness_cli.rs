@@ -1,0 +1,418 @@
+//! Read-only adapters for the release readiness evaluator.
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::cli::{CiOutputFormat, ParityArgs, ReadinessArgs};
+use crate::config::Config;
+use crate::readiness::*;
+
+fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let data = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    serde_json::from_slice(&data).with_context(|| format!("invalid JSON in {}", path.display()))
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = crate::git::isolated_command(root).args(args).output()?;
+    ensure!(
+        output.status.success(),
+        "cannot inspect the checkout with git {}",
+        args[0]
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+// Never interpret a policy entry as an executable, shell fragment or environment variable.
+fn version(root: &Path, tool: &str) -> Option<String> {
+    let (program, arg) = match tool {
+        "node" | "pnpm" | "npm" | "rustc" | "cargo" | "swift" | "git" | "java" | "go"
+        | "python3" => (tool, if tool == "go" { "version" } else { "--version" }),
+        "rust" => ("rustc", "--version"),
+        "xcode" => ("xcodebuild", "-version"),
+        "quality" => return Some(env!("CARGO_PKG_VERSION").to_owned()),
+
+        _ => return None,
+    };
+    let result = Command::new(program)
+        .current_dir(root)
+        .arg(arg)
+        .env("COREPACK_ENABLE_NETWORK", "0")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .output()
+        .ok()?;
+    if !result.status.success() {
+        return None;
+    }
+    let line = String::from_utf8(result.stdout).ok()?;
+    let pattern = regex::Regex::new(r"[0-9]+(?:\.[0-9]+)+").ok()?;
+    Some(pattern.find(line.lines().next()?)?.as_str().to_owned())
+}
+
+fn query<T: DeserializeOwned>(root: &Path, endpoint: &str, filter: &str) -> Result<T> {
+    let output = crate::gh::command(Path::new("gh"), root)
+        .args(["api", endpoint, "--jq", filter])
+        .env("GH_PROMPT_DISABLED", "1")
+        .output()
+        .context("install the GitHub CLI or supply --evidence")?;
+    ensure!(
+        output.status.success(),
+        "could not read {endpoint} with gh. Check repository and Actions read access"
+    );
+    serde_json::from_slice(&output.stdout)
+        .with_context(|| format!("unexpected GitHub response at {endpoint}"))
+}
+
+#[derive(Deserialize, PartialEq)]
+struct Revision {
+    head: String,
+    base: String,
+}
+
+#[derive(Deserialize)]
+struct Run {
+    id: u64,
+    path: String,
+    name: String,
+    created_at: String,
+    html_url: String,
+    head_sha: String,
+    pull_requests: Vec<Pull>,
+}
+
+#[derive(Deserialize)]
+struct Pull {
+    number: u64,
+    head: Sha,
+    base: Sha,
+}
+#[derive(Deserialize)]
+struct Sha {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct HostedJob {
+    name: String,
+    head_sha: String,
+    conclusion: Option<String>,
+
+    step: Option<String>,
+    html_url: String,
+}
+
+fn collect(root: &Path, number: u64, workflows: &[&str]) -> Result<(Revision, Vec<Evidence>)> {
+    let config = Config::load_or_default(root)?;
+    let repository = crate::release::github_repository(
+        root,
+        config
+            .release
+            .as_ref()
+            .and_then(|settings| settings.repository.as_deref()),
+    )?;
+    let prefix = format!("repos/{repository}");
+    let revision = || {
+        query::<Revision>(
+            root,
+            &format!("{prefix}/pulls/{number}"),
+            "{head:.head.sha,base:.base.sha}",
+        )
+    };
+    let target = revision()?;
+    ensure!(
+        target.head.len() == 40 && target.head.bytes().all(|ch| ch.is_ascii_hexdigit()),
+        "invalid PR revision"
+    );
+    let mut latest = BTreeMap::<String, Run>::new();
+    for page in 1..=10 {
+        let runs: Vec<Run> = query(
+            root,
+            &format!(
+                "{prefix}/actions/runs?event=pull_request&head_sha={}&per_page=100&page={page}",
+                target.head
+            ),
+            "[.workflow_runs[]|{id,path,head_sha,pull_requests,name,created_at,html_url}]",
+        )?;
+        let count = runs.len();
+        for run in runs {
+            let file = run.path.as_str();
+            if !workflows.contains(&file)
+                || run.head_sha != target.head
+                || !run.pull_requests.iter().any(|pr| {
+                    pr.number == number && pr.head.sha == target.head && pr.base.sha == target.base
+                })
+            {
+                continue;
+            }
+            if latest.get(file).is_none_or(|old| old.id < run.id) {
+                latest.insert(file.to_owned(), run);
+            }
+        }
+        if count < 100 {
+            break;
+        }
+        ensure!(page < 10, "too many workflow runs to verify this revision");
+    }
+    let mut evidence = Vec::new();
+    for (workflow, run) in latest {
+        let id = run.id;
+        let mut jobs = Vec::new();
+        for page in 1..=10 {
+            let batch: Vec<HostedJob> = query(
+                root,
+                &format!("{prefix}/actions/runs/{id}/jobs?filter=latest&per_page=100&page={page}"),
+                r#"[.jobs[]|{name,head_sha,conclusion,html_url,step:([.steps[]?|select(.conclusion=="failure")|.name][0])}]"#,
+            )?;
+            let count = batch.len();
+            for job in batch {
+                ensure!(
+                    job.head_sha == target.head,
+                    "job revision differs from PR head"
+                );
+                jobs.push(serde_json::json!({
+                    "name":job.name, "status":job.conclusion.as_deref().unwrap_or("pending"),
+                    "failing_step":job.step,"url":job.html_url
+                }));
+            }
+            if count < 100 {
+                break;
+            }
+            ensure!(page < 10, "too many jobs to verify workflow run {id}");
+        }
+        let normalized = serde_json::json!({
+            "schema_version":1,"revision":target.head,"created_at":run.created_at,
+            "workflow":{"name":run.name,"path":workflow,"event":"pull_request","run_id":id.to_string(),"url":run.html_url},
+            "jobs":jobs, "tools":{}, "environment":{}
+        });
+        evidence.push(Evidence::parse(&normalized.to_string())?);
+    }
+    ensure!(
+        revision()? == target,
+        "pull request changed during collection, retry the report"
+    );
+    Ok((target, evidence))
+}
+
+fn entries(path: &Path) -> Result<Vec<serde_json::Value>> {
+    ensure!(
+        fs::metadata(path)
+            .with_context(|| format!("cannot open {}", path.display()))?
+            .len()
+            <= 8 * 1024 * 1024,
+        "input exceeds 8 MiB"
+    );
+    match read(path)? {
+        serde_json::Value::Array(rows) => Ok(rows),
+        row => Ok(vec![row]),
+    }
+}
+
+fn policies(root: &Path, options: &ParityArgs) -> Result<Vec<Policy>> {
+    let path = root.join(&options.policy);
+    let mut paths = std::collections::BTreeSet::new();
+    let mut items = Vec::new();
+    for row in entries(&path)? {
+        let policy = Policy::parse(&row.to_string())
+            .with_context(|| format!("invalid policy in {}", path.display()))?;
+        ensure!(
+            paths.insert(policy.workflow.path.clone()),
+            "duplicate workflow {}",
+            policy.workflow.path
+        );
+        items.push(policy);
+    }
+    ensure!(
+        !items.is_empty(),
+        "at least one workflow policy is required"
+    );
+    Ok(items)
+}
+
+fn offline(root: &Path, path: Option<&Path>) -> Result<Vec<Evidence>> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    entries(&root.join(path))?
+        .into_iter()
+        .map(|row| Evidence::parse(&row.to_string()))
+        .collect()
+}
+
+fn local(root: &Path, policies: &[Policy]) -> Result<LocalSnapshot> {
+    let mut tools = BTreeMap::new();
+    let mut environment = BTreeMap::new();
+    for policy in policies {
+        for tool in &policy.tools {
+            if !tools.contains_key(&tool.name) {
+                if let Some(value) = version(root, &tool.name) {
+                    tools.insert(tool.name.clone(), value);
+                }
+            }
+        }
+        for setting in &policy.environment {
+            ensure!(
+                matches!(
+                    setting.name.as_str(),
+                    "OS" | "ARCH"
+                        | "TZ"
+                        | "LANG"
+                        | "LC_ALL"
+                        | "NODE_ENV"
+                        | "CI"
+                        | "RUSTUP_TOOLCHAIN"
+                        | "DEVELOPER_DIR"
+                ),
+                "unsupported environment setting {}",
+                setting.name
+            );
+            let value = match setting.name.as_str() {
+                "OS" => Some(std::env::consts::OS.to_owned()),
+                "ARCH" => Some(std::env::consts::ARCH.to_owned()),
+                name => std::env::var(name).ok(),
+            };
+            if let Some(value) = value {
+                environment.insert(setting.name.clone(), value);
+            }
+        }
+    }
+    Ok(LocalSnapshot { tools, environment })
+}
+
+fn emit(policies: &[Policy], reports: Vec<Report>, format: CiOutputFormat) -> Result<bool> {
+    let ok = reports.iter().all(|r| r.ok);
+    match format {
+        CiOutputFormat::Pretty => {
+            for (policy, report) in policies.iter().zip(&reports) {
+                println!(
+                    "{}\n{}",
+                    policy.workflow.path.escape_default(),
+                    report.render_human()
+                );
+            }
+            if reports.len() > 1 {
+                println!(
+                    "{} of {} workflows passed.",
+                    reports.iter().filter(|r| r.ok).count(),
+                    reports.len()
+                );
+            }
+        }
+        CiOutputFormat::Json => {
+            let workflows: BTreeMap<_, _> = policies
+                .iter()
+                .zip(&reports)
+                .map(|(p, r)| (&p.workflow.path, r))
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &serde_json::json!({"schema_version":1,"ok":ok,"workflows":workflows})
+                )?
+            );
+        }
+    }
+    Ok(ok)
+}
+
+fn sources(policies: &[Policy], evidence: Vec<Evidence>) -> Result<Vec<EvidenceSource>> {
+    let mut by_path = BTreeMap::new();
+    for run in evidence {
+        let path = run.workflow.path.clone();
+        ensure!(
+            by_path.insert(path, run).is_none(),
+            "multiple reports for the same workflow"
+        );
+    }
+    Ok(policies
+        .iter()
+        .map(|p| {
+            by_path
+                .remove(&p.workflow.path)
+                .map_or(EvidenceSource::Missing, EvidenceSource::Loaded)
+        })
+        .collect())
+}
+
+fn check_identity(policies: &[Policy], sources: &mut [EvidenceSource]) {
+    for (policy, source) in policies.iter().zip(sources) {
+        if !source.loaded().is_some_and(|e| {
+            e.workflow.name == policy.workflow.name
+                && policy
+                    .workflow
+                    .event
+                    .as_ref()
+                    .is_none_or(|event| e.workflow.event.as_ref() == Some(event))
+        }) {
+            *source = EvidenceSource::Invalid("missing or mismatched workflow identity".into());
+        }
+    }
+}
+
+pub fn parity(root: &Path, options: ParityArgs, path: Option<&Path>) -> Result<bool> {
+    let policies = policies(root, &options)?;
+    let snapshot = local(root, &policies)?;
+    let mut sources = sources(&policies, offline(root, path)?)?;
+    if path.is_some() {
+        check_identity(&policies, &mut sources);
+    }
+    let reports = policies
+        .iter()
+        .zip(&sources)
+        .map(|(p, s)| ci_parity(p, &snapshot, s))
+        .collect();
+    emit(&policies, reports, options.format)
+}
+
+pub fn report(root: &Path, args: ReadinessArgs, doctor: bool) -> Result<bool> {
+    let policies = policies(root, &args.options)?;
+    let (revision, evidence) = if let Some(number) = args.pr {
+        let files: Vec<_> = policies.iter().map(|p| p.workflow.path.as_str()).collect();
+        let (target, evidence) = collect(root, number.get(), &files)?;
+        (target.head, evidence)
+    } else {
+        (
+            git(root, &["rev-parse", "--verify", "HEAD"])?,
+            offline(root, args.evidence.as_deref())?,
+        )
+    };
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .try_into()?;
+    let mut sources = sources(&policies, evidence)?;
+    if !doctor && args.evidence.is_some() {
+        check_identity(&policies, &mut sources);
+    }
+    let snapshot = if doctor && args.pr.is_none() && args.evidence.is_none() {
+        Some(local(root, &policies)?)
+    } else {
+        None
+    };
+    let mut reports = Vec::new();
+    for (policy, source) in policies.iter().zip(&sources) {
+        let input = DoctorInput {
+            revision: &revision,
+            now_unix,
+            evidence: source,
+            local: snapshot.as_ref(),
+            jobs_only: args.pr.is_some(),
+        };
+        if !doctor {
+            if let EvidenceSource::Loaded(evidence) = source {
+                reports.push(ci_diagnose(policy, evidence));
+                continue;
+            }
+        }
+        let mut report = release_doctor(policy, &input);
+        if !doctor {
+            report.command = ReportCommand::CiDiagnose;
+        }
+        reports.push(report);
+    }
+    emit(&policies, reports, args.options.format)
+}

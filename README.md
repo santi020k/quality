@@ -288,6 +288,12 @@ executes an impact plan through the same pool. See the
 [configuration guide](https://quality.santi020k.com/configuration) and the
 [recommended CI workflow](https://quality.santi020k.com/github-actions).
 
+## Release readiness
+
+Run `quality ci parity` to compare local tools with CI, `quality release doctor --pr NUMBER`
+to check a candidate, and `quality ci diagnose --pr NUMBER` to find what to rerun.
+See [release readiness](docs/release-readiness.md) for the policy and offline reports.
+
 ## Impact planning
 
 `quality impact plan` and `quality impact verify` work on committed-source
