@@ -71,7 +71,7 @@ test("invalid fixtures, typos and drift exit with code 2", async () => {
     ["{", /Cannot read fixtures/u],
     [{ scenario: [] }, /Fixtures has unknown field scenario/u],
     [{ scenarios: [] }, /at least one scenario/u],
-    [{ scenarios: [{ name: "a", chanegd: ["x"], run: [] }] }, /Scenario "a" has unknown field chanegd/u],
+    [{ scenarios: [{ name: "a", modified: ["x"], run: [] }] }, /Scenario "a" has unknown field modified/u],
     [{ scenarios: [{ name: "a", changed: ["x"], run: ["docs"] }] }, /unknown job docs; the fixture has drifted/u],
     [{ scenarios: [{ name: "a", changed: ["x"], failed: ["sites"], run: [] }] }, /failed names unknown job sites/u],
     [{ scenarios: [{ name: "a", changed: ["../x"], run: [] }] }, /must be relative/u],
