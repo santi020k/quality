@@ -105,7 +105,7 @@ test("ordinary PRs use their actual base while release and manual CI stay full",
   assert.match(workflow, /release status --since "\$QUALITY_CI_BASE" --format markdown >> "\$GITHUB_STEP_SUMMARY"/);
   // A release PR plans the full graph, yet its follow-up commits still reuse passed jobs: only
   // manual runs, full labels and unreadable history force every job, and release checks stay fresh.
-  assert.match(workflow, /run: node scripts\/incremental-ci\.mjs plan\n/);
+  assert.match(workflow, /uses: \.\/actions\/incremental-ci\n/);
   assert.doesNotMatch(workflow, /INCREMENTAL_CI_FULL|incremental-ci\.mjs plan --full/);
   const config = JSON.parse(await readFile(".github/incremental-ci.json", "utf8"));
   assert.equal(config.jobs.release.fresh, true);

@@ -4,18 +4,30 @@
   "ignore": ["**/*.md", "LICENSE", ".changeset/**", ".github/**", "apps/**", "docs/**", "playground/**", "scripts/**"],
   "jobs": {
     "test": {
-      "name": ["ubuntu-22.04", "xcode-27", "windows-2022"],
-      "paths": [
-        "crates/quality-cli/**",
-        "crates/quality-cli-alias/**",
-        "packages/action/**",
-        "actions/review/**",
-        "action.yml",
-        "install.ps1",
-        "npm/**",
-        "scripts/npm-launcher.test.mjs",
-        "scripts/install-ps1.test.mjs"
-      ]
+      "lanes": {
+        "linux": { "name": "ubuntu-22.04", "matrix": { "os": "ubuntu-22.04" } },
+        "mac": { "name": "xcode-27", "matrix": { "os": "xcode-27" } },
+        "windows": { "name": "windows-2022", "matrix": { "os": "windows-2022" } }
+      },
+      "paths": ["actions/incremental-ci/**"],
+      "steps": {
+        "cli": {
+          "name": "Test portable CLI behavior",
+          "paths": ["crates/quality-cli/**", "crates/quality-cli-alias/**"]
+        },
+        "action": {
+          "name": "Test GitHub Action logic",
+          "paths": ["packages/action/**", "action.yml", "actions/review/**"]
+        },
+        "launcher": {
+          "name": "Test the npm launcher and the PowerShell installer",
+          "paths": ["install.ps1", "npm/**", "scripts/npm-launcher.test.mjs", "scripts/install-ps1.test.mjs"]
+        },
+        "types": {
+          "name": "Type-check GitHub Action",
+          "paths": ["packages/action/**", "action.yml"]
+        }
+      }
     }
   }
 }

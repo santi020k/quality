@@ -13,7 +13,7 @@ import {
   readConfig,
   runFixtures,
   runScenario,
-} from "./test-incremental-ci.mjs";
+} from "../crates/quality-cli/templates/test-incremental-ci.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const configPath = ".github/incremental-ci.json";
@@ -120,5 +120,37 @@ test("a planner fallback to a full run fails even when every job was expected", 
   assert.throws(
     () => loadScenarios({ scenarios: [{ name: "a", changed: ["a\nb"], run }] }, config),
     (error) => error instanceof FixtureError && /must be relative/u.test(error.message),
+  );
+});
+
+test("platform fixtures verify individual steps in individual matrix lanes", async () => {
+  const { config, inputs } = await readConfig(".github/platform-compatibility-ci.json", root);
+  const cases = [
+    {
+      name: "only one failed launcher step",
+      changed: ["docs/guide.md"],
+      failedUnits: ["test.windows.launcher"],
+      run: ["test"],
+      runUnits: ["test.windows.launcher"],
+    },
+    {
+      name: "all launchers",
+      changed: ["install.ps1"],
+      run: ["test"],
+      runUnits: ["test.windows.launcher", "test.mac.launcher", "test.linux.launcher"],
+    },
+  ];
+  await Promise.all(
+    loadScenarios({ scenarios: cases }, config).map(async (scenario) => {
+      const result = await runScenario({ config, inputs, scenario });
+      assert.ok(result.passed, formatResult(result));
+      const wrong = await runScenario({ config, inputs, scenario: { ...scenario, runUnits: [] } });
+      assert.equal(wrong.passed, false);
+      assert.match(wrong.problem, /expected units/u);
+    }),
+  );
+  assert.throws(
+    () => loadScenarios({ scenarios: [{ ...cases[0], runUnits: ["test.windows.missing"] }] }, config),
+    /unknown lane or step/u,
   );
 });

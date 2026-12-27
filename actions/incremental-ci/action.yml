@@ -20,6 +20,15 @@ outputs:
   full:
     description: Whether a full run was requested or required.
     value: ${{ steps.plan.outputs.full }}
+  steps:
+    description: JSON object mapping each job with configured steps to its step selection (by lane for jobs with lanes).
+    value: ${{ steps.plan.outputs.steps }}
+  matrix:
+    description: JSON object mapping each job with configured lanes to a strategy matrix that includes only the lanes to run.
+    value: ${{ steps.plan.outputs.matrix }}
+  selection:
+    description: Versioned JSON report of every job, lane and step decision with its reason.
+    value: ${{ steps.plan.outputs.selection }}
 runs:
   using: composite
   steps:
@@ -40,9 +49,9 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         CONFIG: ${{ inputs.config }}
         INCREMENTAL_CI_FULL: ${{ inputs.full }}
-      run: node "$GITHUB_ACTION_PATH/../../scripts/incremental-ci.mjs" plan --config "$CONFIG"
+      run: node "$GITHUB_ACTION_PATH/../../crates/quality-cli/templates/incremental-ci.mjs" plan --config "$CONFIG"
     - if: inputs.command == 'gate'
       shell: bash
       env:
         INCREMENTAL_CI_NEEDS: ${{ inputs.needs }}
-      run: node "$GITHUB_ACTION_PATH/../../scripts/incremental-ci.mjs" gate
+      run: node "$GITHUB_ACTION_PATH/../../crates/quality-cli/templates/incremental-ci.mjs" gate

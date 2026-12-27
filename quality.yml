@@ -113,7 +113,6 @@ release:
         - install.ps1
         - npm
         - scripts/npm-packages.mjs
-        - scripts/incremental-ci.mjs
         - .github/workflows/reusable-pnpm-ci.yml
         - .github/workflows/reusable-quality-review.yml
         - .github/workflows/reusable-deploy-plan.yml

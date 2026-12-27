@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::cli::{CiOutputFormat, ParityArgs, ReadinessArgs};
+use crate::cli::{CiOutputFormat, ParityArgs, ReadinessArgs, ReadinessGenerateArgs};
 use crate::config::Config;
 use crate::readiness::*;
 
@@ -368,6 +368,209 @@ pub fn parity(root: &Path, options: ParityArgs, path: Option<&Path>) -> Result<b
         .map(|(p, s)| ci_parity(p, &snapshot, s))
         .collect();
     emit(&policies, reports, options.format)
+}
+
+const MAX_WORKFLOW_BYTES: u64 = 1024 * 1024;
+
+fn workflow_text(root: &Path, path: &str) -> Result<String> {
+    let file = root.join(path);
+    let size = fs::metadata(&file)
+        .with_context(|| format!("cannot open {path}"))?
+        .len();
+    ensure!(size <= MAX_WORKFLOW_BYTES, "{path} exceeds 1 MiB");
+    fs::read_to_string(&file).with_context(|| format!("cannot read {path}"))
+}
+
+/// Every workflow file that runs on `pull_request`, sorted by path.
+fn pull_request_workflows(root: &Path) -> Result<Vec<String>> {
+    let directory = root.join(".github/workflows");
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(&directory)
+        .with_context(|| format!("cannot read {}; pass --workflow PATH", directory.display()))?
+    {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !entry.file_type()?.is_file() || !(name.ends_with(".yml") || name.ends_with(".yaml")) {
+            continue;
+        }
+        let path = format!(".github/workflows/{name}");
+        if runs_on_pull_request(&workflow_text(root, &path)?)
+            .with_context(|| format!("invalid workflow {path}"))?
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    ensure!(
+        !paths.is_empty(),
+        "no workflow in .github/workflows runs on pull_request; pass --workflow PATH"
+    );
+    Ok(paths)
+}
+
+/// Reads a reusable workflow that a generated workflow calls. The generator has already confined
+/// `path` to a file directly in `.github/workflows`; this also refuses symbolic links and any file
+/// whose real location is not that directory inside the repository, so a call never reads outside
+/// the checkout.
+fn called_workflow(root: &Path, path: &str) -> Result<String> {
+    ensure!(
+        workflow_path(Path::new(path))? == path,
+        "{} is not a workflow file directly in .github/workflows",
+        path.escape_default()
+    );
+    let file = root.join(path);
+    let metadata = fs::symlink_metadata(&file).with_context(|| format!("cannot open {path}"))?;
+    ensure!(
+        metadata.file_type().is_file(),
+        "{path} is not a regular file"
+    );
+    let base = fs::canonicalize(root).with_context(|| format!("cannot open {}", root.display()))?;
+    let directory = fs::canonicalize(root.join(".github/workflows"))
+        .context("cannot open .github/workflows")?;
+    let resolved = fs::canonicalize(&file).with_context(|| format!("cannot open {path}"))?;
+    ensure!(
+        directory.starts_with(&base) && resolved.parent() == Some(directory.as_path()),
+        "{path} is outside the repository's .github/workflows"
+    );
+    workflow_text(root, path)
+}
+
+fn relative_workflow(root: &Path, path: &Path) -> Result<String> {
+    if !path.is_absolute() {
+        return workflow_path(path);
+    }
+    let base = fs::canonicalize(root).with_context(|| format!("cannot open {}", root.display()))?;
+    let file = fs::canonicalize(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let relative = file
+        .strip_prefix(&base)
+        .with_context(|| format!("{} is outside the repository", path.display()))?;
+    workflow_path(relative)
+}
+
+fn write_policy(path: &Path, text: &str, force: bool) -> Result<()> {
+    use std::io::Write as _;
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    if force {
+        options.create(true).truncate(true);
+    } else {
+        options.create_new(true);
+    }
+    let mut file = options.open(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::anyhow!(
+                "{} already exists; pass --force to replace it",
+                path.display()
+            )
+        } else {
+            anyhow::Error::new(error).context(format!("cannot write {}", path.display()))
+        }
+    })?;
+    file.write_all(text.as_bytes())
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// Prints, or writes, a policy generated from workflow definitions. It never runs a workflow
+/// command and never reads the network.
+///
+/// Automatic discovery skips a valid workflow that has no job whose display name is known, and
+/// reports it as omitted. That preview is never written: `--write` then fails, so a policy file is
+/// complete for the workflows it was asked to cover. A workflow named with `--workflow`, and every
+/// invalid workflow, stops generation instead.
+pub fn generate(root: &Path, args: ReadinessGenerateArgs) -> Result<bool> {
+    let discovered = args.workflow.is_empty();
+    let paths = if discovered {
+        pull_request_workflows(root)?
+    } else {
+        args.workflow
+            .iter()
+            .map(|path| relative_workflow(root, path))
+            .collect::<Result<Vec<_>>>()?
+    };
+    let resolve = |path: &str| called_workflow(root, path);
+    let mut generated: Vec<Generated> = Vec::new();
+    let mut omitted: Vec<String> = Vec::new();
+    let mut omission_notes: Vec<GenerationNote> = Vec::new();
+    for path in &paths {
+        match generate_policy(path, &workflow_text(root, path)?, Some(&resolve)) {
+            Ok(item) => generated.push(item),
+            Err(error) => {
+                let notes = Generated::omitted(&error)
+                    .filter(|_| discovered)
+                    .map(<[GenerationNote]>::to_vec);
+                let Some(notes) = notes else {
+                    return Err(
+                        error.context(format!("cannot generate a readiness policy from {path}"))
+                    );
+                };
+                omitted.push(path.clone());
+                omission_notes.extend(notes);
+            }
+        }
+    }
+    let omitted_list = || {
+        omitted
+            .iter()
+            .map(|path| path.escape_default().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    ensure!(
+        !generated.is_empty(),
+        "no job in the discovered workflows ({}) has a display name that is known before the workflow runs; write the policy by hand",
+        omitted_list()
+    );
+    ensure!(
+        !args.write || omitted.is_empty(),
+        "not writing {}: discovery left out {}, so the policy would be incomplete. Run without --write to preview it, then pass --workflow for each workflow to include",
+        args.options.policy.display(),
+        omitted_list()
+    );
+    let document = policy_document(&generated)?;
+    let text = format!("{}\n", serde_json::to_string_pretty(&document)?);
+    let written = if args.write {
+        write_policy(&root.join(&args.options.policy), &text, args.force)?;
+        Some(args.options.policy.display().to_string())
+    } else {
+        None
+    };
+    let notes: Vec<&GenerationNote> = generated
+        .iter()
+        .flat_map(|item| &item.notes)
+        .chain(&omission_notes)
+        .collect();
+    match args.options.format {
+        CiOutputFormat::Pretty => {
+            match &written {
+                Some(path) => println!("Wrote {}", path.escape_default()),
+                None => print!("{text}"),
+            }
+            for note in &notes {
+                eprintln!("{}", note.render());
+            }
+            if !omitted.is_empty() {
+                eprintln!(
+                    "Omitted {} of {} discovered workflows from this preview: {}. Their policies must be written by hand.",
+                    omitted.len(),
+                    paths.len(),
+                    omitted_list()
+                );
+            }
+        }
+        CiOutputFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "written": written,
+                "policy": document,
+                "omitted": omitted,
+                "notes": notes,
+            }))?
+        ),
+    }
+    Ok(true)
 }
 
 pub fn report(root: &Path, args: ReadinessArgs, doctor: bool) -> Result<bool> {

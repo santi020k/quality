@@ -1,22 +1,28 @@
 # Incremental CI
 
-`scripts/incremental-ci.mjs` decides which jobs of a pull request workflow need to run before
+`quality ci incremental plan` decides which jobs of a pull request workflow need to run before
 GitHub schedules them. A job is skipped only when GitHub's Actions API shows that the same job
 already succeeded, in the same workflow, for an earlier commit of the same pull request, and
 nothing that job reads has changed since. Every other case runs the job.
 
-The script is a single Node file with no dependencies (Node 20 or later). The [composite action](../actions/incremental-ci/action.yml) runs the same file.
-Pin `santi020k/quality/actions/incremental-ci` to a reviewed revision and use it after checkout
-in the plan step below. Its `jobs` and `full` outputs match the script. In the final step use
-the same action with `command: gate` and `needs: ${{ toJSON(needs) }}`. The gate requires no checkout
-when using the pinned action. A repository can also copy the standalone script as shown below.
+The same rule applies below the job level. A job can declare its matrix [lanes](#lanes) and its
+[steps](#steps), and each lane and step is reused or rerun on its own evidence. Explicit
+[`needs`](#needs) between jobs, or between steps of one job, rerun dependents when a prerequisite
+runs and pull in the prerequisites a running dependent consumes.
+
+Quality 5 embeds the planner and [offline fixtures](testing-incremental-ci.md) in the CLI.
+The CLI needs Node.js 20 or later. The [composite Action](../actions/incremental-ci/action.yml)
+uses the same planner. Both interfaces work without maintaining scripts in your project.
+For workflows, replace `QUALITY_SHA` below with a reviewed release commit. Keep the same pin
+on the planner and the gate. The pinned gate needs no checkout. If you already use an impact
+graph, [assign and execute nodes](../actions/impact-jobs/README.md) without copying commands.
 
 ## Contract
 
-| Command                                | Purpose                                                        |
-| -------------------------------------- | -------------------------------------------------------------- |
-| `node scripts/incremental-ci.mjs plan` | Select jobs. Writes step outputs.                              |
-| `node scripts/incremental-ci.mjs gate` | Stable required check. Fails unless every selected job passed. |
+| Command                       | Purpose                                                        |
+| ----------------------------- | -------------------------------------------------------------- |
+| `quality ci incremental plan` | Select jobs. Writes step outputs.                              |
+| `quality ci incremental gate` | Stable required check. Fails unless every selected job passed. |
 
 `plan` options: `--config <path>` (default `.github/incremental-ci.json`) and `--full` to run every
 job. `gate` takes no options; it reads the selection from the `plan` job's outputs.
@@ -48,12 +54,15 @@ The planning job id must be `plan`, and `plan` cannot be a configured job.
 | `jobs.<id>.nodes` | see below | Several impact graph nodes, for a job that covers more than one. A nonempty list of unique node ids. Cannot be combined with `node`. Requires `impact`.                                               |
 | `jobs.<id>.name`  | no        | Display name, or every matrix display name, as the Actions API reports it. Defaults to the id. All names must have succeeded in one run for that run to count. Each name must belong to one job only. |
 | `jobs.<id>.fresh` | see below | `true` runs the job on every event and never reuses a result.                                                                                                                                         |
+| `jobs.<id>.needs` | no        | Configured job ids this job consumes. See [Needs](#needs).                                                                                                                                            |
+| `jobs.<id>.lanes` | no        | Matrix lanes reused one by one. Replaces `name`. See [Lanes](#lanes).                                                                                                                                 |
+| `jobs.<id>.steps` | no        | Steps reused one by one. See [Steps](#steps).                                                                                                                                                         |
 | `shared`          | no        | Dependency, toolchain and shared-input globs. A change runs every job.                                                                                                                                |
 | `ignore`          | no        | Globs no job reads. A change to only these runs nothing.                                                                                                                                              |
 | `fullLabels`      | no        | Pull request labels that force every job. Default `["ci:full"]`.                                                                                                                                      |
 | `maxRuns`         | no        | Earlier runs inspected for a reusable success. Default `30`, maximum `100`.                                                                                                                           |
 
-The configuration file, the workflow file and the script itself are always treated as `shared`.
+The configuration file and workflow file are shared inputs, including changes to the Action pin.
 
 Every job must say what it reads, or that it never reuses a result. Give it non-empty `paths`, map
 it with `node` (or `nodes`) to impact nodes that have inputs (their own, their consumers' or their
@@ -78,13 +87,21 @@ Version 5 checks the configuration before looking up earlier results. Use this t
 | `jobs.<id> sets both "node" and "nodes"`                    | Move the `node` id into `nodes` and remove `node`.                                        |
 | `jobs.<id>.nodes must list at least one impact node id`     | List the node ids, or remove `nodes`.                                                     |
 | `jobs.<id>.nodes lists "<node>" twice`                      | Remove the duplicate entry.                                                               |
+| `jobs.<id> sets both "name" and "lanes"`                    | Move each matrix display name into `lanes.<lane>.name` and remove `name`.                 |
+| `jobs.<id>.lanes.<lane> declares no inputs`                 | Add `paths` to the job or the lane, map one to an impact node, or set `fresh: true`.      |
+| `jobs.<id>.steps.<step> declares no inputs`                 | Add `paths` to the job or the step, map one to an impact node, or set `fresh: true`.      |
+| `jobs.<id>.steps.<a> and jobs.<id>.steps.<b> both use`      | Give each workflow step a unique `name:` and list it in `steps.<step>.name`.              |
+| `... needs lists unknown job` or `unknown step`             | Use a configured job id, or a step id of the same job. `plan` is never a configured job.  |
+| `jobs needs form a cycle` or `jobs.<id>.steps needs form`   | Remove the edge that closes the loop shown in the message.                                |
 
 If a job checks both the CLI and site, use `"nodes": ["rust", "site-build"]`. Remove any
 `paths` already covered by those nodes and keep extra globs for files outside the graph.
 Existing single-node jobs can keep `node`.
 
-The `plan` and `gate` commands, their options and their outputs are unchanged, and version 1
-impact graphs are still supported.
+The `plan` and `gate` commands, their options and their existing outputs (`jobs`, `full` and
+`run-<id>`) are unchanged, and version 1 impact graphs are still supported. A configuration
+without `lanes`, `steps` or `needs` selects exactly as before. The new `steps`, `matrix` and
+`selection` outputs are additive. See [Adopting lanes, steps and needs](#adopting-lanes-steps-and-needs).
 
 Globs are matched against repository-relative paths: `*` and `?` stay within one path segment,
 `**` spans segments, and a pattern without wildcards matches that file or everything below that
@@ -94,13 +111,21 @@ directory.
 
 Written to `$GITHUB_OUTPUT`:
 
-| Output     | Value                                                     |
-| ---------- | --------------------------------------------------------- |
-| `jobs`     | JSON object, job id to `true` (run) or `false` (reuse).   |
-| `run-<id>` | `true` or `false` for each job id.                        |
-| `full`     | `true` when every job runs because of a full-run trigger. |
+| Output      | Value                                                                                                                  |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `jobs`      | JSON object, job id to `true` (run) or `false` (reuse). A job with lanes or steps runs when any of them runs.          |
+| `run-<id>`  | `true` or `false` for each job id.                                                                                     |
+| `full`      | `true` when every job runs because of a full-run trigger.                                                              |
+| `steps`     | JSON object for jobs with `steps`: step id to boolean, or lane id to step id to boolean when the job also has `lanes`. |
+| `matrix`    | JSON object for jobs with `lanes`: a strategy matrix, `{"include": [...]}`, of the lanes to run.                       |
+| `selection` | Versioned JSON report (`version: 1`) with `full`, `jobs`, `reasons`, `steps`, `matrix` and per-unit `units` decisions. |
 
-A per-job reason table goes to `$GITHUB_STEP_SUMMARY` and standard output.
+Every value is single-line JSON. Jobs without lanes or steps do not appear in `steps`, `matrix` or
+`selection.units`. Read `selection` from tools, not from shell scripts: its reasons include file names
+from the pull request, so never interpolate them into a `run:` command.
+
+A reason table, with one row per job and one row per lane or step, goes to `$GITHUB_STEP_SUMMARY`
+and standard output.
 
 ### Environment
 
@@ -139,9 +164,7 @@ jobs:
         with:
           persist-credentials: false
       - id: plan
-        run: node scripts/incremental-ci.mjs plan
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+        uses: santi020k/quality/actions/incremental-ci@QUALITY_SHA
 
   lint:
     needs: plan
@@ -167,12 +190,10 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: santi020k/quality/actions/incremental-ci@QUALITY_SHA
         with:
-          persist-credentials: false
-      - run: node scripts/incremental-ci.mjs gate
-        env:
-          INCREMENTAL_CI_NEEDS: ${{ toJSON(needs) }}
+          command: gate
+          needs: ${{ toJSON(needs) }}
 ```
 
 Make only the `CI` gate job a required status check. Its name never changes, it always runs, and
@@ -215,6 +236,10 @@ Otherwise each job is decided on its own:
    or matches no job, `shared` or `ignore` glob (unknown paths run). A comparison reaching
    GitHub's 300-file limit runs the job.
 6. `fresh` jobs always run.
+7. Jobs with `lanes` or `steps` apply rules 1 to 6 to each lane and step separately, with the
+   job's inputs added to each. The job runs when any of them runs.
+8. Configured `needs` are applied last: dependents of anything that runs, then the prerequisites
+   of everything that runs.
 
 Consecutive pushes work because a skipped job is never a success: the next push compares against
 the last commit where the job actually ran and passed, so changes from every intermediate push are
@@ -224,10 +249,211 @@ included. A cancelled run counts only for the jobs that finished successfully be
 
 - Only job conclusions from the Actions API are trusted. Caches, artifacts, commit statuses and
   anything a pull request can write are never consulted.
-- The workflow, the configuration and the script are shared inputs, so a pull request that edits
+- The workflow and configuration are shared inputs, so a pull request that edits
   the selection logic runs every job.
 - Toolchain and dependency files must be listed in `shared`. List every file that changes how a job
   behaves, such as lockfiles, `.nvmrc`, `rust-toolchain.toml`, and shared configuration.
+
+## Lanes, steps and needs
+
+A unit is the smallest result the planner reuses: a job, one lane of a job, or one step of a job
+(in one lane, when the job has both). Each unit needs its own verified success. A placeholder,
+a skipped unit or a success on another head never counts.
+
+The `plan` job exposes the extra outputs to the jobs that read them:
+
+```yaml
+plan:
+  runs-on: ubuntu-latest
+  outputs:
+    jobs: ${{ steps.plan.outputs.jobs }}
+    steps: ${{ steps.plan.outputs.steps }}
+    matrix: ${{ steps.plan.outputs.matrix }}
+  steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - id: plan
+      uses: santi020k/quality/actions/incremental-ci@QUALITY_SHA
+```
+
+### Lanes
+
+List each matrix lane under `lanes` instead of listing display names under `name`:
+
+```json
+{
+  "workflow": "ci.yml",
+  "jobs": {
+    "test": {
+      "paths": ["src/**", "tests/**"],
+      "lanes": {
+        "node20": { "name": "Test (20)", "matrix": { "node": 20 } },
+        "node22": { "name": "Test (22)", "matrix": { "node": 22 }, "paths": ["tests/node22/**"] }
+      }
+    }
+  }
+}
+```
+
+| Field                       | Required | Meaning                                                                               |
+| --------------------------- | -------- | ------------------------------------------------------------------------------------- |
+| `lanes.<lane>.name`         | yes      | The lane's display name as the Actions API reports it. Unique across every job.       |
+| `lanes.<lane>.matrix`       | no       | Matrix values for the lane: strings, numbers or booleans. The key `lane` is reserved. |
+| `lanes.<lane>.paths`        | no       | Globs only this lane reads, added to the job's inputs.                                |
+| `lanes.<lane>.node`/`nodes` | no       | Impact nodes only this lane reads. Requires `impact`.                                 |
+| `lanes.<lane>.fresh`        | no       | `true` runs the lane every time.                                                      |
+
+The planner's `matrix` output becomes the job's matrix. Each entry holds the lane's `matrix`
+values and `lane`, the lane id:
+
+```yaml
+test:
+  needs: plan
+  if: fromJSON(needs.plan.outputs.jobs).test
+  name: Test (${{ matrix.node }})
+  strategy:
+    fail-fast: false
+    matrix: ${{ fromJSON(needs.plan.outputs.matrix).test }}
+  runs-on: ubuntu-latest
+  steps:
+    - run: echo "node ${{ matrix.node }}"
+```
+
+- Give the job an explicit `name:` built from the matrix values, so `lane` never appears in it,
+  and list each resulting name in `lanes.<lane>.name`.
+- The configuration is the source of truth for the lanes. Remove the static matrix from the
+  workflow. Both files are shared inputs, so editing either runs every lane.
+- `fail-fast: false` keeps one failing lane from cancelling the others. With `fail-fast`, the
+  cancelled lanes simply run again on the next push.
+- A lane counts as passed only when its name appears once, with `success`, on that run's head. A
+  failed or cancelled lane is retried. A lane that is missing from a run where other lanes of the
+  job ran was left out of that run's matrix, so the planner looks further back for it, as it does
+  for a skipped job.
+- When the job does not run, `matrix` still lists every lane, so the skipped job stays valid.
+
+### Steps
+
+List the steps that can be reused one by one under `steps`:
+
+```json
+{
+  "workflow": "ci.yml",
+  "jobs": {
+    "check": {
+      "name": "Check",
+      "paths": ["package.json", "pnpm-lock.yaml"],
+      "steps": {
+        "build": { "name": "Build", "paths": ["src/**", "tsconfig.json"] },
+        "unit": { "name": "Unit tests", "paths": ["tests/unit/**"], "needs": ["build"] },
+        "e2e": { "name": "End-to-end tests", "paths": ["tests/e2e/**"], "needs": ["build"] },
+        "lint": { "name": "Lint", "paths": ["src/**", "eslint.config.js"] }
+      }
+    }
+  }
+}
+```
+
+| Field                       | Required | Meaning                                                                                    |
+| --------------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `steps.<step>.name`         | no       | The step's `name:` as the Actions API reports it. Defaults to the step id. Unique per job. |
+| `steps.<step>.paths`        | no       | Globs only this step reads, added to the job's (and lane's) inputs.                        |
+| `steps.<step>.node`/`nodes` | no       | Impact nodes only this step reads. Requires `impact`.                                      |
+| `steps.<step>.fresh`        | no       | `true` runs the step, and so the job, every time.                                          |
+| `steps.<step>.needs`        | no       | Step ids of the same job whose output this step reads. See [Needs](#needs).                |
+
+Each listed step reads its selection from the `steps` output:
+
+```yaml
+check:
+  needs: plan
+  if: fromJSON(needs.plan.outputs.jobs).check
+  name: Check
+  runs-on: ubuntu-latest
+  steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - run: pnpm install --frozen-lockfile
+    - name: Build
+      if: fromJSON(needs.plan.outputs.steps).check.build
+      run: pnpm build
+    - name: Unit tests
+      if: fromJSON(needs.plan.outputs.steps).check.unit
+      run: pnpm test:unit
+    - name: End-to-end tests
+      if: fromJSON(needs.plan.outputs.steps).check.e2e
+      run: pnpm test:e2e
+    - name: Lint
+      if: fromJSON(needs.plan.outputs.steps).check.lint
+      run: pnpm lint
+```
+
+In a job that also has `lanes`, the selection is keyed by lane first:
+`if: fromJSON(needs.plan.outputs.steps).test[matrix.lane].unit`.
+
+- Steps that are not listed, such as checkout and install, run whenever the job runs. They must
+  not read the output of a listed step: a reused step produces nothing in this run.
+- A listed step that reads another listed step's output must name it in `needs`.
+- Keep the step's condition to its selection. Do not add `continue-on-error` or `always()`, and
+  use lanes, not extra conditions, for platform-specific steps.
+- A step counts as passed only when it appears once, with `success`, in the job's record for
+  that run's head, in every lane the unit covers. The record must also explain any failure: if a
+  step that is not listed failed, or the job failed or was cancelled without a listed step
+  failing, every step of that job runs again. A failed listed step is retried alone, together
+  with the steps it needs and the steps that need it. A skipped step looks further back.
+- Duplicate step names in one record are ambiguous and run the step.
+
+### Needs
+
+`jobs.<id>.needs` lists configured job ids. `steps.<step>.needs` lists step ids of the same job,
+and applies within each lane separately.
+
+```json
+{
+  "workflow": "ci.yml",
+  "jobs": {
+    "build": { "paths": ["src/**"] },
+    "unit": { "paths": ["tests/unit/**"], "needs": ["build"] },
+    "e2e": { "paths": ["tests/e2e/**"], "needs": ["build"] },
+    "preview": { "paths": ["deploy/**"], "needs": ["e2e"] }
+  }
+}
+```
+
+- When a prerequisite runs, for any reason (changed inputs, a retry after a failure or
+  cancellation, missing evidence or `fresh`), everything that needs it runs, transitively. In the
+  example a change under `src/` runs all four jobs.
+- When a dependent runs, its prerequisites run too, transitively, because a workflow run cannot
+  read artifacts or files produced by an earlier run. A change under `deploy/` runs `preview`,
+  `e2e` and `build`, but not `unit`.
+- A prerequisite pulled in only to feed a dependent does not rerun its other dependents: a change
+  under `tests/unit/` runs `unit` and `build`, not `e2e`.
+- Job-level needs rerun every lane and step of the affected job.
+- Unknown ids, self-references, duplicates and cycles fail the plan step.
+- Declare only real consumption. The gate already checks every job on its own.
+
+The workflow still declares its own `needs:`. A job that needs another selectable job uses
+`if: ${{ !cancelled() && !failure() && fromJSON(needs.plan.outputs.jobs).unit }}`, so a reused
+prerequisite does not skip it.
+
+The gate is unchanged: it checks job results, and a job's result covers the lanes and steps that
+ran in it.
+
+### Adopting lanes, steps and needs
+
+1. Add `steps` and `matrix` to the `plan` job's `outputs` as shown above.
+2. For a matrix job, replace `"name": ["Test (20)", "Test (22)"]` with `lanes`, give each lane its
+   `name` and `matrix` values, replace the workflow's static matrix with
+   `${{ fromJSON(needs.plan.outputs.matrix).test }}`, and set an explicit job `name:`.
+3. For a job with independent steps, list them under `steps` with their exact `name:` and add the
+   `if:` conditions. Start with steps whose inputs are clearly separate, such as tests and lint.
+4. Add `needs` for build outputs that other steps or jobs consume.
+5. Push the change. It edits the configuration and the workflow, so the first run runs every unit
+   and records the evidence the next push reuses.
+
+Use `quality ci incremental test --fixtures ci/scenarios.json` to verify job, lane and step
+selection. [Offline fixtures](testing-incremental-ci.md) can simulate a single failed step in one lane.
 
 ## Release pull requests
 

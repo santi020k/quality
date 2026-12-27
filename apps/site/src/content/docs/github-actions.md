@@ -484,6 +484,33 @@ matrix lane exactly. Each name must identify a single job.
 }
 ```
 
+Use `needs` to declare dependencies between jobs or between steps in one job.
+If a build fails, its consumers retry with it. If only the browser tests fail,
+Quality selects their build prerequisite without rerunning unrelated consumers.
+
+For individual matrix retries, replace a job's `name` array with `lanes`.
+Give each lane its exact display name and its matrix values. Use `steps` to
+identify checks by their exact step names and inputs. Keep setup steps outside
+the selection so tools and dependencies exist on every selected runner.
+
+### Test before pushing
+
+Quality 5 bundles the planner, gate and fixture runner. These commands need
+Node.js 20 or later. No repository helper script or GitHub token is needed for
+offline tests.
+
+```sh
+quality ci incremental test
+quality ci incremental test --fixtures ci/scenarios.json
+```
+
+The first command runs the built-in examples. The second checks your own
+configuration against [offline scenarios](https://github.com/santi020k/quality/blob/main/docs/testing-incremental-ci.md).
+Include a small follow-up change, a failed check and a shared lockfile change.
+To use the CLI in Actions, run `quality ci incremental plan` with read access
+and `quality ci incremental gate` with the workflow's needs JSON in
+`INCREMENTAL_CI_NEEDS`. The pinned incremental Action exposes the same decisions.
+
 Follow the [plan and gate example](https://github.com/santi020k/quality/blob/main/docs/incremental-ci.md#workflow)
 to connect the jobs. Give the planner read access to Actions and contents.
 Keep the required check name on an always-running gate that depends on the plan

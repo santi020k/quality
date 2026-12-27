@@ -11,6 +11,8 @@
     "Cargo.lock",
     ".github/",
     "scripts/",
+    "actions/impact-jobs/",
+    "actions/incremental-ci/",
     "crates/quality-cli/templates/",
     "install.sh",
     "install.ps1",

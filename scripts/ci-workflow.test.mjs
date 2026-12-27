@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
-import { gate, loadConfig, plan } from "./incremental-ci.mjs";
+import { gate, loadConfig, plan } from "../crates/quality-cli/templates/incremental-ci.mjs";
 
 const repository = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(repository, path), "utf8");
@@ -155,7 +155,7 @@ test("the Affected checks gate always runs and needs every selectable job", () =
   assert.deepEqual(needsOf(gateJob), ["plan", ...Object.keys(ciConfig.jobs)]);
   assert.match(
     gateJob,
-    /INCREMENTAL_CI_NEEDS: \$\{\{ toJSON\(needs\) \}\}\n\s+run: node scripts\/incremental-ci\.mjs gate\n/,
+    /uses: \.\/actions\/incremental-ci\n +with:\n +command: gate\n +needs: \$\{\{ toJSON\(needs\) \}\}\n/,
   );
   assert.doesNotMatch(gateJob, /continue-on-error/);
   // The optional AI review stays outside the required gate and still loads its code from the base.
@@ -188,10 +188,10 @@ test("the gate fails on a missing, failed or unplanned job of the real workflow"
 test("CI runs graph commands instead of copies of them", () => {
   for (const [id, job] of Object.entries(ciRaw.jobs)) {
     if (!job.node) continue;
-    assert.match(ciJobs[id], /run: node scripts\/run-ci-nodes\.mjs "\$JOB_NODES"\n/, id);
+    assert.match(ciJobs[id], /uses: \.\/actions\/impact-jobs\n +with:\n +command: run\n/, id);
     assert.match(
       ciJobs[id],
-      new RegExp(`JOB_NODES: \\$\\{\\{ toJSON\\(fromJSON\\(needs\\.plan\\.outputs\\.nodes\\)\\.${id}\\) \\}\\}`),
+      new RegExp(`nodes: \\$\\{\\{ toJSON\\(fromJSON\\(needs\\.plan\\.outputs\\.nodes\\)\\.${id}\\) \\}\\}`),
     );
     assert.match(ciJobs[id], /QUALITY_CHECK_FAIL_FAST: "true"/);
   }
@@ -206,7 +206,7 @@ test("CI runs graph commands instead of copies of them", () => {
     /scope=\(--base "\$QUALITY_CI_BASE"\)\n +if \[\[ "\$QUALITY_CI_FULL" == true \|\| "\$FORCE_FULL" == true \]\]; then scope=\(--full\); fi\n/g;
   assert.equal(ciJobs.plan.match(scope)?.length, 1);
   assert.match(ciJobs.plan, /pnpm --silent run ci:plan "\$\{scope\[@\]\}" --format json/);
-  assert.match(ciJobs.plan, /run: node scripts\/incremental-ci\.mjs plan\n/);
+  assert.match(ciJobs.plan, /uses: \.\/actions\/incremental-ci\n/);
   assert.match(ciJobs.release, /-- stack check\n/);
   assert.equal(scripts.ci, "cargo run --locked --quiet --package quality -- impact run");
   assert.equal(scripts["ci:plan"], "cargo run --locked --quiet --package quality -- impact plan");
@@ -232,7 +232,7 @@ test("PR workflows keep least privilege, pinned actions and caches", () => {
     for (const reference of workflow.matchAll(/uses: ([^\s.][^\s]*)/g)) assert.ok(pins.has(reference[1]), reference[1]);
     for (const [id, job] of Object.entries(jobs)) {
       assert.equal(/actions: read/.test(job), id === "plan", `${path} ${id}`);
-      assert.equal(/github\.token/.test(job), id === "plan", `${path} ${id}`);
+      assert.doesNotMatch(job, /github\.token/, `${path} ${id}`);
       assert.equal(/secrets\./.test(job), id === "review", `${path} ${id}`);
       assert.equal(/: write/.test(job), id === "review", `${path} ${id}`);
       for (const checkout of job.matchAll(/uses: actions\/checkout@.*\n(?: {8}.*\n)*/g)) {
@@ -274,7 +274,12 @@ test("the plan step combines job reuse with the selected graph nodes", async (t)
   await mkdir(bin);
   await writeFile(join(bin, "pnpm"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$FAKE_ARGS"\ncat "$FAKE_PLAN"\n');
   await chmod(join(bin, "pnpm"), 0o755);
-  const script = stepScript(ciJobs.plan, "Plan affected checks");
+  const action = read("actions/impact-jobs/action.yml");
+  assert.match(ciJobs.plan, /uses: \.\/actions\/impact-jobs\n +with:\n +command: select/);
+  assert.match(ciJobs.plan, /jobs: \$\{\{ steps\.reuse\.outputs\.jobs \}\}/);
+  const select = action.match(/run: (node .*select\.mjs.*)/)?.[1];
+  assert.ok(select);
+  const script = stepScript(ciJobs.plan, "Plan affected checks") + select;
   const everyJob = Object.fromEntries(Object.keys(ciConfig.jobs).map((id) => [id, true]));
   const runPlan = async ({ selected, reuse = everyJob, full: fullScope = "false", force = "false" }) => {
     const paths = Object.fromEntries(
@@ -297,7 +302,10 @@ test("the plan step combines job reuse with the selected graph nodes", async (t)
         QUALITY_CI_BASE: "b".repeat(40),
         QUALITY_CI_FULL: fullScope,
         FORCE_FULL: force,
-        REUSE_JOBS: JSON.stringify(reuse),
+        JOBS: JSON.stringify(reuse),
+        GITHUB_ACTION_PATH: resolve(repository, "actions/impact-jobs"),
+        PLAN: join(directory, "quality-impact-plan.json"),
+        CONFIG: ".github/incremental-ci.json",
         RUNNER_TEMP: directory,
       },
       encoding: "utf8",
@@ -346,6 +354,9 @@ test("the plan step combines job reuse with the selected graph nodes", async (t)
   const prerequisite = await runPlan({ selected: ["rust", ...always] });
   assert.deepEqual(prerequisite.outputs.nodes.rust, ["rust"]);
 
+  const missing = await runPlan({ selected: ["rust"] });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /Missing mandatory node/);
   const drift = await runPlan({ selected: ["ghost", ...always] });
   assert.notEqual(drift.status, 0);
   assert.match(drift.stderr, /Each selected graph node needs exactly one CI job: ghost/);
@@ -355,6 +366,8 @@ test("the graph runner executes a job's nodes in order and stops on the first fa
   const directory = await mkdtemp(join(tmpdir(), "quality-ci-nodes-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, "nested"));
+  await mkdir(join(directory, ".github"));
+  await writeFile(join(directory, ".github/incremental-ci.json"), JSON.stringify({ impact: "quality-impact.json" }));
   const log = join(directory, "log");
   const step = (text) => ({ command: "sh", args: ["-c", `${text} >> "$LOG"`] });
   await writeFile(
@@ -369,7 +382,7 @@ test("the graph runner executes a job's nodes in order and stops on the first fa
       },
     }),
   );
-  const script = resolve(repository, "scripts/run-ci-nodes.mjs");
+  const script = resolve(repository, "actions/impact-jobs/run.mjs");
   const runNodes = async (nodes) => {
     await writeFile(log, "");
     const result = spawnSync(process.execPath, [script, JSON.stringify(nodes)], {
@@ -389,6 +402,9 @@ test("the graph runner executes a job's nodes in order and stops on the first fa
   assert.equal(failed.status, 3);
   assert.equal(failed.log, "first\n");
 
+  const duplicate = await runNodes(["first", "first"]);
+  assert.notEqual(duplicate.status, 0);
+  assert.equal(duplicate.log, "");
   const unknown = await runNodes(["ghost"]);
   assert.notEqual(unknown.status, 0);
   assert.match(unknown.stderr, /Unknown graph node ghost/);
@@ -444,7 +460,12 @@ function mockApi(config, runs) {
   for (const { id, sha, conclusions, changed } of runs) {
     responses[`${prefix}/actions/runs/${id}/jobs?filter=latest&per_page=100`] = {
       total_count: Object.keys(conclusions).length,
-      jobs: Object.entries(conclusions).map(([name, conclusion]) => ({ name, conclusion, head_sha: sha })),
+      jobs: Object.entries(conclusions).map(([name, conclusion]) => ({
+        name,
+        conclusion,
+        head_sha: sha,
+        steps: Object.values(config.jobs.test?.steps ?? {}).map((step) => ({ name: step.name, conclusion })),
+      })),
     };
     if (changed) {
       responses[`${prefix}/compare/${sha}...${head}`] = {
@@ -469,7 +490,7 @@ function planFor(config, { changed, conclusions = conclusionsFor(config), runs, 
   const inputs = [
     config === ciConfig ? ".github/incremental-ci.json" : ".github/platform-compatibility-ci.json",
     `.github/workflows/${config.workflow}`,
-    "scripts/incremental-ci.mjs",
+    "crates/quality-cli/templates/incremental-ci.mjs",
   ];
   const api = mockApi(config, runs ?? [{ id: 800, sha: previous, conclusions, changed }]);
   return plan({ config, context, api, inputs });
@@ -513,7 +534,7 @@ test("CI reruns every job after a shared or unclassified change", async () => {
       "quality-impact.json",
       ".github/incremental-ci.json",
       ".github/workflows/ci.yml",
-      "scripts/incremental-ci.mjs",
+      "crates/quality-cli/templates/incremental-ci.mjs",
       "action.yml",
     ].map(async (file) => {
       const result = await planFor(ciConfig, { changed: [file] });
@@ -565,21 +586,30 @@ test("CI runs every job on manual runs, full labels, first runs and unreadable h
 });
 
 test("Platform Compatibility reuses its matrix with a gate of its own", () => {
-  const lanes = platformWorkflow.match(/^ {8}os: \[(.+)\]$/m)?.[1].split(", ");
+  const lanes = Object.values(platformConfig.jobs.test.lanes).map((lane) => lane.matrix.os);
+  assert.deepEqual(lanes, ["ubuntu-22.04", "xcode-27", "windows-2022"]);
   assert.deepEqual(platformConfig.jobs.test.names, lanes);
+  assert.match(platformJobs.test, /matrix: \$\{\{ fromJSON\(needs\.plan\.outputs\.matrix\)\.test \}\}/);
+  for (const [key, step] of Object.entries(platformConfig.jobs.test.steps)) {
+    assert.ok(
+      platformJobs.test.includes(
+        `name: ${step.name}\n        if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].${key}\n`,
+      ),
+    );
+  }
   assert.match(platformJobs.test, /^ {4}name: \$\{\{ matrix\.os \}\}\n/m);
   assert.deepEqual(needsOf(platformJobs.test), ["plan"]);
   assert.match(platformJobs.test, /^ {4}if: fromJSON\(needs\.plan\.outputs\.jobs\)\.test\n/m);
   assert.match(
     platformJobs.plan,
-    /run: node scripts\/incremental-ci\.mjs plan --config \.github\/platform-compatibility-ci\.json\n/,
+    /uses: \.\/actions\/incremental-ci\n +with:\n +config: \.github\/platform-compatibility-ci\.json\n/,
   );
   assert.match(platformJobs.gate, /^ {4}name: Platform compatibility\n/m);
   assert.match(platformJobs.gate, /^ {4}if: always\(\)\n/m);
   assert.deepEqual(needsOf(platformJobs.gate), ["plan", "test"]);
   assert.match(
     platformJobs.gate,
-    /INCREMENTAL_CI_NEEDS: \$\{\{ toJSON\(needs\) \}\}\n\s+run: node scripts\/incremental-ci\.mjs gate\n/,
+    /uses: \.\/actions\/incremental-ci\n +with:\n +command: gate\n +needs: \$\{\{ toJSON\(needs\) \}\}\n/,
   );
 
   // Every input that reruns the matrix also starts the workflow.
@@ -589,16 +619,14 @@ test("Platform Compatibility reuses its matrix with a gate of its own", () => {
     .split("\n")
     .filter((line) => line.startsWith("      - "))
     .map((line) => line.slice(8).replace(/^"|"$/g, ""));
-  for (const path of [
+  const paths = [
     ...platformConfig.jobs.test.paths,
-    ...platformConfig.shared,
-    ".github/platform-compatibility-ci.json",
-    platformPath,
-    "scripts/incremental-ci.mjs",
-  ]) {
+    ...Object.values(platformConfig.jobs.test.steps).flatMap((step) => step.paths),
+  ];
+  for (const path of [...paths, ...platformConfig.shared, ".github/platform-compatibility-ci.json", platformPath]) {
     assert.ok(triggers.includes(path), path);
   }
-  for (const path of platformConfig.jobs.test.paths.filter((item) => !item.includes("*"))) {
+  for (const path of paths.filter((item) => !item.includes("*"))) {
     assert.ok(existsSync(resolve(repository, path)), path);
   }
   for (const command of [
@@ -634,6 +662,9 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
     conclusions: conclusionsFor(platformConfig, { "windows-2022": "failure" }),
   });
   assert.deepEqual(failedLane.jobs, { test: true });
+  assert.deepEqual(failedLane.matrix.test.include, [{ lane: "windows", os: "windows-2022" }]);
+  const launcher = await planFor(platformConfig, { changed: ["install.ps1"] });
+  assert.deepEqual(launcher.steps.test.linux, { cli: false, action: false, launcher: true, types: false });
   // GitHub reports a matrix skipped by its condition once, under the job id.
   const skipped = await planFor(platformConfig, {
     runs: [
@@ -647,5 +678,8 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
   });
   assert.deepEqual(skipped.jobs, { test: false });
   const manual = await planFor(platformConfig, { context: prContext({ eventName: "workflow_dispatch" }), runs: [] });
-  assert.deepEqual(manual, { full: true, jobs: { test: true }, reasons: manual.reasons });
+  assert.equal(manual.full, true);
+  assert.deepEqual(manual.jobs, { test: true });
+  assert.equal(manual.matrix.test.include.length, 3);
+  assert.ok(Object.values(manual.steps.test).every((steps) => Object.values(steps).every(Boolean)));
 });

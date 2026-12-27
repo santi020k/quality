@@ -92,6 +92,20 @@ function stringList(value, field, jobs) {
 
 /** Validates fixture scenarios against the configuration's job ids. */
 export function loadScenarios(raw, config) {
+  const units = new Set();
+  for (const [job, spec] of Object.entries(config.jobs)) {
+    if (!spec.lanes && !spec.steps) continue;
+    for (const lane of spec.lanes ? Object.keys(spec.lanes) : [""]) {
+      for (const step of spec.steps ? Object.keys(spec.steps) : [""]) {
+        units.add([job, lane, step].filter(Boolean).join("."));
+      }
+    }
+  }
+  const unitList = (value, label) => {
+    const list = stringList(value, label);
+    for (const id of list) if (!units.has(id)) throw new FixtureError(`${label} names unknown lane or step ${id}.`);
+    return list;
+  };
   if (!isObject(raw)) throw new FixtureError("Fixtures must be an object.");
   rejectUnknownKeys(raw, ["$comment", "scenarios"], "Fixtures");
   if (!Array.isArray(raw.scenarios) || raw.scenarios.length === 0) {
@@ -105,7 +119,7 @@ export function loadScenarios(raw, config) {
     if (names.has(name)) throw new FixtureError(`Scenario "${name}" is defined twice.`);
     names.add(name);
     const field = `Scenario "${name}"`;
-    rejectUnknownKeys(scenario, ["name", "changed", "failed", "run"], field);
+    rejectUnknownKeys(scenario, ["name", "changed", "failed", "run", "failedUnits", "runUnits"], field);
     const changed = stringList(scenario.changed, `${field} changed`);
     if (changed.length === 0) throw new FixtureError(`${field} changed must list at least one path.`);
     for (const path of changed) {
@@ -118,6 +132,8 @@ export function loadScenarios(raw, config) {
       name,
       changed,
       failed: stringList(scenario.failed ?? [], `${field} failed`, config.jobs),
+      failedUnits: unitList(scenario.failedUnits ?? [], `${field} failedUnits`),
+      runUnits: scenario.runUnits === undefined ? undefined : unitList(scenario.runUnits, `${field} runUnits`),
       run: stringList(scenario.run, `${field} run`, config.jobs),
     };
   });
@@ -128,11 +144,23 @@ export function loadScenarios(raw, config) {
 function syntheticApi(config, scenario) {
   const prefix = `/repos/${repository}`;
   const jobs = Object.entries(config.jobs).flatMap(([id, job]) =>
-    job.names.map((name) => ({
-      name,
-      conclusion: scenario.failed.includes(id) ? "failure" : "success",
-      head_sha: previous,
-    })),
+    job.names.map((name) => {
+      const lane = Object.keys(job.lanes ?? {}).find((key) => job.lanes[key].name === name);
+      const failed = (step) =>
+        scenario.failed.includes(id) || scenario.failedUnits?.includes([id, lane, step].filter(Boolean).join("."));
+      const steps = Object.entries(job.steps ?? {}).map(([key, step]) => ({
+        name: step.name,
+        conclusion: failed(key) ? "failure" : "success",
+        status: "completed",
+      }));
+      return {
+        name,
+        conclusion: failed() || steps.some((step) => step.conclusion === "failure") ? "failure" : "success",
+        steps,
+        status: "completed",
+        head_sha: previous,
+      };
+    }),
   );
   const run = {
     id: 1,
@@ -177,6 +205,14 @@ export async function runScenario({ config, inputs = [], scenario }) {
   let problem = "";
   if (result.full) problem = `the planner fell back to a full run: ${Object.values(result.reasons)[0]}`;
   else if (actual.join() !== expected.join()) problem = "the selected jobs differ";
+  if (!problem && scenario.runUnits) {
+    const selected = Object.entries(result.units).flatMap(([id, units]) =>
+      units.filter((unit) => unit.run).map((unit) => [id, unit.lane, unit.step].filter(Boolean).join(".")),
+    );
+    if (selected.sort().join() !== [...scenario.runUnits].sort().join()) {
+      problem = `expected units [${scenario.runUnits.join(", ")}], got [${selected.join(", ")}]`;
+    }
+  }
   return { name: scenario.name, passed: !problem, problem, expected, actual, reasons: result.reasons };
 }
 

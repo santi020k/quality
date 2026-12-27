@@ -575,9 +575,32 @@ missing analyzers, skipped checks and truncated output, including findings from
 a successful process. The summary separates baselined findings from unchanged
 tasks. Use a structured parser for tools that otherwise print prose.
 
+Quality 5 shares worker slots between concurrent checks and other Quality
+runs on the same machine. The default budget comes from available processors.
+Use `QUALITY_MACHINE_JOBS` to set the pool size and `QUALITY_JOB_BUDGET` to
+cap one run. Nested checks inherit their parent's share. If every slot is
+busy, a check can start with one worker to avoid blocking another check.
+
 `quality check --jobs 2 --job-budget 6` allows two analyzers and gives each up
 to three workers through `CARGO_BUILD_JOBS`, `TURBO_CONCURRENCY` and
-`VITEST_MAX_WORKERS`. A lower positive numeric limit wins. These are requests
+`VITEST_MAX_WORKERS`. Stricter caller and task limits win. These are requests
 to nested tools. Their own command-line overrides and other process pools may
 still consume additional resources. The GitHub Action accepts `strict: "true"`
 and `job-budget: "6"`. Strict mode replaces the Action's severity thresholds.
+
+## Generate a readiness policy
+
+Run `quality ci readiness --workflow .github/workflows/ci.yml` to preview a
+policy. Review the notes for conditional jobs and names that depend on runtime
+values. Add `--write` to save the policy to `quality-readiness.json`.
+See [readiness generation](https://github.com/santi020k/quality/blob/main/docs/readiness-generation.md)
+for multiple workflows and the limits of static analysis.
+
+## Diagnose intermittent failures
+
+Run `quality ci flaky --history history.json` on the samples from release
+validation. A test reporter can include `cause` in its JSON lines to identify
+an assertion failure, timeout or resource shortage. Quality records its own
+command timeouts automatically. An infrastructure failure still fails validation.
+See [worker budgets and failure causes](https://github.com/santi020k/quality/blob/main/docs/resource-budgets.md)
+for examples.

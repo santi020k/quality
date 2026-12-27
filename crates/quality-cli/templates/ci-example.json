@@ -1,0 +1,10 @@
+{
+  "workflow": "ci.yml",
+  "shared": ["pnpm-lock.yaml"],
+  "ignore": ["docs/**"],
+  "jobs": {
+    "web": { "paths": ["web/**"] },
+    "api": { "paths": ["api/**"] },
+    "audit": { "fresh": true }
+  }
+}

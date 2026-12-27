@@ -8,6 +8,10 @@ const commitPattern = /^[0-9a-f]{40}$/u;
 const jobIdPattern = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
 const compareFileLimit = 300;
 const planJob = "plan";
+// The planner adds this key to every matrix entry so step conditions can read matrix.lane.
+const laneKey = "lane";
+
+const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 export function globToRegExp(pattern) {
   const escapePattern = (text) => text.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
@@ -138,8 +142,12 @@ function impactGraph(graph, path) {
   };
 }
 
+function isUnitId(id) {
+  return jobIdPattern.test(id) && !Object.hasOwn(Object.prototype, id);
+}
+
 function isSelectableId(id) {
-  return jobIdPattern.test(id) && id !== planJob && !Object.hasOwn(Object.prototype, id);
+  return isUnitId(id) && id !== planJob;
 }
 
 function matchesImpact(inputs, file) {
@@ -173,6 +181,131 @@ function mappedNodes(job, id, impact) {
   return { ids, inputs, fresh };
 }
 
+// The inputs of a job, lane or step. label is the path below "jobs." used in messages.
+function unitSource(source, label, impact) {
+  if (source.fresh !== undefined && typeof source.fresh !== "boolean")
+    throw new Error(`jobs.${label}.fresh must be a boolean.`);
+  const { ids, inputs, fresh } = mappedNodes(source, label, impact);
+  return { nodeIds: ids, inputs: [...inputs], paths: globList(source.paths, `jobs.${label}.paths`), fresh };
+}
+
+function requireInputs(label, { nodeIds, paths, inputs, fresh }) {
+  if (fresh === true || paths.length > 0 || inputs.length > 0) return;
+  const target =
+    nodeIds.length === 1 ? `impact node ${nodeIds[0]}, which has` : `impact nodes ${nodeIds.join(", ")}, which have`;
+  throw new Error(
+    nodeIds.length > 0
+      ? `jobs.${label} maps to ${target} no inputs, so a reused result could hide a regression. ` +
+          `Add inputs to the node, add "paths" to the job, or set "fresh": true to run it every time.`
+      : `jobs.${label} declares no inputs, so a reused result could hide a regression. ` +
+          `Add "paths" with the globs it reads, map it to an impact node with "node", or set "fresh": true to run it every time.`,
+  );
+}
+
+function storedSource({ paths, fresh, inputs, nodeIds }) {
+  return { paths, fresh, ...(nodeIds.length > 0 && { inputs }) };
+}
+
+function needsList(value, field) {
+  const list = stringList(value, field, []);
+  const seen = new Set();
+  for (const id of list) {
+    if (seen.has(id)) throw new Error(`${field} lists "${id}" twice. Remove the duplicate.`);
+    seen.add(id);
+  }
+  return list;
+}
+
+// entries maps each id to the ids it needs. Rejects unknown ids, self references and cycles.
+function checkNeeds(entries, field, kind) {
+  for (const [id, needs] of entries) {
+    for (const need of needs) {
+      if (need === id) throw new Error(`${field}.${id}.needs lists itself.`);
+      if (!entries.has(need)) throw new Error(`${field}.${id}.needs lists unknown ${kind} "${need}".`);
+    }
+  }
+  const state = new Map();
+  const visit = (id, path) => {
+    if (state.get(id) === "done") return;
+    if (state.get(id) === "visiting") {
+      throw new Error(`${field} needs form a cycle: ${[...path.slice(path.indexOf(id)), id].join(" -> ")}.`);
+    }
+    state.set(id, "visiting");
+    for (const need of entries.get(id)) visit(need, [...path, id]);
+    state.set(id, "done");
+  };
+  for (const id of entries.keys()) visit(id, []);
+}
+
+function matrixValues(value, field) {
+  if (value === undefined) return {};
+  if (!isObject(value)) throw new Error(`${field}.matrix must be an object of matrix values.`);
+  for (const [key, item] of Object.entries(value)) {
+    if (key === laneKey) throw new Error(`${field}.matrix cannot set "${laneKey}"; the planner adds it.`);
+    if (!isUnitId(key)) throw new Error(`${field}.matrix key "${key}" is not a valid matrix key.`);
+    if (typeof item !== "string" && typeof item !== "boolean" && !(typeof item === "number" && Number.isFinite(item)))
+      throw new Error(`${field}.matrix.${key} must be a string, number or boolean.`);
+  }
+  return { ...value };
+}
+
+function parseLanes(raw, id, impact) {
+  if (!isObject(raw) || Object.keys(raw).length === 0) {
+    throw new Error(`jobs.${id}.lanes must map at least one lane id.`);
+  }
+  const lanes = new Map();
+  for (const [laneId, lane] of Object.entries(raw)) {
+    const label = `${id}.lanes.${laneId}`;
+    if (!isUnitId(laneId)) throw new Error(`"${laneId}" in jobs.${id}.lanes is not a valid lane id.`);
+    if (!isObject(lane)) throw new Error(`jobs.${label} must be an object.`);
+    rejectUnknownKeys(lane, ["name", "matrix", "paths", "fresh", "node", "nodes"], `jobs.${label}`);
+    if (typeof lane.name !== "string" || lane.name.trim().length === 0) {
+      throw new Error(`jobs.${label}.name must be the lane's display name as the Actions API reports it.`);
+    }
+    const matrix = matrixValues(lane.matrix, `jobs.${label}`);
+    lanes.set(laneId, { name: lane.name, matrix, ...unitSource(lane, label, impact) });
+  }
+  return lanes;
+}
+
+function parseSteps(raw, id, impact) {
+  if (!isObject(raw) || Object.keys(raw).length === 0) {
+    throw new Error(`jobs.${id}.steps must map at least one step id.`);
+  }
+  const steps = new Map();
+  const owners = new Map();
+  for (const [stepId, step] of Object.entries(raw)) {
+    const label = `${id}.steps.${stepId}`;
+    if (!isUnitId(stepId)) throw new Error(`"${stepId}" in jobs.${id}.steps is not a valid step id.`);
+    if (!isObject(step)) throw new Error(`jobs.${label} must be an object.`);
+    rejectUnknownKeys(step, ["name", "paths", "fresh", "node", "nodes", "needs"], `jobs.${label}`);
+    const name = step.name ?? stepId;
+    if (typeof name !== "string" || name.trim().length === 0) throw new Error(`jobs.${label}.name is empty.`);
+    const owner = owners.get(name);
+    if (owner !== undefined) {
+      throw new Error(
+        `jobs.${id}.steps.${stepId} and jobs.${id}.steps.${owner} both use the step name "${name}", ` +
+          `so their results cannot be told apart. Give each step a unique name.`,
+      );
+    }
+    owners.set(name, stepId);
+    const needs = needsList(step.needs, `jobs.${label}.needs`);
+    steps.set(stepId, { name, needs, ...unitSource(step, label, impact) });
+  }
+  checkNeeds(new Map(Array.from(steps, ([stepId, step]) => [stepId, step.needs])), `jobs.${id}.steps`, "step");
+  return steps;
+}
+
+function combineSources(...sources) {
+  const present = sources.filter(Boolean);
+  return {
+    nodeIds: present.flatMap((source) => source.nodeIds),
+    paths: present.flatMap((source) => source.paths),
+    inputs: present.flatMap((source) => source.inputs),
+    fresh: present.some((source) => source.fresh),
+  };
+}
+
 export function loadConfig(raw, graph) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Configuration must be an object.");
   rejectUnknownKeys(
@@ -193,10 +326,18 @@ export function loadConfig(raw, graph) {
   for (const [id, job] of Object.entries(raw.jobs)) {
     if (!isSelectableId(id)) throw new Error(`"${id}" is not a selectable job id.`);
     if (!job || typeof job !== "object" || Array.isArray(job)) throw new Error(`jobs.${id} must be an object.`);
-    rejectUnknownKeys(job, ["name", "paths", "fresh", "node", "nodes"], `jobs.${id}`);
+    rejectUnknownKeys(job, ["name", "paths", "fresh", "node", "nodes", "needs", "lanes", "steps"], `jobs.${id}`);
     if (job.fresh !== undefined && typeof job.fresh !== "boolean")
       throw new Error(`jobs.${id}.fresh must be a boolean.`);
-    const names = typeof job.name === "string" ? [job.name] : stringList(job.name, `jobs.${id}.name`, [id]);
+    if (job.lanes !== undefined && job.name !== undefined) {
+      throw new Error(
+        `jobs.${id} sets both "name" and "lanes". Move each display name to jobs.${id}.lanes.<lane>.name.`,
+      );
+    }
+    const lanes = job.lanes === undefined ? undefined : parseLanes(job.lanes, id, impact);
+    let names;
+    if (lanes) names = Array.from(lanes.values(), (lane) => lane.name);
+    else names = typeof job.name === "string" ? [job.name] : stringList(job.name, `jobs.${id}.name`, [id]);
     if (names.length === 0 || names.some((name) => name.trim().length === 0))
       throw new Error(`jobs.${id}.name is empty.`);
     for (const name of names) {
@@ -210,28 +351,35 @@ export function loadConfig(raw, graph) {
       }
       owners.set(name, id);
     }
-    const { ids: nodeIds, inputs, fresh } = mappedNodes(job, id, impact);
-    const paths = globList(job.paths, `jobs.${id}.paths`);
-    if (!fresh && paths.length === 0 && inputs.size === 0) {
-      const target =
-        nodeIds.length === 1
-          ? `impact node ${nodeIds[0]}, which has`
-          : `impact nodes ${nodeIds.join(", ")}, which have`;
-      throw new Error(
-        nodeIds.length > 0
-          ? `jobs.${id} maps to ${target} no inputs, so a reused result could hide a regression. ` +
-              `Add inputs to the node, add "paths" to the job, or set "fresh": true to run it every time.`
-          : `jobs.${id} declares no inputs, so a reused result could hide a regression. ` +
-              `Add "paths" with the globs it reads, map it to an impact node with "node", or set "fresh": true to run it every time.`,
-      );
+    const own = unitSource(job, id, impact);
+    const steps = job.steps === undefined ? undefined : parseSteps(job.steps, id, impact);
+    const needs = needsList(job.needs, `jobs.${id}.needs`);
+    if (!lanes && !steps) requireInputs(id, own);
+    for (const [laneId, lane] of lanes ?? [[undefined, undefined]]) {
+      for (const [stepId, step] of steps ?? [[undefined, undefined]]) {
+        if (lane === undefined && step === undefined) continue;
+        const label =
+          stepId === undefined
+            ? `${id}.lanes.${laneId}`
+            : `${id}.steps.${stepId}${laneId === undefined ? "" : ` (lane ${laneId})`}`;
+        requireInputs(label, combineSources(own, lane, step));
+      }
     }
+    const storedLane = (lane) => ({ name: lane.name, matrix: lane.matrix, ...storedSource(lane) });
+    const storedStep = (step) => ({
+      name: step.name,
+      ...storedSource(step),
+      ...(step.needs.length > 0 && { needs: step.needs }),
+    });
     jobs[id] = {
       names,
-      paths,
-      fresh,
-      ...(nodeIds.length > 0 && { inputs: [...inputs] }),
+      ...storedSource(own),
+      ...(needs.length > 0 && { needs }),
+      ...(lanes && { lanes: Object.fromEntries(Array.from(lanes, ([key, lane]) => [key, storedLane(lane)])) }),
+      ...(steps && { steps: Object.fromEntries(Array.from(steps, ([key, step]) => [key, storedStep(step)])) }),
     };
   }
+  checkNeeds(new Map(Object.entries(jobs).map(([id, job]) => [id, job.needs ?? []])), "jobs", "job");
   const maxRuns = raw.maxRuns ?? 30;
   if (!Number.isSafeInteger(maxRuns) || maxRuns < 1 || maxRuns > 100) throw new Error("maxRuns must be 1 to 100.");
   return {
@@ -263,13 +411,136 @@ export function pullRequestContext(env, event) {
   };
 }
 
+// A unit is the smallest reusable result: a whole job, one matrix lane, or one step (in one lane).
+function unitKey(job, lane, step) {
+  return JSON.stringify([job, lane ?? null, step ?? null]);
+}
+
+function configUnits(config) {
+  return Object.entries(config.jobs).flatMap(([id, job]) => {
+    const lanes = job.lanes ? Object.entries(job.lanes) : [[undefined, undefined]];
+    const steps = job.steps ? Object.entries(job.steps) : [[undefined, undefined]];
+    return lanes.flatMap(([laneId, lane]) =>
+      steps.map(([stepId, step]) => ({
+        key: unitKey(id, laneId, stepId),
+        job: id,
+        lane: laneId,
+        step: stepId,
+        names: lane ? [lane.name] : job.names,
+        stepName: step?.name,
+        paths: [...job.paths, ...(lane?.paths ?? []), ...(step?.paths ?? [])],
+        inputs: [...(job.inputs ?? []), ...(lane?.inputs ?? []), ...(step?.inputs ?? [])],
+        fresh: [job.fresh, lane?.fresh, step?.fresh].includes(true),
+      })),
+    );
+  });
+}
+
+function unitKind(unit) {
+  if (unit.step !== undefined) return "step";
+  return unit.lane === undefined ? "job" : "lane";
+}
+
+function unitName(unit) {
+  if (unit.step === undefined) return unit.lane === undefined ? `job ${unit.job}` : `lane ${unit.lane}`;
+  return unit.lane === undefined ? `step ${unit.step}` : `step ${unit.step} in lane ${unit.lane}`;
+}
+
+function shapeResult(config, units, decisions, full) {
+  const jobs = {};
+  const reasons = {};
+  const steps = {};
+  const matrix = {};
+  const details = {};
+  const runs = (key) => decisions.get(key).run;
+  for (const [id, job] of Object.entries(config.jobs)) {
+    const own = units.filter((unit) => unit.job === id);
+    const chosen = own.filter((unit) => runs(unit.key));
+    jobs[id] = chosen.length > 0;
+    const distinct = new Set(own.map((unit) => decisions.get(unit.key).reason));
+    if (distinct.size === 1) reasons[id] = [...distinct][0];
+    else if (chosen.length > 0) reasons[id] = `Runs ${chosen.map(unitName).join(", ")}.`;
+    else {
+      const kinds = [job.lanes && "lane", job.steps && "step"].filter(Boolean).join(" and ");
+      reasons[id] = `Reuses every ${kinds}; each passed earlier and no input changed.`;
+    }
+    if (!job.lanes && !job.steps) continue;
+    details[id] = own.map((unit) => ({
+      ...(unit.lane !== undefined && { lane: unit.lane }),
+      ...(unit.step !== undefined && { step: unit.step }),
+      run: runs(unit.key),
+      reason: decisions.get(unit.key).reason,
+    }));
+    const laneIds = Object.keys(job.lanes ?? {});
+    if (job.steps) {
+      const stepIds = Object.keys(job.steps);
+      const stepMap = (lane) => Object.fromEntries(stepIds.map((step) => [step, runs(unitKey(id, lane, step))]));
+      steps[id] = job.lanes ? Object.fromEntries(laneIds.map((lane) => [lane, stepMap(lane)])) : stepMap(undefined);
+    }
+    if (job.lanes) {
+      const selected = laneIds.filter((lane) => own.some((unit) => unit.lane === lane && runs(unit.key)));
+      // A skipped job still needs a valid matrix, so an unselected job lists every lane.
+      const listed = selected.length > 0 ? selected : laneIds;
+      matrix[id] = { include: listed.map((lane) => ({ ...job.lanes[lane].matrix, [laneKey]: lane })) };
+    }
+  }
+  return { full, jobs, reasons, steps, matrix, units: details };
+}
+
 function everyJob(config, reason, full) {
-  const ids = Object.keys(config.jobs);
-  return {
-    full,
-    jobs: Object.fromEntries(ids.map((id) => [id, true])),
-    reasons: Object.fromEntries(ids.map((id) => [id, reason])),
+  const units = configUnits(config);
+  return shapeResult(config, units, new Map(units.map((unit) => [unit.key, { run: true, reason }])), full);
+}
+
+// "A needs B": when B runs, A runs (its input changed); when A runs, B runs (A consumes B's output in
+// this run). Prerequisites pulled in only to feed a dependent do not rerun their other dependents.
+function propagateNeeds(config, units, decisions) {
+  const byKey = new Map(units.map((unit) => [unit.key, unit]));
+  const runs = (key) => decisions.get(key).run;
+  const force = (key, reason) => {
+    if (runs(key)) return false;
+    decisions.set(key, { run: true, reason });
+    return true;
   };
+  const jobUnits = (id) => units.filter((unit) => unit.job === id);
+  // Forces every unit of a job. Returns whether anything changed, so the walk continues from it.
+  const forceJob = (id, reason) => {
+    let changed = false;
+    for (const unit of jobUnits(id)) if (force(unit.key, reason)) changed = true;
+    return changed;
+  };
+  const walk = (start, next) => {
+    const queue = [...start];
+    while (queue.length > 0) queue.push(...next(queue.shift()));
+  };
+  const stepEdges = (id, lane, step, direction) => {
+    const steps = config.jobs[id].steps;
+    const ids =
+      direction === "needs"
+        ? (steps[step].needs ?? [])
+        : Object.keys(steps).filter((other) => (steps[other].needs ?? []).includes(step));
+    return ids.map((other) => byKey.get(unitKey(id, lane, other)));
+  };
+  const stepUnits = () => units.filter((unit) => unit.step !== undefined && runs(unit.key));
+  walk(stepUnits(), (unit) =>
+    stepEdges(unit.job, unit.lane, unit.step, "dependents").filter((dependent) =>
+      force(dependent.key, `Needs ${unitName(unit)}, which runs.`),
+    ),
+  );
+  const runningJobs = () => Object.keys(config.jobs).filter((id) => jobUnits(id).some((unit) => runs(unit.key)));
+  walk(runningJobs(), (id) =>
+    Object.keys(config.jobs)
+      .filter((other) => (config.jobs[other].needs ?? []).includes(id))
+      .filter((other) => forceJob(other, `Needs job ${id}, which runs.`)),
+  );
+  walk(runningJobs(), (id) =>
+    (config.jobs[id].needs ?? []).filter((other) => forceJob(other, `The job ${id} needs it and runs.`)),
+  );
+  walk(stepUnits(), (unit) =>
+    stepEdges(unit.job, unit.lane, unit.step, "needs").filter((prerequisite) =>
+      force(prerequisite.key, `The ${unitName(unit)} needs it and runs.`),
+    ),
+  );
 }
 
 // inputs: implicit shared files (the configuration, the workflow and this script).
@@ -341,20 +612,15 @@ async function selectJobs({ config, context, api, inputs }) {
     .sort((left, right) => right.id - left.id)
     .slice(0, config.maxRuns);
 
-  const ids = Object.keys(config.jobs);
-  const jobs = {};
-  const reasons = {};
+  const units = configUnits(config);
+  const decisions = new Map();
   const baselines = new Map();
-  const pending = new Set();
-  for (const id of ids) {
-    if (config.jobs[id].fresh) {
-      jobs[id] = true;
-      reasons[id] = "Fresh jobs always run.";
-    } else {
-      pending.add(id);
-    }
+  const pending = new Map();
+  for (const unit of units) {
+    if (unit.fresh) decisions.set(unit.key, { run: true, reason: `Fresh ${unitKind(unit)}s always run.` });
+    else pending.set(unit.key, unit);
   }
-  // Read older runs only when a skipped job still needs a baseline.
+  // Read older runs only when a skipped job, lane or step still needs a baseline.
   async function inspectRun(index) {
     const run = runs[index];
     if (!run || pending.size === 0) return;
@@ -365,65 +631,44 @@ async function selectJobs({ config, context, api, inputs }) {
     const result = await api(`${prefix}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
     if (!Array.isArray(result?.jobs) || result.total_count > result.jobs.length)
       throw new Error(`the jobs of run ${run.id} are unreadable`);
-    for (const id of pending) {
-      const duplicate = duplicateName(result.jobs, config.jobs[id].names);
-      if (duplicate !== undefined) {
-        jobs[id] = true;
-        reasons[id] = `Run ${run.id} reported "${duplicate}" more than once, so its result is ambiguous.`;
-        pending.delete(id);
-      } else if (succeeded(result.jobs, config.jobs[id].names, run.head_sha)) {
-        baselines.set(id, { sha: run.head_sha, runId: run.id });
-        pending.delete(id);
-      } else {
-        const names = config.jobs[id].names;
-        const matches = result.jobs.filter((job) => names.includes(job.name));
-        // GitHub can report a skipped matrix once, without expanded lane names.
-        const skippedMatrix =
-          names.length > 1 &&
-          matches.length === 0 &&
-          result.jobs.some(
-            (job) =>
-              job.conclusion === "skipped" &&
-              (job.name === id || names.every((name) => name.startsWith(`${job.name} (`))),
-          );
-        if (skippedMatrix || (matches.length > 0 && matches.every((job) => job.conclusion === "skipped"))) continue;
-        jobs[id] = true;
-        reasons[id] = `Run ${run.id} did not pass every required lane.`;
-        pending.delete(id);
-      }
+    for (const [key, unit] of pending) {
+      const evidence = evaluate(unit, config.jobs[unit.job], run, result.jobs);
+      if (evidence.kind === "absent") continue;
+      pending.delete(key);
+      if (evidence.kind === "pass") baselines.set(key, { sha: run.head_sha, runId: run.id });
+      else decisions.set(key, { run: true, reason: evidence.reason });
     }
     await inspectRun(index + 1);
   }
   await inspectRun(0);
-  for (const id of pending) {
-    jobs[id] = true;
-    reasons[id] = "No earlier run of this pull request passed this job.";
+  for (const [key, unit] of pending) {
+    decisions.set(key, { run: true, reason: `No earlier run of this pull request passed this ${unitKind(unit)}.` });
   }
 
   const isShared = matcher([...config.shared, workflowPath, ...inputs]);
   const isIgnored = matcher(config.ignore);
-  const knownInputs = ids.flatMap((id) => config.jobs[id].inputs ?? []);
-  const isKnown = matcher(ids.flatMap((id) => config.jobs[id].paths));
+  const knownInputs = units.flatMap((unit) => unit.inputs);
+  const isKnown = matcher(units.flatMap((unit) => unit.paths));
+  const byKey = new Map(units.map((unit) => [unit.key, unit]));
   /** @type {Map<string, ReturnType<typeof changedFiles>>} */
   const comparisons = new Map();
   await Promise.all(
-    Array.from(baselines, async ([id, baseline]) => {
+    Array.from(baselines, async ([key, baseline]) => {
+      const unit = byKey.get(key);
       const comparison = comparisons.get(baseline.sha) ?? changedFiles(api, prefix, baseline.sha, headSha);
       comparisons.set(baseline.sha, comparison);
       const change = await comparison;
       const short = baseline.sha.slice(0, 7);
       if (change.reason) {
-        jobs[id] = true;
-        reasons[id] = change.reason;
+        decisions.set(key, { run: true, reason: change.reason });
         return;
       }
-      const readsPath = matcher(config.jobs[id].paths);
+      const readsPath = matcher(unit.paths);
       let reason = "";
       for (const file of change.files) {
         if (isShared(file) || matchesImpact(config.impactShared, file))
           reason = `Shared input ${file} changed since ${short}.`;
-        else if (readsPath(file) || matchesImpact(config.jobs[id].inputs, file))
-          reason = `${file} changed since ${short}.`;
+        else if (readsPath(file) || matchesImpact(unit.inputs, file)) reason = `${file} changed since ${short}.`;
         else if (
           !isIgnored(file) &&
           !matchesImpact(config.impactIgnore, file) &&
@@ -433,14 +678,91 @@ async function selectJobs({ config, context, api, inputs }) {
           reason = `${file} matches no configured path, so it runs every job.`;
         if (reason) break;
       }
-      jobs[id] = reason !== "";
-      reasons[id] = reason || `Reusing the success of ${short} in run ${baseline.runId}; no input changed.`;
+      decisions.set(key, {
+        run: reason !== "",
+        reason: reason || `Reusing the success of ${short} in run ${baseline.runId}; no input changed.`,
+      });
     }),
   );
+  propagateNeeds(config, units, decisions);
+  return shapeResult(config, units, decisions, false);
+}
 
-  const ordered = Object.fromEntries(ids.map((id) => [id, jobs[id]]));
-  const orderedReasons = Object.fromEntries(ids.map((id) => [id, reasons[id]]));
-  return { full: false, jobs: ordered, reasons: orderedReasons };
+// GitHub can report a skipped matrix once, without expanded lane names.
+function wholeJobSkipped(records, id, names, laneJob) {
+  return (
+    (names.length > 1 || laneJob) &&
+    !records.some((record) => names.includes(record?.name)) &&
+    records.some(
+      (record) =>
+        record?.conclusion === "skipped" &&
+        (record.name === id || names.every((name) => name.startsWith(`${record.name} (`))),
+    )
+  );
+}
+
+// Steps of a job record are trustworthy only when every failure is attributable to a configured step.
+// An unconfigured step that failed, or a record that failed without any failed step, reruns every step.
+function trustedSteps(record, job) {
+  const configured = new Set(Object.values(job.steps).map((step) => step.name));
+  const failed = record.steps.filter((step) => step?.conclusion !== "success" && step?.conclusion !== "skipped");
+  if (failed.some((step) => !configured.has(step?.name))) return false;
+  if (record.conclusion === "success") return failed.length === 0;
+  return record.conclusion === "failure" && failed.length > 0;
+}
+
+function stepOutcome(record, stepName, job, headSha) {
+  if (record.conclusion === "skipped") return "absent";
+  if (record.head_sha !== headSha || !Array.isArray(record.steps)) return "fail";
+  const entries = record.steps.filter((step) => step?.name === stepName);
+  if (entries.length > 1) return "ambiguous";
+  if (entries.length === 0 || !trustedSteps(record, job)) return "fail";
+  if (entries[0].conclusion === "success") return "pass";
+  return entries[0].conclusion === "skipped" ? "absent" : "fail";
+}
+
+// Classifies the evidence one earlier run holds for one unit:
+// pass (verified success), absent (skipped or not scheduled, so look further back),
+// fail (failed, cancelled, missing or incomplete: retry) or ambiguous (cannot be attributed).
+function evaluate(unit, job, run, records) {
+  const duplicate = duplicateName(records, unit.names);
+  if (duplicate !== undefined) {
+    return {
+      kind: "ambiguous",
+      reason: `Run ${run.id} reported "${duplicate}" more than once, so its result is ambiguous.`,
+    };
+  }
+  const matches = records.filter((record) => unit.names.includes(record?.name));
+  const skippedWhole = wholeJobSkipped(records, unit.job, job.names, job.lanes !== undefined);
+  // A lane left out of a partial matrix was not scheduled, like a skipped job.
+  const laneOmitted =
+    unit.lane !== undefined && matches.length === 0 && records.some((record) => job.names.includes(record?.name));
+  const allSkipped = matches.length > 0 && matches.every((record) => record.conclusion === "skipped");
+  if (unit.step === undefined) {
+    if (succeeded(records, unit.names, run.head_sha)) return { kind: "pass" };
+    if (skippedWhole || laneOmitted || allSkipped) return { kind: "absent" };
+    return {
+      kind: "fail",
+      reason:
+        unit.lane === undefined
+          ? `Run ${run.id} did not pass every required lane.`
+          : `Run ${run.id} did not pass lane "${unit.names[0]}".`,
+    };
+  }
+  if (skippedWhole || laneOmitted || allSkipped) return { kind: "absent" };
+  const outcomes =
+    matches.length === unit.names.length
+      ? matches.map((record) => stepOutcome(record, unit.stepName, job, run.head_sha))
+      : ["fail"];
+  if (outcomes.includes("ambiguous")) {
+    return {
+      kind: "ambiguous",
+      reason: `Run ${run.id} reported step "${unit.stepName}" more than once, so its result is ambiguous.`,
+    };
+  }
+  if (outcomes.every((outcome) => outcome === "pass")) return { kind: "pass" };
+  if (outcomes.every((outcome) => outcome === "absent")) return { kind: "absent" };
+  return { kind: "fail", reason: `Run ${run.id} did not pass step "${unit.stepName}" in every required lane.` };
 }
 
 function fileNames(comparison) {
@@ -541,6 +863,31 @@ export function parseArguments(argv) {
   return options;
 }
 
+// Step outputs. Every value is single-line JSON or a boolean, so no delimiter is needed.
+export function outputLines(result) {
+  const lines = [
+    `jobs=${JSON.stringify(result.jobs)}`,
+    `full=${result.full}`,
+    `steps=${JSON.stringify(result.steps)}`,
+    `matrix=${JSON.stringify(result.matrix)}`,
+    `selection=${JSON.stringify({ version: 1, ...result })}`,
+  ];
+  for (const [id, selected] of Object.entries(result.jobs)) lines.push(`run-${id}=${selected}`);
+  return lines;
+}
+
+// One row per job, followed by one row per lane or step of jobs that configure them.
+export function summaryMarkdown(result) {
+  const row = (label, run, reason) => `| ${label} | ${run ? "run" : "reuse"} | ${reason.replaceAll("|", "\\|")} |`;
+  const rows = Object.keys(result.jobs).flatMap((id) => [
+    row(id, result.jobs[id], result.reasons[id]),
+    ...(result.units[id] ?? []).map((unit) =>
+      row([id, unit.lane, unit.step].filter((part) => part !== undefined).join(" / "), unit.run, unit.reason),
+    ),
+  ]);
+  return ["## Incremental CI", "", "| Job | Decision | Reason |", "| --- | --- | --- |", ...rows, ""].join("\n");
+}
+
 function repositoryPath(path) {
   return path.split(sep).join("/").replace(/^\.\//u, "");
 }
@@ -574,15 +921,8 @@ async function main(argv, env) {
     return githubApi(path, { token, baseUrl: env.GITHUB_API_URL || undefined });
   };
   const result = await plan({ config, context, api, inputs });
-  const lines = [`jobs=${JSON.stringify(result.jobs)}`, `full=${result.full}`];
-  for (const [id, selected] of Object.entries(result.jobs)) lines.push(`run-${id}=${selected}`);
-  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
-  const rows = Object.keys(result.jobs).map(
-    (id) => `| ${id} | ${result.jobs[id] ? "run" : "reuse"} | ${result.reasons[id].replaceAll("|", "\\|")} |`,
-  );
-  const summary = ["## Incremental CI", "", "| Job | Decision | Reason |", "| --- | --- | --- |", ...rows, ""].join(
-    "\n",
-  );
+  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `${outputLines(result).join("\n")}\n`);
+  const summary = summaryMarkdown(result);
   if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
   process.stdout.write(summary);
 }

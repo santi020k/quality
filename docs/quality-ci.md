@@ -26,7 +26,7 @@ to exactly one job. If the plan selects a node that no job owns, the plan fails.
 
 ### How `plan` decides
 
-1. `node scripts/incremental-ci.mjs plan` asks the Actions API which jobs already passed for an
+1. The planner bundled as `quality ci incremental plan` asks the Actions API which jobs already passed for an
    earlier commit of this pull request, on the same base, with nothing they read changed since.
    The graph supplies what each job reads. A change to a global input of `quality-impact.json`
    (lockfiles, `.github/`, `scripts/` and so on), to the graph itself, or to an unclassified path
@@ -43,7 +43,7 @@ The first run of a pull request has no earlier result, so no job is reused. A ma
 unreadable Actions API runs every job. `security`, `versions` and `analyzers` come from `always`
 graph nodes, and `release` is marked `fresh`, so they run on every event and are never reused.
 
-Each heavy job runs `node scripts/run-ci-nodes.mjs`. It reads the commands of its nodes from
+Each heavy job uses `actions/impact-jobs` with `command: run`. It reads the commands of its nodes from
 `quality-impact.json`, so the workflow never keeps a copy of them. `Install Chromium` runs only when
 `site-browser` is selected. `Analyzers` writes the SARIF report that `AI PR review` reads. The
 reviewer still loads its code from the pull request base.
@@ -68,12 +68,11 @@ secrets. Every checkout sets `persist-credentials: false`.
 ## Platform Compatibility
 
 The `ubuntu-22.04`, `xcode-27` and `windows-2022` lanes keep their names.
-`.github/platform-compatibility-ci.json` lists what the matrix reads: the CLI crates, the Action
-package, the review Action, `action.yml`, the npm launcher, `install.ps1`, and their two script
-tests. It also lists the Cargo and pnpm manifests as shared inputs. The matrix is reused only when
-every lane passed for an earlier commit and none of those files changed. Its gate,
-`Platform compatibility`, follows the same rules as `Affected checks`. The workflow's `paths`
-filter includes every file the configuration lists.
+`.github/platform-compatibility-ci.json` declares the matrix and the input paths of each named check.
+A launcher change reruns the launcher tests on all three operating systems. A Windows launcher
+failure followed by a documentation edit retries only that step on Windows. Setup and the review
+smoke test run on every selected lane. The gate, `Platform compatibility`, follows the same rules
+as `Affected checks`. A full run includes all lanes and steps.
 
 ## Running the checks locally
 

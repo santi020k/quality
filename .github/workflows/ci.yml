@@ -55,20 +55,21 @@ jobs:
       # unreadable API runs every job.
       - name: Find reusable jobs
         id: reuse
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/incremental-ci.mjs plan
+        uses: ./actions/incremental-ci
       - name: Plan affected checks
-        id: select
         env:
-          REUSE_JOBS: ${{ steps.reuse.outputs.jobs }}
           FORCE_FULL: ${{ steps.reuse.outputs.full }}
         run: |
           scope=(--base "$QUALITY_CI_BASE")
           if [[ "$QUALITY_CI_FULL" == true || "$FORCE_FULL" == true ]]; then scope=(--full); fi
           pnpm --silent run ci:plan "${scope[@]}" --format json > "$RUNNER_TEMP/quality-impact-plan.json"
-          node scripts/select-ci-nodes.mjs "$RUNNER_TEMP/quality-impact-plan.json" "$REUSE_JOBS" \
-            "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
+      - name: Assign graph nodes
+        id: select
+        uses: ./actions/impact-jobs
+        with:
+          command: select
+          plan: ${{ runner.temp }}/quality-impact-plan.json
+          jobs: ${{ steps.reuse.outputs.jobs }}
       - name: Save the plan
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -106,8 +107,10 @@ jobs:
       - name: Run graph nodes
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
-          JOB_NODES: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).site) }}
-        run: node scripts/run-ci-nodes.mjs "$JOB_NODES"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).site) }}
 
   action:
     name: GitHub Action and dist
@@ -134,8 +137,10 @@ jobs:
       - name: Run graph nodes
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
-          JOB_NODES: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).action) }}
-        run: node scripts/run-ci-nodes.mjs "$JOB_NODES"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).action) }}
 
   rust:
     name: Rust and playground
@@ -175,8 +180,10 @@ jobs:
       - name: Run graph nodes
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
-          JOB_NODES: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).rust) }}
-        run: node scripts/run-ci-nodes.mjs "$JOB_NODES"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).rust) }}
 
   security:
     name: Security audit
@@ -194,8 +201,10 @@ jobs:
       - name: Run graph nodes
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
-          JOB_NODES: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).security) }}
-        run: node scripts/run-ci-nodes.mjs "$JOB_NODES"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).security) }}
 
   versions:
     name: Version contracts
@@ -224,8 +233,10 @@ jobs:
       - name: Run graph nodes
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
-          JOB_NODES: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).versions) }}
-        run: node scripts/run-ci-nodes.mjs "$JOB_NODES"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).versions) }}
 
   analyzers:
     name: Analyzers
@@ -271,8 +282,10 @@ jobs:
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
           QUALITY_CHECK_REPORT: ${{ env.QUALITY_REVIEW_ENABLED == 'true' && format('{0}/quality.sarif', runner.temp) || '' }}
-          JOB_NODES: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).analyzers) }}
-        run: node scripts/run-ci-nodes.mjs "$JOB_NODES"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).analyzers) }}
       - name: Save findings for PR review
         id: findings
         if: ${{ !cancelled() && env.QUALITY_REVIEW_ENABLED == 'true' }}
@@ -336,14 +349,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          sparse-checkout: scripts/incremental-ci.mjs
+          sparse-checkout: |
+            actions/incremental-ci/action.yml
+            crates/quality-cli/templates/incremental-ci.mjs
           sparse-checkout-cone-mode: false
       # Fails unless `plan` passed, every selected job passed, and every other job was skipped
       # or passed. A job missing from `needs` fails it too.
       - name: Require every selected job
-        env:
-          INCREMENTAL_CI_NEEDS: ${{ toJSON(needs) }}
-        run: node scripts/incremental-ci.mjs gate
+        uses: ./actions/incremental-ci
+        with:
+          command: gate
+          needs: ${{ toJSON(needs) }}
 
   review:
     name: AI PR review

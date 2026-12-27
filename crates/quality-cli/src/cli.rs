@@ -662,6 +662,11 @@ pub struct GithubWorkflowOptions {
 
 #[derive(Debug, Subcommand)]
 pub enum CiCommand {
+    /// Plan incremental GitHub checks, enforce their gate or test decisions offline.
+    Incremental {
+        #[command(subcommand)]
+        command: crate::incremental::Command,
+    },
     /// Detect inconsistent outcomes for the same test, revision and environment.
     Flaky {
         /// JSON array of test attempts from release validation.
@@ -680,6 +685,8 @@ pub enum CiCommand {
     },
     /// Find failing jobs, dependent failures and focused reproduction commands.
     Diagnose(ReadinessArgs),
+    /// Generate a readiness policy from GitHub Actions workflow definitions.
+    Readiness(ReadinessGenerateArgs),
     /// Generate a GitHub Actions workflow.
     Github(GithubWorkflowOptions),
     /// Inspect pull-request workflow coverage before running a local gate.
@@ -847,7 +854,7 @@ impl std::fmt::Display for PresetEcosystem {
 
 #[derive(Clone, Copy, Debug, Args)]
 pub struct ExecutionOptions {
-    /// Share a total worker budget across analyzers, Cargo, Turbo and Vitest.
+    /// Cap the automatic worker budget shared by analyzers, Cargo, Turbo and Vitest.
     #[arg(long, value_name = "COUNT")]
     pub job_budget: Option<NonZeroUsize>,
     /// Maximum analyzer processes to run concurrently.
@@ -1069,6 +1076,21 @@ pub struct ReadinessArgs {
     /// Read the current pull request head and its jobs using the GitHub CLI.
     #[arg(long, value_name = "NUMBER")]
     pub pr: Option<NonZeroU64>,
+}
+
+#[derive(Debug, Args)]
+pub struct ReadinessGenerateArgs {
+    #[command(flatten)]
+    pub options: ParityArgs,
+    /// Workflow file to read. Repeat it for several. Defaults to every pull request workflow.
+    #[arg(long, value_name = "PATH")]
+    pub workflow: Vec<PathBuf>,
+    /// Write the policy to the --policy file instead of printing it.
+    #[arg(long)]
+    pub write: bool,
+    /// Replace an existing policy file.
+    #[arg(long, requires = "write")]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]

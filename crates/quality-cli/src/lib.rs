@@ -23,6 +23,7 @@ mod git;
 mod github_workflow;
 mod hooks;
 mod impact;
+mod incremental;
 mod local_ci;
 mod output;
 mod pin_resolver;

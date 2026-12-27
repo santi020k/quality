@@ -18,7 +18,7 @@ on:
       - ".github/platform-compatibility-ci.json"
       - install.ps1
       - "npm/**"
-      - "scripts/incremental-ci.mjs"
+      - "actions/incremental-ci/**"
       - "scripts/npm-launcher.test.mjs"
       - "scripts/install-ps1.test.mjs"
   workflow_dispatch: {}
@@ -30,8 +30,8 @@ concurrency:
   group: platform-compatibility-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-# .github/platform-compatibility-ci.json lists what the matrix reads. `plan` reuses the matrix
-# when every lane already passed for an earlier commit of this PR and none of those files changed.
+# Each OS and named check needs its own successful evidence. Setup and the review smoke test
+# still run for every selected lane.
 jobs:
   plan:
     name: Plan
@@ -42,19 +42,22 @@ jobs:
       contents: read
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      checks: ${{ steps.plan.outputs.steps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           sparse-checkout: |
             .github/platform-compatibility-ci.json
-            scripts/incremental-ci.mjs
+            actions/incremental-ci/action.yml
+            crates/quality-cli/templates/incremental-ci.mjs
           sparse-checkout-cone-mode: false
       - name: Find reusable jobs
         id: plan
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/incremental-ci.mjs plan --config .github/platform-compatibility-ci.json
+        uses: ./actions/incremental-ci
+        with:
+          config: .github/platform-compatibility-ci.json
 
   gate:
     name: Platform compatibility
@@ -66,12 +69,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          sparse-checkout: scripts/incremental-ci.mjs
+          sparse-checkout: |
+            actions/incremental-ci/action.yml
+            crates/quality-cli/templates/incremental-ci.mjs
           sparse-checkout-cone-mode: false
       - name: Require every selected lane
-        env:
-          INCREMENTAL_CI_NEEDS: ${{ toJSON(needs) }}
-        run: node scripts/incremental-ci.mjs gate
+        uses: ./actions/incremental-ci
+        with:
+          command: gate
+          needs: ${{ toJSON(needs) }}
 
   test:
     name: ${{ matrix.os }}
@@ -81,8 +87,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, xcode-27, windows-2022]
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix).test }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -100,12 +105,16 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - name: Test portable CLI behavior
-        run: cargo test --locked --package quality --test cross_platform --test runner_processes
+        if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].cli
+        run: cargo test --locked --package quality --test cross_platform --test runner_processes --test incremental
       - name: Test GitHub Action logic
+        if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].action
         run: pnpm --filter @quality/action test
       - name: Test the npm launcher and the PowerShell installer
+        if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].launcher
         run: node --test scripts/npm-launcher.test.mjs scripts/install-ps1.test.mjs
       - name: Type-check GitHub Action
+        if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].types
         run: pnpm --filter @quality/action check
       - name: Smoke-test bundled review Action without credentials
         id: review

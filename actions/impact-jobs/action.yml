@@ -1,0 +1,47 @@
+name: Quality impact jobs
+description: Map an impact plan to incremental jobs or execute a selected job's ordered commands.
+inputs:
+  command:
+    description: Select graph nodes with select or execute the ordered nodes with run.
+    required: true
+  config:
+    description: Incremental configuration with an impact graph.
+    default: .github/incremental-ci.json
+  plan:
+    description: JSON file produced by quality impact plan --format json.
+    default: ""
+  jobs:
+    description: Jobs JSON from the incremental planner.
+    default: ""
+  nodes:
+    description: Ordered JSON array for a single selected job.
+    default: ""
+outputs:
+  jobs:
+    description: Final selection for the required gate.
+    value: ${{ steps.select.outputs.jobs }}
+  nodes:
+    description: Ordered impact node IDs by job.
+    value: ${{ steps.select.outputs.nodes }}
+runs:
+  using: composite
+  steps:
+    - if: inputs.command != 'select' && inputs.command != 'run'
+      shell: bash
+      run: |
+        echo "::error::Expected select or run."
+        exit 1
+    - id: select
+      if: inputs.command == 'select'
+      shell: bash
+      env:
+        PLAN: ${{ inputs.plan }}
+        JOBS: ${{ inputs.jobs }}
+        CONFIG: ${{ inputs.config }}
+      run: node "$GITHUB_ACTION_PATH/select.mjs" "$PLAN" "$JOBS" "$GITHUB_STEP_SUMMARY" "$CONFIG" >> "$GITHUB_OUTPUT"
+    - if: inputs.command == 'run'
+      shell: bash
+      env:
+        NODES: ${{ inputs.nodes }}
+        CONFIG: ${{ inputs.config }}
+      run: node "$GITHUB_ACTION_PATH/run.mjs" "$NODES" "$CONFIG"

@@ -1,16 +1,20 @@
 # Testing incremental CI offline
 
-`scripts/test-incremental-ci.mjs` checks which jobs a pull request update would run before you push it.
-It uses the real `loadConfig` and `plan` from `scripts/incremental-ci.mjs` but answers every GitHub API call
-with synthetic data. It needs no network, no token and no dependencies, and it never runs repository commands.
+`quality ci incremental test` checks which jobs a pull request update would run before you push it.
+The CLI bundles the planner used by the GitHub Action. It answers every GitHub API call with synthetic
+data. It needs Node.js 20 or newer on PATH and never runs repository commands. It works offline without
+a GitHub token, a package install or a copy of the Quality repository.
+
+Run `quality ci incremental test` with no arguments to verify the four built-in examples. To test your own
+workflow, supply a fixture file.
 
 ```sh
-node scripts/test-incremental-ci.mjs \
+quality ci incremental test \
   --config .github/incremental-ci.json \
   --fixtures scripts/fixtures/quality-incremental-ci.json
 ```
 
-`--config` defaults to `.github/incremental-ci.json`. `--fixtures` is required. Run the command from the
+`--config` defaults to `.github/incremental-ci.json`. Supplying `--config` requires `--fixtures`. Run the command from the
 repository root, because the `impact` graph is resolved from there, as in CI.
 
 ## Fixtures
@@ -48,5 +52,26 @@ fixture together with the change that renamed, added or removed the job.
 
 ## In tests
 
-`scripts/test-incremental-ci.test.mjs` runs the Quality fixtures with `node --test`. Other repositories can
-import `runFixtures({ config, fixtures, root })` and assert that every result has `passed: true`.
+`scripts/test-incremental-ci.test.mjs` runs the Quality fixtures with `node --test`. In other repositories,
+run `quality ci incremental test --fixtures ci/scenarios.json` in the same job as the configuration checks.
+
+## Test retries within a job
+
+`failedUnits` simulates individual failures. `runUnits` asserts the exact set of steps or lanes that
+must execute, alongside the required job list in `run`. Use the IDs from your configuration, joined
+with dots. Write `job.step` for steps, `job.lane` for a matrix, or `job.lane.step` for both.
+Omit `runUnits` to check only the job selection.
+
+```json
+{
+  "scenarios": [
+    {
+      "name": "retry only the Windows launcher",
+      "changed": ["docs/guide.md"],
+      "failedUnits": ["test.windows.launcher"],
+      "run": ["test"],
+      "runUnits": ["test.windows.launcher"]
+    }
+  ]
+}
+```

@@ -6,10 +6,12 @@ import {
   githubApi,
   globToRegExp,
   loadConfig,
+  outputLines,
   parseArguments,
   plan,
   pullRequestContext,
-} from "./incremental-ci.mjs";
+  summaryMarkdown,
+} from "../crates/quality-cli/templates/incremental-ci.mjs";
 
 const repository = "fixture/lumen";
 const prefix = `/repos/${repository}`;
@@ -18,7 +20,11 @@ const base = "b".repeat(40);
 const previous = "c".repeat(40);
 const older = "d".repeat(40);
 const runsPath = `${prefix}/actions/workflows/ci.yml/runs?event=pull_request&branch=feature&per_page=30`;
-const inputs = [".github/incremental-ci.json", ".github/workflows/ci.yml", "scripts/incremental-ci.mjs"];
+const inputs = [
+  ".github/incremental-ci.json",
+  ".github/workflows/ci.yml",
+  "crates/quality-cli/templates/incremental-ci.mjs",
+];
 
 const config = loadConfig({
   workflow: "ci.yml",
@@ -207,13 +213,17 @@ test("base branch changes count because the merge result is tested", async () =>
 
 test("shared, workflow, toolchain and unknown paths run every job", async () => {
   await Promise.all(
-    ["pnpm-lock.yaml", ".nvmrc", ".github/workflows/ci.yml", "scripts/incremental-ci.mjs", "mystery.txt"].map(
-      async (file) => {
-        const { api } = scenario({ comparison: compare("ahead", [file]) });
-        const result = await plan({ config, context, api, inputs });
-        assert.deepEqual(result.jobs, { lint: true, test: true, docs: true, publish: true }, file);
-      },
-    ),
+    [
+      "pnpm-lock.yaml",
+      ".nvmrc",
+      ".github/workflows/ci.yml",
+      "crates/quality-cli/templates/incremental-ci.mjs",
+      "mystery.txt",
+    ].map(async (file) => {
+      const { api } = scenario({ comparison: compare("ahead", [file]) });
+      const result = await plan({ config, context, api, inputs });
+      assert.deepEqual(result.jobs, { lint: true, test: true, docs: true, publish: true }, file);
+    }),
   );
 });
 
@@ -569,4 +579,608 @@ test("invalid node lists cannot authorize reuse", () => {
     /impact nodes empty, blank, which have no inputs/u,
   );
   assert.deepEqual(singleJobPolicy({ nodes: ["empty", "blank"], paths: ["src/**"] }, graph).jobs.a.paths, ["src/**"]);
+});
+
+// Lanes, steps and needs.
+
+const jobsPath = (id) => `${prefix}/actions/runs/${id}/jobs?filter=latest&per_page=100`;
+
+function stepRecord(name, sha, conclusion, steps) {
+  return {
+    name,
+    conclusion,
+    head_sha: sha,
+    ...(steps && {
+      steps: Object.entries(steps).map(([stepName, stepConclusion], index) => ({
+        name: stepName,
+        conclusion: stepConclusion,
+        number: index + 1,
+      })),
+    }),
+  };
+}
+
+const laneConfig = loadConfig({
+  workflow: "ci.yml",
+  ignore: ["**/*.md"],
+  jobs: {
+    lint: { paths: ["src/**"] },
+    test: {
+      paths: ["src/**", "tests/**"],
+      lanes: {
+        node20: { name: "Test (20)", matrix: { node: 20 } },
+        node22: { name: "Test (22)", matrix: { node: 22, experimental: true }, paths: ["node22/**"] },
+      },
+    },
+  },
+});
+
+const lanesPassed = (sha) => jobs(sha, { lint: "success", "Test (20)": "success", "Test (22)": "success" });
+const lane20 = { node: 20, lane: "node20" };
+const lane22 = { node: 22, experimental: true, lane: "node22" };
+
+test("lanes keep their display names and matrix values", () => {
+  assert.deepEqual(laneConfig.jobs.test.names, ["Test (20)", "Test (22)"]);
+  assert.deepEqual(laneConfig.jobs.test.lanes.node22, {
+    name: "Test (22)",
+    matrix: { node: 22, experimental: true },
+    paths: ["node22/**"],
+    fresh: false,
+  });
+  assert.equal(laneConfig.jobs.test.name, undefined);
+});
+
+test("a lane input reruns only that lane and narrows the matrix", async () => {
+  const { api } = scenario({
+    jobResults: { 800: lanesPassed(previous) },
+    comparison: compare("ahead", ["node22/setup.ts"]),
+  });
+  const result = await plan({ config: laneConfig, context, api, inputs });
+  assert.equal(result.full, false);
+  assert.deepEqual(result.jobs, { lint: false, test: true });
+  assert.deepEqual(result.matrix, { test: { include: [lane22] } });
+  assert.deepEqual(result.steps, {});
+  assert.deepEqual(
+    result.units.test.map(({ lane, run: selected }) => [lane, selected]),
+    [
+      ["node20", false],
+      ["node22", true],
+    ],
+  );
+  assert.match(result.units.test[1].reason, /node22\/setup\.ts changed since ccccccc/u);
+  assert.equal(result.reasons.test, "Runs lane node22.");
+  assert.equal(result.units.lint, undefined);
+});
+
+test("job inputs rerun every lane and an unselected job keeps a valid matrix", async () => {
+  const changed = await plan({
+    config: laneConfig,
+    context,
+    api: scenario({ jobResults: { 800: lanesPassed(previous) }, comparison: compare("ahead", ["tests/a.ts"]) }).api,
+    inputs,
+  });
+  assert.deepEqual(changed.matrix.test.include, [lane20, lane22]);
+  const reused = await plan({
+    config: laneConfig,
+    context,
+    api: scenario({ jobResults: { 800: lanesPassed(previous) }, comparison: compare("identical") }).api,
+    inputs,
+  });
+  assert.deepEqual(reused.jobs, { lint: false, test: false });
+  assert.deepEqual(reused.matrix.test.include, [lane20, lane22]);
+  assert.match(reused.reasons.test, /Reusing the success of ccccccc in run 800/u);
+});
+
+test("a failed lane retries alone while passed lanes reuse their results", async () => {
+  const { api } = scenario({
+    jobResults: { 800: jobs(previous, { lint: "success", "Test (20)": "success", "Test (22)": "failure" }) },
+    comparison: compare("identical"),
+  });
+  const result = await plan({ config: laneConfig, context, api, inputs });
+  assert.deepEqual(result.jobs, { lint: false, test: true });
+  assert.deepEqual(result.matrix.test.include, [lane22]);
+  assert.match(result.units.test[1].reason, /Run 800 did not pass lane "Test \(22\)"/u);
+});
+
+test("a lane left out of a partial matrix falls back to its own older success", async () => {
+  const { api, requested } = scenario({
+    runs: [run(800, previous), run(700, older)],
+    jobResults: {
+      800: jobs(previous, { lint: "success", "Test (22)": "success" }),
+      700: lanesPassed(older),
+    },
+    comparison: { ...compare("identical"), ...compare("ahead", ["README.md"], older) },
+  });
+  const result = await plan({ config: laneConfig, context, api, inputs });
+  assert.deepEqual(result.jobs, { lint: false, test: false });
+  assert.match(result.units.test[0].reason, /Reusing the success of ddddddd in run 700/u);
+  assert.match(result.units.test[1].reason, /Reusing the success of ccccccc in run 800/u);
+  assert.ok(requested.includes(`${prefix}/compare/${older}...${head}`));
+});
+
+test("a lane missing from an older success and every newer run still runs", async () => {
+  const { api } = scenario({
+    runs: [run(800, previous)],
+    jobResults: { 800: jobs(previous, { lint: "success", "Test (22)": "success" }) },
+    comparison: compare("identical"),
+  });
+  const result = await plan({ config: laneConfig, context, api, inputs });
+  assert.deepEqual(result.matrix.test.include, [lane20]);
+  assert.match(result.units.test[0].reason, /No earlier run of this pull request passed this lane/u);
+});
+
+test("a matrix skipped as a whole falls back to older lane results", async () => {
+  const skipped = jobs(previous, { lint: "success" });
+  skipped.jobs.push({ name: "test", conclusion: "skipped", head_sha: previous });
+  const { api } = scenario({
+    runs: [run(800, previous), run(700, older)],
+    jobResults: { 800: skipped, 700: lanesPassed(older) },
+    comparison: { ...compare("identical"), ...compare("ahead", ["node22/a.ts"], older) },
+  });
+  const result = await plan({ config: laneConfig, context, api, inputs });
+  assert.deepEqual(result.matrix.test.include, [lane22]);
+  assert.match(result.units.test[0].reason, /ddddddd/u);
+});
+
+test("duplicate lane results are ambiguous", async () => {
+  const results = lanesPassed(previous);
+  results.jobs.push({ name: "Test (20)", conclusion: "success", head_sha: previous });
+  const { api } = scenario({ jobResults: { 800: results }, comparison: compare("identical") });
+  const result = await plan({ config: laneConfig, context, api, inputs });
+  assert.deepEqual(result.matrix.test.include, [lane20]);
+  assert.match(result.units.test[0].reason, /reported "Test \(20\)" more than once/u);
+});
+
+const stepped = loadConfig({
+  workflow: "ci.yml",
+  ignore: ["**/*.md"],
+  jobs: {
+    check: {
+      name: "Check",
+      paths: ["package.json"],
+      steps: {
+        build: { name: "Build", paths: ["src/**"] },
+        unit: { name: "Unit tests", paths: ["tests/unit/**"], needs: ["build"] },
+        e2e: { name: "End-to-end", paths: ["tests/e2e/**"], needs: ["build"] },
+        lint: { name: "Lint", paths: ["eslint.config.js"] },
+      },
+    },
+  },
+});
+
+const passedSteps = {
+  "Set up job": "success",
+  Install: "success",
+  Build: "success",
+  "Unit tests": "success",
+  "End-to-end": "success",
+  Lint: "success",
+  "Complete job": "success",
+};
+
+function checkRun(sha, conclusion = "success", overrides = {}) {
+  return { jobs: [stepRecord("Check", sha, conclusion, { ...passedSteps, ...overrides })] };
+}
+
+async function planSteps({ results = { 800: checkRun(previous) }, runs, comparison, policy = stepped }) {
+  const fixtureApi = scenario({ runs, jobResults: results, comparison });
+  return { result: await plan({ config: policy, context, api: fixtureApi.api, inputs }), ...fixtureApi };
+}
+
+test("steps are stored with their names, inputs and needs", () => {
+  assert.deepEqual(stepped.jobs.check.names, ["Check"]);
+  assert.deepEqual(stepped.jobs.check.steps.unit, {
+    name: "Unit tests",
+    paths: ["tests/unit/**"],
+    fresh: false,
+    needs: ["build"],
+  });
+  assert.deepEqual(stepped.jobs.check.steps.lint, { name: "Lint", paths: ["eslint.config.js"], fresh: false });
+  const defaults = loadConfig({ workflow: "ci.yml", jobs: { a: { steps: { build: { paths: ["src/**"] } } } } });
+  assert.equal(defaults.jobs.a.steps.build.name, "build");
+});
+
+test("a changed step input reruns that step and the prerequisites it needs, not its siblings", async () => {
+  const { result } = await planSteps({ comparison: compare("ahead", ["tests/unit/a.test.ts"]) });
+  assert.deepEqual(result.jobs, { check: true });
+  assert.deepEqual(result.steps, { check: { build: true, unit: true, e2e: false, lint: false } });
+  assert.deepEqual(result.matrix, {});
+  const reasons = Object.fromEntries(result.units.check.map((unit) => [unit.step, unit.reason]));
+  assert.equal(reasons.build, "The step unit needs it and runs.");
+  assert.match(reasons.unit, /tests\/unit\/a\.test\.ts changed since ccccccc/u);
+  assert.match(reasons.e2e, /Reusing the success of ccccccc/u);
+  assert.equal(result.reasons.check, "Runs step build, step unit.");
+});
+
+test("a changed prerequisite reruns every step that needs it", async () => {
+  const { result } = await planSteps({ comparison: compare("ahead", ["src/index.ts"]) });
+  assert.deepEqual(result.steps.check, { build: true, unit: true, e2e: true, lint: false });
+  const reasons = Object.fromEntries(result.units.check.map((unit) => [unit.step, unit.reason]));
+  assert.equal(reasons.unit, "Needs step build, which runs.");
+  assert.equal(reasons.e2e, "Needs step build, which runs.");
+});
+
+test("job inputs and shared inputs rerun every step; ignored files reuse them all", async () => {
+  await Promise.all(
+    ["package.json", "pnpm-lock.yaml", ".github/workflows/ci.yml", "mystery.txt"].map(async (file) => {
+      const { result } = await planSteps({ comparison: compare("ahead", [file]) });
+      assert.deepEqual(result.steps.check, { build: true, unit: true, e2e: true, lint: true }, file);
+    }),
+  );
+  const { result } = await planSteps({ comparison: compare("ahead", ["README.md"]) });
+  assert.deepEqual(result.jobs, { check: false });
+  assert.deepEqual(result.steps.check, { build: false, unit: false, e2e: false, lint: false });
+  assert.match(result.reasons.check, /Reusing the success of ccccccc in run 800; no input changed/u);
+});
+
+test("a failed configured step retries alone", async () => {
+  const { result } = await planSteps({
+    results: { 800: checkRun(previous, "failure", { Lint: "failure", "Complete job": "success" }) },
+    comparison: compare("identical"),
+  });
+  assert.deepEqual(result.steps.check, { build: false, unit: false, e2e: false, lint: true });
+  assert.match(result.units.check[3].reason, /Run 800 did not pass step "Lint"/u);
+});
+
+test("a failed prerequisite step retries with every step that needs it", async () => {
+  const { result } = await planSteps({
+    results: {
+      800: checkRun(previous, "failure", { Build: "failure", "Unit tests": "skipped", "End-to-end": "skipped" }),
+    },
+    runs: [run(800, previous)],
+    comparison: compare("identical"),
+  });
+  assert.deepEqual(result.steps.check, { build: true, unit: true, e2e: true, lint: false });
+});
+
+test("failures outside configured steps, cancellations and incomplete records rerun every step", async () => {
+  const cases = [
+    checkRun(previous, "failure", { Install: "failure", Build: "skipped" }),
+    checkRun(previous, "cancelled"),
+    checkRun(previous, "cancelled", { Build: "failure" }),
+    checkRun(previous, "success", { Build: "failure" }),
+    checkRun(previous, null),
+    checkRun(previous, "failure"),
+    { jobs: [stepRecord("Check", previous, "success")] },
+    { jobs: [stepRecord("Check", older, "success", passedSteps)] },
+  ];
+  await Promise.all(
+    cases.map(async (results, index) => {
+      const { result } = await planSteps({ results: { 800: results }, comparison: compare("identical") });
+      assert.deepEqual(result.steps.check, { build: true, unit: true, e2e: true, lint: true }, String(index));
+    }),
+  );
+});
+
+test("a configured step missing from a record that ran is retried", async () => {
+  const steps = Object.fromEntries(Object.entries(passedSteps).filter(([name]) => name !== "End-to-end"));
+  const { result } = await planSteps({
+    results: { 800: { jobs: [stepRecord("Check", previous, "success", steps)] } },
+    comparison: compare("identical"),
+  });
+  assert.deepEqual(result.steps.check, { build: true, e2e: true, unit: false, lint: false });
+  assert.match(result.units.check[2].reason, /did not pass step "End-to-end"/u);
+});
+
+test("a skipped step falls back to the older run where it passed", async () => {
+  const { result, requested } = await planSteps({
+    runs: [run(800, previous), run(700, older)],
+    results: { 800: checkRun(previous, "success", { Lint: "skipped" }), 700: checkRun(older) },
+    comparison: { ...compare("identical"), ...compare("ahead", ["README.md"], older) },
+  });
+  assert.deepEqual(result.steps.check, { build: false, unit: false, e2e: false, lint: false });
+  assert.match(result.units.check[3].reason, /Reusing the success of ddddddd in run 700/u);
+  assert.ok(requested.includes(jobsPath(700)));
+});
+
+test("a skipped step compares against its own older baseline", async () => {
+  const { result } = await planSteps({
+    runs: [run(800, previous), run(700, older)],
+    results: { 800: checkRun(previous, "success", { Lint: "skipped" }), 700: checkRun(older) },
+    comparison: { ...compare("identical"), ...compare("ahead", ["eslint.config.js"], older) },
+  });
+  assert.deepEqual(result.steps.check, { build: false, unit: false, e2e: false, lint: true });
+  assert.match(result.units.check[3].reason, /eslint\.config\.js changed since ddddddd/u);
+});
+
+test("a skipped job record lets every step look further back", async () => {
+  const { result } = await planSteps({
+    runs: [run(800, previous), run(700, older)],
+    results: { 800: { jobs: [stepRecord("Check", previous, "skipped", {})] }, 700: checkRun(older) },
+    comparison: compare("ahead", ["README.md"], older),
+  });
+  assert.deepEqual(result.jobs, { check: false });
+});
+
+test("a duplicated step name is ambiguous and never falls back", async () => {
+  const record = checkRun(previous);
+  record.jobs[0].steps.push({ name: "Unit tests", conclusion: "success", number: 99 });
+  const { result, requested } = await planSteps({
+    runs: [run(800, previous), run(700, older)],
+    results: { 800: record, 700: checkRun(older) },
+    comparison: compare("identical"),
+  });
+  assert.deepEqual(result.steps.check, { build: true, unit: true, e2e: false, lint: false });
+  assert.match(result.units.check[1].reason, /reported step "Unit tests" more than once/u);
+  assert.ok(!requested.includes(jobsPath(700)));
+});
+
+test("fresh steps always run and keep the job selected", async () => {
+  const policy = loadConfig({
+    workflow: "ci.yml",
+    jobs: { check: { name: "Check", steps: { Build: { paths: ["src/**"] }, audit: { name: "Lint", fresh: true } } } },
+  });
+  const { result } = await planSteps({ policy, comparison: compare("identical") });
+  assert.deepEqual(result.steps.check, { Build: false, audit: true });
+  assert.equal(result.units.check[1].reason, "Fresh steps always run.");
+  assert.equal(result.jobs.check, true);
+});
+
+const laneSteps = loadConfig({
+  workflow: "ci.yml",
+  jobs: {
+    test: {
+      paths: ["src/**"],
+      lanes: {
+        linux: { name: "Test (linux)", matrix: { os: "ubuntu-latest" } },
+        mac: { name: "Test (mac)", matrix: { os: "macos-latest" }, paths: ["mac/**"] },
+      },
+      steps: { unit: { name: "Unit", paths: ["tests/**"] }, smoke: { name: "Smoke", paths: ["smoke/**"] } },
+    },
+  },
+});
+
+function laneStepRuns(sha, mac = {}) {
+  const steps = { Checkout: "success", Unit: "success", Smoke: "success" };
+  return {
+    jobs: [
+      stepRecord("Test (linux)", sha, "success", steps),
+      stepRecord("Test (mac)", sha, mac.conclusion ?? "success", { ...steps, ...mac.steps }),
+    ],
+  };
+}
+
+test("steps inside lanes are selected per lane", async () => {
+  const { result } = await planSteps({
+    policy: laneSteps,
+    results: { 800: laneStepRuns(previous) },
+    comparison: compare("ahead", ["mac/brew.sh"]),
+  });
+  assert.deepEqual(result.steps, {
+    test: { linux: { unit: false, smoke: false }, mac: { unit: true, smoke: true } },
+  });
+  assert.deepEqual(result.matrix, { test: { include: [{ os: "macos-latest", lane: "mac" }] } });
+  assert.equal(result.units.test.length, 4);
+
+  const smoke = await planSteps({
+    policy: laneSteps,
+    results: { 800: laneStepRuns(previous) },
+    comparison: compare("ahead", ["smoke/run.sh"]),
+  });
+  assert.deepEqual(smoke.result.steps.test, {
+    linux: { unit: false, smoke: true },
+    mac: { unit: false, smoke: true },
+  });
+  assert.equal(smoke.result.matrix.test.include.length, 2);
+});
+
+test("a failed step in one lane retries only in that lane", async () => {
+  const { result } = await planSteps({
+    policy: laneSteps,
+    results: { 800: laneStepRuns(previous, { conclusion: "failure", steps: { Smoke: "failure" } }) },
+    comparison: compare("identical"),
+  });
+  assert.deepEqual(result.steps.test, {
+    linux: { unit: false, smoke: false },
+    mac: { unit: false, smoke: true },
+  });
+  assert.deepEqual(result.matrix.test.include, [{ os: "macos-latest", lane: "mac" }]);
+  assert.match(result.units.test[3].reason, /Run 800 did not pass step "Smoke"/u);
+});
+
+const pipeline = loadConfig({
+  workflow: "ci.yml",
+  jobs: {
+    build: { paths: ["src/**"] },
+    unit: { paths: ["tests/unit/**"], needs: ["build"] },
+    e2e: { paths: ["tests/e2e/**"], needs: ["build"] },
+    preview: { paths: ["deploy/**"], needs: ["e2e"] },
+  },
+});
+
+const pipelinePassed = (sha, overrides = {}) =>
+  jobs(sha, { build: "success", unit: "success", e2e: "success", preview: "success", ...overrides });
+
+function planPipeline(comparison, results = { 800: pipelinePassed(previous) }) {
+  return plan({ config: pipeline, context, api: scenario({ jobResults: results, comparison }).api, inputs });
+}
+
+test("job needs are stored and validated", () => {
+  assert.deepEqual(pipeline.jobs.unit.needs, ["build"]);
+  assert.equal(pipeline.jobs.build.needs, undefined);
+});
+
+test("a dependent job pulls in its prerequisites without rerunning siblings", async () => {
+  const result = await planPipeline(compare("ahead", ["tests/unit/a.ts"]));
+  assert.deepEqual(result.jobs, { build: true, unit: true, e2e: false, preview: false });
+  assert.equal(result.reasons.build, "The job unit needs it and runs.");
+});
+
+test("a changed prerequisite reruns its dependents transitively", async () => {
+  const result = await planPipeline(compare("ahead", ["src/a.ts"]));
+  assert.deepEqual(result.jobs, { build: true, unit: true, e2e: true, preview: true });
+  assert.equal(result.reasons.unit, "Needs job build, which runs.");
+  assert.equal(result.reasons.preview, "Needs job e2e, which runs.");
+});
+
+test("prerequisites are pulled in transitively", async () => {
+  const result = await planPipeline(compare("ahead", ["deploy/a.yml"]));
+  assert.deepEqual(result.jobs, { build: true, unit: false, e2e: true, preview: true });
+  assert.equal(result.reasons.e2e, "The job preview needs it and runs.");
+  assert.equal(result.reasons.build, "The job e2e needs it and runs.");
+});
+
+test("a retried prerequisite reruns everything that needs it, even after their own success", async () => {
+  // A re-run of only the build job can fail while the latest attempts of its dependents passed.
+  const result = await planPipeline(compare("identical"), { 800: pipelinePassed(previous, { build: "failure" }) });
+  assert.deepEqual(result.jobs, { build: true, unit: true, e2e: true, preview: true });
+  assert.match(result.reasons.build, /did not pass every required lane/u);
+  assert.equal(result.reasons.unit, "Needs job build, which runs.");
+  assert.equal(result.reasons.preview, "Needs job e2e, which runs.");
+});
+
+test("a needed job reruns every lane of a dependent, and a lane pulls in its prerequisite", async () => {
+  const policy = loadConfig({
+    workflow: "ci.yml",
+    jobs: {
+      build: { paths: ["src/**"] },
+      test: {
+        needs: ["build"],
+        paths: ["tests/**"],
+        lanes: { a: { name: "T (a)", matrix: { v: "a" } }, b: { name: "T (b)", matrix: { v: "b" }, paths: ["b/**"] } },
+      },
+    },
+  });
+  const results = { 800: jobs(previous, { build: "success", "T (a)": "success", "T (b)": "success" }) };
+  const lane = await plan({
+    config: policy,
+    context,
+    api: scenario({ jobResults: results, comparison: compare("ahead", ["b/x"]) }).api,
+    inputs,
+  });
+  assert.deepEqual(lane.jobs, { build: true, test: true });
+  assert.deepEqual(lane.matrix.test.include, [{ v: "b", lane: "b" }]);
+  const build = await plan({
+    config: policy,
+    context,
+    api: scenario({ jobResults: results, comparison: compare("ahead", ["src/x"]) }).api,
+    inputs,
+  });
+  assert.deepEqual(build.matrix.test.include, [
+    { v: "a", lane: "a" },
+    { v: "b", lane: "b" },
+  ]);
+  assert.equal(build.reasons.test, "Needs job build, which runs.");
+});
+
+test("full runs select every lane and step", async () => {
+  const { api, requested } = fixture({});
+  const laneResult = await plan({ config: laneSteps, context: { ...context, eventName: "push" }, api, inputs });
+  assert.equal(laneResult.full, true);
+  assert.deepEqual(laneResult.steps.test, { linux: { unit: true, smoke: true }, mac: { unit: true, smoke: true } });
+  assert.equal(laneResult.matrix.test.include.length, 2);
+  assert.ok(laneResult.units.test.every((unit) => unit.run && unit.reason === "The push event runs every job."));
+  assert.equal(laneResult.reasons.test, "The push event runs every job.");
+  const failing = () => Promise.reject(new Error("GitHub API request failed (HTTP 502)"));
+  const fallback = await plan({ config: stepped, context, api: failing, inputs });
+  assert.equal(fallback.full, true);
+  assert.deepEqual(fallback.steps.check, { build: true, unit: true, e2e: true, lint: true });
+  assert.deepEqual(requested, []);
+});
+
+test("lane and step configuration is validated strictly", () => {
+  const load = (entries) => loadConfig({ workflow: "ci.yml", jobs: entries });
+  const lane = (extra = {}) => ({ name: "T (a)", paths: ["src/**"], ...extra });
+  const cases = [
+    [{ t: { name: "T", lanes: { a: lane() } } }, /jobs\.t sets both "name" and "lanes"/u],
+    [{ t: { lanes: {} } }, /jobs\.t\.lanes must map at least one lane id/u],
+    [{ t: { lanes: [] } }, /jobs\.t\.lanes must map at least one lane id/u],
+    [{ t: { lanes: { "bad id": lane() } } }, /"bad id" in jobs\.t\.lanes is not a valid lane id/u],
+    [{ t: { lanes: { toString: lane() } } }, /not a valid lane id/u],
+    [{ t: { lanes: { a: "T (a)" } } }, /jobs\.t\.lanes\.a must be an object/u],
+    [{ t: { lanes: { a: { paths: ["src/**"] } } } }, /jobs\.t\.lanes\.a\.name must be the lane's display name/u],
+    [{ t: { lanes: { a: lane({ os: "linux" }) } } }, /jobs\.t\.lanes\.a has unknown field os/u],
+    [{ t: { lanes: { a: lane({ matrix: [] }) } } }, /jobs\.t\.lanes\.a\.matrix must be an object/u],
+    [{ t: { lanes: { a: lane({ matrix: { lane: "a" } }) } } }, /cannot set "lane"/u],
+    [{ t: { lanes: { a: lane({ matrix: { "bad key": 1 } }) } } }, /matrix key "bad key" is not a valid matrix key/u],
+    [{ t: { lanes: { a: lane({ matrix: { os: {} } }) } } }, /jobs\.t\.lanes\.a\.matrix\.os must be a string/u],
+    [{ t: { lanes: { a: lane({ matrix: { n: Number.POSITIVE_INFINITY } }) } } }, /matrix\.n must be a string/u],
+    [{ t: { lanes: { a: lane({ fresh: "yes" }) } } }, /jobs\.t\.lanes\.a\.fresh must be a boolean/u],
+    [{ t: { lanes: { a: lane(), b: lane() } } }, /jobs\.t\.name lists "T \(a\)" twice/u],
+    [{ lint: { paths: ["a"] }, t: { lanes: { a: lane({ name: "lint" }) } } }, /jobs\.t and jobs\.lint both use/u],
+    [{ t: { lanes: { a: { name: "A" } } } }, /jobs\.t\.lanes\.a declares no inputs/u],
+    [{ t: { steps: {} } }, /jobs\.t\.steps must map at least one step id/u],
+    [{ t: { steps: { "a b": { paths: ["a"] } } } }, /"a b" in jobs\.t\.steps is not a valid step id/u],
+    [{ t: { steps: { a: { run: "x", paths: ["a"] } } } }, /jobs\.t\.steps\.a has unknown field run/u],
+    [{ t: { steps: { a: { name: " ", paths: ["a"] } } } }, /jobs\.t\.steps\.a\.name is empty/u],
+    [
+      { t: { steps: { a: { name: "Run", paths: ["a"] }, b: { name: "Run", paths: ["b"] } } } },
+      /jobs\.t\.steps\.b and jobs\.t\.steps\.a both use the step name "Run"/u,
+    ],
+    [{ t: { steps: { a: { paths: ["a"] }, b: { name: "a", paths: ["b"] } } } }, /both use the step name "a"/u],
+    [{ t: { steps: { a: { paths: ["a"], needs: ["zzz"] } } } }, /jobs\.t\.steps\.a\.needs lists unknown step "zzz"/u],
+    [{ t: { steps: { a: { paths: ["a"], needs: ["a"] } } } }, /jobs\.t\.steps\.a\.needs lists itself/u],
+    [
+      { t: { steps: { a: { paths: ["a"], needs: ["b", "b"] }, b: { paths: ["b"] } } } },
+      /jobs\.t\.steps\.a\.needs lists "b" twice/u,
+    ],
+    [
+      { t: { steps: { a: { paths: ["a"], needs: ["b"] }, b: { paths: ["b"], needs: ["a"] } } } },
+      /jobs\.t\.steps needs form a cycle: a -> b -> a/u,
+    ],
+    [{ t: { steps: { s: { fresh: 1, paths: ["a"] } } } }, /jobs\.t\.steps\.s\.fresh must be a boolean/u],
+    [{ t: { steps: { s: {} } } }, /jobs\.t\.steps\.s declares no inputs/u],
+    [
+      { t: { lanes: { a: { name: "A" }, b: { name: "B", paths: ["b"] } }, steps: { s: {} } } },
+      /jobs\.t\.steps\.s \(lane a\) declares no inputs/u,
+    ],
+    [{ a: { paths: ["a"], needs: ["zzz"] } }, /jobs\.a\.needs lists unknown job "zzz"/u],
+    [{ a: { paths: ["a"], needs: ["plan"] } }, /jobs\.a\.needs lists unknown job "plan"/u],
+    [{ a: { paths: ["a"], needs: ["a"] } }, /jobs\.a\.needs lists itself/u],
+    [{ a: { paths: ["a"], needs: "b" } }, /jobs\.a\.needs must be a list of non-empty strings/u],
+    [{ a: { paths: ["a"], needs: ["b", "b"] }, b: { paths: ["b"] } }, /jobs\.a\.needs lists "b" twice/u],
+    [
+      { a: { paths: ["a"], needs: ["b"] }, b: { paths: ["b"], needs: ["c"] }, c: { paths: ["c"], needs: ["a"] } },
+      /jobs needs form a cycle: a -> b -> c -> a/u,
+    ],
+  ];
+  for (const [entries, pattern] of cases) assert.throws(() => load(entries), pattern, JSON.stringify(entries));
+  const lanesWithSteps = { lanes: { a: { name: "A" }, b: { name: "B" } }, steps: { s: { paths: ["s"] } } };
+  assert.doesNotThrow(() => load({ t: lanesWithSteps }));
+  assert.doesNotThrow(() => load({ t: { paths: ["src/**"], lanes: { a: { name: "A" } }, steps: { s: {} } } }));
+});
+
+test("lanes and steps map to impact nodes", () => {
+  const policy = singleJobPolicy({
+    lanes: { rust: { name: "Rust", node: "cli" }, audit: { name: "Audit", node: "audit" } },
+    steps: { s: { nodes: ["browser"] } },
+  });
+  assert.ok(policy.jobs.a.lanes.rust.inputs.includes("crates/"));
+  assert.equal(policy.jobs.a.lanes.audit.fresh, true);
+  assert.ok(policy.jobs.a.steps.s.inputs.includes("tests/"));
+  assert.throws(
+    () => loadConfig({ workflow: "ci.yml", jobs: { a: { steps: { s: { node: "cli" } } } } }),
+    /jobs\.a\.steps\.s\.node requires a top-level "impact"/u,
+  );
+  assert.throws(() => singleJobPolicy({ steps: { s: { node: "absent" } } }), /Unknown impact node absent/u);
+});
+
+test("outputs expose job, step and matrix selections as single-line JSON", async () => {
+  const { result } = await planSteps({ comparison: compare("ahead", ["tests/unit/a|b.ts"]) });
+  const lines = outputLines(result);
+  const values = Object.fromEntries(
+    lines.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+  );
+  assert.deepEqual(JSON.parse(values.jobs), { check: true });
+  assert.equal(values.full, "false");
+  assert.deepEqual(JSON.parse(values.steps), { check: { build: true, unit: true, e2e: false, lint: false } });
+  assert.deepEqual(JSON.parse(values.matrix), {});
+  assert.equal(values["run-check"], "true");
+  const selection = JSON.parse(values.selection);
+  assert.equal(selection.version, 1);
+  assert.deepEqual(selection.units.check[0], { step: "build", run: true, reason: "The step unit needs it and runs." });
+  assert.ok(lines.every((line) => !line.includes("\n")));
+  const summary = summaryMarkdown(result);
+  assert.match(summary, /\| check \| run \| Runs step build, step unit\. \|/u);
+  assert.match(summary, /\| check \/ unit \| run \| tests\/unit\/a\\\|b\.ts changed/u);
+  assert.match(summary, /\| check \/ lint \| reuse \|/u);
+});
+
+test("jobs without lanes or steps keep the previous result shape", async () => {
+  const { api } = scenario({ comparison: compare("identical") });
+  const result = await plan({ config, context, api, inputs });
+  assert.deepEqual(result.steps, {});
+  assert.deepEqual(result.matrix, {});
+  assert.deepEqual(result.units, {});
+  assert.deepEqual(outputLines(result).slice(0, 2), [`jobs=${JSON.stringify(result.jobs)}`, "full=false"]);
 });
