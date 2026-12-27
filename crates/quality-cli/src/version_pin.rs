@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result};
 use regex::Regex;
 
+use crate::pin_resolver::{self, Resolution};
+
 const VERSION_FILE: &str = ".quality-version";
 
 /// How a newer binary treats an older pin.
@@ -17,15 +19,57 @@ pub enum Leniency {
     AnyNewer,
 }
 
+/// Checks the running binary against `.quality-version`. When they differ, the exact pinned
+/// release runs instead if [`pin_resolver`] finds a trusted one: this process is replaced and
+/// this function does not return. Otherwise the pin is judged as before.
 pub fn enforce(root: &Path, leniency: Leniency) -> Result<()> {
-    if let Some(warning) = check(root, env!("CARGO_PKG_VERSION"), leniency)? {
-        eprintln!("warning: {warning}");
+    let actual = env!("CARGO_PKG_VERSION");
+    let Some(required) = read(root)? else {
+        return Ok(());
+    };
+    let mut notes = Vec::new();
+    let mut home = None;
+    if required != actual {
+        let settings = pin_resolver::Settings::from_environment()?;
+        match pin_resolver::resolve(root, &required, &settings)? {
+            Resolution::Delegate(candidate) => {
+                match pin_resolver::delegate(root, &required, &candidate)? {}
+            }
+            Resolution::Unavailable(found) => notes = found,
+        }
+        home = settings.home;
     }
-    Ok(())
+    match compare(&required, actual, leniency) {
+        Ok(None) => Ok(()),
+        Ok(Some(warning)) => {
+            eprintln!("warning: {warning}{}", listed(&notes));
+            Ok(())
+        }
+        Err(message) => {
+            let guidance = home
+                .map(|home| cache_guidance(&home, &required))
+                .unwrap_or_default();
+            anyhow::bail!("{message}{}{guidance}", listed(&notes))
+        }
+    }
+}
+
+/// What resolution found and refused, one line each.
+fn listed(notes: &[String]) -> String {
+    notes.iter().map(|note| format!("\n  - {note}")).collect()
 }
 
 /// Returns a warning when an older pin is accepted.
+#[cfg(test)]
 fn check(root: &Path, actual: &str, leniency: Leniency) -> Result<Option<String>> {
+    match read(root)? {
+        Some(required) => compare(&required, actual, leniency).map_err(anyhow::Error::msg),
+        None => Ok(None),
+    }
+}
+
+/// The validated pin, or `None` when the project has no `.quality-version`.
+fn read(root: &Path) -> Result<Option<String>> {
     let path = root.join(VERSION_FILE);
     if !path.is_file() {
         return Ok(None);
@@ -44,6 +88,12 @@ fn check(root: &Path, actual: &str, leniency: Leniency) -> Result<Option<String>
             "invalid version `{required}` in {VERSION_FILE}; use `MAJOR.MINOR.PATCH` with optional prerelease or build metadata"
         );
     }
+    Ok(Some(required.to_owned()))
+}
+
+/// Judges a pin against the running version: `Ok(None)` when they match, a warning when an older
+/// pin is accepted, and the refusal with recovery guidance otherwise.
+fn compare(required: &str, actual: &str, leniency: Leniency) -> Result<Option<String>, String> {
     if required == actual {
         return Ok(None);
     }
@@ -65,7 +115,26 @@ fn check(root: &Path, actual: &str, leniency: Leniency) -> Result<Option<String>
             pin_command(actual)
         ));
     }
-    anyhow::bail!(message)
+    Err(message)
+}
+
+/// How to keep the pinned release beside others, where Quality selects it without a download.
+#[cfg(not(windows))]
+fn cache_guidance(home: &Path, required: &str) -> String {
+    let folder = pin_resolver::cache_folder(home, required);
+    let quoted = folder.to_string_lossy().replace('\'', r"'\''");
+    format!(
+        "\nOr keep quality {required} for pinned projects only, which Quality then runs automatically:\n\
+         curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/santi020k/quality/v{required}/install.sh | QUALITY_INSTALL_DIR='{quoted}' sh -s -- santi020k/quality v{required}"
+    )
+}
+
+#[cfg(windows)]
+fn cache_guidance(home: &Path, required: &str) -> String {
+    format!(
+        "\nOr keep quality {required} for pinned projects only, which Quality then runs automatically: verify the archive the same way and extract quality.exe into {}",
+        pin_resolver::cache_folder(home, required).display()
+    )
 }
 
 fn pin_command(version: &str) -> String {
@@ -205,5 +274,35 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn an_invalid_pin_is_refused_before_any_resolution() {
+        let temporary = tempfile::tempdir().unwrap();
+        fs::write(temporary.path().join(VERSION_FILE), "../4.0.0\n").unwrap();
+        let error = read(temporary.path()).unwrap_err().to_string();
+        assert!(error.contains("invalid version"), "{error}");
+        fs::write(temporary.path().join(VERSION_FILE), " \n").unwrap();
+        assert!(read(temporary.path()).is_err());
+        fs::remove_file(temporary.path().join(VERSION_FILE)).unwrap();
+        assert_eq!(read(temporary.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn refusals_list_what_resolution_rejected() {
+        assert_eq!(listed(&[]), "");
+        let notes = ["first".to_owned(), "second".to_owned()];
+        assert_eq!(listed(&notes), "\n  - first\n  - second");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn cache_guidance_installs_into_the_quoted_version_folder() {
+        let guidance = cache_guidance(Path::new("/home/o'neil/quality"), "4.2.0");
+        assert!(
+            guidance.contains("QUALITY_INSTALL_DIR='/home/o'\\''neil/quality/versions/4.2.0'"),
+            "{guidance}"
+        );
+        assert!(guidance.contains("santi020k/quality v4.2.0"), "{guidance}");
     }
 }

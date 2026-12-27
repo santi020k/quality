@@ -14,4 +14,5 @@ mod reports;
 mod repositories;
 mod stack;
 mod support;
+mod version_resolution;
 mod workflow;

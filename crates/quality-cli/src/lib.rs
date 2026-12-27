@@ -25,6 +25,7 @@ mod hooks;
 mod impact;
 mod local_ci;
 mod output;
+mod pin_resolver;
 mod presets;
 mod process;
 mod progress;
