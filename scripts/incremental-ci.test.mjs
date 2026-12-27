@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   gate,
@@ -367,18 +368,7 @@ test("expired runs and malformed file records cannot authorize reuse", async () 
   );
 });
 
-const workspace = {
-  schema_version: 1,
-  global_inputs: ["pnpm-lock.yaml"],
-  ignored_inputs: ["README.md", "notes/"],
-  nodes: {
-    build: { inputs: ["packages/"], command: "pnpm" },
-    site: { inputs: ["apps/site/"], depends_on: ["build"], command: "pnpm" },
-    browser: { inputs: ["tests/"], depends_on: ["site"], command: "pnpm" },
-    cli: { inputs: ["crates/"], depends_on: ["build"], command: "cargo" },
-    audit: { always: true, command: "pnpm" },
-  },
-};
+const workspace = JSON.parse(readFileSync(new URL("./fixtures/workspace-impact.json", import.meta.url), "utf8"));
 const mapped = {
   workflow: "ci.yml",
   impact: "quality-impact.json",
