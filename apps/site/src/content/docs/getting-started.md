@@ -136,6 +136,12 @@ project with the newer CLI. Hooks accept any newer release with that warning,
 so a merge or the commit that updates the pin is not blocked. Older binaries
 ignore this file. A nested project selected with `--root` needs its own pin.
 
+Quality 5 validates the pin using the same rules as release versions. Remove
+leading zeros from version numbers and numeric prerelease identifiers. For
+example, change `05.0.0-rc.01` to `5.0.0-rc.1`. The major, minor, and patch
+numbers must each fit in an unsigned 64-bit integer. If the release includes
+build metadata such as `+build.01`, copy it exactly.
+
 ## Initialize a repository
 
 Run these commands from the repository you want to check:
