@@ -113,6 +113,7 @@ release:
         - install.ps1
         - npm
         - scripts/npm-packages.mjs
+        - scripts/incremental-ci.mjs
         - .github/workflows/reusable-pnpm-ci.yml
         - .github/workflows/reusable-quality-review.yml
         - .github/workflows/reusable-deploy-plan.yml
@@ -147,11 +148,9 @@ deploy:
   targets:
     site:
       package: "@quality/site"
+      # Written just before the first step, so a restored build cannot serve an older revision.
+      revision_file: apps/site/.astro-dist/release.json
       steps:
-        # Written at deploy time, so a restored build cannot serve an older revision.
-        - name: Write the deployed revision
-          command: sh
-          args: [-c, 'printf ''{"revision":"%s"}\n'' "$QUALITY_DEPLOY_REVISION" > apps/site/.astro-dist/release.json']
         - name: Deploy to Cloudflare Workers
           command: wrangler
           args: [deploy]

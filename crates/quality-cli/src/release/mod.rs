@@ -1267,6 +1267,12 @@ pub fn run(
     settings: Option<&ReleaseSettings>,
     command: ReleaseCommand,
 ) -> Result<bool> {
+    if let ReleaseCommand::Validate(args) = command {
+        return crate::impact::validation::run(root, args);
+    }
+    if let ReleaseCommand::Doctor(args) = command {
+        return crate::readiness_cli::report(root, args, true);
+    }
     if let ReleaseCommand::Init { dry_run } = command {
         migrate::run(root, settings.is_some(), dry_run)?;
         return Ok(true);
@@ -1275,7 +1281,9 @@ pub fn run(
         .context("no `release` section in quality.yml; run `quality release init` to add one")?
         .resolve(root)?;
     match command {
-        ReleaseCommand::Init { .. } => unreachable!("init returns before the configuration"),
+        ReleaseCommand::Validate(_) | ReleaseCommand::Doctor(_) | ReleaseCommand::Init { .. } => {
+            unreachable!("these commands do not need release settings")
+        }
         ReleaseCommand::Add {
             level,
             empty,

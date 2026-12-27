@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "global_inputs": ["pnpm-lock.yaml"],
+  "ignored_inputs": ["README.md", "notes/"],
+  "nodes": {
+    "build": {
+      "inputs": ["packages/"],
+      "command": "pnpm"
+    },
+    "site": {
+      "inputs": ["apps/site/"],
+      "depends_on": ["build"],
+      "command": "pnpm"
+    },
+    "browser": {
+      "inputs": ["tests/"],
+      "depends_on": ["site"],
+      "command": "pnpm"
+    },
+    "cli": {
+      "inputs": ["crates/"],
+      "depends_on": ["build"],
+      "command": "cargo"
+    },
+    "audit": {
+      "always": true,
+      "command": "pnpm"
+    }
+  }
+}

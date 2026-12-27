@@ -194,6 +194,117 @@ fn missing_merge_base_explains_ci_history_recovery_without_passing() {
 }
 
 #[test]
+fn unstaged_reversal_does_not_hide_a_staged_configuration_edit() {
+    let repository = Repository::new();
+    let root = repository.configuration_task("app");
+    repository.commit();
+    repository.git(&["branch", "quality-base"]);
+    repository.write("app/README.md", "branch change\n");
+    repository.commit();
+
+    repository.write("app/rules.txt", "staged rules\n");
+    repository.git(&["add", "app/rules.txt"]);
+    repository.write("app/rules.txt", "analyzer configuration\n");
+
+    for base in ["HEAD", "quality-base"] {
+        let preview = repository.preview(&root, base);
+        assert_eq!(preview.matches("\n  rules.txt\n").count(), 1, "{preview}");
+        assert!(preview.contains("\nRUN configuration-check\n"), "{preview}");
+        assert_eq!(
+            preview.contains("\n  README.md\n"),
+            base != "HEAD",
+            "{preview}"
+        );
+    }
+}
+
+#[test]
+fn modify_delete_conflicts_keep_the_working_copy_in_scope() {
+    let repository = Repository::new();
+    let root = repository.configuration_task("");
+    repository.commit();
+    repository.write("rules.txt", "changed rules\n");
+    repository.commit();
+    repository.git(&["rm", "rules.txt"]);
+    repository.commit();
+
+    // Build an unmerged index with a base and a modified side but no stage 2.
+    repository.git(&["read-tree", "-m", "HEAD~2", "HEAD", "HEAD~1"]);
+    repository.write("rules.txt", "working copy\n");
+    let preview = repository.preview(&root, "HEAD");
+    assert!(preview.contains("\n  rules.txt\n"), "{preview}");
+    assert!(preview.contains("\nRUN configuration-check\n"), "{preview}");
+
+    fs::remove_file(root.join("rules.txt")).unwrap();
+    let preview = repository.preview(&root, "HEAD");
+    assert!(preview.contains("\n  rules.txt (deleted)\n"), "{preview}");
+}
+
+#[test]
+fn staged_addition_removed_from_disk_only_selects_project_checks() {
+    let repository = Repository::new();
+    repository.write("existing.ts", "export {};\n");
+    repository.write(
+        "quality.yml",
+        "version: 1\ntasks:\n  project-check:\n    command: echo\n    extensions: [ts]\ncustom:\n  file-check:\n    command: echo\n    extensions: [ts]\n    file_mode: append\n",
+    );
+    repository.commit();
+    repository.write("new.ts", "export {};\n");
+    repository.write("replaced.ts", "export {};\n");
+    repository.git(&["add", "new.ts", "replaced.ts"]);
+    fs::remove_file(repository.root().join("new.ts")).unwrap();
+    fs::remove_file(repository.root().join("replaced.ts")).unwrap();
+    fs::create_dir(repository.root().join("replaced.ts")).unwrap();
+
+    let preview = repository.preview(repository.root(), "HEAD");
+    assert!(preview.contains("\n  new.ts (deleted)\n"), "{preview}");
+    assert!(preview.contains("\n  replaced.ts (deleted)\n"), "{preview}");
+    assert!(preview.contains("\nRUN project-check\n"), "{preview}");
+    assert!(
+        preview.contains("\nSKIP file-check\n  Reason: No applicable changed inputs"),
+        "{preview}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_commands_use_the_full_workspace_for_linked_prettier_rules() {
+    let repository = Repository::new();
+    let root = repository.root();
+    repository.write(
+        "quality.yml",
+        "version: 1\ntools:\n  prettier:\n    enabled: true\n    command: echo\n",
+    );
+    repository.write("shared/rules.json", "{}\n");
+    std::os::unix::fs::symlink("shared/rules.json", root.join(".prettierrc.json")).unwrap();
+    repository.commit();
+    repository.write("shared/rules.json", "{\"printWidth\": 100}\n");
+
+    for (args, expected) in [
+        (&["check"][..], ". --check"),
+        (&["format", "--check"], ". --check"),
+        (&["format"], ". --write"),
+        (&["fix"], ". --write"),
+    ] {
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .args(["--changed", "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["scope"]["files"], 1, "{report}");
+        assert_eq!(
+            report["results"][0]["output"].as_str().map(str::trim_end),
+            Some(expected),
+            "{args:?}: {report}"
+        );
+    }
+}
+
+#[test]
 fn staged_configuration_rename_runs_the_configured_check() {
     let repository = Repository::new();
     let root = repository.configuration_task("");

@@ -537,7 +537,7 @@ pub fn apply(root: &Path, mut config: Config, plan: &ImportPlan, force: bool) ->
     let existing = fs::read_to_string(&path).unwrap_or_default();
     let expected = serde_json::to_value(&config)?;
     let edited = edit_tasks_block(&existing, &removed, &plan.tasks).filter(|text| {
-        yaml_serde::from_str::<Config>(text)
+        Config::parse_yaml(text)
             .ok()
             .and_then(|parsed| serde_json::to_value(parsed).ok())
             .is_some_and(|parsed| parsed == expected)
@@ -560,7 +560,7 @@ pub fn apply(root: &Path, mut config: Config, plan: &ImportPlan, force: bool) ->
             "# yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json\n",
         );
     }
-    text.push_str(&yaml_serde::to_string(&config).context("could not serialize configuration")?);
+    text.push_str(&config.to_yaml()?);
     crate::atomic::write(&path, text.as_bytes())
         .with_context(|| format!("could not write {}", path.display()))?;
     Ok(Applied {

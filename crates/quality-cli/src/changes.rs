@@ -23,30 +23,32 @@ pub struct ChangeSet {
 
 pub fn discover(root: &Path, base: &str) -> Result<ChangeSet> {
     ensure_repository(root)?;
-    git::resolve_revision(git::command(root), "HEAD").context(
+    let head = git::resolve_revision(git::command(root), "HEAD").context(
         "changed-file mode needs at least one Git commit; run without `--changed` in a new repository",
     )?;
-    let resolved_base = git::resolve_revision(git::command(root), base).with_context(|| {
-        format!("Git base `{base}` does not resolve to a commit; {GIT_HISTORY_GUIDANCE}")
-    })?;
-
     let mut changes = DiffPaths::default();
-    let comparison = if base == "HEAD" {
-        "HEAD".to_owned()
+    let resolved_base = if base == "HEAD" {
+        head.clone()
     } else {
-        format!("{base}...HEAD")
+        let revision = git::resolve_revision(git::command(root), base).with_context(|| {
+            format!("Git base `{base}` does not resolve to a commit; {GIT_HISTORY_GUIDANCE}")
+        })?;
+        collect_diff(root, &[&format!("{revision}...{head}")], &mut changes).with_context(
+            || format!("could not compare the project with `{base}`; {GIT_HISTORY_GUIDANCE}"),
+        )?;
+        revision
     };
-    collect_diff(root, &comparison, &mut changes).with_context(|| {
-        format!("could not compare the project with `{base}`; {GIT_HISTORY_GUIDANCE}")
-    })?;
 
-    if base != "HEAD" {
-        collect_diff(root, "HEAD", &mut changes)
-            .context("could not inspect uncommitted changes")?;
-    }
+    // A single diff against HEAD hides a staged edit undone in the working tree.
+    // Collect both sides of the index, then deduplicate paths across all scopes.
+    collect_diff(root, &["--cached", &head], &mut changes)
+        .context("could not inspect staged changes")?;
+    collect_diff(root, &[], &mut changes).context("could not inspect unstaged changes")?;
     collect_untracked(root, &mut changes).context("could not inspect untracked files")?;
 
-    changes.deleted.retain(|path| !root.join(path).exists());
+    // A restored file is active again. A directory at the same path must not
+    // turn a deleted source into a recursive formatter argument.
+    changes.deleted.retain(|path| !root.join(path).is_file());
     changes.files.extend(changes.deleted.iter().cloned());
     changes.files.extend(changes.linked_inputs.iter().cloned());
 
@@ -174,20 +176,13 @@ struct DiffPaths {
     linked_inputs: BTreeSet<PathBuf>,
 }
 
-fn collect_diff(root: &Path, comparison: &str, changes: &mut DiffPaths) -> Result<()> {
+fn collect_diff(root: &Path, comparison: &[&str], changes: &mut DiffPaths) -> Result<()> {
     // Keep rename reporting as a deletion and an addition. Raw mode identifies
     // symlinks and submodules even after deletion or replacement by a file.
-    let args = [
-        "diff",
-        "--no-renames",
-        "--relative",
-        "--raw",
-        "-z",
-        "--diff-filter=ACDMRT",
-        comparison,
-        "--",
-        ".",
-    ];
+    // Keep every status, including unmerged paths in the index.
+    let mut args = vec!["diff", "--no-renames", "--relative", "--raw", "-z"];
+    args.extend_from_slice(comparison);
+    args.extend(["--", "."]);
     let output = git::output(root, &args)?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
@@ -215,7 +210,8 @@ fn collect_diff(root: &Path, comparison: &str, changes: &mut DiffPaths) -> Resul
             {
                 changes.linked_inputs.insert(path.clone());
             }
-            if status == "D" {
+            // A modify/delete conflict may have only an unmerged record.
+            if status == "D" || (status == "U" && !root.join(&path).is_file()) {
                 changes.deleted.insert(path);
             } else {
                 changes.files.insert(path);

@@ -343,7 +343,7 @@ test("the npm check fails after 30 attempts if npm never installs the package", 
 });
 
 test("npm is published and installable before the GitHub release, and only one job can publish it", () => {
-  assert.match(job("npm"), /needs: \[prepare, build\]/);
+  assert.deepEqual(needs("npm"), ["prepare", "build", "package-intel"]);
   assert.match(job("npm-test"), /needs: \[prepare, npm\]/);
   assert.deepEqual(needs("npm-publish"), [
     "prepare",
@@ -475,9 +475,58 @@ test("an unclear crates.io answer or a failed upload stops the release", (t) => 
   assert.deepEqual(published, ["publish --locked --no-verify --package quality"]);
 });
 
+/** The `target` values of a job's build matrix. */
+function targets(name) {
+  return [...job(name).matchAll(/^ {12}target: (.+)$/gm)].map(([, target]) => target);
+}
+
+test("only the Intel Mac archive waits for its cross-compiled binary", () => {
+  assert.deepEqual(needs("build-intel"), ["prepare"]);
+  assert.deepEqual(needs("build"), ["prepare"]);
+  assert.deepEqual(needs("package-intel"), ["prepare", "build-intel"]);
+  assert.deepEqual(targets("build"), [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+  ]);
+  assert.deepEqual(targets("package-intel"), ["x86_64-apple-darwin"]);
+  assert.doesNotMatch(job("build"), /x86_64-apple-darwin|intel-mac-executable/);
+
+  // The Intel binary is cross-compiled on Apple silicon and smoke-tested on an Intel Mac.
+  const compile = job("build-intel");
+  assert.match(compile, /runs-on: xcode-27\n/);
+  assert.match(compile, /cargo build --locked --release --package quality --target x86_64-apple-darwin\n/);
+  assert.match(compile, /name: intel-mac-executable\n/);
+  const intel = job("package-intel");
+  assert.match(intel, /- os: macos-15-intel\n/);
+  assert.match(intel, /name: intel-mac-executable\n {10}path: target\/x86_64-apple-darwin\/release\n/);
+  assert.doesNotMatch(intel, /rust-toolchain|cargo /);
+
+  // Both jobs check out, package, smoke-test and upload with the same steps, under the same names.
+  for (const anchor of ["checkout-release", "package-unix", "upload-release"]) {
+    assert.match(job("build"), new RegExp(`^ {6}- &${anchor}\\n`, "m"));
+    assert.match(intel, new RegExp(`^ {6}- \\*${anchor}\\n`, "m"));
+  }
+  const build = job("build");
+  assert.match(build, /- &upload-release\n(?: {8}.*\n)*? {10}name: release-\$\{\{ matrix\.target \}\}\n/);
+  assert.match(
+    build,
+    /- &package-unix\n {8}name: Package and smoke-test Unix binary\n {8}if: matrix\.format == 'tar'\n/,
+  );
+});
+
 test("the binaries build while the repository is validated, and nothing is published before every check passes", () => {
   // Building has no side effects, so it does not wait for validate.
-  for (const name of ["build-intel", "build", "prepublish-smoke", "npm", "npm-test", "crates-verify"]) {
+  for (const name of [
+    "build-intel",
+    "build",
+    "package-intel",
+    "prepublish-smoke",
+    "npm",
+    "npm-test",
+    "crates-verify",
+  ]) {
     assert.ok(!needs(name).includes("validate"), `${name} waits for validate`);
   }
   // npm and crates.io keep every version, so each publisher waits for every check, the other's too.
@@ -493,7 +542,14 @@ test("the binaries build while the repository is validated, and nothing is publi
 
 test("the released binary publishes itself, and only a verified stable release is promoted", () => {
   const publish = job("publish");
-  assert.match(publish, /needs: \[prepare, build, prepublish-smoke, npm-verify, crates-publish\]/);
+  assert.deepEqual(needs("publish"), [
+    "prepare",
+    "build",
+    "package-intel",
+    "prepublish-smoke",
+    "npm-verify",
+    "crates-publish",
+  ]);
   assert.match(publish, /release publish --package quality --assets release --no-promote/);
   const promote = job("promote-major-tag");
   assert.match(promote, /release promote --package quality/);
@@ -513,6 +569,7 @@ test("the released binary publishes itself, and only a verified stable release i
     "validate",
     "build-intel",
     "build",
+    "package-intel",
     "prepublish-smoke",
     "npm",
     "npm-test",

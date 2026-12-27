@@ -20,16 +20,16 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 fn plan_for(path: &str) -> Value {
+    plan_with_graph(path, include_str!("../../../quality-impact.json"))
+}
+
+fn plan_with_graph(path: &str, graph: &str) -> Value {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
     git(root, &["init", "--quiet"]);
     git(root, &["config", "user.name", "Impact tests"]);
     git(root, &["config", "user.email", "impact@example.invalid"]);
-    fs::write(
-        root.join("quality-impact.json"),
-        include_str!("../../../quality-impact.json"),
-    )
-    .unwrap();
+    fs::write(root.join("quality-impact.json"), graph).unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "--quiet", "-m", "Policy"]);
     let base = git(root, &["rev-parse", "HEAD"]);
@@ -152,5 +152,29 @@ fn every_shared_schema_and_planner_change_selects_complete_gate() {
         assert!(selected(&plan, "site-browser"));
         assert!(selected(&plan, "action-dist"));
         assert!(selected(&plan, "playground"));
+    }
+}
+
+#[test]
+fn incremental_ci_workspace_fixture_matches_the_cli() {
+    let graph = include_str!("../../../scripts/fixtures/workspace-impact.json");
+    for (path, expected) in [
+        ("tests/mobile.ts", vec!["audit", "browser", "build", "site"]),
+        ("crates/main.rs", vec!["audit", "build", "cli"]),
+        ("notes/a.md", vec!["audit"]),
+        (
+            "pnpm-lock.yaml",
+            vec!["audit", "browser", "build", "cli", "site"],
+        ),
+    ] {
+        let plan = plan_with_graph(path, graph);
+        let mut actual: Vec<_> = plan["selected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["id"].as_str().unwrap())
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected, "{path}");
     }
 }

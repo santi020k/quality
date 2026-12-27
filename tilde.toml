@@ -2,7 +2,6 @@ languages = ["en"]
 min-word-length = 4
 words = [
     "aaronmgz",
-    "ACDMRT",
     "astrojs",
     "asynckit",
     "autobuild",
@@ -50,6 +49,7 @@ words = [
     "gpgsign",
     "gpjh",
     "gradlew",
+    "Hinnant",
     "ICASE",
     "jridgewell",
     "jxcr",
@@ -103,7 +103,9 @@ words = [
     "rhysd",
     "roadscore",
     "rsplit",
+    "rustc",
     "rustsec",
+    "rustup",
     "santi",
     "SARIF",
     "Satteri",

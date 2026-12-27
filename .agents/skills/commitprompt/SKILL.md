@@ -14,7 +14,8 @@ description: >-
 - Do not stage files unless the user explicitly asks you to.
 - Run `commitprompt types --json`, `commitprompt scopes --json`, and
   `commitprompt instructions --json` to load the repository rules.
-- Pass all six structured fields to `commitprompt format --json`, then validate
+- Pass string fields type, scope, subject, body, breaking and issues to
+  `commitprompt format --json`, then validate
   the exact message with `commitprompt validate --json`.
 - Only run `commitprompt commit --yes --json` when the user explicitly
   authorizes a commit. Never stage unrelated files or bypass Git hooks.

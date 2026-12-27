@@ -516,14 +516,16 @@ deploy:
 
 A target needs a `package`, or `inputs` and `steps`:
 
-| Target setting | Meaning                                                                                                               |
-| -------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `package`      | Workspace package to deploy. Its files and those of the workspace packages it depends on are inputs.                  |
-| `inputs`       | More paths that the target is made from.                                                                              |
-| `after`        | Targets that go first when both are deployed in one run. It does not select them.                                     |
-| `build`        | Turbo task that builds the package. Defaults to `build` when `turbo.json` defines it. Use `false` if the steps build. |
-| `steps`        | Commands to run in order. Defaults to the package's `deploy` script.                                                  |
-| `check`        | `urls` that must respond in production, and a `revision_url` that must show the deployed commit. Use either or both.  |
+| Target setting         | Meaning                                                                                                               |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `package`              | Workspace package to deploy. Its files and those of the workspace packages it depends on are inputs.                  |
+| `inputs`               | More paths that the target is made from.                                                                              |
+| `after`                | Targets that go first when both are deployed in one run. It does not select them.                                     |
+| `build`                | Turbo task that builds the package. Defaults to `build` when `turbo.json` defines it. Use `false` if the steps build. |
+| `steps`                | Commands to run in order. Defaults to the package's `deploy` script.                                                  |
+| `revision_file`        | Repository-relative JSON file that receives the deployed commit before publishing. Its folder must already exist.     |
+| `revision_before_step` | One-based step that `revision_file` is written before. Defaults to `1`, right after the shared build.                 |
+| `check`                | `urls` that must respond in production, and a `revision_url` that must show the deployed commit. Use either or both.  |
 
 Paths are repository-relative files, directories, or glob patterns. A step has a
 `command`, and optionally `args`, a `name`, and a `working_directory`. It runs without a

@@ -336,6 +336,56 @@ fn hooks_install_run_status_and_uninstall_managed_launchers() {
     assert!(!launcher.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn an_installed_launcher_prefers_the_quality_that_the_project_installs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+    assert!(quality(root, &["hooks", "install"]).status.success());
+
+    let executable = |path: &std::path::Path, script: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let record = |name: &str| format!("#!/bin/sh\nprintf '%s\\n' \"{name}\" \"$@\" > used.txt\n");
+    // The hook's PATH holds only these isolated tools, so a Node.js in /usr/bin or /bin cannot
+    // leak in. The launcher needs only Git; the shell and its builtins cover the rest.
+    let system = tempfile::tempdir().unwrap();
+    executable(&system.path().join("quality"), &record("path"));
+    std::os::unix::fs::symlink(which::which("git").unwrap(), system.path().join("git")).unwrap();
+    let path = system.path();
+    let used = || {
+        let committed = isolated_command("git")
+            .current_dir(root)
+            .args(["commit", "-q", "--allow-empty", "-m", "try the hook"])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(committed.status.success(), "{committed:?}");
+        fs::read_to_string(root.join("used.txt")).unwrap()
+    };
+
+    assert!(used().starts_with("path\n--root\n"));
+
+    // Without Node.js, the npm package cannot run.
+    executable(&root.join("node_modules/.bin/quality"), &record("project"));
+    assert!(used().starts_with("path\n"));
+
+    executable(&system.path().join("node"), "#!/bin/sh\n");
+    let project = used();
+    assert!(project.starts_with("project\n--root\n"), "{project}");
+    assert!(project.ends_with("hooks\nrun\npre-commit\n"), "{project}");
+}
+
 #[test]
 fn hooks_install_preserves_an_existing_unmanaged_hook() {
     let temp = tempfile::tempdir().unwrap();

@@ -1,0 +1,22 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "quality-web",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "--dir",
+        "apps/site",
+        "exec",
+        "astro",
+        "dev",
+        "--ignore-lock",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "4322"
+      ],
+      "port": 4322
+    }
+  ]
+}

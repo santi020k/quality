@@ -258,10 +258,15 @@
     "hookStep": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["command"],
+      "anyOf": [{ "required": ["command"] }, { "required": ["uses"] }],
       "properties": {
+        "uses": {
+          "description": "Start from a shared hook step preset. Fields written beside it replace the preset's values.",
+          "type": "string",
+          "enum": ["frozen-lockfile", "stack-check", "actionlint"]
+        },
         "name": {
-          "type": "string"
+          "type": ["string", "null"]
         },
         "command": {
           "type": "string",
@@ -514,12 +519,17 @@
     "task": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["command"],
+      "anyOf": [{ "required": ["command"] }, { "required": ["uses"] }],
       "properties": {
+        "uses": {
+          "description": "Start from a shared task preset. Fields written beside it replace the preset's values.",
+          "type": "string",
+          "enum": ["pawl", "astro-doctor", "og-audit"]
+        },
         "outputs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
         "requires_files": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
         "name": {
-          "type": "string"
+          "type": ["string", "null"]
         },
         "command": {
           "type": "string",
@@ -850,6 +860,7 @@
       }
     },
     "deployTarget": {
+      "dependentRequired": { "revision_before_step": ["revision_file"] },
       "type": "object",
       "additionalProperties": false,
       "anyOf": [
@@ -880,6 +891,17 @@
           "pattern": "^[^-# ][^# ]*$",
           "default": "build",
           "description": "Turbo task that builds the package before the steps, or false when the steps build it."
+        },
+        "revision_file": {
+          "type": "string",
+          "pattern": "\\.json$",
+          "description": "Write the planned revision to this repository-relative JSON file after building."
+        },
+        "revision_before_step": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "Write revision_file immediately before this one-based deployment step."
         },
         "steps": {
           "type": "array",

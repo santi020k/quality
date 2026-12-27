@@ -24,6 +24,8 @@ test("the configuration schema accepts documented deploy sections", () => {
     { targets: { docs: { inputs: ["manual"], steps } } },
     { targets: { web: { package: "a", check: { urls: ["https://example.com/"] } } } },
     { targets: { web: { package: "a", check: { revision_url: "https://example.com/release.json" } } } },
+    { targets: { web: { package: "a", revision_file: "dist/release.json", steps } } },
+    { targets: { web: { package: "a", revision_file: "dist/release.json", revision_before_step: 1, steps } } },
     {
       shared: ["brand"],
       ignore: ["**/*.test.ts"],
@@ -54,6 +56,8 @@ test("the configuration schema rejects invalid deploy sections", () => {
     { targets: { web: { package: "a", check: {} } } },
     { targets: { web: { package: "a", check: { urls: ["http://example.com/"] } } } },
     { targets: { web: { package: "a", unknown: true } } },
+    { targets: { web: { package: "a", revision_file: "dist/release.txt" } } },
+    { targets: { web: { package: "a", revision_before_step: 1 } } },
   ]) {
     assert.equal(validateConfig({ version: 1, deploy }), false, JSON.stringify(deploy));
   }

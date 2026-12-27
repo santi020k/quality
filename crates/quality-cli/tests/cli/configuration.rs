@@ -48,6 +48,67 @@ fn custom_tools_cannot_shadow_builtins() {
 }
 
 #[test]
+fn task_presets_report_then_rewrite_exact_matches() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    let original = "# Policy\nversion: 1\ntasks:\n  pawl:\n    name: Shared policy\n    command: pnpm\n    args: [--silent, exec, pawl, check, --ci, --format, json]\n    parser: pawl-json\n  og:\n    uses: og-audit\n";
+    fs::write(&path, original).unwrap();
+
+    let report = quality(temp.path(), &["tasks", "presets", "--format", "json"]);
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(json["adopted"][0]["location"], "tasks.og");
+    assert_eq!(json["adopted"][0]["preset"], "og-audit");
+    assert_eq!(json["suggestions"][0]["location"], "tasks.pawl");
+    assert_eq!(json["suggestions"][0]["preset"], "pawl");
+    assert_eq!(json["suggestions"][0]["overrides"][0], "name");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        original,
+        "a report writes nothing"
+    );
+
+    let write = quality(temp.path(), &["tasks", "presets", "--write"]);
+    assert!(
+        write.status.success(),
+        "{}",
+        String::from_utf8_lossy(&write.stderr)
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("# Policy\n"), "{text}");
+    assert!(text.contains("    uses: pawl\n"), "{text}");
+    assert!(text.contains("    name: Shared policy\n"), "{text}");
+    assert!(!text.contains("pawl-json"), "{text}");
+
+    let again = quality(temp.path(), &["tasks", "presets", "--format", "json"]);
+    let json: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(json["adopted"].as_array().map(Vec::len), Some(2));
+    assert_eq!(json["suggestions"].as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn unknown_presets_stop_the_configuration_from_loading() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntasks:\n  lint:\n    uses: frozen-lockfile\n",
+    )
+    .unwrap();
+
+    let output = quality(temp.path(), &["doctor"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("`frozen-lockfile` is a hook step preset"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn completions_are_generated_without_project_discovery() {
     let missing_root = "/definitely/not/a/quality/project";
     let output = isolated_command(env!("CARGO_BIN_EXE_quality"))

@@ -45,9 +45,9 @@ also works with your existing tools.
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v4.6.0
+- uses: santi020k/quality@v4.7.0
   with:
-    version: v4.6.0
+    version: v4.7.0
     changed-only: true
     fail-fast: true
     report-level: warning
@@ -138,7 +138,7 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v4.6.0`, or set `$env:QUALITY_VERSION = "v4.6.0"` before PowerShell runs
+`sh -s -- v4.7.0`, or set `$env:QUALITY_VERSION = "v4.7.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
@@ -210,11 +210,18 @@ quality format --changed
 quality fix --changed
 ```
 
+Quality includes a staged path even when an unstaged edit restores its original
+contents. Tools read the current files on disk. With partial staging, those
+contents can differ from what you commit.
+
 File-capable tools receive only relevant changed files. Project analyzers such
 as Android Lint still run at project scope when Android files change. Changing
 a rules or configuration file—including deleting one—triggers the corresponding
-full check. Deleted source paths can trigger project-wide checks but are never
-passed to file-scoped tools.
+full check. This includes changes to the targets of tracked configuration
+symlinks inside the project. When formatting rules change, `format --changed`
+and `fix --changed` can rewrite the entire affected workspace.
+Deleted source paths can trigger project-wide checks but are never passed
+to file-scoped tools.
 
 Preview check commands without executing analyzers:
 
@@ -262,6 +269,18 @@ quality check --report quality.sarif
 quality check --format github --report artifacts/quality.sarif
 ```
 
+## Reuse task and hook commands
+
+Use [task and hook presets](docs/ecosystem-presets.md) to share commands while keeping
+working directories, dependencies and other project settings in `quality.yml`.
+Run `quality doctor` to find matching commands. For a folder of projects, run
+`quality --root ~/Projects repositories audit --format json`. Each entry can list
+`adopted_presets` and `config_improvements`. The summary counts repositories with
+suggestions in `with_improvements`. Suggestions are advisory and leave files untouched.
+
+[Incremental CI](docs/incremental-ci.md) can also share the file and dependency graph
+from `quality-impact.json` with the local CLI.
+
 ## Faster gates
 
 A gate imported as one `pnpm run verify` task is a single process: nothing in it
@@ -281,6 +300,14 @@ executes an impact plan through the same pool. See the
 [configuration guide](https://quality.santi020k.com/configuration) and the
 [recommended CI workflow](https://quality.santi020k.com/github-actions).
 
+## Release readiness
+
+[Continuous validation](docs/continuous-validation.md) repeats release checks and identifies flaky tests on the same commit.
+
+Run `quality ci parity` to compare local tools with CI, `quality release doctor --pr NUMBER`
+to check a candidate, and `quality ci diagnose --pr NUMBER` to find what to rerun.
+See [release readiness](docs/release-readiness.md) for the policy and offline reports.
+
 ## Impact planning
 
 `quality impact plan` and `quality impact verify` work on committed-source
@@ -288,6 +315,10 @@ validation graphs. Plans explain affected tasks, prerequisites, and parallel bat
 verification requires a successful result for every selected task. Turbo and native
 tools retain execution and caching. See [Impact pipelines](docs/impact-pipelines.md)
 for configuration, result contracts, adoption, and release boundaries.
+
+For GitHub Actions, [incremental CI](docs/incremental-ci.md) can reuse successful
+jobs across pushes to the same pull request, including release pull requests.
+Keep the final release validation fresh.
 
 ## Supported adapters
 
@@ -544,6 +575,12 @@ quality deploy plan   # Show what needs a deployment, and why
 quality deploy run    # Build, deploy, and record it
 ```
 
+Set `revision_file: apps/site/dist/release.json` on a deploy target to write the planned
+commit as `{"revision":"<commit>"}` after the shared build, just before step 1. If a custom
+step builds the site, set `revision_before_step: 2` to write it before the second step.
+The output directory must already exist inside the repository. Pair the file with
+`check.revision_url` to verify the published commit.
+
 A failed target stays pending until it succeeds. See the
 [deployments guide](https://quality.santi020k.com/deployments/).
 
@@ -591,7 +628,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.6.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v4.7.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:

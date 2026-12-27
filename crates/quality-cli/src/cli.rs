@@ -296,6 +296,10 @@ pub enum CommitCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ReleaseCommand {
+    /// Run fresh release checks on a clean commit and record every test attempt.
+    Validate(ValidationArgs),
+    /// Check release readiness for this checkout or an exact pull request revision.
+    Doctor(ReadinessArgs),
     /// Add a `release` section to quality.yml, converting Changesets when present.
     Init {
         /// Print the section without writing it.
@@ -540,6 +544,14 @@ pub enum TasksCommand {
         #[arg(long, value_enum, default_value_t = GateProfile::Auto)]
         gate: GateProfile,
     },
+    /// List tasks and hook steps that run exactly what a `uses` preset runs.
+    Presets {
+        /// Rewrite those entries in quality.yml to name the preset, keeping their overrides.
+        #[arg(long)]
+        write: bool,
+        #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
+        format: AdoptionFormat,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -643,6 +655,24 @@ pub struct GithubWorkflowOptions {
 
 #[derive(Debug, Subcommand)]
 pub enum CiCommand {
+    /// Detect inconsistent outcomes for the same test, revision and environment.
+    Flaky {
+        /// JSON array of test attempts from release validation.
+        #[arg(long, value_name = "PATH")]
+        history: PathBuf,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Compare local tool versions with the CI requirements.
+    Parity {
+        #[command(flatten)]
+        options: ParityArgs,
+        /// Compare against observed tool versions from a normalized CI report.
+        #[arg(long, value_name = "PATH")]
+        evidence: Option<PathBuf>,
+    },
+    /// Find failing jobs, dependent failures and focused reproduction commands.
+    Diagnose(ReadinessArgs),
     /// Generate a GitHub Actions workflow.
     Github(GithubWorkflowOptions),
     /// Inspect pull-request workflow coverage before running a local gate.
@@ -1011,4 +1041,51 @@ pub enum CiOutputFormat {
 pub enum InstructionsFormat {
     #[default]
     Agents,
+}
+
+#[derive(Debug, Args)]
+pub struct ParityArgs {
+    /// Read the project's readiness policy from a different JSON file.
+    #[arg(long, default_value = "quality-readiness.json")]
+    pub policy: PathBuf,
+    #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+    pub format: CiOutputFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct ReadinessArgs {
+    #[command(flatten)]
+    pub options: ParityArgs,
+    /// Read job results from a local JSON report for HEAD.
+    #[arg(long, value_name = "PATH", conflicts_with = "pr")]
+    pub evidence: Option<PathBuf>,
+    /// Read the current pull request head and its jobs using the GitHub CLI.
+    #[arg(long, value_name = "NUMBER")]
+    pub pr: Option<NonZeroU64>,
+}
+
+#[derive(Debug, Args)]
+pub struct ValidationArgs {
+    /// Impact graph of checks to run on the release branch.
+    #[arg(long, default_value = "quality-validation.json", value_name = "PATH")]
+    pub config: PathBuf,
+    /// Compare directly against the last successful validation commit.
+    #[arg(long, conflicts_with = "full", value_name = "REF")]
+    pub base: Option<String>,
+    /// Run every check (also the default without --base).
+    #[arg(long)]
+    pub full: bool,
+    /// Number of fresh attempts per selected check. A failure always fails the run.
+    #[arg(long,default_value="1",value_parser=clap::value_parser!(u8).range(1..=10))]
+    pub repeat: u8,
+    /// Label for compatible runner, toolchain and test settings.
+    #[arg(long, value_name = "LABEL")]
+    pub environment: String,
+    /// New JSON file for test samples, suitable for quality ci flaky.
+    #[arg(long, value_name = "PATH")]
+    pub history: PathBuf,
+    #[command(flatten)]
+    pub execution: ExecutionOptions,
+    #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+    pub format: CiOutputFormat,
 }

@@ -175,6 +175,15 @@ impl Deployment<'_> {
             println!("[{id}] > {}", step.label());
             if let Err(error) =
                 super::timing::measure(&format!("publish-{}", number + 1), id, || {
+                    if let Some(file) = target
+                        .revision_file
+                        .as_ref()
+                        .filter(|_| target.revision_before_step.unwrap_or(1) == number + 1)
+                    {
+                        write_revision(self.root, file, &self.plan.head).with_context(|| {
+                            format!("could not write revision to {}", file.display())
+                        })?;
+                    }
                     self.step(id, step)
                 })
             {
@@ -271,6 +280,21 @@ fn stream(id: &str, output: impl Read + Send + 'static, finished: mpsc::Sender<(
         }
         drop(finished);
     });
+}
+
+fn write_revision(root: &Path, file: &Path, head: &str) -> Result<()> {
+    let path = root.join(file);
+    let parent = path
+        .parent()
+        .context("missing revision directory")?
+        .canonicalize()?;
+    ensure!(
+        parent.starts_with(root.canonicalize()?) && !path.is_symlink(),
+        "revision file must stay inside the repository and cannot be a symbolic link"
+    );
+    let mut json = serde_json::to_vec(&serde_json::json!({ "revision": head }))?;
+    json.push(b'\n');
+    crate::atomic::write(&path, &json)
 }
 
 fn deploy_script(root: &Path, package: &str) -> DeployStep {

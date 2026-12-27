@@ -236,9 +236,22 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
+/// A project that installs the npm package has `quality` only in node_modules/.bin, which Git does
+/// not search. That version also wins over one on PATH, because the project chose it. It needs
+/// Node.js, which some Git apps do not find. `pwd` gives a path without a colon on Windows.
 fn write_launcher(path: &Path, event: &str) -> Result<()> {
     let script = format!(
-        "#!/bin/sh\n{MARKER}\nexport {HOOK_VARIABLE}={event}\nexec quality --root \"$(git rev-parse --show-toplevel)\" hooks run {event} \"$@\"\n"
+        r#"#!/bin/sh
+{MARKER}
+export {HOOK_VARIABLE}={event}
+root="$(git rev-parse --show-toplevel)"
+bin="$(cd "$root/node_modules/.bin" 2>/dev/null && pwd)"
+if [ -x "$bin/quality" ] && command -v node >/dev/null 2>&1; then
+  PATH="$bin:$PATH"
+  export PATH
+fi
+exec quality --root "$root" hooks run {event} "$@"
+"#
     );
     crate::atomic::write_executable(path, script.as_bytes())
         .with_context(|| format!("could not write {}", path.display()))

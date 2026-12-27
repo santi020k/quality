@@ -52,7 +52,7 @@ pub fn run(root: &Path, configured: bool, dry_run: bool) -> Result<()> {
             std::fs::read_to_string(&config_path).context("could not read quality.yml")?;
         let updated = format!("{}\n{section}", current.trim_end());
         // Appending cannot help a file that ends inside another document or block.
-        yaml_serde::from_str::<crate::config::Config>(&updated)
+        crate::config::Config::parse_yaml(&updated)
             .context("quality.yml cannot take a `release` section at its end")?;
         crate::atomic::write(&config_path, updated.as_bytes())?;
         println!("Added `release` to quality.yml. Review it, then run `quality release status`.");

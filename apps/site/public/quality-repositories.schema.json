@@ -37,6 +37,8 @@
         "status": { "type": "string", "enum": ["ready", "needs_configuration", "invalid", "missing_toolchains"] },
         "detected_adapters": { "type": "array", "items": { "type": "string" } },
         "generated_tasks": { "type": "array", "items": { "type": "string" } },
+        "adopted_presets": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "config_improvements": { "type": "array", "items": { "type": "string" } },
         "doctor_errors": { "type": "integer", "minimum": 0 },
         "missing_toolchains": { "type": "array", "items": { "type": "string" } },
         "action_pins": { "type": "array", "items": { "$ref": "#/$defs/actionPin" } },
@@ -60,6 +62,7 @@
       "additionalProperties": false,
       "required": ["total", "configured", "needs_configuration", "invalid", "missing_toolchains", "created"],
       "properties": {
+        "with_improvements": { "type": "integer", "minimum": 0 },
         "total": { "type": "integer", "minimum": 0 },
         "configured": { "type": "integer", "minimum": 0 },
         "needs_configuration": { "type": "integer", "minimum": 0 },

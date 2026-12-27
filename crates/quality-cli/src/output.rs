@@ -152,6 +152,17 @@ pub fn print_doctor(report: &DoctorReport, format: OutputFormat) -> Result<()> {
         OutputFormat::Github => print_github_doctor(report),
     }
     if !matches!(format, OutputFormat::Json | OutputFormat::Sarif) {
+        if matches!(format, OutputFormat::Pretty | OutputFormat::Agent)
+            && !report.config_improvements.is_empty()
+        {
+            println!("\nConfiguration improvements");
+            for hint in report.config_improvements.iter().take(10) {
+                println!("- {hint}");
+            }
+            if report.config_improvements.len() > 10 {
+                println!("Run `quality doctor --format json` for all suggestions.");
+            }
+        }
         for item in &report.environment {
             println!("Environment: {item}");
         }

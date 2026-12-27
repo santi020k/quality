@@ -17,6 +17,8 @@ use crate::git::isolated_command;
 use crate::runner::{ExecutionSettings, RunReport};
 use crate::tools::Invocation;
 
+pub(crate) mod validation;
+
 const SCHEMA_VERSION: u8 = 1;
 const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -276,7 +278,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 ensure_execution_source(root, &plan, &artifacts)?;
             }
             let bound = results_path.is_some();
-            let (report, cache) = execute_plan(root, &plan, settings, bound)?;
+            let (report, cache) = execute_plan(root, &plan, settings, bound, None)?;
             // Commands may edit source or switch HEAD. Never attach their
             // outcome to the planned commit unless that checkout still holds.
             // A refused run also keeps its passes out of the cache, so a later
@@ -364,13 +366,15 @@ fn execute_plan(
     plan: &ImpactPlan,
     settings: ExecutionSettings,
     commit_bound: bool,
+    sample_dir: Option<&Path>,
 ) -> Result<(RunReport, Option<TaskCache>)> {
     let started = std::time::Instant::now();
     let quality_config = crate::config::Config::load_or_default(root)?;
     let invocations = plan
         .selected
         .iter()
-        .map(|node| {
+        .enumerate()
+        .map(|(index, node)| {
             let declared = &plan.config.nodes[&node.id];
             let cacheable = !declared.always && !declared.inputs.is_empty();
             Invocation {
@@ -382,7 +386,14 @@ fn execute_plan(
                     .as_ref()
                     .map_or_else(|| root.to_path_buf(), |directory| root.join(directory)),
                 args: node.args.clone(),
-                env: BTreeMap::new(),
+                env: sample_dir
+                    .map(|dir| {
+                        BTreeMap::from([(
+                            "QUALITY_TEST_RESULTS".to_owned(),
+                            dir.join(index.to_string()).to_string_lossy().into_owned(),
+                        )])
+                    })
+                    .unwrap_or_default(),
                 parser: crate::config::DiagnosticParser::Generic,
                 required: true,
                 install_hint: format!(
