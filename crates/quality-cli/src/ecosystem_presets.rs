@@ -639,10 +639,7 @@ fn properties(body: &[String]) -> Option<(usize, Vec<Chunk>)> {
     for line in body {
         let depth = indentation(line);
         if is_blank(line) || depth > indent {
-            match chunks.last_mut() {
-                Some(chunk) => chunk.lines.push(line.clone()),
-                None => return None,
-            }
+            chunks.last_mut()?.lines.push(line.clone());
         } else if is_comment(line) {
             chunks.push(Chunk {
                 key: None,

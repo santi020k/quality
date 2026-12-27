@@ -164,13 +164,13 @@ impl Evidence {
 pub(crate) enum EvidenceSource {
     Missing,
     Invalid(String),
-    Loaded(Evidence),
+    Loaded(Box<Evidence>),
 }
 
 impl EvidenceSource {
     pub(crate) fn loaded(&self) -> Option<&Evidence> {
         match self {
-            Self::Loaded(evidence) => Some(evidence),
+            Self::Loaded(evidence) => Some(evidence.as_ref()),
             Self::Missing | Self::Invalid(_) => None,
         }
     }

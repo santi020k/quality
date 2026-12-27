@@ -357,22 +357,17 @@ fn an_installed_launcher_prefers_the_quality_that_the_project_installs() {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     };
     let record = |name: &str| format!("#!/bin/sh\nprintf '%s\\n' \"{name}\" \"$@\" > used.txt\n");
+    // The hook's PATH holds only these isolated tools, so a Node.js in /usr/bin or /bin cannot
+    // leak in. The launcher needs only Git; the shell and its builtins cover the rest.
     let system = tempfile::tempdir().unwrap();
     executable(&system.path().join("quality"), &record("path"));
-    let path = std::env::join_paths(
-        [
-            system.path(),
-            std::path::Path::new("/usr/bin"),
-            std::path::Path::new("/bin"),
-        ]
-        .iter(),
-    )
-    .unwrap();
+    std::os::unix::fs::symlink(which::which("git").unwrap(), system.path().join("git")).unwrap();
+    let path = system.path();
     let used = || {
         let committed = isolated_command("git")
             .current_dir(root)
             .args(["commit", "-q", "--allow-empty", "-m", "try the hook"])
-            .env("PATH", &path)
+            .env("PATH", path)
             .output()
             .unwrap();
         assert!(committed.status.success(), "{committed:?}");
