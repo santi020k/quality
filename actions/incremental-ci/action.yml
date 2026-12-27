@@ -1,0 +1,41 @@
+name: Incremental CI
+description: Select pull request jobs from verified GitHub Actions results or validate the final job results.
+inputs:
+  command:
+    description: Select jobs with plan or validate their results with gate.
+    default: plan
+  config:
+    description: Repository-relative path to the job configuration.
+    default: .github/incremental-ci.json
+  full:
+    description: Run all jobs without looking up earlier results.
+    default: "false"
+  needs:
+    description: Pass the needs context as JSON to validate results instead of planning.
+    default: ""
+outputs:
+  jobs:
+    description: JSON object mapping each configured job ID to whether it should run.
+    value: ${{ steps.plan.outputs.jobs }}
+  full:
+    description: Whether a full run was requested or required.
+    value: ${{ steps.plan.outputs.full }}
+runs:
+  using: composite
+  steps:
+    - if: inputs.command != 'plan' && inputs.command != 'gate'
+      shell: bash
+      run: exit 1
+    - id: plan
+      if: inputs.command == 'plan'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        CONFIG: ${{ inputs.config }}
+        INCREMENTAL_CI_FULL: ${{ inputs.full }}
+      run: node "$GITHUB_ACTION_PATH/../../scripts/incremental-ci.mjs" plan --config "$CONFIG"
+    - if: inputs.command == 'gate'
+      shell: bash
+      env:
+        INCREMENTAL_CI_NEEDS: ${{ inputs.needs }}
+      run: node "$GITHUB_ACTION_PATH/../../scripts/incremental-ci.mjs" gate

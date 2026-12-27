@@ -296,6 +296,10 @@ verification requires a successful result for every selected task. Turbo and nat
 tools retain execution and caching. See [Impact pipelines](docs/impact-pipelines.md)
 for configuration, result contracts, adoption, and release boundaries.
 
+For GitHub Actions, [incremental CI](docs/incremental-ci.md) can reuse successful
+jobs across pushes to the same pull request, including release pull requests.
+Keep the final release validation fresh.
+
 ## Supported adapters
 
 | Ecosystem             | Analyzer        | Check | Format/fix |
