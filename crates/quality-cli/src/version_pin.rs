@@ -55,7 +55,12 @@ pub fn enforce(root: &Path, leniency: Leniency) -> Result<()> {
 
 /// What resolution found and refused, one line each.
 fn listed(notes: &[String]) -> String {
-    notes.iter().map(|note| format!("\n  - {note}")).collect()
+    let mut list = String::new();
+    for note in notes {
+        list.push_str("\n  - ");
+        list.push_str(note);
+    }
+    list
 }
 
 /// Returns a warning when an older pin is accepted.

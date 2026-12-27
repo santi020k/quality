@@ -19,6 +19,10 @@ use crate::process::AnalyzerProcess;
 use crate::project::Project;
 use crate::tools::{self, Invocation};
 
+mod resources;
+
+use resources::Allocation;
+
 /// The first bytes of one stream.
 #[derive(Clone, Default)]
 struct CapturedOutput {
@@ -725,28 +729,16 @@ pub(crate) fn run_invocations(
     cache: Option<TaskCache>,
 ) -> Execution {
     let mut settings = settings;
-    let mut invocations = invocations;
-    if let Some(budget) = settings.job_budget {
-        settings.jobs = settings.jobs.min(budget);
-        let share = budget / settings.jobs.min(invocations.len()).max(1);
-        for invocation in &mut invocations {
-            for name in [
-                "CARGO_BUILD_JOBS",
-                "TURBO_CONCURRENCY",
-                "VITEST_MAX_WORKERS",
-            ] {
-                let limit = invocation
-                    .env
-                    .get(name)
-                    .cloned()
-                    .or_else(|| std::env::var(name).ok())
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .filter(|v| *v > 0)
-                    .map_or(share, |n| n.min(share));
-                invocation.env.insert(name.to_owned(), limit.to_string());
-            }
-        }
-    }
+    // Worker limits reach each process when it starts, not the declared environment,
+    // so a budget or the load of the machine never changes a cache key.
+    let allocation = resources::allocate(
+        resources::Environment::current(),
+        settings.jobs,
+        settings.job_budget,
+        invocations.len(),
+    );
+    settings.jobs = allocation.jobs;
+    let allocation = Arc::new(allocation);
     let FailurePolicy {
         stop_at,
         settles,
@@ -780,6 +772,7 @@ pub(crate) fn run_invocations(
         let result_sender = result_sender.clone();
         let root = root.to_path_buf();
         let cache = cache.clone();
+        let allocation = Arc::clone(&allocation);
         let worker = thread::Builder::new().spawn(move || {
             loop {
                 let job = job_receiver.lock().ok().and_then(|jobs| jobs.recv().ok());
@@ -788,9 +781,9 @@ pub(crate) fn run_invocations(
                 };
                 let result = match (cache.as_deref(), dependency_keys) {
                     (Some(cache), Some(keys)) => {
-                        run_for_cache(&root, invocation, settings, cache, &keys)
+                        run_for_cache(&root, invocation, settings, &allocation, cache, &keys)
                     }
-                    _ => (run_one(&root, invocation, settings), None),
+                    _ => (run_one(&root, invocation, settings, &allocation), None),
                 };
                 if result_sender.send(result).is_err() {
                     break;
@@ -1036,11 +1029,12 @@ fn run_for_cache(
     root: &std::path::Path,
     invocation: Invocation,
     settings: ExecutionSettings,
+    allocation: &Allocation,
     cache: &TaskCache,
     dependency_keys: &[String],
 ) -> (ToolResult, Option<String>) {
     let key = cache.key(&invocation, dependency_keys).ok();
-    let result = run_one(root, invocation.clone(), settings);
+    let result = run_one(root, invocation.clone(), settings, allocation);
     if !matches!(result.status, Status::Passed)
         || !result.diagnostics.is_empty()
         || result.output_truncated
@@ -1546,14 +1540,16 @@ fn run_one(
     root: &std::path::Path,
     invocation: Invocation,
     settings: ExecutionSettings,
+    allocation: &Allocation,
 ) -> ToolResult {
-    run_one_with_readers(root, invocation, settings, start_output_readers)
+    run_one_with_readers(root, invocation, settings, allocation, start_output_readers)
 }
 
 fn run_one_with_readers(
     root: &std::path::Path,
     invocation: Invocation,
     settings: ExecutionSettings,
+    allocation: &Allocation,
     start_readers: impl FnOnce(&mut AnalyzerProcess, usize) -> io::Result<OutputReaders>,
 ) -> ToolResult {
     let started = Instant::now();
@@ -1594,6 +1590,10 @@ fn run_one_with_readers(
         .current_dir(&invocation.working_directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Held until the process is reaped, so other checks and other Quality runs see
+    // these workers as busy. A stricter task or caller limit is kept.
+    let lease = allocation.lease();
+    command.envs(allocation.limits(&lease, &invocation.env));
     let child = spawn_analyzer(command, root, &invocation);
 
     match child {
@@ -1895,7 +1895,7 @@ fn classify_failure(output: &str) -> FailureKind {
 }
 
 pub fn environment_failure_detail(output: &str) -> Option<&str> {
-    const PATTERNS: [&str; 8] = [
+    const PATTERNS: [&str; 9] = [
         "address already in use",
         "port is already in use",
         "unable to locate a java runtime",
@@ -1904,6 +1904,7 @@ pub fn environment_failure_detail(output: &str) -> Option<&str> {
         "no space left on device",
         "too many open files",
         "cannot allocate memory",
+        "javascript heap out of memory",
     ];
     output.lines().find(|line| {
         let normalized = line.to_ascii_lowercase();
@@ -1991,10 +1992,21 @@ mod tests {
             depends_on: Vec::new(),
             cache: None,
         };
+        let allocation = resources::allocate(
+            resources::Environment {
+                processors: 1,
+                nested: true,
+                ..resources::Environment::default()
+            },
+            1,
+            None,
+            1,
+        );
         let result = run_one_with_readers(
             root,
             invocation,
             ExecutionSettings::default(),
+            &allocation,
             |child, limit| {
                 let _stdout = Reader::spawn(child.take_stdout().unwrap(), limit).unwrap();
                 let start = Instant::now();
@@ -2039,6 +2051,12 @@ mod tests {
     fn classifies_resource_conflicts_as_environment_failures() {
         assert!(matches!(
             classify_failure("Error: address already in use 127.0.0.1:4321"),
+            FailureKind::Environment
+        ));
+        assert!(matches!(
+            classify_failure(
+                "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
+            ),
             FailureKind::Environment
         ));
         assert!(matches!(

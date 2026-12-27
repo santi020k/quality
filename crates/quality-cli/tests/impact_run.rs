@@ -782,3 +782,53 @@ fn release_validation_rejects_invalid_records_and_checkout_changes() {
         assert!(!repo.path().join("history.log").exists());
     }
 }
+
+#[test]
+fn validation_preserves_reporter_causes_and_records_runner_timeouts() {
+    let script = r#"echo '{"test":"check","status":"failed","cause":"assertion"}' > "$QUALITY_TEST_RESULTS"
+sleep 12"#;
+    let (repo, base) = repository(json!({
+        "unit":node(shell(script),json!({"inputs":["app/"]}))
+    }));
+    let args = [
+        "release",
+        "validate",
+        "--base",
+        &base,
+        "--config",
+        "quality-impact.json",
+        "--timeout-seconds",
+        "1",
+        "--repeat",
+        "1",
+        "--history",
+        "history.log",
+        "--environment",
+        "linux",
+        "--format",
+        "json",
+    ];
+    let output = quality(repo.path(), &args);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = quality(
+        repo.path(),
+        &[
+            "ci",
+            "flaky",
+            "--history",
+            "history.log",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(report.status.code(), Some(1), "{report:?}");
+    let value: Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(
+        value["failures"][0]["classification"], "assertion",
+        "{value}"
+    );
+    assert_eq!(
+        value["infrastructure"][0]["evidence"][0]["cause"], "timeout",
+        "{value}"
+    );
+}

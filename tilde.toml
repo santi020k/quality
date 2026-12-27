@@ -158,6 +158,11 @@ words = [
 files = ["install.ps1", "npm/", "scripts/npm-*"]
 words = ["libc", "notcontains", "notmatch", "USERPROFILE"]
 
+# POSIX user ID functions used to verify ownership of binaries and worker slots.
+[[overrides]]
+files = ["crates/quality-cli/src/pin_resolver.rs", "crates/quality-cli/src/runner/resources.rs"]
+words = ["geteuid", "getuid"]
+
 [files]
 exclude = [
     ".quality-baseline.json",

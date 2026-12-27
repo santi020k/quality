@@ -283,7 +283,7 @@ fn local(
         return None;
     };
     // npm hoists the platform package beside the main one, pnpm links it beside the main package
-    // in its virtual store, and an unhoisted npm install nests it.
+    // in its virtual store, and a nested npm install nests it.
     let mut places = Vec::new();
     if let Some(scope) = main.parent() {
         places.push(scope.join(&platform));
