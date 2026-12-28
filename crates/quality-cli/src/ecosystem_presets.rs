@@ -483,7 +483,7 @@ pub(crate) fn report(root: &Path) -> Result<PresetReport> {
 pub(crate) fn doctor_hints(config: &Config) -> Vec<String> {
     let legacy = (!config.migrated_custom.is_empty()).then(|| {
         format!(
-            "Run `quality migrate --write` to move {} entries from `custom` into `tasks` with `file_mode`.",
+            "`custom` is deprecated and will be removed in Quality 6. Run `quality migrate --write` to move {} entries from `custom` into `tasks` with `file_mode`.",
             config.migrated_custom.len()
         )
     });

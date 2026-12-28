@@ -124,7 +124,7 @@ fn inspect(
         created: entries.iter().filter(|entry| entry.created).count(),
     };
     Ok(AdoptionReport {
-        schema_version: runner::REPORT_SCHEMA_VERSION,
+        schema_version: runner::OK_REPORT_SCHEMA_VERSION,
         parent: parent.display().to_string(),
         action_target,
         repositories: entries,

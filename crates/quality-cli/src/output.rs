@@ -357,6 +357,19 @@ mod tests {
     }
 
     #[test]
+    fn run_json_is_version_two_and_carries_ok() {
+        let report = RunReport::new(
+            vec![tool_result(true)],
+            None,
+            crate::runner::ExecutionSettings::default(),
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&run_json(&report, Severity::Error).unwrap()).unwrap();
+        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["ok"], true);
+    }
+
+    #[test]
     fn the_full_view_ends_with_wall_and_summed_task_time() {
         let mut slow = tool_result(true);
         slow.duration_ms = 1_500;

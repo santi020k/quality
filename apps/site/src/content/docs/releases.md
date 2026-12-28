@@ -357,4 +357,5 @@ that range yourself.
 See [release configuration](/configuration/#releases) for every setting and the
 [report schema](/quality-release.schema.json) for `--format json` with `check`,
 `status`, and `publish`. `init`, `version`, `sync`, and `notes` also accept
-`--format json`. Each result includes `schema_version: 1` and `ok`.
+`--format json`. `check`, `status` and `publish` use `schema_version: 2`.
+`init`, `version`, `sync` and `notes` use version 1. All seven include `ok`.

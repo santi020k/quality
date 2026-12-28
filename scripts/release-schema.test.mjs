@@ -102,7 +102,7 @@ for (const command of ["check", "status"]) {
 
 test("the report schema describes a publish plan", () => {
   const report = {
-    schema_version: 1,
+    schema_version: 2,
     ok: true,
     repository: "owner/name",
     commit: "a".repeat(40),
@@ -131,7 +131,7 @@ test("the report schema describes a publish plan", () => {
 });
 
 test("release check reports keep ok equal to passed", () => {
-  const report = { schema_version: 1, ok: true, passed: true, packages: [], findings: [] };
+  const report = { schema_version: 2, ok: true, passed: true, packages: [], findings: [] };
   assert.equal(validateReport(report), true, JSON.stringify(validateReport.errors));
   assert.equal(validateReport({ ...report, ok: false }), false);
   assert.equal(validateReport({ ...report, passed: false }), false);

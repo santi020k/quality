@@ -21,7 +21,7 @@
       "required": ["schema_version", "ok", "passed", "packages", "findings"],
       "properties": {
         "schema_version": {
-          "const": 1
+          "const": 2
         },
         "ok": {
           "type": "boolean",
@@ -94,7 +94,7 @@
       "required": ["schema_version", "ok", "changes", "releases", "prepared", "missing"],
       "properties": {
         "schema_version": {
-          "const": 1
+          "const": 2
         },
         "ok": {
           "type": "boolean",
@@ -176,7 +176,7 @@
       "required": ["schema_version", "ok", "repository", "commit", "dry_run", "published", "packages", "waiting"],
       "properties": {
         "schema_version": {
-          "const": 1
+          "const": 2
         },
         "ok": {
           "const": true,

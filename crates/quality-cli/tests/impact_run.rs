@@ -149,9 +149,16 @@ fn runs_selected_nodes_in_order_and_produces_verifiable_results() {
             "plan.json",
             "--results",
             "results.json",
+            "--format",
+            "json",
         ],
     );
     assert!(verified.status.success(), "{verified:?}");
+    // The policy, plan, and results stay at version 1; the verification report is version 2.
+    let verification: Value = serde_json::from_slice(&verified.stdout).unwrap();
+    assert_eq!(verification["schema_version"], 2);
+    assert_eq!(verification["ok"], true);
+    assert_eq!(verification["passed"], true);
 
     let second = quality(root, &arguments);
     assert!(second.status.success(), "{second:?}");

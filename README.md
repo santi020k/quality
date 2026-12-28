@@ -294,7 +294,7 @@ diagnostic at or above `--fail-level` fails the run even when its analyzer exits
 successfully. Use `--report-level` and `--fail-level` to change the thresholds,
 or `--strict` to include information diagnostics.
 
-JSON output carries `schema_version: 1`, and results with an outcome add `ok`.
+Check reports use `schema_version: 2` and include `ok`. Check previews use version 1.
 See [compatibility](https://quality.santi020k.com/compatibility/) for the
 commands and their published schemas.
 

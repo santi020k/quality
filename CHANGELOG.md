@@ -10,13 +10,16 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 - Checks now fail on parsed diagnostics at or above the failure threshold even if the
   analyzer exits successfully. Both thresholds default to `warning`. Set
   `--fail-level error` to allow warnings or use `--strict` to include informational findings.
+  `quality migrate` flags this change for review without blocking the upgrade.
 
 - Replace `--report` with `--sarif` for check, format and fix, or `--json` for local CI.
   Use `quality doctor --format json` for environment reports. The Action rejects malformed
-  SARIF. Versioned JSON reports expose an `ok` outcome alongside command-specific fields.
+  SARIF. [Affected JSON reports](apps/site/src/content/docs/compatibility.md#stable-contracts)
+  now require `schema_version: 2` and a boolean `ok`. Keep version 1 readers for saved Quality 4 reports.
 
 - Run `quality migrate` to preview the upgrade and `quality migrate --write` to move
-  `custom` analyzers into `tasks`. Review the resulting `quality.yml` before committing.
+  `custom` analyzers into `tasks`. Quality 5 will continue to read the deprecated
+  `custom` section until its removal in Quality 6. Review the resulting `quality.yml` before committing.
   See [the migration guide](docs/migrate.md) for workflow and script updates.
 
 - Use `version` and `version-file` for Quality in workflows. The root Action reads the

@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "ok", "plan_id", "head", "passed", "checked_nodes", "failures"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
     "ok": { "description": "Whether the gate passed. Always equal to passed.", "type": "boolean" },
     "plan_id": { "$ref": "quality-impact-plan.schema.json#/$defs/planId" },
     "head": { "$ref": "quality-impact-plan.schema.json#/$defs/commitId" },

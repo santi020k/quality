@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::files::Files;
 use super::semver::Version;
-use super::{Package, REPORT_SCHEMA_VERSION, ReleaseConfig, VERSION_PLACEHOLDER};
+use super::{OK_REPORT_SCHEMA_VERSION, Package, ReleaseConfig, VERSION_PLACEHOLDER};
 use crate::cli::CiOutputFormat;
 
 const RELEASE_PAGE: usize = 100;
@@ -1121,7 +1121,7 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
     }
 
     let report = PublishReport {
-        schema_version: REPORT_SCHEMA_VERSION,
+        schema_version: OK_REPORT_SCHEMA_VERSION,
         repository: github.repository.clone(),
         commit: commit.clone(),
         dry_run: options.dry_run,

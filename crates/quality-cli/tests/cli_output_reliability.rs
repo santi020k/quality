@@ -524,6 +524,7 @@ fn write_run(directory: &Path, hook: &str, started_at_unix_ms: u64, steps: Vec<s
     } else {
         "passed"
     };
+    // A run retained before Quality 5, which history must keep reading.
     let report = serde_json::json!({
         "schema_version": 1,
         "hook": hook,

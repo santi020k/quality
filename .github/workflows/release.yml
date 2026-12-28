@@ -214,7 +214,7 @@ jobs:
           "$binary" --root release/init-smoke init
           "$binary" --root release/init-smoke doctor --format json \
             > release/init-smoke/doctor.json
-          jq -e '.schema_version == 1' release/init-smoke/doctor.json >/dev/null
+          jq -e '.schema_version == 2' release/init-smoke/doctor.json >/dev/null
 
           cat > release/check-smoke/quality.yml <<YAML
           version: 1
@@ -229,7 +229,7 @@ jobs:
           "$binary" --root release/check-smoke check --format json \
             --sarif "$PWD/release/check-smoke/quality.sarif" \
             > release/check-smoke/pass.json
-          jq -e '.schema_version == 1' release/check-smoke/pass.json >/dev/null
+          jq -e '.schema_version == 2' release/check-smoke/pass.json >/dev/null
           jq -e '.version == "2.1.0"' release/check-smoke/quality.sarif >/dev/null
 
           sed -i.bak 's/args: \[--version\]/args: [--invalid-release-smoke-flag]/' \
@@ -240,7 +240,7 @@ jobs:
           smoke_exit=$?
           set -e
           test "$smoke_exit" -eq 1
-          jq -e '.schema_version == 1' release/check-smoke/fail.json >/dev/null
+          jq -e '.schema_version == 2' release/check-smoke/fail.json >/dev/null
 
       - name: Package and smoke-test Windows binary
         if: matrix.format == 'zip'
@@ -268,8 +268,8 @@ jobs:
           & $binary --root release/init-smoke init
           & $binary --root release/init-smoke doctor --format json |
             Set-Content -Encoding utf8NoBOM release/init-smoke/doctor.json
-          if ((Get-Content -Raw release/init-smoke/doctor.json | ConvertFrom-Json).schema_version -ne 1) {
-            throw "Doctor report schema version is not 1"
+          if ((Get-Content -Raw release/init-smoke/doctor.json | ConvertFrom-Json).schema_version -ne 2) {
+            throw "Doctor report schema version is not 2"
           }
 
           @"
@@ -286,8 +286,8 @@ jobs:
           & $binary --root release/check-smoke check --format json --sarif $reportPath |
             Set-Content -Encoding utf8NoBOM release/check-smoke/pass.json
           if ($LASTEXITCODE -ne 0) { throw "Passing archive check failed" }
-          if ((Get-Content -Raw release/check-smoke/pass.json | ConvertFrom-Json).schema_version -ne 1) {
-            throw "Check report schema version is not 1"
+          if ((Get-Content -Raw release/check-smoke/pass.json | ConvertFrom-Json).schema_version -ne 2) {
+            throw "Check report schema version is not 2"
           }
           if ((Get-Content -Raw $reportPath | ConvertFrom-Json).version -ne "2.1.0") {
             throw "SARIF version is not 2.1.0"
@@ -300,8 +300,8 @@ jobs:
           & $binary --root release/check-smoke check --format json |
             Set-Content -Encoding utf8NoBOM release/check-smoke/fail.json
           if ($LASTEXITCODE -ne 1) { throw "Failing archive check did not exit 1" }
-          if ((Get-Content -Raw release/check-smoke/fail.json | ConvertFrom-Json).schema_version -ne 1) {
-            throw "Failure report schema version is not 1"
+          if ((Get-Content -Raw release/check-smoke/fail.json | ConvertFrom-Json).schema_version -ne 2) {
+            throw "Failure report schema version is not 2"
           }
           exit 0
 
@@ -547,12 +547,12 @@ jobs:
             '    args: [--version]' \
             > quality.yml
           npm exec --no -- quality check --format json > pass.json
-          jq -e '.schema_version == 1' pass.json > /dev/null
+          jq -e '.schema_version == 2' pass.json > /dev/null
           sed -i.bak 's/args: \[--version\]/args: [--invalid-npm-smoke-flag]/' quality.yml
           status=0
           npm exec --no -- quality check --format json > fail.json || status=$?
           test "$status" = 1
-          jq -e '.schema_version == 1' fail.json > /dev/null
+          jq -e '.schema_version == 2' fail.json > /dev/null
       - name: Run quality from PowerShell
         if: runner.os == 'Windows'
         shell: pwsh

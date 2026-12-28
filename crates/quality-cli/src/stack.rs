@@ -267,7 +267,7 @@ fn inspect(root: &Path, catalog: &[Tool]) -> Result<StackReport> {
     let quiet = |status| count(&|tool| tool.status == status && !tool.needs_attention());
     let (missing, unknown) = (quiet(Status::Missing), quiet(Status::Unknown));
     Ok(StackReport {
-        schema_version: REPORT_SCHEMA_VERSION,
+        schema_version: crate::runner::OK_REPORT_SCHEMA_VERSION,
         ok: needs_attention == 0,
         quality_version: env!("CARGO_PKG_VERSION"),
         root: root.display().to_string(),

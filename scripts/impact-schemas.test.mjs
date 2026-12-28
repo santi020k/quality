@@ -86,7 +86,7 @@ const results = {
   results: plan.selected.map(({ id }) => ({ id, status: "passed", exit_code: 0 })),
 };
 const verification = {
-  schema_version: 1,
+  schema_version: 2,
   ok: true,
   plan_id: planId,
   head: commit,
@@ -103,7 +103,7 @@ test("impact schemas validate repository policy and complete contract fixtures",
   valid("verification", verification);
   for (const kind of Object.keys(names)) {
     const fixture = { config, plan, results, verification }[kind];
-    invalid(kind, { ...fixture, schema_version: 2 }, `${kind}: schema version`);
+    invalid(kind, { ...fixture, schema_version: fixture.schema_version === 1 ? 2 : 1 }, `${kind}: schema version`);
     invalid(kind, { ...fixture, unexpected: true }, `${kind}: unknown property`);
   }
 });

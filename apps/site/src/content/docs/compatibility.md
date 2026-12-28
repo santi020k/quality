@@ -9,16 +9,17 @@ description: Understand Quality's stable contracts, exit codes, supported platfo
 `quality.yml` has its own integer `version`. A release rejects configuration
 versions it cannot interpret instead of silently changing their meaning.
 
-Every native JSON result includes `schema_version: 1`. That covers `check`,
-`format`, `fix`, `doctor`, `migrate`, `repositories`, `stack check`, `stack list`,
-`stack update`, `hooks status`, `preset list`, `preset show`, `preset diff`,
-`tasks import`, `ci plan`, `ci local`, `ci history`, `ci show`, `ci compare`,
-`impact plan`, `impact verify`, `commit check`, `deploy plan`, `deploy build`,
-`deploy run`, `deploy record`, and `release init`, `version`, `check`, `status`,
-`sync`, `notes`, and `publish`. Results that carry an outcome, such as a check,
-a status or a write, also include a boolean `ok`; their domain fields stay as
-they are. Consumers should require a schema version they understand and read
-`ok` for the outcome. Published schemas validate the exact current producer
+Read `schema_version` for each JSON result. Quality 5 uses version 2 for
+`check`, `format`, `fix`, `doctor`, `repositories`, `stack check`, `ci plan`,
+`ci local`, `ci show`, `impact verify`, `commit check`, `release check`,
+`release status` and `release publish`. These reports require a boolean `ok`.
+Other reports, including `check --dry-run`, keep version 1. A version 1 report can also have
+`ok` if the command introduced JSON output in Quality 5.
+
+`ci show` reads retained version 1 runs and prints version 2 JSON without
+rewriting the saved files. The history list and comparisons stay at version 1.
+For other saved Quality 4 reports, use the schema from the producing release and
+read the original outcome fields. Published schemas validate the exact current producer
 contract. Forward-compatible report readers should validate the fields they
 consume and tolerate newly added report fields. Configuration and impact
 verification inputs reject unknown fields.

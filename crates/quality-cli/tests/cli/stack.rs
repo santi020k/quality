@@ -12,6 +12,8 @@ fn stack_report(root: &std::path::Path) -> (Option<i32>, serde_json::Value) {
         &report,
         include_str!("../../../../apps/site/public/quality-stack.schema.json"),
     );
+    assert_eq!(report["schema_version"], 2, "{report:#}");
+    assert_eq!(report["ok"], report["passed"], "{report:#}");
     (output.status.code(), report)
 }
 

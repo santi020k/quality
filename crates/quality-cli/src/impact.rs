@@ -19,7 +19,10 @@ use crate::tools::Invocation;
 
 pub(crate) mod validation;
 
+/// The version of impact policies, plans, and results, which `impact verify` reads.
 const SCHEMA_VERSION: u8 = 1;
+/// The version of the `impact verify` report. Version 2 requires `ok`.
+const VERIFICATION_SCHEMA_VERSION: u8 = 2;
 const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1034,7 +1037,7 @@ fn verify(root: &Path, plan: &ImpactPlan, results: &ImpactResults) -> Result<Ver
         }
     }
     Ok(VerificationReport {
-        schema_version: SCHEMA_VERSION,
+        schema_version: VERIFICATION_SCHEMA_VERSION,
         ok: failures.is_empty(),
         plan_id: plan.plan_id.clone(),
         head: head.to_owned(),
@@ -1633,11 +1636,13 @@ mod tests {
             plan.batches,
             vec![vec!["audit", "core"], vec!["web"], vec!["browser"]]
         );
-        assert!(
-            verify(repo.path(), &plan, &passing_results(&plan))
-                .unwrap()
-                .passed
-        );
+        assert_eq!(plan.schema_version, 1);
+        let report = verify(repo.path(), &plan, &passing_results(&plan)).unwrap();
+        assert!(report.passed);
+        // Plans and results stay at version 1; the verification report requires `ok`.
+        let report = serde_json::to_value(&report).unwrap();
+        assert_eq!(report["schema_version"], 2);
+        assert_eq!(report["ok"], true);
     }
 
     #[test]

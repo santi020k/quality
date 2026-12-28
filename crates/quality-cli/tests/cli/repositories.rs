@@ -28,7 +28,7 @@ fn repositories_audit_and_apply_emit_an_adoption_report() {
     );
     assert!(audit.status.success());
     let report: serde_json::Value = serde_json::from_slice(&audit.stdout).unwrap();
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_matches_published_schema(
         &report,
         include_str!("../../../../apps/site/public/quality-repositories.schema.json"),

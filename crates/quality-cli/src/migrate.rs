@@ -163,6 +163,11 @@ fn audit(root: &Path) -> Vec<Finding> {
     findings.extend(workflows::audit(&files, &target));
     findings.extend(package::audit(root, &target));
     findings.extend(flags::audit(root, &files));
+    findings.push(Finding::review(
+        "severity",
+        "Quality 5 shows and fails on warnings by default, even when the analyzer exits with 0.",
+        "Run `quality check` after upgrading. Use `--fail-level error` to allow warnings or `--strict` to include informational findings.",
+    ));
     findings
 }
 
@@ -365,7 +370,7 @@ fn legacy_custom(text: &str) -> Option<Finding> {
         custom::Outcome::Converted { ids, .. } => Some(Finding::review(
             AREA,
             format!(
-                "`custom` adapter(s) {} run as tasks with `file_mode` in Quality 5.",
+                "`custom` is deprecated and will be removed in Quality 6. Adapter(s) {} run as tasks with `file_mode` in Quality 5.",
                 ids.join(", ")
             ),
             "Run `quality migrate --write` to move them into `tasks`, then review `git diff -- quality.yml`.",
@@ -373,7 +378,7 @@ fn legacy_custom(text: &str) -> Option<Finding> {
         custom::Outcome::Manual { ids, reason } => Some(Finding::review(
             AREA,
             format!(
-                "`custom` adapter(s) {} run as tasks with `file_mode` in Quality 5, but {reason}.",
+                "`custom` is deprecated and will be removed in Quality 6. Adapter(s) {} run as tasks with `file_mode` in Quality 5, but {reason}.",
                 ids.join(", ")
             ),
             custom::MANUAL_STEPS,

@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "ok", "hook", "started_at_unix_ms", "duration_ms", "status", "steps"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
     "ok": {
       "description": "Whether the run passed, which is when status is passed. quality ci local exits with status 1 when it is false.",
       "type": "boolean"

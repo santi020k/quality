@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "ok", "quality_version", "root", "passed", "tools", "summary"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
     "ok": { "description": "Whether the command succeeded. Always equal to passed.", "type": "boolean" },
     "quality_version": { "type": "string" },
     "root": { "type": "string" },

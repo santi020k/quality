@@ -185,7 +185,7 @@ command even when its analyzer exits successfully. `--strict` conflicts with bot
 every diagnostic, including information, and on a missing analyzer or truncated
 result.
 
-JSON output includes `schema_version: 1`, `ok`, and an aggregate `summary` with tool
+JSON output includes `schema_version: 2`, `ok`, and an aggregate `summary` with tool
 states, severity counts, affected files, and counts by rule. The published
 [`quality` report schema](/quality-report.schema.json) defines the complete
 machine-readable contract.

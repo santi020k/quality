@@ -18,14 +18,18 @@ fn node_available() -> bool {
 }
 
 #[test]
-fn an_empty_repository_is_ready() {
+fn severity_review_does_not_block_an_empty_repository() {
     let directory = tempfile::tempdir().unwrap();
     let findings = audit(directory.path());
-    assert!(
-        findings.iter().all(|f| f.status == Status::Ready),
-        "{findings:?}"
-    );
-    assert!(render(&findings, None).contains("Ready for Quality 5"));
+    let severity = area(&findings, "severity");
+    assert_eq!(severity.len(), 1);
+    assert_eq!(severity[0].status, Status::Review);
+    assert!(severity[0].message.contains("warnings"));
+    assert!(severity[0].message.contains("exits with 0"));
+    let fix = severity[0].fix.as_deref().unwrap();
+    assert!(fix.contains("--fail-level error"));
+    assert!(fix.contains("--strict"));
+    assert!(render(&findings, None).contains("Nothing blocks the upgrade"));
 }
 
 const LEGACY_CUSTOM: &str = "\
@@ -49,6 +53,7 @@ fn previews_custom_adapters_and_moves_them_on_write() {
     assert_eq!(custom.len(), 1, "{findings:?}");
     assert_eq!(custom[0].status, Status::Review);
     assert!(custom[0].message.contains("acme-lint"));
+    assert!(custom[0].message.contains("removed in Quality 6"));
     assert!(
         custom[0]
             .fix

@@ -11,7 +11,8 @@ use super::step::{command_display, step_name};
 use crate::cli::CiOutputFormat;
 use crate::config::{Config, HookStepConfig};
 
-const PLAN_SCHEMA_VERSION: u8 = 1;
+/// The version of the `quality ci plan` report. Version 2 requires `ok`.
+const PLAN_SCHEMA_VERSION: u8 = 2;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LocalCiPlan {

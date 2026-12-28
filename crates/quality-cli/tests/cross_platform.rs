@@ -29,7 +29,7 @@ fn portable_task_execution_emits_a_versioned_report() {
         String::from_utf8_lossy(&output.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_eq!(report["summary"]["tools"], 1);
     assert_eq!(report["summary"]["passed"], 1);
     assert_eq!(report["results"][0]["tool"], "git-version");
@@ -45,7 +45,7 @@ fn portable_doctor_output_is_versioned() {
 
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert!(report["tools"].is_array());
 }
 
@@ -76,7 +76,7 @@ fn local_ci_executes_a_portable_hook_and_emits_a_versioned_report() {
 
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_eq!(report["status"], "passed");
     assert_eq!(report["steps"][0]["status"], "passed");
     assert!(report["steps"][0]["duration_ms"].is_number());

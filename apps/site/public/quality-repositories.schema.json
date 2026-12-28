@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "ok", "parent", "repositories", "summary"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
     "ok": {
       "description": "False exactly when a --fail-on condition holds and the command exits with status 1.",
       "type": "boolean"

@@ -29,6 +29,11 @@ Each finding has one status:
 | `review` | The audit could not decide. Confirm by hand.           |
 | `action` | Change this before upgrading. The `fix` line says how. |
 
+The `severity` review never blocks an upgrade. Quality 5 shows and
+fails on warnings by default, even when the analyzer exits with 0. After the
+upgrade, run `quality check`. Use `--fail-level error` to allow warnings or
+`--strict` to include informational diagnostics.
+
 ## What it checks
 
 | Area             | Check                                                                                                                                                                   |
@@ -105,7 +110,8 @@ The audit leaves these files untouched.
 
 ### Convert `custom` adapters
 
-`quality migrate --write` rewrites each `custom` entry as a task with the same ID.
+Quality 5 supports the deprecated `custom` section throughout the 5.x series.
+Quality 6 will remove it. `quality migrate --write` rewrites each `custom` entry as a task with the same ID.
 `check_args` becomes `args`, and `name`, `command`, `working_directory`,
 `enabled`, `required`, `extensions`, `config_files`, `file_mode`, `parser`,
 `format_args`, `fix_args`, `timeout_seconds` and `max_output_bytes` keep their

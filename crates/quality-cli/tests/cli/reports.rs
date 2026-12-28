@@ -170,7 +170,7 @@ fn check_normalizes_a_tool_failure_to_json_and_sarif() {
     let json_output = quality(temp.path(), &["check", "--format", "json"]);
     assert_eq!(json_output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&json_output.stdout).unwrap();
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_matches_published_schema(
         &report,
         include_str!("../../../../apps/site/public/quality-report.schema.json"),

@@ -45,7 +45,11 @@ impl Retain for CapturedOutput {
 type Reader = OutputReader<CapturedOutput>;
 type OutputReaders = (Option<Reader>, Option<Reader>);
 
+/// The version of reports whose contract did not change in Quality 5.
 pub const REPORT_SCHEMA_VERSION: u8 = 1;
+/// The version of reports whose contract Quality 5 changed to require `ok`: `check`, `format`,
+/// `fix`, `doctor`, `repositories`, and `stack check`.
+pub const OK_REPORT_SCHEMA_VERSION: u8 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Operation {
@@ -191,7 +195,7 @@ impl RunReport {
         execution: ExecutionSettings,
     ) -> Self {
         let mut report = Self {
-            schema_version: REPORT_SCHEMA_VERSION,
+            schema_version: OK_REPORT_SCHEMA_VERSION,
             results,
             summary: RunSummary::default(),
             scope,
@@ -477,7 +481,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         }
     }));
     DoctorReport {
-        schema_version: REPORT_SCHEMA_VERSION,
+        schema_version: OK_REPORT_SCHEMA_VERSION,
         root: project.root.display().to_string(),
         config: if project.root.join("quality.yml").exists() {
             "quality.yml".to_owned()

@@ -19,7 +19,12 @@ pub use history::{print_comparison, print_history, print_history_run, retain_rep
 use step::{HookRepository, StepEnvironment, execute_step, skipped_step, step_name};
 pub use workflows::{plan, print_plan};
 
-const REPORT_SCHEMA_VERSION: u8 = 1;
+/// `quality ci local` reports. Version 2 requires `ok` in the public JSON.
+const REPORT_SCHEMA_VERSION: u8 = 2;
+/// Runs retained before Quality 5 carry version 1. They have the same fields, so they still load.
+const LEGACY_REPORT_SCHEMA_VERSION: u8 = 1;
+/// `quality ci history` lists and comparisons, whose contract did not change.
+const HISTORY_SCHEMA_VERSION: u8 = 1;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LocalCiReport {

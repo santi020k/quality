@@ -168,6 +168,9 @@ quality check --dry-run --format json
 
 ## Review the new severity defaults
 
+`quality migrate` always reports this change for review under `severity`.
+This reminder does not block the upgrade.
+
 `quality check` now defaults to `--report-level warning` and
 `--fail-level warning`, and so does the root Action. Information diagnostics are
 hidden and never fail a run unless you ask for them.
@@ -189,7 +192,8 @@ missing analyzer or a truncated result.
 
 ## Move `custom` adapters to tasks
 
-Quality 5 replaces the `custom` section with `tasks`. Tasks now accept the
+The `custom` section is deprecated. All Quality 5 releases will read it.
+Quality 6 will remove it. Run `quality migrate --write` to move to `tasks`. Tasks now accept the
 fields that only external adapters had: `enabled`, `file_mode`, `format_args` and
 `fix_args`. `quality migrate --write` converts each `custom` entry to a task with
 the same ID. `check_args` becomes `args`, and the conversion writes `file_mode`
@@ -226,10 +230,11 @@ baseline entries keep working because the ID is unchanged. See
 
 ## Update JSON and SARIF consumers
 
-Every JSON result includes `schema_version: 1`. Results with an outcome, such as
-a check, a status or a write, also include a boolean `ok`. Existing fields stay
-where they were, so a consumer that reads them keeps working. Prefer `ok` over
-inferring success from exit codes or domain fields.
+Update readers before switching producers. The [version 2 reports](/compatibility/#stable-contracts)
+now require `schema_version: 2` and a boolean `ok`. Read `ok` for success.
+For archived Quality 4 output, keep the [Quality 4.7 schemas](https://github.com/santi020k/quality/tree/v4.7.0/apps/site/public)
+and the existing version 1 outcome logic. A missing `ok` in a version 1 report
+does not indicate failure. Other reports, including check previews, use version 1.
 
 These commands gain `--format json`:
 

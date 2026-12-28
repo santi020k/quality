@@ -37,7 +37,12 @@ pub(crate) use semver::Version;
 pub use settings::ReleaseSettings;
 pub use workspace::{globs, manifests as workspace_manifests, package_manager};
 
+/// The version of release reports whose contract did not change in Quality 5: `version`,
+/// `sync`, `notes`, and `init`.
 const REPORT_SCHEMA_VERSION: u8 = 1;
+/// The version of release reports that Quality 5 changed to require `ok`: `check`, `status`,
+/// and `publish`.
+const OK_REPORT_SCHEMA_VERSION: u8 = 2;
 const VERSION_PLACEHOLDER: &str = "{version}";
 const DEFAULT_CHANGES: &str = ".changeset";
 
@@ -602,7 +607,7 @@ fn check(
         }
     }
     Ok(CheckReport {
-        schema_version: REPORT_SCHEMA_VERSION,
+        schema_version: OK_REPORT_SCHEMA_VERSION,
         passed: findings.is_empty(),
         packages,
         findings,
@@ -770,7 +775,7 @@ fn print_status(
         }
         StatusFormat::Json => {
             let report = StatusReport {
-                schema_version: REPORT_SCHEMA_VERSION,
+                schema_version: OK_REPORT_SCHEMA_VERSION,
                 ok: since.missing.is_empty(),
                 changes: changes.iter().map(|change| change.file.as_path()).collect(),
                 releases: releases

@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "ok", "results", "summary", "suppressed"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
     "ok": {
       "description": "Whether the command succeeded at the selected fail level. False exactly when the command exits with status 1.",
       "type": "boolean"

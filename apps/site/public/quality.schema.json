@@ -178,7 +178,7 @@
       "$ref": "#/$defs/deploy"
     },
     "custom": {
-      "description": "Deprecated in Quality 5: custom adapters are tasks with file_mode. Quality 5 still loads this section as tasks; run quality migrate --write to move it into tasks.",
+      "description": "Deprecated in Quality 5: custom adapters are tasks with file_mode. Quality 5 still loads this section as tasks. Quality 6 will remove it; run quality migrate --write to move it into tasks.",
       "deprecated": true,
       "type": "object",
       "propertyNames": {

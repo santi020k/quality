@@ -10,6 +10,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 
 const repository = fileURLToPath(new URL("../", import.meta.url));
 const names = {
+  ciPlan: "quality-ci-plan.schema.json",
   checkPlan: "quality-check-plan.schema.json",
   commit: "quality-commit.schema.json",
   deployHistory: "quality-deploy-history.schema.json",
@@ -41,10 +42,10 @@ function invalid(kind, value, description) {
   assert.equal(validators[kind](value), false, `${kind}: ${description}`);
 }
 
-/** Every outcome-bearing report requires schema_version 1 and a boolean ok, and rejects extras. */
+/** Every outcome-bearing report requires its own schema version and a boolean ok, and rejects extras. */
 function contract(kind, fixture) {
   valid(kind, fixture);
-  invalid(kind, { ...fixture, schema_version: 2 }, "schema version");
+  invalid(kind, { ...fixture, schema_version: fixture.schema_version === 1 ? 2 : 1 }, "schema version");
   invalid(kind, { ...fixture, unexpected: true }, "unknown property");
   invalid(kind, { ...fixture, ok: "true" }, "ok must be a boolean");
   const withoutOk = structuredClone(fixture);
@@ -220,7 +221,7 @@ test("ok agrees with each report's own verdict", () => {
   unknownCode.workflows[".github/workflows/ci.yml"].findings[0].code = "unknown";
   invalid("readiness", unknownCode, "unknown finding code");
   const localCi = {
-    schema_version: 1,
+    schema_version: 2,
     ok: true,
     hook: "pre-push",
     started_at_unix_ms: 1,
@@ -228,7 +229,7 @@ test("ok agrees with each report's own verdict", () => {
     status: "passed",
     steps: [],
   };
-  valid("localCi", localCi);
+  contract("localCi", localCi);
   valid("localCi", { ...localCi, ok: false, status: "skipped" });
   invalid("localCi", { ...localCi, ok: false }, "ok differs from a passed run");
   invalid("localCi", { ...localCi, status: "failed" }, "ok differs from a failed run");
@@ -236,10 +237,18 @@ test("ok agrees with each report's own verdict", () => {
 
 test("existing reports require ok", () => {
   for (const [kind, value] of Object.entries({
-    commit: { schema_version: 1, ok: true, passed: true, messages: [] },
-    doctor: { schema_version: 1, ok: true, root: "/repo", config: "quality.yml", tools: [] },
+    ciPlan: {
+      schema_version: 2,
+      ok: true,
+      hook: "pre-push",
+      local_steps: [],
+      workflow_steps: [],
+      summary: { local_steps: 0, covered: 0, github_only: 0, uncovered: 0 },
+    },
+    commit: { schema_version: 2, ok: true, passed: true, messages: [] },
+    doctor: { schema_version: 2, ok: true, root: "/repo", config: "quality.yml", tools: [] },
     report: {
-      schema_version: 1,
+      schema_version: 2,
       ok: true,
       results: [],
       suppressed: 0,
@@ -257,7 +266,7 @@ test("existing reports require ok", () => {
       },
     },
     repositories: {
-      schema_version: 1,
+      schema_version: 2,
       ok: true,
       parent: "/repos",
       repositories: [],
@@ -272,7 +281,7 @@ test("existing reports require ok", () => {
       },
     },
     stack: {
-      schema_version: 1,
+      schema_version: 2,
       ok: true,
       quality_version: "5.0.0",
       root: "/repo",
@@ -283,8 +292,8 @@ test("existing reports require ok", () => {
   })) {
     contract(kind, value);
   }
-  invalid("release", { schema_version: 1, changes: [], releases: [], prepared: [], missing: [] }, "status without ok");
-  valid("release", { schema_version: 1, ok: true, changes: [], releases: [], prepared: [], missing: [] });
+  invalid("release", { schema_version: 2, changes: [], releases: [], prepared: [], missing: [] }, "status without ok");
+  valid("release", { schema_version: 2, ok: true, changes: [], releases: [], prepared: [], missing: [] });
 });
 
 // The reports come from the CLI, so the schemas cannot drift from its output.
@@ -334,7 +343,11 @@ test("CLI JSON reports conform to their public schemas", () => {
     conforms("report", "check");
     conforms("checkPlan", "check", "--dry-run");
     conforms("taskPresets", "tasks", "presets");
-    assert.equal(conforms("migrate", "migrate").dry_run, true);
+    const migration = conforms("migrate", "migrate");
+    assert.equal(migration.dry_run, true);
+    assert.ok(migration.findings.some(({ area, status }) => area === "severity" && status === "review"));
+    writeFileSync(join(root, "package.json"), "{}");
+    assert.equal(conforms("migrate", "migrate").ok, true);
     const history = [
       { revision: commit, environment: "linux", suite: "unit", test: "parses", attempt: "1", status: "failed" },
       { revision: commit, environment: "linux", suite: "unit", test: "parses", attempt: "2", status: "passed" },

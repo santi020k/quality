@@ -49,7 +49,7 @@ fn ci_plan_classifies_pull_request_workflow_coverage() {
 
     assert!(output.status.success());
     let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(plan["schema_version"], 1);
+    assert_eq!(plan["schema_version"], 2);
     assert_eq!(plan["summary"]["local_steps"], 1);
     assert_eq!(plan["summary"]["covered"], 1);
     assert_eq!(plan["summary"]["github_only"], 2);
@@ -272,9 +272,22 @@ fn ci_history_shows_and_compares_metadata_only_runs() {
         include_str!("../../../../apps/site/public/quality-local-ci-history.schema.json"),
     );
 
+    let directory = temp.path().join(".git/quality/local-ci");
+    let id = entries["runs"][0]["id"].as_str().unwrap();
+    let retained: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join(format!("{id}.json"))).unwrap()).unwrap();
+    assert_eq!(retained["schema_version"], 1);
+    assert!(retained.get("ok").is_none());
+    let latest: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join("latest.json")).unwrap()).unwrap();
+    assert_eq!(latest["schema_version"], 2);
+    assert_eq!(latest["ok"], true);
+
     let shown = quality(temp.path(), &["ci", "show", "latest", "--format", "json"]);
     assert!(shown.status.success());
     let report: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["ok"], true);
     assert!(report["steps"][0].get("output").is_none());
     assert!(report["steps"][0].get("diagnostics").is_none());
 

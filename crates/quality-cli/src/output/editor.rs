@@ -341,7 +341,7 @@ mod tests {
         unchecked.check_enabled = false;
         let mut report = DoctorReport {
             environment: Vec::new(),
-            schema_version: 1,
+            schema_version: crate::runner::OK_REPORT_SCHEMA_VERSION,
             root: "/project".to_owned(),
             config: "quality.yml".to_owned(),
             tools: vec![
