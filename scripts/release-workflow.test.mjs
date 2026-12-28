@@ -196,15 +196,63 @@ const npmPackages = [
   "quality",
 ];
 
+const platformPackages = npmPackages.filter((name) => name !== "quality");
+
+// Use a separate process per package, just like the publisher. The barrier proves overlap
+// without relying on how quickly the test runner can start the processes.
+const fakeNpm = String.raw`#!/bin/sh
+printf '%s\n' "$*" >> "$NPM_LOG"
+case "$1 $3" in
+  "view dist-tags")
+    [ "$4" = --json ] && [ -z "$FAKE_TAGS_FAIL" ] || exit 1
+    printf '%s' "$FAKE_DIST_TAGS"
+    exit 0 ;;
+  "view versions")
+    [ "$4" = --json ] || exit 1
+    case " $FAKE_VIEW_FAIL " in *" $2 "*) exit 1 ;; esac
+    case " $FAKE_PUBLISHED " in
+      *" $2 "*) printf '["0.0.0","%s"]' "$VERSION" ;;
+      *) printf '%s' "$FAKE_VERSIONS" ;;
+    esac
+    exit 0 ;;
+esac
+[ "$1" = publish ] || exit 1
+# npm 12 treats paths without ./ as GitHub repositories.
+case "$2" in ./packs/*.tgz) ;; *) exit 1 ;; esac
+log() { printf '%s %s\n' "$1" "$file" >> "$NPM_LOG"; }
+file=$2
+log start
+for name in $FAKE_FAIL; do
+  if [ "$file" = "./packs/santi020k-$name-$VERSION.tgz" ]; then log failed; exit 1; fi
+done
+if [ "$file" != "./packs/santi020k-quality-$VERSION.tgz" ]; then
+  if [ -n "$FAKE_BARRIER" ]; then
+    touch "$FAKE_STARTED/$(basename "$file")"
+    for attempt in $(seq 1 300); do
+      set -- "$FAKE_STARTED"/*
+      if [ "$#" -ge "$FAKE_BARRIER" ]; then log overlap; break; fi
+      sleep 0.01
+    done
+  fi
+  if [ -n "$FAKE_DELAY" ]; then sleep "$FAKE_DELAY"; fi
+fi
+log done
+`;
+
 /**
- * Runs the npm publishing step with the packed packages of `version` and a fake `npm` that logs its
- * arguments, reports `latest` as the npm `latest` tag, and has the packages in `published` already.
- * Like npm 12, it refuses a tarball path without `./`, which it would read as a GitHub repository.
+ * Runs the npm publishing step with the packed packages of `version` and the fake `npm` above.
+ * `published` lists the packages that npm has at `version` already.
  */
-function publishToNpm(t, version, { latest = "", published = [], fail = "" } = {}) {
+function publishToNpm(
+  t,
+  version,
+  { latest = "", distTags, tagsFail = false, versions, viewFail = [], published = [], fail = [], barrier, delay } = {},
+) {
   const f = fixture(t);
   const log = join(f.directory, "npm.log");
+  const started = join(f.directory, "started");
   writeFileSync(log, "");
+  mkdirSync(started);
   for (const name of npmPackages) {
     const payload = join(f.directory, "payload", name, "package");
     mkdirSync(payload, { recursive: true });
@@ -214,80 +262,205 @@ function publishToNpm(t, version, { latest = "", published = [], fail = "" } = {
       cwd: join(payload, ".."),
     });
   }
-  writeFileSync(
-    join(f.bin, "npm"),
-    [
-      "#!/bin/sh",
-      'printf "%s\\n" "$*" >> "$NPM_LOG"',
-      'if [ "$1" = view ] && [ "$3" = dist-tags.latest ]; then [ -n "$FAKE_LATEST" ] || exit 1; echo "$FAKE_LATEST"; exit 0; fi',
-      'if [ "$1" = view ]; then case " $FAKE_PUBLISHED " in *" $2 "*) echo "$VERSION" ;; *) exit 1 ;; esac; exit 0; fi',
-      'if [ "$1" = publish ]; then case "$2" in ./* | ../* | /*) ;; *) echo "npm error Refusing to fetch github:$2" >&2; exit 1 ;; esac; fi',
-      'if [ "$1" = publish ] && [ -n "$FAKE_FAIL" ]; then case "$2" in *"$FAKE_FAIL"*) exit 1 ;; esac; fi',
-      "",
-    ].join("\n"),
-    { mode: 0o755 },
-  );
-  const result = f.run("npm-publish", "Publish the packages that npm does not have", {
+  writeFileSync(join(f.bin, "npm"), fakeNpm, { mode: 0o755 });
+  const environment = {
     VERSION: version,
     NPM_LOG: log,
-    FAKE_LATEST: latest,
-    FAKE_PUBLISHED: published.map((name) => `@santi020k/${name}@${version}`).join(" "),
-    FAKE_FAIL: fail,
-  });
-  const published_ = readFileSync(log, "utf8")
-    .split("\n")
-    .filter((line) => line.startsWith("publish "));
+    FAKE_DIST_TAGS: distTags ?? JSON.stringify({ latest }),
+    FAKE_VERSIONS: versions ?? '["0.0.0"]',
+    FAKE_PUBLISHED: published.map((name) => `@santi020k/${name}`).join(" "),
+    FAKE_VIEW_FAIL: viewFail.map((name) => `@santi020k/${name}`).join(" "),
+    FAKE_FAIL: fail.join(" "),
+    FAKE_STARTED: started,
+  };
+  for (const [key, value] of [
+    ["FAKE_TAGS_FAIL", tagsFail ? "1" : undefined],
+    ["FAKE_BARRIER", barrier && String(barrier)],
+    ["FAKE_DELAY", delay && String(delay)],
+  ]) {
+    if (value !== undefined) environment[key] = value;
+  }
+  const result = f.run("npm-publish", "Publish the packages that npm does not have", environment);
+  const events = readFileSync(log, "utf8").split("\n").filter(Boolean);
 
-  return { result, published: published_ };
+  return {
+    result,
+    events,
+    published: events.filter((line) => line.startsWith("publish ")),
+    /** The tarballs that logged `kind`, such as `done` or `overlap`, sorted. */
+    logged: (kind) =>
+      events
+        .filter((line) => line.startsWith(`${kind} `))
+        .map((line) => line.slice(kind.length + 1))
+        .sort(),
+  };
+}
+
+const tarball = (name, version = "4.0.0") => `./packs/santi020k-${name}-${version}.tgz`;
+const publishCommand = (name, version, tag) =>
+  `publish ${tarball(name, version)} --access public --provenance --tag ${tag} --ignore-scripts`;
+
+/** Asserts that @santi020k/quality started only after every binary package finished. */
+function assertMainLast(events, version = "4.0.0") {
+  const main = events.indexOf(`start ${tarball("quality", version)}`);
+  assert.ok(main >= 0, "@santi020k/quality was not published");
+  for (const name of platformPackages) {
+    const done = events.indexOf(`done ${tarball(name, version)}`);
+    assert.ok(done >= 0 && done < main, `${name} did not finish before @santi020k/quality started`);
+  }
+  assert.equal(events.at(-1), `done ${tarball("quality", version)}`);
 }
 
 for (const [version, latest, tag] of [
-  ["4.0.0", "", "latest"],
   ["4.0.0", "3.0.0", "latest"],
+  ["4.0.0", "0.0.0", "latest"],
+  ["4.0.0", "4.0.0", "latest"],
   ["4.0.1", "4.1.0", "release-4.0"],
   ["4.1.0", "4.0.10", "latest"],
   ["4.1.0-rc.1", "4.0.0", "rc"],
   ["4.1.0-0", "4.0.0", "next"],
 ]) {
-  test(`npm publishes ${version} under the ${tag} tag when npm's latest is ${latest || "missing"}`, (t) => {
-    const { result, published } = publishToNpm(t, version, { latest });
+  test(`npm publishes ${version} under the ${tag} tag when npm's latest is ${latest}`, (t) => {
+    const { result, published, events } = publishToNpm(t, version, { latest });
 
     assert.equal(result.status, 0, result.stderr + result.stdout);
     assert.deepEqual(
-      published,
-      npmPackages.map(
-        (name) =>
-          `publish ./packs/santi020k-${name}-${version}.tgz --access public --provenance --tag ${tag} --ignore-scripts`,
-      ),
-      "The binaries go first, so @santi020k/quality never names one that npm lacks.",
+      published.slice(0, -1).sort(),
+      platformPackages.map((name) => publishCommand(name, version, tag)).sort(),
     );
+    assert.equal(published.at(-1), publishCommand("quality", version, tag));
+    assertMainLast(events, version);
   });
 }
 
+test("prerelease tags never ask npm for its latest version", (t) => {
+  for (const [version, tag] of [
+    ["4.1.0-rc.1", "rc"],
+    ["4.1.0-0", "next"],
+  ]) {
+    const { result, published, events } = publishToNpm(t, version, { tagsFail: true });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.ok(!events.some((line) => line.includes("dist-tags")), events.join("\n"));
+    assert.equal(published.at(-1), publishCommand("quality", version, tag));
+  }
+});
+
+test("an unreadable or unclear npm latest version stops a stable release before it publishes anything", (t) => {
+  const failed = publishToNpm(t, "4.0.1", { tagsFail: true });
+  assert.notEqual(failed.result.status, 0);
+  assert.match(failed.result.stdout, /::error::Could not read the npm dist-tags of @santi020k\/quality/);
+  assert.deepEqual(failed.published, []);
+
+  for (const distTags of [
+    "",
+    "not json",
+    "{}",
+    '{"next":"4.1.0-0"}',
+    '{"latest":""}',
+    '{"latest":4}',
+    '{"latest":"banana"}',
+    '{"latest":"4.1.0-rc.1"}',
+    '{"latest":"4.1"}',
+    '{"latest":"04.0.0"}',
+    '{"latest":"3.0.0"} {"latest":"4.1.0"}',
+    '["4.1.0"]',
+  ]) {
+    const { result, published } = publishToNpm(t, "4.0.1", { distTags });
+    assert.notEqual(result.status, 0, distTags);
+    assert.match(result.stdout, /::error::npm did not name a stable latest version of @santi020k\/quality/, distTags);
+    assert.deepEqual(published, [], `${distTags} would risk moving latest back`);
+  }
+});
+
+test("the binary packages publish at the same time, and @santi020k/quality last", (t) => {
+  const { result, events, logged } = publishToNpm(t, "4.0.0", { latest: "3.0.0", barrier: platformPackages.length });
+
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(
+    logged("overlap"),
+    platformPackages.map((name) => tarball(name)).sort(),
+    "every binary package was publishing while all the others had started",
+  );
+  assertMainLast(events);
+});
+
 test("a rerun publishes only the npm packages that npm does not have", (t) => {
-  const { result, published } = publishToNpm(t, "4.0.0", {
+  const { result, published, events } = publishToNpm(t, "4.0.0", {
+    latest: "3.0.0",
     published: ["quality-darwin-arm64", "quality-linux-x64-gnu"],
   });
 
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(result.stdout, /@santi020k\/quality-darwin-arm64@4\.0\.0 is already on npm\./);
+  assert.match(result.stdout, /@santi020k\/quality-linux-x64-gnu@4\.0\.0 is already on npm\./);
   assert.deepEqual(
-    published.map((line) => line.split(" ")[1]),
-    ["quality-darwin-x64", "quality-linux-arm64-gnu", "quality-win32-x64", "quality"].map(
-      (name) => `./packs/santi020k-${name}-4.0.0.tgz`,
-    ),
+    published
+      .slice(0, -1)
+      .map((line) => line.split(" ")[1])
+      .sort(),
+    ["quality-darwin-x64", "quality-linux-arm64-gnu", "quality-win32-x64"].map((name) => tarball(name)).sort(),
   );
+  assert.equal(published.at(-1).split(" ")[1], tarball("quality"));
+  const main = events.indexOf(`start ${tarball("quality")}`);
+  for (const name of ["quality-darwin-x64", "quality-linux-arm64-gnu", "quality-win32-x64"]) {
+    assert.ok(events.indexOf(`done ${tarball(name)}`) < main, name);
+  }
+
+  const done = publishToNpm(t, "4.0.0", { latest: "4.0.0", published: npmPackages });
+  assert.equal(done.result.status, 0, done.result.stderr + done.result.stdout);
+  assert.deepEqual(done.published, []);
+  assert.match(done.result.stdout, /@santi020k\/quality@4\.0\.0 is already on npm\./);
 });
 
-test("a failed npm publication stops before @santi020k/quality names the missing binary", (t) => {
-  const { result, published } = publishToNpm(t, "4.0.0", { fail: "quality-linux-arm64-gnu" });
+test("npm answering with one version as a string still finds what it has", (t) => {
+  const missing = publishToNpm(t, "4.0.0", { latest: "3.0.0", versions: '"0.0.0"' });
+  assert.equal(missing.result.status, 0, missing.result.stderr + missing.result.stdout);
+  assert.equal(missing.published.length, npmPackages.length);
+
+  const present = publishToNpm(t, "4.0.0", { latest: "3.0.0", versions: '"4.0.0"' });
+  assert.equal(present.result.status, 0, present.result.stderr + present.result.stdout);
+  assert.deepEqual(present.published, []);
+});
+
+test("a failed npm publication waits for the other binaries and never publishes @santi020k/quality", (t) => {
+  const { result, events, logged } = publishToNpm(t, "4.0.0", {
+    latest: "3.0.0",
+    fail: ["quality-linux-arm64-gnu"],
+    delay: 0.1,
+  });
 
   assert.notEqual(result.status, 0);
   assert.match(result.stdout, /::error::Could not publish @santi020k\/quality-linux-arm64-gnu\./);
-  assert.equal(
-    published.at(-1),
-    "publish ./packs/santi020k-quality-linux-arm64-gnu-4.0.0.tgz --access public --provenance --tag latest --ignore-scripts",
+  assert.match(result.stdout, /::error::A binary package is not on npm, so @santi020k\/quality is not published\./);
+  assert.deepEqual(logged("failed"), [tarball("quality-linux-arm64-gnu")]);
+  // The slower binaries were not abandoned, so a rerun finds them on npm.
+  assert.deepEqual(
+    logged("done"),
+    platformPackages
+      .filter((name) => name !== "quality-linux-arm64-gnu")
+      .map((name) => tarball(name))
+      .sort(),
   );
+  assert.ok(!events.some((line) => line.startsWith(`publish ${tarball("quality")}`)), events.join("\n"));
+});
+
+test("a failed or unclear version lookup is an error, not a missing version", (t) => {
+  const failed = publishToNpm(t, "4.0.0", { latest: "3.0.0", viewFail: ["quality-darwin-x64"] });
+  assert.notEqual(failed.result.status, 0);
+  assert.match(
+    failed.result.stdout,
+    /::error::Could not check whether npm has @santi020k\/quality-darwin-x64@4\.0\.0\./,
+  );
+  assert.ok(!failed.published.some((line) => line.includes("quality-darwin-x64")), "no blind publish");
+  assert.ok(!failed.published.some((line) => line.includes(tarball("quality"))));
+  assert.equal(failed.logged("done").length, platformPackages.length - 1);
+
+  for (const versions of ["", "not json", "{}", "null", "[]", "[4]", '["garbage"]', '"4.0.0" "0.0.0"']) {
+    const { result, published } = publishToNpm(t, "4.0.0", { latest: "3.0.0", versions });
+    assert.notEqual(result.status, 0, versions);
+    assert.match(result.stdout, /::error::npm did not answer with a version list for @santi020k\//, versions);
+    assert.deepEqual(published, [], versions);
+  }
 });
 
 /**

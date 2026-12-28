@@ -128,12 +128,34 @@ versions with different commits or build identities fail rather than choosing
 between them. Missing metadata or API failures block promotion. A code fix
 requires a new version; do not move the existing version tag.
 
+### Read the release performance report
+
+Open **Actions → Release performance** after the release-triggered site workflow
+finishes. Its read-only job links both runs and reports elapsed times, the five
+slowest jobs and exact Rust and Wrangler cache hits. A restored fallback counts
+as a miss. A skipped build does not count toward the hit rate. The npm interval
+starts when publication finishes and ends when the fresh install succeeds, so
+it also includes runner scheduling, retries and installation.
+
+Bold positive changes show slower stages compared with the median of up to five
+earlier successful first-attempt release deployments. The report excludes
+plan-only runs and looks back through the latest 100 successful runs of each
+workflow. It pairs runs by release ID and attempt, even when documentation
+changes during publication. Older runs without that identifier must match the
+release commit. Reporting runs independently of publication and deployment.
+
+The site workflow prepares Wrangler without production secrets and passes the
+verified archive to the deployment job as an artifact of that run. The cache
+only speeds up preparation. Deployment checks the archive digest before use.
+
 ### Set up npm
 
 npm publishes through trusted publishing, so no npm token is stored. npm runs
 the `npm-publish` job of `release.yml` in the `npm` environment, which deploys
-from `main` only. The job publishes the binary packages first, so
-`@santi020k/quality` never names one that npm lacks. A stable release goes to
+from `main` only. The job publishes the binary packages concurrently. It waits
+for every binary to succeed before publishing `@santi020k/quality`. If a lookup
+fails or the stable tag is invalid, resolve the registry issue and rerun the
+failed jobs. The rerun skips versions that are already published. A stable release goes to
 `latest`, an older line to a tag such as `release-4.0`, and a prerelease to its
 own tag, such as `rc`.
 
