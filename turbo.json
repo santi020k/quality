@@ -2,9 +2,6 @@
   "$schema": "https://turborepo.dev/schema.json",
   "globalDependencies": [
     "quality-impact.json",
-    "quality-readiness.json",
-    "quality.yml",
-    ".github/workflows/*.yml",
     "Cargo.toml",
     "Cargo.lock",
     "crates/quality-cli-alias/**",
@@ -23,6 +20,16 @@
     },
     "test": {
       "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@quality/cli#test": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/quality-readiness.json",
+        "$TURBO_ROOT$/quality.yml",
+        "$TURBO_ROOT$/.github/workflows/*.yml"
+      ],
       "outputs": []
     },
     "@quality/cli#build": {
