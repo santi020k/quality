@@ -33,7 +33,7 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - name: Exercise pinned real adapters
-        run: pnpm check
+        run: pnpm run check:analyzers
 
   javascript:
     name: JavaScript preset adapters

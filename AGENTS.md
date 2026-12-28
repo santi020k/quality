@@ -1,10 +1,9 @@
 # Repository guidance
 
-- Use `pnpm check` for the canonical code-quality gate. It runs this repository's
-  own `quality.yml`, including Rust, Astro, and GitHub Action checks.
-- Run `pnpm test` after behavior changes and `pnpm build` after release or site
-  changes.
-- Run `pnpm test:site` against the production build after documentation UI changes.
+- Run `pnpm quality check` after implementing a change. The canonical `pnpm check`
+  runs the same checks, including the workspace tests, playground, version
+  contracts and production builds. Use `pnpm quality check --quick` while editing.
+- Run `pnpm test:site` against that production build after documentation UI changes.
 - Run this checkout’s CLI with `pnpm quality <command>`, including for reruns
   printed as `quality …`. Confirm `pnpm quality --version` before using v5 flags.
   The global executable can be older. See `apps/site/src/content/docs/ai-agents.md`
