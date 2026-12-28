@@ -924,6 +924,116 @@ test("a matrix skipped as a whole falls back to older lane results", async () =>
   assert.match(result.units.test[0].reason, /ddddddd/u);
 });
 
+const expressionLanes = {
+  workflow: "ci.yml",
+  ignore: ["**/*.md"],
+  jobs: {
+    lint: { paths: ["src/**"] },
+    test: {
+      skippedName: "matrix.node",
+      paths: ["src/**", "tests/**"],
+      lanes: {
+        node20: { name: "Test (20)", matrix: { node: 20 } },
+        node22: { name: "Test (22)", matrix: { node: 22, experimental: true } },
+      },
+    },
+  },
+};
+
+test("skippedName is opt-in, needs lanes and cannot reuse a display name", () => {
+  assert.equal(loadConfig(expressionLanes).jobs.test.skippedName, "matrix.node");
+  assert.equal(laneConfig.jobs.test.skippedName, undefined);
+  const withTest = (testJob) => ({ ...expressionLanes, jobs: { ...expressionLanes.jobs, test: testJob } });
+  assert.throws(
+    () => loadConfig(withTest({ name: "Test", paths: ["src/**"], skippedName: "x" })),
+    /skippedName requires jobs\.test\.lanes/u,
+  );
+  for (const skippedName of ["", " ", 3]) {
+    assert.throws(() => loadConfig(withTest({ ...expressionLanes.jobs.test, skippedName })), /skippedName must be/u);
+  }
+  const another = {
+    skippedName: "matrix.node",
+    paths: ["src/**"],
+    lanes: { extra: { name: "Extra", matrix: { node: 24 } } },
+  };
+  assert.throws(
+    () => loadConfig({ ...expressionLanes, jobs: { ...expressionLanes.jobs, another } }),
+    /is also a display name/u,
+  );
+  for (const skippedName of ["lint", "Test (20)"]) {
+    assert.throws(() => loadConfig(withTest({ ...expressionLanes.jobs.test, skippedName })), /is also a display name/u);
+  }
+});
+
+const skippedConfig = loadConfig(expressionLanes);
+const skippedRun = (sha) => jobs(sha, { lint: "success", "matrix.node": "skipped" });
+
+// Only the skipped conclusion marks the matrix absent. Any other result under that name reruns it.
+for (const conclusion of ["success", "failure", "cancelled"]) {
+  test(`a ${conclusion} result under the skippedName reruns the matrix`, async () => {
+    const { api } = scenario({
+      runs: [run(800, previous), run(700, older)],
+      jobResults: { 800: jobs(previous, { lint: "success", "matrix.node": conclusion }), 700: lanesPassed(older) },
+      comparison: { ...compare("identical"), ...compare("ahead", ["README.md"], older) },
+    });
+    const result = await plan({ config: skippedConfig, context, api, inputs });
+    assert.deepEqual(result.matrix.test.include, [lane20, lane22]);
+    assert.match(result.units.test[0].reason, /Run 800 did not pass lane "Test \(20\)"/u);
+  });
+}
+
+test("a matrix skipped under its skippedName looks past consecutive skips, and never counts as a pass", async () => {
+  const third = "f".repeat(40);
+  const history = (oldest, changedFiles = ["README.md"]) =>
+    scenario({
+      runs: [run(850, third), run(800, previous), run(700, older)],
+      jobResults: { 850: skippedRun(third), 800: skippedRun(previous), 700: oldest },
+      comparison: { ...compare("identical", [], third), ...compare("ahead", changedFiles, older) },
+    });
+
+  const reused = await plan({ config: skippedConfig, context, api: history(lanesPassed(older)).api, inputs });
+  assert.deepEqual(reused.jobs, { lint: false, test: false });
+  assert.match(reused.units.test[0].reason, /Reusing the success of ddddddd in run 700/u);
+
+  const failed = await plan({
+    config: skippedConfig,
+    context,
+    api: history(jobs(older, { lint: "success", "Test (20)": "success", "Test (22)": "failure" })).api,
+    inputs,
+  });
+  assert.deepEqual(failed.matrix.test.include, [lane22]);
+  assert.match(failed.units.test[1].reason, /Run 700 did not pass lane "Test \(22\)"/u);
+
+  const changed = await plan({
+    config: skippedConfig,
+    context,
+    api: history(lanesPassed(older), ["tests/a.ts"]).api,
+    inputs,
+  });
+  assert.deepEqual(changed.matrix.test.include, [lane20, lane22]);
+  assert.match(changed.units.test[0].reason, /tests\/a\.ts changed since ddddddd/u);
+
+  const conflicting = skippedRun(previous);
+  conflicting.jobs.push({ name: "matrix.node", conclusion: "failure", head_sha: previous });
+  const conflict = scenario({
+    runs: [run(800, previous), run(700, older)],
+    jobResults: { 800: conflicting, 700: lanesPassed(older) },
+    comparison: { ...compare("identical"), ...compare("ahead", ["README.md"], older) },
+  });
+  const ambiguous = await plan({ config: skippedConfig, context, api: conflict.api, inputs });
+  assert.deepEqual(ambiguous.matrix.test.include, [lane20, lane22]);
+  assert.match(ambiguous.units.test[0].reason, /reported "matrix.node" more than once/u);
+
+  // Without the opt-in, the unexpanded name is unknown and the matrix runs again.
+  const { api } = scenario({
+    runs: [run(800, previous), run(700, older)],
+    jobResults: { 800: skippedRun(previous), 700: lanesPassed(older) },
+    comparison: { ...compare("identical"), ...compare("ahead", ["README.md"], older) },
+  });
+  const unmapped = await plan({ config: laneConfig, context, api, inputs });
+  assert.deepEqual(unmapped.matrix.test.include, [lane20, lane22]);
+});
+
 test("duplicate lane results are ambiguous", async () => {
   const results = lanesPassed(previous);
   results.jobs.push({ name: "Test (20)", conclusion: "success", head_sha: previous });

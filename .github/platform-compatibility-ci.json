@@ -12,6 +12,7 @@
   "ignore": ["**/*.md", "LICENSE", ".changeset/**", ".github/**", "apps/**", "docs/**", "playground/**", "scripts/**"],
   "jobs": {
     "test": {
+      "skippedName": "matrix.os",
       "lanes": {
         "linux": { "name": "ubuntu-22.04", "matrix": { "os": "ubuntu-22.04" } },
         "mac": { "name": "xcode-27", "matrix": { "os": "xcode-27" } },

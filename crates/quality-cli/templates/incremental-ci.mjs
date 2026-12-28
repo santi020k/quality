@@ -368,9 +368,19 @@ export function loadConfig(raw, graph) {
     if (!isSelectableId(id)) throw new Error(`"${id}" is not a selectable job id.`);
     claimKey(seen, id, "jobs", "job id");
     if (!job || typeof job !== "object" || Array.isArray(job)) throw new Error(`jobs.${id} must be an object.`);
-    rejectUnknownKeys(job, ["name", "paths", "fresh", "node", "nodes", "needs", "lanes", "steps"], `jobs.${id}`);
+    rejectUnknownKeys(
+      job,
+      ["name", "paths", "fresh", "node", "nodes", "needs", "lanes", "steps", "skippedName"],
+      `jobs.${id}`,
+    );
     if (job.fresh !== undefined && typeof job.fresh !== "boolean")
       throw new Error(`jobs.${id}.fresh must be a boolean.`);
+    if (job.skippedName !== undefined) {
+      if (job.lanes === undefined) throw new Error(`jobs.${id}.skippedName requires jobs.${id}.lanes.`);
+      if (typeof job.skippedName !== "string" || job.skippedName.trim().length === 0) {
+        throw new Error(`jobs.${id}.skippedName must be the name GitHub reports for the matrix skipped as a whole.`);
+      }
+    }
     if (job.lanes !== undefined && job.name !== undefined) {
       throw new Error(
         `jobs.${id} sets both "name" and "lanes". Move each display name to jobs.${id}.lanes.<lane>.name.`,
@@ -415,11 +425,23 @@ export function loadConfig(raw, graph) {
     });
     jobs[id] = {
       names,
+      ...(job.skippedName !== undefined && { skippedName: job.skippedName }),
       ...storedSource(own),
       ...(needs.length > 0 && { needs }),
       ...(lanes && { lanes: Object.fromEntries(Array.from(lanes, ([key, lane]) => [key, storedLane(lane)])) }),
       ...(steps && { steps: Object.fromEntries(Array.from(steps, ([key, step]) => [key, storedStep(step)])) }),
     };
+  }
+  for (const [id, job] of Object.entries(jobs)) {
+    if (job.skippedName === undefined) continue;
+    const owner = owners.get(job.skippedName);
+    if (owner !== undefined) {
+      throw new Error(
+        `jobs.${id}.skippedName "${job.skippedName}" is also a display name of jobs.${owner}, ` +
+          "so a skipped matrix cannot be told apart from that result.",
+      );
+    }
+    owners.set(job.skippedName, id);
   }
   checkNeeds(new Map(Object.entries(jobs).map(([id, job]) => [id, job.needs ?? []])), "jobs", "job");
   const maxRuns = raw.maxRuns ?? 30;
@@ -923,15 +945,19 @@ async function runJobs(api, prefix, runId) {
   return records;
 }
 
-// GitHub can report a skipped matrix once, without expanded lane names.
-function wholeJobSkipped(records, id, names, laneJob) {
+// GitHub can report a skipped matrix once, without expanded lane names. A job whose name is an
+// expression, such as ${{ matrix.os }}, is reported under the opt-in skippedName instead.
+function wholeJobSkipped(records, id, job) {
+  const { names, skippedName } = job;
   return (
-    (names.length > 1 || laneJob) &&
+    (names.length > 1 || job.lanes !== undefined) &&
     !records.some((record) => names.includes(record?.name)) &&
     records.some(
       (record) =>
         record?.conclusion === "skipped" &&
-        (record.name === id || names.every((name) => name.startsWith(`${record.name} (`))),
+        (record.name === id ||
+          (skippedName !== undefined && record.name === skippedName) ||
+          names.every((name) => name.startsWith(`${record.name} (`))),
     )
   );
 }
@@ -960,7 +986,8 @@ function stepOutcome(record, stepName, job, headSha) {
 // pass (verified success), absent (skipped or not scheduled, so look further back),
 // fail (failed, cancelled, missing or incomplete: retry) or ambiguous (cannot be attributed).
 function evaluate(unit, job, run, records) {
-  const duplicate = duplicateName(records, unit.names);
+  const names = job.skippedName === undefined ? unit.names : [...unit.names, job.skippedName];
+  const duplicate = duplicateName(records, names);
   if (duplicate !== undefined) {
     return {
       kind: "ambiguous",
@@ -968,7 +995,7 @@ function evaluate(unit, job, run, records) {
     };
   }
   const matches = records.filter((record) => unit.names.includes(record?.name));
-  const skippedWhole = wholeJobSkipped(records, unit.job, job.names, job.lanes !== undefined);
+  const skippedWhole = wholeJobSkipped(records, unit.job, job);
   // A lane left out of a partial matrix was not scheduled, like a skipped job.
   const laneOmitted =
     unit.lane !== undefined && matches.length === 0 && records.some((record) => job.names.includes(record?.name));

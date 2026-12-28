@@ -1053,6 +1053,38 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
     ],
   });
   assert.deepEqual(skipped.jobs, { test: false });
+
+  // The test job's name is ${{ matrix.os }}, so a matrix skipped as a whole is reported once as
+  // "matrix.os". Consecutive skips reach back to the last trusted lane results, and never pass alone.
+  assert.equal(platformConfig.jobs.test.skippedName, "matrix.os");
+  const matrixSkipped = (id, sha) => ({
+    id,
+    sha,
+    conclusions: { plan: "success", "matrix.os": "skipped", "Platform compatibility": "success" },
+  });
+  const afterSkips = (oldest) =>
+    planFor(platformConfig, {
+      runs: [
+        matrixSkipped(870, "f".repeat(40)),
+        matrixSkipped(850, skippedHead),
+        { id: 800, sha: previous, ...oldest },
+      ],
+    });
+  const twice = await afterSkips({ conclusions: conclusionsFor(platformConfig), changed: ["docs/a.md"] });
+  assert.deepEqual(twice.jobs, { test: false });
+  assert.match(twice.units.test[0].reason, /Reusing the success of ccccccc in run 800/);
+  const earlierFailure = await afterSkips({
+    conclusions: conclusionsFor(platformConfig, { "xcode-27": "failure" }),
+    changed: ["docs/a.md"],
+  });
+  assert.deepEqual(earlierFailure.matrix.test.include, [{ lane: "mac", os: "xcode-27" }]);
+  const changedSince = await afterSkips({ conclusions: conclusionsFor(platformConfig), changed: ["install.ps1"] });
+  assert.deepEqual(changedSince.jobs, { test: true });
+  assert.equal(changedSince.matrix.test.include.length, 3);
+  const onlySkips = await planFor(platformConfig, { runs: [matrixSkipped(850, skippedHead)] });
+  assert.deepEqual(onlySkips.jobs, { test: true });
+  assert.equal(onlySkips.matrix.test.include.length, 3);
+
   const manual = await planFor(platformConfig, { context: prContext({ eventName: "workflow_dispatch" }), runs: [] });
   assert.equal(manual.full, true);
   assert.deepEqual(manual.jobs, { test: true });
