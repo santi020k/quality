@@ -1,9 +1,10 @@
 # Audit a Quality 4 to 5 upgrade
 
 `quality migrate` lists what a repository needs before it moves to Quality 5.
-It previews by default: it reads files only and never writes to the repository
-or uses the network. Add `--write` to apply the conversions it can make, such as
-moving `custom` adapters to `tasks`.
+The default preview runs offline and leaves repository files untouched. Add
+`--write` to convert `custom` adapters to `tasks`. The JSON report includes
+`written`, an array of changed files and descriptions. A second run on the
+converted configuration leaves the file untouched.
 
 ```bash
 quality migrate
@@ -80,12 +81,16 @@ The workflow check reads only `uses` entries for `santi020k/quality` itself. It
 ignores other repositories, commented-out lines, branches such as `main`, and
 expressions such as `${{ inputs.version }}`. A commit pin is reported only when
 its trailing comment, such as `# v4.5.1`, names an older release. The `version`
-and `quality-version` inputs are checked on every `santi020k/quality` reference.
+and legacy `quality-version` inputs are checked on references that install Quality.
 The fix names the release of the running binary, or `v5.0.0` when it is older.
 
 Quality 5 Actions and reusable workflows that install the CLI share two inputs:
 `version`, one exact release with an optional `v`, and `version-file`, which
-defaults to `.quality-version` in the working directory. `latest`, `v5`, `5.0`
+usually defaults to `.quality-version`. In the reusable pnpm workflow, set
+`version-file: .quality-version` explicitly. Leaving both inputs empty skips
+installation. Replace `quality-range` in reusable PR title calls with an exact
+`version` or a pin. Without either, that workflow uses the latest release of
+Quality 5. The version inputs `latest`, `v5`, `5.0`
 and `05.0.0` fail. When `version` is empty and the default file is absent, the
 root Action installs its own release. Empty values and expressions are not
 reported.

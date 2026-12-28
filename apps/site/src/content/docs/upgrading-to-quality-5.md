@@ -103,16 +103,21 @@ actually use.
 
 ## Update Action and workflow version inputs
 
-Every composite Action and reusable workflow that installs the Quality CLI now
-takes the same two inputs:
+The root Action, `setup-quality`, `check-pr-title` and the reusable pnpm and PR
+title workflows accept the same two inputs.
 
-| Input          | Value                                                                                       |
-| -------------- | ------------------------------------------------------------------------------------------- |
-| `version`      | One exact release, such as `5.0.0` or `v5.0.0-rc.1`. Takes precedence over the file.        |
-| `version-file` | File that holds the pin, relative to the working directory. Defaults to `.quality-version`. |
+| Input          | Value                                                                                |
+| -------------- | ------------------------------------------------------------------------------------ |
+| `version`      | One exact release, such as `5.0.0` or `v5.0.0-rc.1`. Takes precedence over the file. |
+| `version-file` | Path to the pin, relative to the working directory or the PR base checkout.          |
 
-Rename `quality-version` to `version` on `actions/check-pr-title` and the
-reusable workflows, or remove it so `version-file` reads `.quality-version`:
+Rename `quality-version` to `version`. The reusable pnpm workflow skips the
+installation when both inputs are empty. Set `version-file: .quality-version`
+there to use the project pin. The other integrations read this file by default.
+For the reusable PR title workflow, replace `quality-range` with an exact
+`version` or a pin. Without either, it uses the latest release of Quality 5.
+
+For example, a repository with a pin can simplify its title check.
 
 ```yaml
 # Quality 4
