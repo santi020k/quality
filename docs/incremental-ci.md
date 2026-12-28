@@ -62,8 +62,19 @@ The planning job id must be `plan`, and `plan` cannot be a configured job.
 | `fullLabels`      | no        | Pull request labels that force every job. Default `["ci:full"]`.                                                                                                                                      |
 | `maxRuns`         | no        | Earlier runs inspected for a reusable success. Default `30`, maximum `100`.                                                                                                                           |
 | `maxAgeHours`     | no        | Hours an earlier run stays reusable, counted from when it was created. A whole number from `1` to `168`. Default `4`. See [Slow workflows](#slow-workflows).                                          |
+| `baseFromRunName` | no        | Read the original base commit from the workflow run name. Defaults to `false`.                                                                                                                        |
 
 The configuration file and workflow file are shared inputs, including changes to the Action pin.
+
+GitHub can return the latest pull request head and base on earlier runs. To reuse results
+across pushes, set `"baseFromRunName": true` and add this top-level field to the workflow.
+
+```yaml
+run-name: CI · PR ${{ github.event.pull_request.number }} · base ${{ github.event.pull_request.base.sha }}
+```
+
+Keep the final `base` and full commit SHA in the name. Use the event's base SHA directly
+and keep user-supplied text out of the suffix. Runs without a matching base run again.
 
 Every job must say what it reads, or that it never reuses a result. Give it non-empty `paths`, map
 it with `node` (or `nodes`) to impact nodes that have inputs (their own, their consumers' or their
@@ -286,8 +297,9 @@ The plan runs every job when any of these hold:
 Otherwise each job is decided on its own:
 
 1. Look up earlier runs by workflow, PR number, head repository and branch. Require the same
-   base SHA and a matching head SHA in GitHub's PR metadata. Results expire `maxAgeHours` after
-   the run was created (four hours by default).
+   base SHA. By default, the head in the PR metadata must also match the run's head. With
+   `baseFromRunName`, the run name supplies the base and the run's own `head_sha` identifies
+   the tested commit. Results expire `maxAgeHours` after the run was created (four hours by default).
 2. Each required display name must appear exactly once for a pass to count. Duplicate names in
    GitHub's results force a fresh run of the affected job. Every matrix lane must have succeeded
    on that run's head. A failed, missing, cancelled or

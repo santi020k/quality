@@ -5,6 +5,13 @@ Quality uses incremental CI in two workflows, `CI` (`.github/workflows/ci.yml`) 
 already passed for an earlier commit of the same pull request. Release pull requests work the
 same way.
 
+## How the planner verifies an earlier result
+
+Both workflows record the base commit in the run name when the pull request event arrives.
+GitHub can update the pull request details on older runs when you push a new commit. The
+planner therefore compares files from the run's own `head_sha` and checks the recorded base
+against the current base. Missing or mismatched evidence makes the job run again.
+
 ## CI
 
 | Job id      | Check name               | Graph nodes                  | Reuse               |
