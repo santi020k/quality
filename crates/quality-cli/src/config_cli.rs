@@ -96,6 +96,7 @@ fn simplify(root: &Path, requested: Option<&str>, compact: bool) -> Result<()> {
     let written = crate::extends::reference(&local)?;
     if let (Some(requested), Some(written)) = (requested, written.as_deref())
         && requested != written
+        && !(crate::extends::is_bundled(requested) && crate::extends::is_bundled(written))
     {
         bail!(
             "quality.yml already extends `{written}`; simplify against it, or change `extends` by hand first"

@@ -429,6 +429,26 @@ fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
 }
 
 #[test]
+fn simplify_can_preview_the_scoped_name_for_the_same_way_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    let original = "version: 1\nextends: santi020k@1\n";
+    fs::write(&path, original).unwrap();
+    let result = quality(
+        temp.path(),
+        &["config", "simplify", "--extends", "@santi020k/way"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let preview: yaml_serde::Value = yaml_serde::from_slice(&result.stdout).unwrap();
+    assert_eq!(preview["extends"], "@santi020k/way");
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[test]
 fn simplify_without_a_base_keeps_quoted_keys_and_inline_lists() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("quality.yml");
