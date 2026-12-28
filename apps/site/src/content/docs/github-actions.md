@@ -586,7 +586,8 @@ full commit SHA of the release from a `pull_request` workflow. Grant only
 `contents: read` and `pull-requests: read`. Pass the named
 `QUALITY_REVIEW_API_KEY` secret. Set `QUALITY_REVIEW_PROVIDER` and
 `QUALITY_REVIEW_MODEL` as repository variables to opt in to sending diffs.
-Add sensitive paths to `QUALITY_REVIEW_EXCLUDE`. The job skips drafts, forks
+The workflow already leaves out `.env*`, `*.pem` and `*.key` files at any depth;
+add other sensitive paths to `QUALITY_REVIEW_EXCLUDE`. The job skips drafts, forks
 and Dependabot. It never checks out pull request code. Results go to the job
 summary and have no effect on deterministic checks.
 
