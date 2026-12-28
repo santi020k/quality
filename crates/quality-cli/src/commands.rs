@@ -266,9 +266,7 @@ fn select_conditional(
         return;
     }
     if !selection.only.is_empty() {
-        let builds: Vec<_> = ids
-            .flat_map(|id| config.tasks[id].depends_on.clone())
-            .collect();
+        let builds = prerequisites(config, ids);
         selection.only.extend(builds);
         selection.normalize();
         return;
@@ -296,6 +294,32 @@ fn select_conditional(
                 .any(|path| crate::automatic::affected(id, path));
         }
     }
+}
+
+/// Every task or tool that `roots` depend on, directly or through other
+/// dependencies. Cycles stop at visited IDs and unknown IDs are kept as named.
+fn prerequisites<'a>(config: &Config, roots: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let dependencies = |id: &str| {
+        config
+            .tasks
+            .get(id)
+            .map(|task| &task.depends_on)
+            .or_else(|| config.tools.get(id).map(|tool| &tool.depends_on))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let roots: Vec<&str> = roots.into_iter().collect();
+    let mut seen: std::collections::BTreeSet<String> =
+        roots.iter().map(|&id| id.to_owned()).collect();
+    let mut pending: Vec<String> = roots.into_iter().flat_map(dependencies).collect();
+    let mut found = Vec::new();
+    while let Some(id) = pending.pop() {
+        if seen.insert(id.clone()) {
+            pending.extend(dependencies(&id));
+            found.push(id);
+        }
+    }
+    found
 }
 
 fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
@@ -901,4 +925,46 @@ pub fn display_path(path: &Path) -> String {
         .unwrap_or(path)
         .display()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depends(ids: &[&str]) -> config::TaskConfig {
+        config::TaskConfig {
+            depends_on: ids.iter().map(|id| (*id).to_owned()).collect(),
+            ..config::TaskConfig::default()
+        }
+    }
+
+    #[test]
+    fn only_browser_selects_its_build_prerequisites_transitively() {
+        let mut config = Config::default();
+        for (id, task) in [
+            ("auto-browser", depends(&["site-build"])),
+            ("site-build", depends(&["generate"])),
+            // A cycle and an unknown dependency must not loop or panic.
+            ("generate", depends(&["site-build", "missing"])),
+            ("unrelated", depends(&[])),
+        ] {
+            config.tasks.insert(id.to_owned(), task);
+        }
+        let mut selection = AdapterSelection {
+            only: vec!["auto-browser".to_owned()],
+            exclude: Vec::new(),
+        };
+        select_conditional(
+            Path::new("."),
+            &mut config,
+            &["auto-browser".to_owned()],
+            &mut selection,
+            false,
+            None,
+        );
+        assert_eq!(
+            selection.only,
+            ["auto-browser", "generate", "missing", "site-build"]
+        );
+    }
 }

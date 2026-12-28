@@ -319,7 +319,7 @@ fn covers(scripts: &Scripts, existing: &TaskConfig, task: &TaskConfig) -> bool {
     }
     // Only the scripts of the manifest in the task's directory are known, so
     // steps that select other packages or directories do not count.
-    let reached = reached_scripts(scripts, &line, root_steps);
+    let reached = reached_scripts(scripts, &line, whole_root_steps);
     let native = matches!(
         target_words.first().map(String::as_str),
         Some("go" | "cargo" | "swift")
@@ -632,6 +632,45 @@ fn root_steps(command: &str) -> Vec<&str> {
         }
     }
     root
+}
+
+/// The root steps that run each script they invoke whole, so
+/// `npm run test -- --test-name-pattern=smoke` does not cover `npm run test`.
+fn whole_root_steps(command: &str) -> Vec<&str> {
+    root_steps(command)
+        .into_iter()
+        .filter(|step| !forwards_arguments(step))
+        .collect()
+}
+
+/// Whether a step passes arguments to the script it runs, which may narrow it,
+/// such as `npm test -- -t smoke`, `npm run test smoke`, or `pnpm test --grep smoke`.
+fn forwards_arguments(step: &str) -> bool {
+    let words: Vec<&str> = tokens(step).collect();
+    if words
+        .iter()
+        .position(|word| *word == "--")
+        .is_some_and(|separator| separator + 1 < words.len())
+    {
+        return true;
+    }
+    let Some(start) = manager_position(&words) else {
+        return false;
+    };
+    let mut script = manager_options(&words).end;
+    if matches!(words.get(script), Some(&("run" | "run-script"))) {
+        script += 1;
+        while words.get(script).is_some_and(|word| word.starts_with('-')) {
+            script += 1;
+        }
+    }
+    let rest = words.get(script + 1..).unwrap_or_default();
+    // npm reads options after the script name itself; only positionals reach the script.
+    if file_name(words[start]) == "npm" {
+        rest.iter().any(|word| !word.starts_with('-'))
+    } else {
+        !rest.is_empty()
+    }
 }
 
 /// Follow nested scripts and lifecycle hooks. Coverage only counts steps in
@@ -1318,6 +1357,51 @@ mod tests {
         assert!(runs_whole("swift build -c release", &swift));
         assert!(!runs_whole("swift build --product App", &swift));
         assert!(!runs_whole("swift build-tool", &swift));
+    }
+
+    #[test]
+    fn forwarded_arguments_do_not_cover_the_whole_script() {
+        let scripts = scripts_of(&serde_json::json!({"scripts": {
+            "test": "node --test",
+            "smoke": "npm run test -- --test-name-pattern=smoke",
+            "nested": "npm run smoke",
+            "whole": "CI=1 npm test --silent && npm run lint",
+            "lint": "eslint .",
+        }}));
+        let target = task("npm", &["run", "test"], None);
+        for (command, args) in [
+            (
+                "npm",
+                &["run", "test", "--", "--test-name-pattern=smoke"][..],
+            ),
+            ("npm", &["test", "--", "-t", "smoke"]),
+            ("npm", &["run", "test", "smoke"]),
+            ("pnpm", &["test", "--grep", "smoke"]),
+            ("pnpm", &["run", "test", "--grep=smoke"]),
+            ("yarn", &["test", "smoke"]),
+            ("npm", &["run", "smoke"]),
+            ("npm", &["run", "nested"]),
+        ] {
+            assert!(
+                !covers(&scripts, &task(command, args, None), &target),
+                "{command} {args:?}"
+            );
+        }
+        for (command, args) in [
+            ("npm", &["run", "test"][..]),
+            ("npm", &["test"]),
+            ("npm", &["run", "test", "--"]),
+            ("pnpm", &["run", "test"]),
+            ("npm", &["run", "whole"]),
+        ] {
+            assert!(
+                covers(&scripts, &task(command, args, None), &target),
+                "{command} {args:?}"
+            );
+        }
+        // Safety traversal still follows forwarded invocations.
+        let reached = reached_commands(&scripts, &run("nested"));
+        assert!(reached.iter().any(|command| command == "node --test"));
     }
 
     #[test]
