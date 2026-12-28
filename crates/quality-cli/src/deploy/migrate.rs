@@ -244,10 +244,52 @@ fn plan(target: &Target) -> Result<Option<Plan>, String> {
     }))
 }
 
+/// Whether a step that is not a known writer may still write the revision to a JSON file: it
+/// names the variable and redirects output to a JSON path. Reading the file, for example
+/// `grep -q "$QUALITY_DEPLOY_REVISION" release.json > /dev/null`, is not writing it. Anything
+/// that might write stays listed, so a custom writer is never converted around.
 fn mentions_revision_file(step: &DeployStep) -> bool {
-    step.args
-        .iter()
-        .any(|arg| arg.contains(VARIABLE) && arg.contains('>') && arg.contains(".json"))
+    step.args.iter().any(|arg| {
+        arg.contains(VARIABLE) && redirect_targets(arg).any(|target| target.contains(".json"))
+    })
+}
+
+/// The words that output redirections in `script` point at, without evaluating the shell.
+/// A descriptor copy such as `2>&1` has no file target and is skipped.
+fn redirect_targets(script: &str) -> impl Iterator<Item = &str> {
+    script.match_indices('>').filter_map(move |(index, _)| {
+        let rest = &script[index + 1..];
+        // `>>` and `>|` are one operator; the second character is handled here.
+        if script[..index].ends_with('>') {
+            return None;
+        }
+        let rest = rest.strip_prefix(['>', '|']).unwrap_or(rest).trim_start();
+        if rest.starts_with('&') {
+            return None;
+        }
+        // A quoted or escaped space may be part of the filename.
+        let mut quote = None;
+        let mut escaped = false;
+        let end = rest
+            .find(|c: char| {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' && quote != Some('\'') {
+                    escaped = true;
+                } else if quote == Some(c) {
+                    quote = None;
+                } else if quote.is_none() {
+                    if matches!(c, '\'' | '"') {
+                        quote = Some(c);
+                    } else {
+                        return c.is_whitespace() || ";|&<>()".contains(c);
+                    }
+                }
+                false
+            })
+            .unwrap_or(rest.len());
+        Some(&rest[..end])
+    })
 }
 
 /// The repository-relative file that a standalone legacy step writes, when it writes exactly
@@ -624,6 +666,67 @@ deploy:
         let again = migrate(&report.text).unwrap();
         assert!(again.changes.is_empty() && again.manual.is_empty());
         assert_eq!(again.text, report.text);
+    }
+
+    #[test]
+    fn reading_the_revision_file_is_not_writing_it() {
+        let mentions = |script: &str| mentions_revision_file(&step("sh", &["-c", script], None));
+        for script in [
+            r#"grep -q "$QUALITY_DEPLOY_REVISION" dist/release.json > /dev/null"#,
+            r#"grep -q "$QUALITY_DEPLOY_REVISION" dist/release.json >/dev/null 2>&1"#,
+            r#"grep "$QUALITY_DEPLOY_REVISION" release.json >> verify.log"#,
+        ] {
+            assert!(!mentions(script), "{script}");
+        }
+        for script in [
+            r#"mkdir -p d && echo "$QUALITY_DEPLOY_REVISION" > d/a.json"#,
+            r#"echo "$QUALITY_DEPLOY_REVISION" >> "$OUT".json"#,
+            r#"echo "$QUALITY_DEPLOY_REVISION" > "my dist/release.json""#,
+            r#"echo "$QUALITY_DEPLOY_REVISION" > my\ dist/release.json"#,
+            r#"echo "$QUALITY_DEPLOY_REVISION" 2>&1 >| out/a.json"#,
+            r#"grep -q "$QUALITY_DEPLOY_REVISION" a.json > /dev/null; echo "$QUALITY_DEPLOY_REVISION">b.json"#,
+        ] {
+            assert!(mentions(script), "{script}");
+        }
+    }
+
+    #[test]
+    fn converts_a_writer_alongside_a_step_that_verifies_it() {
+        let verify = "        - command: sh\n          args: [-c, 'grep -q \"$QUALITY_DEPLOY_REVISION\" apps/site/dist/release.json > /dev/null']\n";
+        let text = LEGACY.replace(
+            "        # Publish\n",
+            &format!("{verify}        # Publish\n"),
+        );
+        let report = migrate(&text).unwrap();
+        assert!(report.manual.is_empty(), "{:?}", report.manual);
+        assert_eq!(report.changes.len(), 1);
+        assert!(
+            report.text.contains(
+                "revision_file: apps/site/dist/release.json\n      revision_before_step: 2\n"
+            ),
+            "{}",
+            report.text
+        );
+        let deploy = Config::parse_yaml(&report.text).unwrap().deploy.unwrap();
+        let steps = &deploy.targets["site"].steps;
+        let commands: Vec<&str> = steps.iter().map(|step| step.command.as_str()).collect();
+        assert_eq!(commands, ["pnpm", "sh", "wrangler"]);
+        assert!(steps[1].args[1].starts_with("grep -q"));
+
+        // A second writer beside the first still stops the conversion.
+        let custom = "        - command: sh\n          args: [-c, 'echo \"$QUALITY_DEPLOY_REVISION\" > apps/site/dist/other.json']\n";
+        let text = LEGACY.replace(
+            "        # Publish\n",
+            &format!("{custom}        # Publish\n"),
+        );
+        let report = migrate(&text).unwrap();
+        assert!(report.changes.is_empty());
+        assert_eq!(report.text, text);
+        assert!(
+            report.manual.join("\n").contains("steps 2, 3"),
+            "{:?}",
+            report.manual
+        );
     }
 
     #[test]

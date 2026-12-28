@@ -131,6 +131,94 @@ fn a_direct_command_runs_the_cached_pinned_release_with_the_same_arguments() {
 }
 
 #[test]
+fn arguments_only_the_pinned_release_knows_are_handed_over_before_parsing() {
+    let project = Project::new();
+    fake_release(&project.cached(), PIN, "cache");
+    let root = project.root.to_str().unwrap();
+    for args in [
+        &["brand-new-command", "--its-flag"][..],
+        &["ci", "history", "--flag-from-the-future"],
+        &["--global-from-the-future", "check"],
+    ] {
+        let _ = fs::remove_file(&project.record);
+        let output = project.run(args, &[]);
+        assert_eq!(output.status.code(), Some(7), "{args:?}: {output:?}");
+        let recorded = project.recorded();
+        assert_eq!(recorded[..2], ["--root", root], "{recorded:?}");
+        assert_eq!(recorded[2..2 + args.len()], *args, "{recorded:?}");
+        assert!(recorded.contains(&project.marker()), "{recorded:?}");
+    }
+
+    // `--root` after the command, in either spelling, still locates the pin.
+    for root_args in [
+        vec!["--root".to_owned(), root.to_owned()],
+        vec![format!("--root={root}")],
+    ] {
+        let _ = fs::remove_file(&project.record);
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .args(["brand-new-command"])
+            .args(&root_args)
+            .env("QUALITY_HOME", &project.home)
+            .env("QUALITY_TEST_RECORD", &project.record)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(7), "{output:?}");
+        assert!(project.recorded().contains(&project.marker()));
+    }
+}
+
+#[test]
+fn unparsed_arguments_keep_their_errors_where_the_pin_does_not_apply() {
+    let project = Project::new();
+    fake_release(&project.cached(), PIN, "cache");
+    // Commands that run under any pin, or need no project, keep this binary's parse error.
+    for args in [
+        &["stack", "--flag-from-the-future"][..],
+        &["migrate", "--flag-from-the-future"],
+        &["completions", "not-a-shell"],
+        &["instructions", "--flag-from-the-future"],
+    ] {
+        let output = project.run(args, &[]);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(stderr(&output).contains("error:"), "{args:?}: {output:?}");
+        assert!(!project.record.exists(), "{args:?}");
+    }
+    // Help and version are this binary's own.
+    let help = project.run(&["--help"], &[]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage"));
+    let version = project.run(&["--version"], &[]);
+    assert!(version.status.success(), "{version:?}");
+    let printed = String::from_utf8_lossy(&version.stdout);
+    assert!(printed.contains(env!("CARGO_PKG_VERSION")), "{printed}");
+    assert!(!project.record.exists());
+
+    // Without a pinned release to run, the parse error is unchanged.
+    fs::remove_file(project.cached()).unwrap();
+    let output = project.run(&["brand-new-command"], &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        stderr(&output).contains("unrecognized subcommand"),
+        "{output:?}"
+    );
+    let off = [("QUALITY_PIN_RESOLUTION", OsStr::new("off"))];
+    fake_release(&project.cached(), PIN, "cache");
+    let output = project.run(&["brand-new-command"], &off);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        stderr(&output).contains("unrecognized subcommand"),
+        "{output:?}"
+    );
+    assert!(!project.record.exists());
+
+    // A project without a pin is never handed over.
+    fs::remove_file(project.root.join(".quality-version")).unwrap();
+    let output = project.run(&["brand-new-command"], &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!project.record.exists());
+}
+
+#[test]
 fn a_hook_runs_the_cached_pinned_release() {
     let project = Project::new();
     initialize_git(&project.root);
