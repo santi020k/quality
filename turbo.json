@@ -2,6 +2,9 @@
   "$schema": "https://turborepo.dev/schema.json",
   "globalDependencies": [
     "quality-impact.json",
+    "quality-readiness.json",
+    "quality.yml",
+    ".github/workflows/*.yml",
     "Cargo.toml",
     "Cargo.lock",
     "crates/quality-cli-alias/**",

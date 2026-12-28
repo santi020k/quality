@@ -57,6 +57,22 @@ For a planned release:
 While a `release/v<semver>` pull request is open, the Release PR workflow does not
 open a competing one.
 
+## Check the release workflows
+
+Run `quality release doctor --pr <number>` with the candidate CLI to check the
+current PR against `quality-readiness.json`. The CI plan and its required gate
+cover the selected jobs. Both CodeQL languages and the PR title must pass.
+The optional AI review is outside the release gate.
+
+When `release.checks` or the jobs change, preview the policy from the repository
+root and review the job names and dependencies. Add `--write --force` to the
+same command to replace the policy after review.
+
+```sh
+quality ci readiness --workflow .github/workflows/ci.yml \
+  --workflow .github/workflows/codeql.yml --workflow .github/workflows/pr-title.yml
+```
+
 ## Publish through GitHub
 
 1. The merged version change on `main` starts the Release workflow. Manual

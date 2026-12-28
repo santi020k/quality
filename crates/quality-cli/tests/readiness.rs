@@ -694,3 +694,26 @@ esac
     assert_eq!(ci["evidence"]["run_id"], "22");
     assert_eq!(ci["diagnosis"]["upstream"][0]["failing_step"], "Compile");
 }
+
+#[test]
+fn repository_policy_matches_the_required_release_workflows() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config: Value = yaml_serde::from_str(include_str!("../../../quality.yml")).unwrap();
+    let workflows: Vec<_> = config["release"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| format!(".github/workflows/{}", file.as_str().unwrap()))
+        .collect();
+    let mut args = vec!["ci", "readiness"];
+    for file in &workflows {
+        args.extend(["--workflow", file]);
+    }
+    let generated = report(execute(&root, &args), 0);
+    let policy: Value =
+        serde_json::from_str(include_str!("../../../quality-readiness.json")).unwrap();
+    assert_eq!(
+        policy, generated["policy"],
+        "Review the required jobs and regenerate quality-readiness.json as described in RELEASING.md"
+    );
+}

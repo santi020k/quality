@@ -41,6 +41,7 @@
         "crates/quality-cli/",
         "crates/quality-cli-alias/",
         "playground/",
+        "quality-readiness.json",
         "apps/site/package.json",
         "packages/action/package.json"
       ],
