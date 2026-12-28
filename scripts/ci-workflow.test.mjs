@@ -417,6 +417,30 @@ test("PR workflows keep least privilege, pinned actions and caches", () => {
   }
 });
 
+// rust-toolchain.toml pins the compiler. A job that installs another toolchain leaves rustup to
+// install the pin on the first Cargo command, and the graph runs several at once, so concurrent
+// installs collide on rustup's `.partial` downloads. Each job provisions the exact pin first.
+test("CI provisions the pinned Rust toolchain before any graph node runs Cargo", () => {
+  const toolchain = read("rust-toolchain.toml");
+  const channel = toolchain.match(/^channel = "([^"]+)"$/m)?.[1];
+  const components = JSON.parse(toolchain.match(/^components = (\[.*\])$/m)?.[1] ?? "null");
+  assert.ok(channel && components, "rust-toolchain.toml must name a channel and components");
+  const fanout = new Set(["./actions/impact-jobs", "./actions/incremental-ci"]);
+  const { jobs } = parse(ciWorkflow);
+  for (const id of ["plan", "rust", "versions", "analyzers", "release"]) {
+    const job = jobs[id];
+    const index = job.steps.findIndex((step) => step.uses?.startsWith("dtolnay/rust-toolchain@"));
+    assert.ok(index >= 0, id);
+    const { uses, with: inputs } = job.steps[index];
+    assert.ok(platformWorkflow.includes(`uses: ${uses} # ${channel}\n`), `${id} must install Rust ${channel}`);
+    assert.deepEqual(inputs?.components?.split(/,\s*/u).sort(), [...components].sort(), id);
+    const firstCargo = job.steps.findIndex(
+      (step) => fanout.has(step.uses?.split("@")[0]) || /\bcargo\b/u.test(step.run ?? ""),
+    );
+    assert.ok(firstCargo < 0 || index < firstCargo, `${id} must install the toolchain before Cargo runs`);
+  }
+});
+
 function readOutputs(text) {
   const outputs = {};
   for (const line of text.trim().split("\n")) {

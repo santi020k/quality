@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it, it as test } from "vitest";
 import {
   actionFailureMessage,
@@ -113,8 +114,10 @@ describe("resolveReleaseVersion", () => {
   });
 
   it("reads the version file relative to the working directory", async () => {
+    // Resolved by the platform, so Windows reads `<drive>:\work\app\config\pin`.
+    const pin = path.resolve("/work/app", "config", "pin");
     const read = (file: string): Promise<Uint8Array | undefined> =>
-      Promise.resolve(file === "/work/app/config/pin" ? bytes("5.0.2\n") : undefined);
+      Promise.resolve(file === pin ? bytes("5.0.2\n") : undefined);
     await expect(resolveReleaseVersion({ ...inputs, versionFile: "config/pin" }, read)).resolves.toBe("v5.0.2");
   });
 
