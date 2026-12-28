@@ -412,3 +412,64 @@ fn source_type_changes_run_the_configured_check() {
         }
     }
 }
+
+#[test]
+fn daily_check_selects_browser_and_audits_independently() {
+    let repo = Repository::new();
+    repo.write("quality.yml", "version: 1\nprofile: strict\n");
+    repo.write(
+        "package.json",
+        r#"{"scripts":{
+        "build":"node build.js", "test:browser":"playwright test",
+        "check:security":"npm audit", "check:rust-security":"cargo audit"
+    }}"#,
+    );
+    repo.write("packages/lib/Cargo.toml", "");
+    repo.commit();
+    let plan = |args: &[&str]| {
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .env_remove("CI")
+            .current_dir(repo.root())
+            .args(["check", "--dry-run", "--format", "json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut ids: Vec<_> = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|check| check["id"].as_str())
+            .filter(|id| id.starts_with("auto-"))
+            .map(str::to_owned)
+            .collect();
+        ids.sort();
+        ids
+    };
+    let all = [
+        "auto-audit",
+        "auto-browser",
+        "auto-build",
+        "auto-cargo-audit",
+    ];
+    assert_eq!(plan(&[]), ["auto-build"]);
+    assert_eq!(plan(&["--full"]), all);
+    assert_eq!(
+        plan(&["--only", "auto-browser"]),
+        ["auto-browser", "auto-build"]
+    );
+    repo.write("README.md", "docs");
+    repo.write("src/main.rs", "");
+    assert_eq!(plan(&[]), ["auto-build"]);
+    repo.write("src/page.tsx", "");
+    assert_eq!(plan(&[]), ["auto-browser", "auto-build"]);
+    repo.commit();
+    repo.write("pnpm-lock.yaml", "");
+    repo.git(&["add", "pnpm-lock.yaml"]);
+    assert_eq!(plan(&[]), ["auto-audit", "auto-build"]);
+    fs::remove_file(repo.root().join("packages/lib/Cargo.toml")).unwrap();
+    assert_eq!(plan(&[]), ["auto-audit", "auto-build", "auto-cargo-audit"]);
+    assert_eq!(plan(&["--changed", "HEAD~1"]), all);
+    assert!(plan(&["--quick"]).is_empty());
+}

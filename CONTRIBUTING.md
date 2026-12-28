@@ -47,8 +47,11 @@ once to let Git hooks use the same workspace binary. Repeat this when
 `pnpm check:versions`. Blocking findings fail validation locally and in CI. The PR title job builds Quality from the pull
 request's base revision and never builds or runs code from the pull request.
 
-For documentation UI changes, also run `pnpm test:site` after the production
-build. Install its browser with `pnpm --filter @quality/site exec playwright
+The daily check runs `pnpm test:site` after the production build for UI changes.
+It also runs the pnpm and Cargo audits independently when their manifests or
+lockfiles change. Audits need network access. The first Rust audit installs the
+pinned cargo-audit into your cache. Use `pnpm quality check --full` to run all
+three regardless of changes. Install the browser once with `pnpm --filter @quality/site exec playwright
 install chromium`, or use local Chrome with `PW_CHROMIUM_CHANNEL=chrome pnpm
 test:site`. See [the site design guide](apps/site/DESIGN.md) for visual and
 accessibility contracts.

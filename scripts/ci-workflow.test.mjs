@@ -68,7 +68,7 @@ test("the daily check keeps all required analyzers and runs each workspace gate 
   const checkPlan = (script) => {
     const [node, ...args] = scripts[script].split(" ");
     assert.equal(node, "node");
-    const result = spawnSync(process.execPath, [...args, "--dry-run", "--format", "json"], {
+    const result = spawnSync(process.execPath, [...args, "--full", "--dry-run", "--format", "json"], {
       cwd: repository,
       encoding: "utf8",
     });
@@ -98,8 +98,16 @@ test("the daily check keeps all required analyzers and runs each workspace gate 
       .filter((check) => !analyzers.some(({ id }) => id === check.id))
       .map(({ command, args }) => [command, ...args].join(" "))
       .sort(),
-    ["pnpm run build", "pnpm run check:versions", "pnpm run test"],
+    [
+      "pnpm run build",
+      "pnpm run check:rust-security",
+      "pnpm run check:security",
+      "pnpm run check:versions",
+      "pnpm run test",
+      "pnpm run test:site",
+    ],
   );
+  assert.deepEqual(daily.find(({ id }) => id === "auto-browser").depends_on, ["auto-build"]);
   assert.deepEqual(impact.nodes.analyzers.args, ["run", "check:analyzers"]);
 });
 

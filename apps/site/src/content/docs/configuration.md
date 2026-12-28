@@ -182,7 +182,25 @@ tasks:
 
 ### Scope
 
-Discovered tasks declare no `inputs`, so changed-file runs always include them.
+Browser tests and audits are conditional when the root `package.json` declares these scripts.
+Quality uses the first available script in each group.
+
+- `auto-browser` runs `test:browser`, `test:site`, or `test:e2e` after discovered builds.
+  It watches common UI files, components, public assets, browser tests, framework
+  configuration and web sources in `src/` and `apps/*/src/`.
+- `auto-audit` runs `check:security` or `audit:deps` for JavaScript manifests,
+  lockfiles, dependency patches and package manager settings.
+- `auto-cargo-audit` runs `check:rust-security` or `audit:rust` for Cargo manifests,
+  lockfiles and Cargo configuration.
+
+These scripts can require a local browser or network access. Quality includes staged,
+unstaged, deleted and untracked files. It uses an explicit `--changed` base, the
+local task branch's recorded start commit or the feature branch comparison below.
+Otherwise it compares with `HEAD`. In CI without an explicit base, with missing
+history or with `--full`, all three run. Use `--quick` to skip them or
+`--only auto-browser` to force browser tests and their builds.
+
+Other discovered tasks always run in changed-file mode.
 With the `recommended` profile, `quality check` uses the following scope rules.
 
 - On a feature branch, it compares with the local `origin/HEAD` ref. Quality
