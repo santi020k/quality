@@ -315,6 +315,10 @@ fn is_executable(path: &Path) -> bool {
 ///    by every user.
 /// 3. Every `quality` in an absolute `PATH` folder outside the checkout.
 ///
+/// The pin is read as `version_pin` reads it: the whole file, without a UTF-8 BOM or surrounding
+/// whitespace, as strict SemVer with core numbers within u64. Anything else stops the hook before
+/// any candidate runs, since an older release might accept it.
+///
 /// Without `.quality-version`, the first candidate runs, as before. With a pin, each candidate
 /// answers `--version`: the first that reports the pin runs, or else the first later release,
 /// which may hand over to the pin itself. So a stale release earlier on `PATH`, such as 4.x for a
@@ -326,11 +330,80 @@ const LAUNCHER: &str = r#"#!/bin/sh
 export @VARIABLE@=@EVENT@
 root="$(git rev-parse --show-toplevel)" || exit
 here="$(cd "$root" && pwd -P)" || exit
+# Whether the decimal $1 fits in an unsigned 64-bit integer, compared digit by digit.
+fits_u64() {
+  [ "${#1}" -le 20 ] || return 1
+  [ "${#1}" -eq 20 ] || return 0
+  n="$1" m=18446744073709551615
+  while [ -n "$n" ]; do
+    a="${n%"${n#?}"}" b="${m%"${m#?}"}"
+    [ "$a" = "$b" ] || { [ "$a" -lt "$b" ]; return; }
+    n="${n#?}" m="${m#?}"
+  done
+}
+# Checks the dot-separated identifiers $1. Mode $2 is 0 for build metadata, 1 for a
+# prerelease, where numbers have no leading zero, and 2 for the core, all numbers within u64.
+identifiers() {
+  rest="$1."
+  while [ -n "$rest" ]; do
+    part="${rest%%.*}" rest="${rest#*.}"
+    case "$part" in
+      '') return 1 ;;
+      *[!0-9]*) [ "$2" != 2 ] || return 1 ;;
+      0?*) [ "$2" = 0 ] || return 1 ;;
+      *) [ "$2" != 2 ] || fits_u64 "$part" || return 1 ;;
+    esac
+  done
+}
+# Whether $1 is a SemVer version that Quality itself accepts as a pin.
+is_semver() {
+  case "$1" in ''|*[!0-9A-Za-z.+-]*|*+*+*) return 1 ;; esac
+  head="${1%%+*}"
+  [ "$head" = "$1" ] || identifiers "${1#*+}" 0 || return 1
+  core="${head%%-*}"
+  [ "$core" = "$head" ] || identifiers "${head#*-}" 1 || return 1
+  case "$core" in *.*.*.*) return 1 ;; *.*.*) ;; *) return 1 ;; esac
+  identifiers "$core" 2
+}
+
+# Read the whole file and drop one UTF-8 BOM and surrounding whitespace.
+read_pin() {
+  LC_ALL=C
+  text=
+  while IFS= read -r line || [ -n "$line" ]; do
+    text="$text$line
+"
+  done < "$root/.quality-version"
+  case "$text" in
+    *[!0-9A-Za-z.+[:space:]-]*)
+      text="${text#"$(printf '\357\273\277')"}"
+      spaces="$(printf '\302\205:\302\240:\341\232\200:\342\200\200:\342\200\201:\342\200\202:\342\200\203:\342\200\204:\342\200\205:\342\200\206:\342\200\207:\342\200\210:\342\200\211:\342\200\212:\342\200\250:\342\200\251:\342\200\257:\342\201\237:\343\200\200')"
+      set -f
+      IFS=:
+      set -- $spaces
+      ;;
+  esac
+  while :; do
+    previous="$text"
+    case "$text" in [[:space:]]*) text="${text#?}" ;; esac
+    case "$text" in *[[:space:]]) text="${text%?}" ;; esac
+    for space do
+      text="${text#"$space"}"
+      text="${text%"$space"}"
+    done
+    [ "$text" != "$previous" ] || break
+  done
+  printf '%s' "$text"
+}
+
 pin=
 if [ -f "$root/.quality-version" ]; then
-  { IFS= read -r pin || :; } < "$root/.quality-version"
-  pin="${pin#"${pin%%[0-9]*}"}"
-  pin="${pin%%[!0-9A-Za-z.+-]*}"
+  pin="$(read_pin)" || exit 2
+  # Reject a malformed pin before any candidate runs: an older release might accept it.
+  if ! is_semver "$pin"; then
+    printf '%s\n' "quality: .quality-version does not hold a valid version. Use MAJOR.MINOR.PATCH without a v prefix or leading zeros (for example, 5.0.0 or 5.0.0-rc.1), then retry." >&2
+    exit 2
+  fi
 fi
 
 # Splits MAJOR.MINOR.PATCH into major, minor and patch, or fails.

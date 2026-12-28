@@ -208,7 +208,7 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   );
   assert.ok(reusableWorkflow.includes('export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"'));
   // An exact release, prereleases included; setup-quality-action.test.mjs checks the full pattern.
-  assert.match(reusableWorkflow, /\[\[ ! "\$QUALITY_VERSION" =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\(-\S+\$ \]\]/);
+  assert.ok(reusableWorkflow.includes('if [[ ! "$QUALITY_VERSION" =~ ^v'));
   assert.match(reusableWorkflow, /if: inputs\.quality-version != '' && runner\.os != 'Windows'/);
   const windowsInstall = reusableWorkflow.split("- name: Install quality on Windows\n")[1]?.split("- name:")[0];
   assert.ok(windowsInstall);

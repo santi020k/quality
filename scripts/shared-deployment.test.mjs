@@ -62,6 +62,12 @@ test("shared checks preserve base policy, development scope and dependency sever
   assert.match(title, /ref: \$\{\{ steps\.policy\.outputs\.base \}\}/);
   assert.match(title, /persist-credentials: false/);
   assert.match(title, /commit check --message="\$PR_TITLE"/);
+  // The base revision's pin is read by the resolver that setup-quality shares.
+  assert.match(
+    title,
+    /VERSION=\$\(bash "\$GITHUB_ACTION_PATH\/\.\.\/quality-version\.sh" "\$VERSION" \.quality-version\)/,
+  );
+  assert.doesNotMatch(title, /cat \.quality-version|tr -d/);
   assert.doesNotMatch(title, /pull_request_target|pull_request\.head/);
   const oidc = composite("check-infisical");
   assert.match(oidc, /method: oidc[\s\S]*env-slug: dev[\s\S]*secret-path: \/\n[\s\S]*recursive: true/);

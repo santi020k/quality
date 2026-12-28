@@ -403,8 +403,13 @@ release that `.quality-version` pins, so the version lives in one file:
 
 The action downloads the release for the runner, checks its SHA-256 checksum, and
 fails unless `quality --version` reports that release. A prerelease pin, such as
-`4.3.0-rc.1`, installs that prerelease. Set `version: 4.2.0` to install another release, or `version-file` to read another file. It runs on Linux,
+`5.0.0-rc.1`, installs that prerelease. Set `version: 5.0.0` to install another release, or `version-file` to read another file. It runs on Linux,
 macOS, and Windows runners, and its `version` output names the release.
+
+The action and `check-pr-title` read the pin as Quality 5 does. A `v` prefix or
+leading zeros in the file, such as `v5.0.0` or `05.0.0-rc.01`, fail the job before
+Quality is installed. You can keep the `v` prefix when setting `version` on
+`setup-quality` or `quality-version` on `check-pr-title` explicitly.
 
 ## Inspect production metadata
 

@@ -63,9 +63,8 @@ runs:
           PR_TITLE=$(printf '%s' "$ENCODED_TITLE" | base64 --decode)
         fi
         [[ -n "$PR_TITLE" ]] || exit 1
-        if [[ -z "$VERSION" ]]; then VERSION=$(cat .quality-version); fi
-        VERSION="${VERSION#v}"
-        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+        # Quality 5 reads the pin with its release parser; the shared resolver reads it the same way.
+        VERSION=$(bash "$GITHUB_ACTION_PATH/../quality-version.sh" "$VERSION" .quality-version)
         case "$INSTALLATION" in
           cli)
             export QUALITY_INSTALL_DIR

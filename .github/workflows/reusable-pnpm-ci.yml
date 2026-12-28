@@ -12,7 +12,7 @@ on:
         default: ""
         type: string
       quality-version:
-        description: Exact Quality release tag to install before the command, such as v4.2.0 or the prerelease v4.3.0-rc.1. Leave empty when the repository provides quality itself.
+        description: Exact Quality release tag to install before the command, such as v5.0.0 or the prerelease v5.0.0-rc.1. Leave empty when the repository provides quality itself.
         default: ""
         type: string
       pnpm-version:
@@ -305,16 +305,30 @@ jobs:
           read -r -a browsers <<< "$PLAYWRIGHT_BROWSERS"
           pnpm exec playwright install-deps "${browsers[@]}"
 
+      - name: Validate the Quality release tag
+        if: inputs.quality-version != ''
+        env:
+          QUALITY_VERSION: ${{ inputs.quality-version }}
+        shell: bash
+        run: |
+          export LC_ALL=C
+          if [[ ! "$QUALITY_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::quality-version must be an exact release tag without leading zeros, such as v5.0.0 or v5.0.0-rc.1."
+            exit 1
+          fi
+          for number in "${BASH_REMATCH[@]:1:3}"; do
+            if (( ${#number} > 20 )) || [[ ${#number} == 20 && "v$number" > v18446744073709551615 ]]; then
+              echo "::error::A Quality version number exceeds the unsigned 64-bit limit."
+              exit 1
+            fi
+          done
+
       - name: Install quality
         if: inputs.quality-version != '' && runner.os != 'Windows'
         env:
           QUALITY_VERSION: ${{ inputs.quality-version }}
         shell: bash
         run: |
-          if [[ ! "$QUALITY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "::error::quality-version must be an exact release tag such as v4.2.0 or v4.3.0-rc.1."
-            exit 1
-          fi
           curl --proto '=https' --tlsv1.2 -fsSL \
             "https://raw.githubusercontent.com/santi020k/quality/${QUALITY_VERSION}/install.sh" \
             | sh -s -- santi020k/quality "$QUALITY_VERSION"
@@ -326,9 +340,6 @@ jobs:
           QUALITY_VERSION: ${{ inputs.quality-version }}
         shell: pwsh
         run: |
-          if (-not [Regex]::IsMatch($env:QUALITY_VERSION, '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$')) {
-            throw 'quality-version must be an exact release tag such as v4.2.0 or v4.3.0-rc.1.'
-          }
           $asset = 'quality-x86_64-pc-windows-msvc.zip'
           $base = "https://github.com/santi020k/quality/releases/download/$env:QUALITY_VERSION"
           $temp = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())

@@ -35,7 +35,10 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 - Quality now validates `.quality-version` with the release parser. Remove leading zeros
   from version numbers and numeric prerelease identifiers, for example by changing
   `05.0.0-rc.01` to `5.0.0-rc.1`. Oversized major, minor, or patch numbers now produce
-  an error instead of being skipped during comparison.
+  an error instead of being skipped during comparison. The `setup-quality` and `check-pr-title`
+  Actions enforce these limits and reject a `v` prefix in the file. Their explicit `version`
+  and `quality-version` inputs still accept tags such as `v5.0.0`. The reusable pnpm workflow
+  requires a valid tag with the `v` prefix when you set `quality-version`.
 
 - Incremental CI rejects job, lane, step and matrix keys that differ from a sibling only by case,
   such as `Lint` and `lint`. GitHub Actions treats them as the same output or expression key. `plan`

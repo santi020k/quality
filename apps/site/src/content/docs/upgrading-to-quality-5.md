@@ -59,7 +59,8 @@ quality check
 Quality 5 reads `.quality-version` with the same parser as release versions.
 Quality 4 accepted leading zeros, such as `05.0.0-rc.01`, and skipped numbers
 too large to compare. Quality 5 refuses these pins everywhere, including in the Git
-hooks:
+hooks and the `setup-quality` and `check-pr-title` Actions, which also refuse a `v`
+prefix in the file:
 
 ```text
 invalid version `05.0.0-rc.01` in .quality-version: `05.0.0-rc.01` is not a semantic version

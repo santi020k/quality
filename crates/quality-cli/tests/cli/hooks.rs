@@ -510,6 +510,121 @@ fn a_launcher_runs_an_installed_release_of_the_pin_instead_of_a_stale_one_on_pat
 
 #[cfg(unix)]
 #[test]
+fn a_launcher_rejects_a_malformed_pin_before_probing_any_quality() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    initialize_git(&root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+    assert!(quality(&root, &["hooks", "install"]).status.success());
+
+    // Each fake logs every call, including `--version` probes, so a rejection can show none ran.
+    let calls = temp.path().join("calls.txt");
+    let fake = |folder: &Path, reported: &str, label: &str| -> PathBuf {
+        fs::create_dir_all(folder).unwrap();
+        let binary = folder.join("quality");
+        fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\nprintf '%s %s\\n' {label} \"$1\" >> '{}'\nif [ \"$1\" = --version ]; then echo 'quality {reported}'; fi\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        folder.to_path_buf()
+    };
+    let tools = temp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for tool in ["git", "find", "id"] {
+        std::os::unix::fs::symlink(which::which(tool).unwrap(), tools.join(tool)).unwrap();
+    }
+    let stale = fake(&temp.path().join("stale"), "4.9.0", "stale");
+    let release = fake(&temp.path().join("release"), "77.1.0", "release");
+    let path = std::env::join_paths([&stale, &release, &tools]).unwrap();
+    let commit = |pin: &str| {
+        fs::write(root.join(".quality-version"), pin).unwrap();
+        let _ = fs::remove_file(&calls);
+        let output = isolated_command("git")
+            .current_dir(&root)
+            .args(["commit", "-q", "--allow-empty", "-m", "try the hook"])
+            .env("PATH", &path)
+            .env("QUALITY_HOME", crate::support::empty_quality_home())
+            .output()
+            .unwrap();
+        let ran = fs::read_to_string(&calls).unwrap_or_default();
+        (output, ran)
+    };
+
+    // Text around the version, more than one line, leading zeros, incomplete parts and numbers
+    // beyond u64 used to be cut down to a version; now the hook stops and nothing is probed.
+    for pin in [
+        "",
+        " \n",
+        "v77.1.0\n",
+        "77.1.0 junk\n",
+        "77.1.0\n78.0.0\n",
+        "77.1.0\u{feff}",
+        "077.1.0",
+        "77.1",
+        "77.1.0.0",
+        "77.1.0-",
+        "77.1.0-01",
+        "77.1.0-rc..1",
+        "77.1.0+",
+        "77.1.0+a+b",
+        "18446744073709551616.0.0",
+        "77.1.0\u{200b}",
+    ] {
+        let (output, ran) = commit(pin);
+        assert!(!output.status.success(), "{pin:?}: {output:?}");
+        assert!(ran.is_empty(), "{pin:?}: {ran}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(".quality-version does not hold a valid version"),
+            "{pin:?}: {stderr}"
+        );
+    }
+
+    // A BOM and whitespace around the version are accepted, as Quality accepts them.
+    for pin in [
+        "77.1.0",
+        "\u{feff}77.1.0\r\n",
+        " \t77.1.0\n\n",
+        "\u{a0}\u{3000}77.1.0\u{2028}\u{85}\n",
+    ] {
+        let (output, ran) = commit(pin);
+        assert!(output.status.success(), "{pin:?}: {output:?}");
+        assert!(ran.ends_with("release --root\n"), "{pin:?}: {ran}");
+        assert!(output.stderr.is_empty(), "{pin:?}: {output:?}");
+    }
+
+    // A release still runs hooks for an earlier prerelease pin.
+    let (output, ran) = commit("77.1.0-rc.1\n");
+    assert!(output.status.success(), "{output:?}");
+    assert!(ran.ends_with("release --root\n"), "{ran}");
+
+    // Valid pins that nothing reports, including the largest core number, are not rejected;
+    // the first installed quality runs to report them.
+    for pin in [
+        "18446744073709551615.0.0",
+        "77.1.0+build.001",
+        "78.0.0-0.a-b",
+    ] {
+        let (_, ran) = commit(pin);
+        assert!(ran.ends_with("stale --root\n"), "{pin:?}: {ran}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_launcher_runs_only_an_explicit_pin_binary_that_reports_the_pin() {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
