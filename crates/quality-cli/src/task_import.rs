@@ -222,24 +222,7 @@ fn plan_tasks(
     let replaces = config
         .tasks
         .iter()
-        .find(|(_, task)| {
-            task.command.as_os_str() == manager.as_str()
-                && task.args == ["run".to_owned(), script.clone()]
-                // The imported script belongs to the root manifest. A matching
-                // command in another workspace is a different gate. Likewise,
-                // splitting a customized task must not discard its execution
-                // or selection policy; keep it for explicit reconciliation.
-                && runs_at_root(task)
-                && task.required
-                && task.parser == DiagnosticParser::Generic
-                && task.timeout_seconds.is_none()
-                && task.max_output_bytes.is_none()
-                && task.depends_on.is_empty()
-                && task.extensions.is_empty()
-                && task.config_files.is_empty()
-                && task.inputs.is_empty()
-                && task.cache.is_none()
-        })
+        .find(|(_, task)| replaceable_wrapper(task, &manager, &script))
         .map(|(id, _)| id.clone());
     if let Some(replaced) = &replaces
         && let Some((consumer, _)) = config
@@ -334,6 +317,62 @@ fn plan_steps(
         );
     }
     Ok(tasks)
+}
+
+/// Whether `task` is a plain root wrapper for `script` that importing may
+/// replace. The imported script belongs to the root manifest; a matching
+/// command in another workspace is a different gate. Splitting a customized
+/// task must not discard its execution, selection, or format and fix policy,
+/// so such a task is kept for explicit reconciliation. The destructuring is
+/// exhaustive: a new task field must be classified here before it compiles.
+fn replaceable_wrapper(task: &TaskConfig, manager: &str, script: &str) -> bool {
+    let TaskConfig {
+        outputs,
+        requires_files,
+        // Display-only metadata does not change what the gate runs.
+        name: _,
+        install_hint: _,
+        command,
+        args,
+        working_directory: _,
+        env,
+        required,
+        extensions,
+        config_files,
+        parser,
+        timeout_seconds,
+        max_output_bytes,
+        depends_on,
+        inputs,
+        cache,
+        enabled,
+        file_mode,
+        format_check_args,
+        format_args,
+        fix_args,
+    } = task;
+    command.as_os_str() == manager
+        && args.len() == 2
+        && args[0] == "run"
+        && args[1] == script
+        && runs_at_root(task)
+        && *required
+        && *enabled
+        && *parser == DiagnosticParser::Generic
+        && timeout_seconds.is_none()
+        && max_output_bytes.is_none()
+        && depends_on.is_empty()
+        && extensions.is_empty()
+        && config_files.is_empty()
+        && inputs.is_empty()
+        && outputs.is_empty()
+        && requires_files.is_empty()
+        && env.is_empty()
+        && cache.is_none()
+        && file_mode.is_none()
+        && format_check_args.is_none()
+        && format_args.is_none()
+        && fix_args.is_none()
 }
 
 fn runs_at_root(task: &TaskConfig) -> bool {
@@ -1774,6 +1813,14 @@ mod tests {
             "config_files: [tsconfig.json]",
             "inputs: ['src/**']",
             "cache: false",
+            "format_args: [run, verify, --write]",
+            "format_check_args: [run, verify, --check]",
+            "fix_args: [run, verify, --fix]",
+            "file_mode: project",
+            "enabled: false",
+            "env: {CI: '1'}",
+            "outputs: [reports/gate.json]",
+            "requires_files: [reports/input.json]",
         ] {
             let (directory, project) = project(serde_json::json!({
                 "packageManager": "pnpm@11.22.0",
