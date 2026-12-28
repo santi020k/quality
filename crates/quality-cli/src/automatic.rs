@@ -948,7 +948,7 @@ mod tests {
         assert!(!runs_whole("cargo test --workspace -- filter", &cargo));
         assert!(runs_whole("cargo test --workspace --locked", &cargo));
         assert!(!runs_whole("cargo test --package=frontend", &cargo));
-        assert!(!runs_whole("cargo test -pfrontend", &cargo));
+        assert!(!runs_whole("cargo test -p=frontend", &cargo));
         assert!(!runs_whole("cargo test --workspace --exclude app", &cargo));
         assert!(!runs_whole("cargo testing", &cargo));
         assert!(runs_whole("go test -count=1 ./...", &go));
