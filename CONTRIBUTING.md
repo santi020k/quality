@@ -26,6 +26,15 @@ See [Impact pipelines](docs/impact-pipelines.md).
 
 Changes to the site or to shared inputs also run its browser suite.
 
+This repository uses the Quality it is building. `pnpm quality <command>` runs
+this checkout's CLI with Cargo. After `pnpm install`, run `pnpm hooks:install`
+once to let Git hooks use the same workspace binary. Repeat this when
+`pnpm quality hooks status` reports outdated launchers.
+
+`pnpm run migrate:check` runs the read-only migration audit as part of
+`pnpm check:versions`. Blocking findings fail validation locally and in CI. The PR title job builds Quality from the pull
+request's base revision and never builds or runs code from the pull request.
+
 For documentation UI changes, also run `pnpm test:site` after the production
 build. Install its browser with `pnpm --filter @quality/site exec playwright
 install chromium`, or use local Chrome with `PW_CHROMIUM_CHANNEL=chrome pnpm

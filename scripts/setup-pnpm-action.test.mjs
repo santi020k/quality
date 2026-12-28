@@ -123,17 +123,19 @@ test("the workflows that Quality starts on its release pull request accept it", 
   assert.match(await readFile(".github/workflows/release-pr.yml", "utf8"), /^ {6}actions: write$/m);
 });
 
-test("the PR title check gets the commit rules without the rest of quality.yml", async () => {
-  const [workflow, config] = await Promise.all([
-    readFile(".github/workflows/pr-title.yml", "utf8"),
-    readFile("quality.yml", "utf8"),
-  ]);
-  // The latest published release checks the title, and it rejects a quality.yml with settings
-  // newer than itself. So the job leaves quality.yml out, and no commit rules may live there.
-  assert.match(workflow, /sparse-checkout: \|\n {12}\/package\.json\n {12}\/\.commitlintrc\*\n/);
-  assert.doesNotMatch(workflow, /quality\.yml\n/);
-  assert.doesNotMatch(config, /^commit:/m, "Move commit rules to .commitlintrc.json so the PR title check reads them.");
-  assert.match(workflow, /quality commit check --message="\$PR_TITLE"/);
+test("the PR title check builds Quality from the trusted base revision only", async () => {
+  const workflow = await readFile(".github/workflows/pr-title.yml", "utf8");
+  // Quality checks its own titles with its in-development CLI, built from already merged code.
+  const checkouts = workflow.match(/uses: actions\/checkout@[^\n]+\n(?: {8}.+\n)+/g) ?? [];
+  assert.equal(checkouts.length, 1);
+  assert.match(checkouts[0], /ref: \$\{\{ steps\.policy\.outputs\.base \}\}\n/);
+  assert.match(checkouts[0], /persist-credentials: false\n/);
+  assert.doesNotMatch(workflow, /pull_request_target|pull_request\.head|github\.sha|github\.head_ref/);
+  assert.doesNotMatch(workflow, /uses: \.\//, "A local Action would load the pull request's files.");
+  assert.doesNotMatch(workflow, /actions\/cache|npm exec|@santi020k\/quality@/);
+  assert.match(workflow, /\[\[ "\$\(git rev-parse HEAD\)" == "\$BASE" \]\] \|\| exit 1\n/);
+  assert.match(workflow, /cargo build --locked --quiet --package quality\n/);
+  assert.match(workflow, /target\/debug\/quality commit check --message="\$PR_TITLE"/);
 });
 
 test("the reusable PR title check reads the base branch rules and can check out private repositories", async () => {

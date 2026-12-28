@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Review the diff in the job summary
-        uses: santi020k/quality/actions/review@92057e0741feb659d2e6b7fc7adea1a91fbea2fb # v4.5.1
+        uses: santi020k/quality/actions/review@730b5eeea18786a07406971627b54774333bf45f # Quality 5
         with:
           provider: ${{ vars.QUALITY_REVIEW_PROVIDER }}
           model: ${{ vars.QUALITY_REVIEW_MODEL }}
