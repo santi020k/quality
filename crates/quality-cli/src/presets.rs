@@ -734,7 +734,7 @@ fn content_fingerprint(contents: &[u8]) -> String {
     format!("fnv1a64:{value:016x}")
 }
 
-fn detect_ecosystems(project: &Project) -> BTreeSet<PresetEcosystem> {
+pub(crate) fn detect_ecosystems(project: &Project) -> BTreeSet<PresetEcosystem> {
     let mut ecosystems = BTreeSet::new();
     if project.has_file("package.json")
         || [

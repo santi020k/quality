@@ -22,6 +22,16 @@ pub struct ChangeSet {
 }
 
 pub fn discover(root: &Path, base: &str) -> Result<ChangeSet> {
+    discover_paths(root, base, false)
+}
+
+pub(crate) fn staged(root: &Path) -> Result<ChangeSet> {
+    let mut changes = discover_paths(root, "HEAD", true)?;
+    changes.include_link_targets(root)?;
+    Ok(changes)
+}
+
+fn discover_paths(root: &Path, base: &str, staged_only: bool) -> Result<ChangeSet> {
     ensure_repository(root)?;
     let head = git::resolve_revision(git::command(root), "HEAD").context(
         "changed-file mode needs at least one Git commit; run without `--changed` in a new repository",
@@ -43,8 +53,10 @@ pub fn discover(root: &Path, base: &str) -> Result<ChangeSet> {
     // Collect both sides of the index, then deduplicate paths across all scopes.
     collect_diff(root, &["--cached", &head], &mut changes)
         .context("could not inspect staged changes")?;
-    collect_diff(root, &[], &mut changes).context("could not inspect unstaged changes")?;
-    collect_untracked(root, &mut changes).context("could not inspect untracked files")?;
+    if !staged_only {
+        collect_diff(root, &[], &mut changes).context("could not inspect unstaged changes")?;
+        collect_untracked(root, &mut changes).context("could not inspect untracked files")?;
+    }
 
     // A restored file is active again. A directory at the same path must not
     // turn a deleted source into a recursive formatter argument.

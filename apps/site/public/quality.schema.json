@@ -11,6 +11,10 @@
       "const": 1,
       "default": 1
     },
+    "profile": {
+      "description": "Discover repository checks at runtime. Omit to keep existing explicit task selection.",
+      "enum": ["minimal", "recommended", "strict"]
+    },
     "output": {
       "description": "Default output format for checks.",
       "enum": ["pretty", "agent", "editor", "json", "sarif", "github"],
@@ -534,7 +538,11 @@
     "task": {
       "type": "object",
       "additionalProperties": false,
-      "anyOf": [{ "required": ["command"] }, { "required": ["uses"] }],
+      "anyOf": [
+        { "required": ["command"] },
+        { "required": ["uses"] },
+        { "required": ["enabled"], "properties": { "enabled": { "const": false } } }
+      ],
       "properties": {
         "uses": {
           "description": "Start from a shared task preset. Fields written beside it replace the preset's values.",

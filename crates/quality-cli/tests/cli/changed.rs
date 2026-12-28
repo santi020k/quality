@@ -481,3 +481,68 @@ fn changed_paths_starting_with_a_dash_are_passed_as_files() {
     let arguments = fs::read_to_string(temp.path().join("arguments.txt")).unwrap();
     assert!(!arguments.lines().any(|argument| argument == "--input"));
 }
+
+#[test]
+fn automatic_scope_includes_commits_and_edits_and_falls_back_to_full() {
+    use crate::support::{git, initialize_git, isolated_command};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nprofile: recommended\n",
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    git(root, &["switch", "-qc", "feat/topic"]);
+    let scope = |args: &[&str], ci: bool| {
+        let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
+        command.env_remove("CI");
+        if ci {
+            command.env("CI", "true");
+        }
+        let out = command
+            .current_dir(root)
+            .args(["check", "--format", "json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["scope"].clone()
+    };
+    assert!(scope(&[], false)["base"].is_null());
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(
+        root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    assert!(scope(&[], false)["base"].is_null());
+    fs::write(root.join("committed"), "a").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "change"]);
+    assert_eq!(scope(&[], false)["files"], 1);
+    fs::write(root.join("new"), "b").unwrap();
+    assert_eq!(scope(&[], false)["files"], 2);
+    assert_eq!(scope(&["--quick"], false)["files"], 1);
+    git(root, &["add", "new"]);
+    fs::write(root.join("other"), "unstaged").unwrap();
+    let hook = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(root)
+        .env("QUALITY_HOOK", "pre-commit")
+        .args(["check", "--quick", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(hook.status.success(), "{hook:?}");
+    let report: serde_json::Value = serde_json::from_slice(&hook.stdout).unwrap();
+    assert_eq!(report["scope"]["files"], 1);
+    assert!(scope(&["--full"], false)["base"].is_null());
+    assert!(scope(&[], true)["base"].is_null());
+    git(root, &["switch", "-qc", "release/test"]);
+    assert!(scope(&[], false)["base"].is_null());
+}
