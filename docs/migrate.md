@@ -30,6 +30,7 @@ Each finding has one status:
 | `deploy`         | Each target with `check.revision_url` declares `revision_file` or `external_revision: true`. Uses the same conversion as `quality deploy migrate`.                      |
 | `knip`           | When the default Knip adapter is in use, the installed Knip, or the range in `package.json`, is 5.64.0 or later. Custom `check_args` skip this check.                   |
 | `incremental-ci` | `.github/incremental-ci.json` passes the bundled planner's validation, and no workflow runs a copied planner script.                                                    |
+| `workflows`      | No `santi020k/quality` Action or reusable workflow is pinned to a Quality 4 tag, and no `version` or `quality-version` input names Quality 4.                           |
 
 The incremental CI check runs the planner that ships with Quality under Node.js
 20 or later, from a temporary folder outside the checkout. The checkout supplies
@@ -49,6 +50,13 @@ data only. Without Node.js, this check reports `review`.
 | Reserved `plan` or `lane` key              | Rename the job, lane or matrix key.                                                                                       |
 | Duplicate display name                     | Give each job and matrix lane a unique `name` that matches the workflow.                                                  |
 | Workflow runs a copied planner script      | Use `quality ci incremental plan` and `gate`, or the pinned Actions.                                                      |
+| Workflow pins a Quality 4 tag or version   | Move the `uses` ref to the Quality 5 tag or its commit, and match `version` inputs to `.quality-version` or remove them.  |
+| Commit commented with a Quality 4 release  | `review`: the audit cannot resolve commits offline. Confirm the commit, then pin the Quality 5 commit and comment.        |
+
+The workflow check reads only `uses` entries for `santi020k/quality` itself. It
+ignores other repositories, commented-out lines, branches such as `main`, and
+expressions such as `${{ inputs.version }}`. A commit pin is reported only when
+its trailing comment, such as `# v4.5.1`, names an older release.
 
 The audit flags outdated managed hook launchers. Reinstall them with the Quality 5 binary
 after resolving configuration issues. It also checks pnpm catalogs, `scripts/incremental-*.json` files that

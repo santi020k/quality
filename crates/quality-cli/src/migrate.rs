@@ -108,9 +108,20 @@ fn audit(root: &Path) -> Vec<Finding> {
     let mut findings = vec![pin(root)];
     findings.extend(configuration(root));
     findings.push(knip(root));
-    findings.extend(incremental(root));
+    let files = workflow_files(root);
+    findings.extend(incremental(root, &files));
     findings.extend(hooks(root));
+    findings.extend(workflows::audit(&files, &target_version()));
     findings
+}
+
+/// The Quality 5 release this binary installs, or the first one when it is older.
+fn target_version() -> String {
+    let running = env!("CARGO_PKG_VERSION");
+    Version::parse(running)
+        .ok()
+        .filter(|version| version.major >= TARGET_MAJOR)
+        .map_or_else(|| format!("{TARGET_MAJOR}.0.0"), |_| running.to_owned())
 }
 
 /// Launchers from Quality 4 start the first `quality` on PATH, which may not be the pin.
@@ -182,11 +193,7 @@ fn pin(root: &Path) -> Finding {
             Finding::ready(AREA, format!(".quality-version pins Quality {required}."))
         }
         Ok(Some((required, _))) => {
-            let running = env!("CARGO_PKG_VERSION");
-            let target = Version::parse(running)
-                .ok()
-                .filter(|version| version.major >= TARGET_MAJOR)
-                .map_or_else(|| format!("{TARGET_MAJOR}.0.0"), |_| running.to_owned());
+            let target = target_version();
             Finding::action(
                 AREA,
                 format!(".quality-version pins Quality {required}."),
@@ -484,11 +491,10 @@ fn install_command(directories: &[&Path]) -> Option<&'static str> {
     }
 }
 
-fn incremental(root: &Path) -> Vec<Finding> {
+fn incremental(root: &Path, files: &[(String, String)]) -> Vec<Finding> {
     const AREA: &str = "incremental-ci";
     let mut findings = Vec::new();
-    let workflow_files = workflow_files(root);
-    let workflows = copied_planner_workflows(&workflow_files);
+    let workflows = copied_planner_workflows(files);
     if !workflows.is_empty() {
         findings.push(Finding::action(
             AREA,
@@ -496,7 +502,7 @@ fn incremental(root: &Path) -> Vec<Finding> {
             "Replace it with `quality ci incremental plan` and `gate`, or the pinned Actions. Node.js 20 or later is required.",
         ));
     }
-    let legacy_full = legacy_full_workflows(&workflow_files);
+    let legacy_full = legacy_full_workflows(files);
     if !legacy_full.is_empty() {
         findings.push(Finding::action(
             AREA,
@@ -810,6 +816,8 @@ fn bundled_planner(config: &Value, graph: &Value) -> Result<Option<String>, Stri
             .to_owned()),
     }
 }
+
+mod workflows;
 
 #[cfg(test)]
 mod tests;

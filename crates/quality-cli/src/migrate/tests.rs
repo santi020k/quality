@@ -224,7 +224,7 @@ fn flags_copied_planner_scripts_and_invalid_incremental_configuration() {
         "jobs:\n  plan:\n    steps:\n      - run: node scripts/incremental-ci.mjs plan\n",
     );
     write(root, INCREMENTAL_CONFIG, "{ not json");
-    let findings = incremental(root);
+    let findings = incremental(root, &workflow_files(root));
     assert_eq!(findings.len(), 2);
     assert!(findings[0].message.contains(".github/workflows/ci.yml"));
     assert!(findings.iter().all(|f| f.status == Status::Action));
@@ -234,7 +234,11 @@ fn flags_copied_planner_scripts_and_invalid_incremental_configuration() {
         INCREMENTAL_CONFIG,
         r#"{"workflow":"ci.yml","impact":"../graph.json","jobs":{"a":{"paths":["a/**"]}}}"#,
     );
-    assert!(incremental(root)[1].message.contains("repository-relative"));
+    assert!(
+        incremental(root, &workflow_files(root))[1]
+            .message
+            .contains("repository-relative")
+    );
     assert!(!repository_path("/abs.json") && repository_path("quality-impact.json"));
 }
 
@@ -329,7 +333,7 @@ fn finds_script_configurations_and_skips_unrelated_json() {
         "scripts/incremental-web.json",
         r#"{"workflow":"ci.yml","impact":"/g.json","jobs":{"a":{"paths":["a/**"]}}}"#,
     );
-    let findings = incremental(root);
+    let findings = incremental(root, &workflow_files(root));
     let failing: Vec<_> = findings
         .iter()
         .filter(|f| f.status == Status::Action)
@@ -388,7 +392,7 @@ fn flags_enabled_legacy_full_variable_in_workflows() {
             ".github/workflows/full.yaml:2"
         ]
     );
-    let findings = incremental(root);
+    let findings = incremental(root, &workflow_files(root));
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].status, Status::Action);
     assert!(findings[0].fix.as_deref().unwrap().contains("--full"));
@@ -432,6 +436,108 @@ fn flags_outdated_managed_launchers_only_where_git_runs_them() {
     let config = Config::parse_yaml(hooks_yml).unwrap();
     crate::hooks::install(root, &config).unwrap();
     assert!(hooks(root).is_none());
+}
+
+#[test]
+fn flags_quality_4_workflow_pins_that_a_valid_pin_misses() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, ".quality-version", "5.0.0\n");
+    write(
+        root,
+        ".github/workflows/ci.yml",
+        r#"name: CI
+on: [pull_request]
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # - uses: santi020k/quality@v4.0.0
+      - uses: santi020k/quality@v4.7.0
+        with:
+          version: v4.7.0
+      - uses: santi020k/quality/actions/setup-quality@92057e0741feb659d2e6b7fc7adea1a91fbea2fb # v4.5.1
+      - uses: "santi020k/quality/actions/setup-pnpm@v5.0.0"
+        with:
+          node-version: "4"
+      - uses: santi020k/quality-other@v4.0.0
+      - uses: other/quality@v4.0.0
+      - run: |
+          echo "uses: santi020k/quality@v4.0.0"
+  shared:
+    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v4
+    with:
+      quality-version: 4.7.0
+"#,
+    );
+    let findings = audit(root);
+    assert_eq!(area(&findings, "pin")[0].status, Status::Ready);
+    let pins = area(&findings, "workflows");
+    assert_eq!(pins.len(), 2, "{pins:?}");
+    let stale = pins[0];
+    assert_eq!(stale.status, Status::Action);
+    for expected in [
+        "ci.yml: `santi020k/quality@v4.7.0`",
+        "`version: v4.7.0` for `santi020k/quality@v4.7.0`",
+        "ci.yml: `santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v4`",
+        "`quality-version: 4.7.0` for",
+    ] {
+        assert!(
+            stale.message.contains(expected),
+            "{expected}: {}",
+            stale.message
+        );
+    }
+    assert_eq!(stale.message.lines().count(), 5, "{}", stale.message);
+    for unrelated in [
+        "setup-pnpm",
+        "actions/checkout",
+        "quality-other",
+        "other/quality",
+    ] {
+        assert!(!stale.message.contains(unrelated), "{}", stale.message);
+    }
+    let fix = stale.fix.as_deref().unwrap();
+    assert!(
+        fix.contains("tag") && fix.contains(".quality-version"),
+        "{fix}"
+    );
+    let commit = pins[1];
+    assert_eq!(commit.status, Status::Review);
+    for expected in ["setup-quality@92057e0", "# v4.5.1"] {
+        assert!(commit.message.contains(expected), "{}", commit.message);
+    }
+    assert_eq!(commit.message.lines().count(), 2, "{}", commit.message);
+
+    // Quality 5 tags, current or dynamic inputs, branches and commits without an old release
+    // comment are left alone.
+    write(
+        root,
+        ".github/workflows/ci.yml",
+        r#"jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: santi020k/quality@4-fix-tests
+      - uses: santi020k/quality@v5.0.0
+        with:
+          version: ${{ inputs.quality }}
+      - uses: santi020k/quality/actions/setup-quality@92057e0741feb659d2e6b7fc7adea1a91fbea2fb # v5.0.0
+        with:
+          version: latest
+      - uses: santi020k/quality/actions/setup-quality@0123456789abcdef0123456789abcdef01234567
+      - uses: santi020k/quality/actions/check-pr-title@main
+        with:
+          quality-version: ""
+  shared:
+    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v5
+"#,
+    );
+    let findings = audit(root);
+    let pins = area(&findings, "workflows");
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].status, Status::Ready, "{pins:?}");
 }
 
 #[test]
