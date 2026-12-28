@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 import {
   formatDuration,
@@ -10,6 +11,7 @@ import {
   outputLines,
   parseArguments,
   plan,
+  plannerInputs,
   pullRequestContext,
   summaryMarkdown,
 } from "../crates/quality-cli/templates/incremental-ci.mjs";
@@ -102,6 +104,16 @@ function scenario({ runs = [run(800, previous)], jobResults = { 800: jobs(previo
   }
   return fixture(responses);
 }
+
+test("an absolute config path remains shared even when JSON files are ignored", async () => {
+  const ignoredJson = loadConfig({ workflow: "ci.yml", ignore: ["**/*.json"], jobs: { lint: { paths: ["src/**"] } } });
+  const path = ".github/ci.json";
+  const { api } = scenario({ comparison: compare("ahead", [path]) });
+  const shared = plannerInputs(process.cwd(), resolve(path), ignoredJson.workflow);
+  const result = await plan({ config: ignoredJson, context, api, inputs: shared });
+  assert.equal(result.jobs.lint, true);
+  assert.match(result.reasons.lint, /Shared input \.github\/ci\.json changed/u);
+});
 
 test("globs match segments, deep paths and directory prefixes", () => {
   assert.ok(globToRegExp("src/**").test("src/a/b.ts"));

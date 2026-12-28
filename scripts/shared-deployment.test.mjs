@@ -25,6 +25,22 @@ test("review is opt-in, read-only, and never runs a pull request checkout", () =
   assert.match(review, /publish-review: "false"/);
 });
 
+test("planning, building and publishing use the reviewed Quality 5 pin resolver", () => {
+  // This revision introduced BOM handling and strict SemVer in setup-quality.
+  const setup = "santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f";
+  for (const [name, count] of [
+    ["deploy-plan", 1],
+    ["deploy", 2],
+  ]) {
+    const actions = [...workflow(name).matchAll(/uses: (santi020k\/quality\/actions\/setup-quality@\S+)/gu)];
+    assert.deepEqual(
+      actions.map((match) => match[1]),
+      Array(count).fill(setup),
+      name,
+    );
+  }
+});
+
 test("deployment credentials are scoped to publication after artifact and revision checks", () => {
   const plan = workflow("deploy-plan");
   assert.match(plan, /github.ref == 'refs\/heads\/main'/);
