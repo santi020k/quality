@@ -568,7 +568,16 @@ release:
   packages:
     web:
       version: {file: package.json}
-      sync: [{file: apps/web/package.json}, {file: app.json, pointer: /expo/version}]
+      changelog: CHANGELOG.md
+      tag: "v{version}"
+      title: "App {version}"
+      major_tag: true
+      sync:
+        - apps/web/package.json
+        - packages/lib/package.json
+        - {file: app.json, pointer: /expo/version}
+        - {file: a/Cargo.toml, pattern: '^version = "{version}"$'}
+        - {file: b/Cargo.toml, pattern: '^version = "{version}"$'}
   before_publish: []
   after_version:
     - command: pnpm
@@ -615,7 +624,11 @@ deploy:
         "- run:\n        - make",
         "run: [pnpm",
         "worker: apps/web",
-        "origin: https://example.com",
+        "revision_url: https://example.com/release.json",
+        "check: [/, /docs/]",
+        "major: true",
+        "files: [apps/web/package.json, packages/lib/package.json]",
+        "cargo_version: [a/Cargo.toml, b/Cargo.toml]",
         "version: package.json",
         "required: false",
         "before_publish: []",

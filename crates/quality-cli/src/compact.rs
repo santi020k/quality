@@ -10,6 +10,9 @@
 //! - A deploy target may write `worker: <directory>` for a single `wrangler deploy` step,
 //!   or `open_next: <directory>` for the OpenNext build and deploy steps. `true` runs
 //!   them at the repository root.
+//! - A deploy target may write `revision_url: <https URL>` with `check: [/path, ...]`
+//!   for `check: {revision_url, urls}` on the same origin, or `revision_url` alone
+//!   for a check of the revision marker only.
 
 use anyhow::{Result, bail};
 use yaml_serde::{Mapping, Value};
@@ -168,6 +171,37 @@ fn expand_replace_all(item: &mut Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const CARGO_VERSION: &str = r#"^version = "{version}"$"#;
+
+/// Keep tag metadata together in YAML, but merge each setting independently
+/// with an inherited release policy.
+fn expand_tag(package: &mut Mapping) -> Result<()> {
+    let Some(fields) = package.get_mut("tag").and_then(Value::as_mapping_mut) else {
+        return Ok(());
+    };
+    let mut fields = std::mem::take(fields);
+    let Some(name) = fields.shift_remove("name").filter(Value::is_string) else {
+        bail!("release tag needs a string `name`");
+    };
+    if package.contains_key("title") || package.contains_key("major_tag") {
+        bail!("put `title` and `major` inside the release tag or use a string tag");
+    }
+    package.insert(key("tag"), name);
+    for (nested, field) in [("title", "title"), ("major", "major_tag")] {
+        if let Some(value) = fields.shift_remove(nested) {
+            if (nested == "major" && !value.is_bool()) || (nested == "title" && !value.is_string())
+            {
+                bail!("release tag expects a string `title` and a boolean `major`");
+            }
+            package.insert(key(field), value);
+        }
+    }
+    if !fields.is_empty() {
+        bail!("release tag accepts only `name`, `title` and `major`");
+    }
+    Ok(())
+}
+
 fn expand_release(release: &mut Mapping) -> Result<()> {
     for field in ["before_publish", "after_version"] {
         if let Some(steps) = release.get_mut(key(field)) {
@@ -184,6 +218,7 @@ fn expand_release(release: &mut Mapping) -> Result<()> {
         let Some(package) = package.as_mapping_mut() else {
             continue;
         };
+        expand_tag(package)?;
         expand_paths(package, "paths")?;
         if let Some(version) = package.get_mut(key("version")) {
             expand_location(version);
@@ -193,6 +228,15 @@ fn expand_release(release: &mut Mapping) -> Result<()> {
             .and_then(Value::as_sequence_mut)
         {
             for mut item in std::mem::take(sync) {
+                if let Some(fields) = item.as_mapping_mut()
+                    && let Some(files) = fields.shift_remove("cargo_version")
+                {
+                    if !fields.is_empty() {
+                        bail!("sync `cargo_version` must be the only field in its entry");
+                    }
+                    fields.insert(key("files"), files);
+                    fields.insert(key("pattern"), string(CARGO_VERSION));
+                }
                 expand_replace_all(&mut item)?;
                 let files = item.as_mapping_mut().and_then(|m| m.shift_remove("files"));
                 if let Some(files) = files {
@@ -228,7 +272,7 @@ fn expand_location(location: &mut Value) {
     }
 }
 
-pub(crate) fn valid_origin(value: &str) -> bool {
+fn valid_origin(value: &str) -> bool {
     value.strip_prefix("https://").is_some_and(|host| {
         host.starts_with(|c: char| c.is_ascii_alphanumeric())
             && host
@@ -237,7 +281,52 @@ pub(crate) fn valid_origin(value: &str) -> bool {
     })
 }
 
+/// A path on the checked host: a single leading `/`, no backslash or whitespace.
+fn valid_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains(|c: char| c == '\\' || c.is_whitespace())
+}
+
+/// Splits an HTTPS URL into its origin and a non-empty path, or rejects it.
+pub(crate) fn split_url(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let slash = "https://".len() + rest.find('/')?;
+    let (origin, path) = url.split_at(slash);
+    (valid_origin(origin) && valid_path(path)).then_some((origin, path))
+}
+
+/// `revision_url` on the target, with `check` as a list of paths on the same
+/// origin, stands for `check: {revision_url, urls}`.
+fn expand_check(target: &mut Mapping, label: &str) -> Result<()> {
+    let list = target.get("check").is_some_and(Value::is_sequence);
+    let Some(revision) = target.shift_remove("revision_url") else {
+        if list {
+            bail!("{label} lists `check` paths without a target-level `revision_url`");
+        }
+        return Ok(());
+    };
+    if target.contains_key("check") && !list {
+        bail!("{label} sets `revision_url` with a `check` mapping; use one form");
+    }
+    let Some((origin, path)) = revision.as_str().and_then(split_url) else {
+        bail!("`revision_url` for {label} must be an HTTPS URL with a path");
+    };
+    let mut check = Mapping::new();
+    if let Some(paths) = target.shift_remove("check") {
+        if paths.as_sequence().is_none_or(Vec::is_empty) {
+            bail!("`check` for {label} must list one or more paths, or be omitted");
+        }
+        check.insert(key("urls"), paths);
+    }
+    check.insert(key("origin"), string(origin));
+    check.insert(key("revision_url"), string(path));
+    target.insert(key("check"), Value::Mapping(check));
+    Ok(())
+}
+
 pub(crate) fn expand_target(target: &mut Mapping, label: &str) -> Result<()> {
+    expand_check(target, label)?;
     if let Some(check) = target.get_mut("check").and_then(Value::as_mapping_mut)
         && let Some(origin) = check.shift_remove("origin")
     {
@@ -245,10 +334,7 @@ pub(crate) fn expand_target(target: &mut Mapping, label: &str) -> Result<()> {
             bail!("{label} needs an HTTPS origin without a path");
         };
         let prefix = |value: &mut Value| -> Result<()> {
-            let Some(path) = value
-                .as_str()
-                .filter(|s| s.starts_with('/') && !s.starts_with("//") && !s.contains('\\'))
-            else {
+            let Some(path) = value.as_str().filter(|s| valid_path(s)) else {
                 bail!("{label} expects paths starting with a single / when origin is set");
             };
             *value = Value::String(format!("{origin}{path}"));
@@ -522,6 +608,22 @@ mod tests {
     }
 
     #[test]
+    fn release_shortcuts_reject_mixed_or_invalid_settings() {
+        for fields in [
+            "tag: {major: true}",
+            "tag: {name: v, major: null}",
+            "tag: {name: v, extra: true}",
+            "tag: {name: v}\n      title: duplicate",
+            "tag: {name: v}\n      major_tag: false",
+            "sync: [{cargo_version: []}]",
+            "sync: [{cargo_version: [Cargo.toml], file: other}]",
+        ] {
+            let policy = format!("release:\n  packages:\n    app:\n      {fields}\n");
+            assert!(expanded(&policy).is_err(), "{fields}");
+        }
+    }
+
+    #[test]
     fn origin_requires_same_host_paths_and_preserves_query_strings() {
         let policy = |origin: &str, path: &str| {
             format!(
@@ -547,6 +649,101 @@ mod tests {
         ] {
             assert!(expanded(&policy(origin, "/")).is_err());
         }
+    }
+
+    #[test]
+    fn check_paths_share_the_revision_origin_and_preserve_query_strings() {
+        let policy = |revision: &str, path: &str| {
+            format!(
+                "deploy:\n  targets:\n    web:\n      revision_file: dist/release.json\n      revision_url: '{revision}'\n      check: ['/', '{path}']\n"
+            )
+        };
+        same(
+            &policy("https://example.com/release.json", "/docs/?a=1"),
+            "deploy:\n  targets:\n    web:\n      revision_file: dist/release.json\n      check:\n        urls: ['https://example.com/', 'https://example.com/docs/?a=1']\n        revision_url: https://example.com/release.json\n",
+        );
+        for path in [
+            "//other.host",
+            "https://other.host/",
+            "relative",
+            "/\\other.host",
+            "/a b",
+            "",
+        ] {
+            let message = error(&policy("https://example.com/release.json", path));
+            assert!(message.contains("single /"), "{path}: {message}");
+        }
+        for revision in [
+            "http://example.com/release.json",
+            "https://example.com",
+            "https://example.com@other.host/release.json",
+            "https://example.com:8443/release.json",
+            "https://-example.com/release.json",
+            "https://example.com//release.json",
+            "https://example.com/release .json",
+            "/release.json",
+        ] {
+            let message = error(&policy(revision, "/"));
+            assert!(
+                message.contains("HTTPS URL with a path"),
+                "{revision}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn revision_url_alone_checks_only_the_marker() {
+        same(
+            "deploy:\n  targets:\n    web:\n      external_revision: true\n      revision_url: https://example.com/release.json\n",
+            "deploy:\n  targets:\n    web:\n      external_revision: true\n      check:\n        revision_url: https://example.com/release.json\n",
+        );
+    }
+
+    #[test]
+    fn mixed_and_malformed_check_forms_are_rejected() {
+        let target = |fields: &str| format!("deploy:\n  targets:\n    web:\n{fields}");
+        let revision = "      revision_url: https://example.com/release.json\n";
+        for (fields, message) in [
+            (
+                format!("{revision}      check:\n        urls: ['https://example.com/']\n"),
+                "with a `check` mapping",
+            ),
+            (
+                format!(
+                    "{revision}      check:\n        revision_url: https://example.com/release.json\n"
+                ),
+                "with a `check` mapping",
+            ),
+            (
+                format!("{revision}      check: /\n"),
+                "with a `check` mapping",
+            ),
+            (
+                format!("{revision}      check: ~\n"),
+                "with a `check` mapping",
+            ),
+            (format!("{revision}      check: []\n"), "one or more paths"),
+            (format!("{revision}      check: [1]\n"), "single /"),
+            (format!("{revision}      check: [[/]]\n"), "single /"),
+            ("      check: [/]\n".to_owned(), "without a target-level"),
+            (
+                "      revision_url: 1\n".to_owned(),
+                "HTTPS URL with a path",
+            ),
+            (
+                "      revision_url: [https://example.com/]\n".to_owned(),
+                "HTTPS URL with a path",
+            ),
+        ] {
+            let error = error(&target(&fields));
+            assert!(error.contains(message), "{message} missing from {error}");
+        }
+    }
+
+    #[test]
+    fn long_form_checks_are_unchanged() {
+        let text = "deploy:\n  targets:\n    web:\n      revision_file: dist/release.json\n      check:\n        urls: ['https://example.com/', 'https://other.example/']\n        revision_url: https://example.com/release.json\n";
+        same(text, text);
     }
 
     #[test]
