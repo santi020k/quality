@@ -19,6 +19,30 @@ test("release and pre-push gates stay full", () => {
   assert.match(read(".github/workflows/release.yml"), /run: pnpm validate/);
 });
 
+test("Quality adopts its own in-development CLI and migration audit", () => {
+  // `pnpm quality` is this checkout's CLI, never a global install or a published package.
+  assert.equal(scripts.quality, "cargo run --locked --quiet --package quality --");
+  assert.equal(scripts["migrate:check"], "cargo run --locked --quiet --package quality -- migrate --dry-run");
+  assert.doesNotMatch(scripts["migrate:check"], /--write|\bfix\b/);
+  // Local validation and the CI version contracts job share this audit.
+  assert.match(scripts["check:versions"], / && pnpm run migrate:check$/);
+  assert.ok(commands.includes("pnpm run check:versions"));
+  const devDependencies = JSON.parse(read("package.json")).devDependencies ?? {};
+  assert.equal(devDependencies["@santi020k/quality"], undefined);
+  assert.equal(devDependencies["@quality/cli"], "workspace:*");
+  const cli = JSON.parse(read("crates/quality-cli/package.json"));
+  const version = spawnSync(
+    process.execPath,
+    [resolve(repository, "crates/quality-cli", cli.bin.quality), "--version"],
+    {
+      cwd: repository,
+      encoding: "utf8",
+    },
+  );
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout.trim(), `quality ${cli.version}`);
+});
+
 test("the complete impact graph covers every part of the validation gate", () => {
   const workspaces = ["apps/site", "crates/quality-cli", "packages/action"].map(
     (path) => JSON.parse(read(`${path}/package.json`)).name,

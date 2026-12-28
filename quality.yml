@@ -31,23 +31,16 @@ tools:
     required: true
 tasks:
   pawl:
+    uses: pawl
     name: Shared JavaScript and documentation policy
-    command: pnpm
-    args: [--silent, exec, pawl, check, --ci, --format, json]
-    required: true
-    parser: pawl-json
   astro-doctor:
-    name: Astro Doctor
-    command: pnpm
-    args: [--silent, exec, astro-doctor, --require-files, --format, github, --no-telemetry, --fail-on, warning]
+    uses: astro-doctor
     working_directory: apps/site
-    required: true
     extensions: [astro]
     config_files:
       - package.json
       - astro.config.mjs
       - pnpm-lock.yaml
-    parser: github-annotations
   action-typecheck:
     name: GitHub Action type-check
     command: pnpm
@@ -184,9 +177,7 @@ hooks:
       - name: Check tool versions
         command: cargo
         args: [run, --locked, --quiet, --package, quality, --, stack, check]
-      - name: Verify the frozen lockfile
-        command: pnpm
-        args: [install, --frozen-lockfile, --lockfile-only, --ignore-scripts]
+      - uses: frozen-lockfile
       - name: Check release notes on release branches
         command: sh
         args:

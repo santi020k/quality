@@ -77,6 +77,12 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
   names Quality 4. Add `--format json` for machine-readable output. It exits with 1 while any
   action remains.
 
+### Patch Changes
+
+- Quality honors flags from the pinned CLI, protects symlinked readiness policies and preserves verification steps during deploy migration. Incremental CI recognizes absolute config paths, and deployment workflows use the Quality 5 version parser.
+
+- Review exclusions now handle filenames with spaces, directory names and root-relative patterns. Preset migration refuses to replace a symlinked quality.yml.
+
 ## 4.7.0
 
 ### Minor Changes
