@@ -4,6 +4,7 @@
     "quality-impact.json",
     "Cargo.toml",
     "Cargo.lock",
+    "rust-toolchain.toml",
     "crates/quality-cli-alias/**",
     "install.sh",
     "install.ps1",

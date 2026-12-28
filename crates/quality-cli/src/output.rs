@@ -67,10 +67,10 @@ pub fn print_run(
             // The job summary carries per-task timing for runs that keep readable logs.
             // Nobody asked for it, so a summary that cannot be written does not change
             // the outcome of the checks; `--format github` still treats it as an error.
-            if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
-                if let Err(error) = write_github_summary(report, report_level, fail_level) {
-                    eprintln!("Warning: could not write the GitHub step summary: {error:#}");
-                }
+            if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+                && let Err(error) = write_github_summary(report, report_level, fail_level)
+            {
+                eprintln!("Warning: could not write the GitHub step summary: {error:#}");
             }
         }
         OutputFormat::Agent => print!(

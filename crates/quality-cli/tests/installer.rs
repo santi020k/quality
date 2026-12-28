@@ -402,15 +402,15 @@ fn file_digest(path: &Path, bits: &str) -> String {
         ("shasum", vec!["-a", bits]),
     ] {
         let output = Command::new(program).args(args).arg(path).output();
-        if let Ok(output) = output {
-            if output.status.success() {
-                return String::from_utf8(output.stdout)
-                    .unwrap()
-                    .split_whitespace()
-                    .next()
-                    .unwrap()
-                    .to_owned();
-            }
+        if let Ok(output) = output
+            && output.status.success()
+        {
+            return String::from_utf8(output.stdout)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_owned();
         }
     }
     panic!("no SHA-{bits} utility available")

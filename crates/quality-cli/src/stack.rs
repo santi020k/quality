@@ -507,17 +507,17 @@ impl Repository {
             return Some(noted(tool, "covered by `quality commit check`"));
         }
         // A task or hook may run a tool that no manifest installs, such as a global one.
-        if found.is_empty() {
-            if let Some(source) = self.command_source(tool) {
-                found.insert(Found {
-                    manifest: None,
-                    exception: None,
-                    package: None,
-                    version: "unknown".to_owned(),
-                    source: source.to_owned(),
-                    status: Status::Unknown,
-                });
-            }
+        if found.is_empty()
+            && let Some(source) = self.command_source(tool)
+        {
+            found.insert(Found {
+                manifest: None,
+                exception: None,
+                package: None,
+                version: "unknown".to_owned(),
+                source: source.to_owned(),
+                status: Status::Unknown,
+            });
         }
         if found.is_empty() && !expected && !required {
             return None;
@@ -596,10 +596,10 @@ impl Repository {
                 ..entry(Some(&package.name), &package.version, &package.source)
             })
             .collect();
-        if tool.id == "quality" {
-            if let Some(pin) = &self.quality_pin {
-                found.insert(entry(None, pin, ".quality-version"));
-            }
+        if tool.id == "quality"
+            && let Some(pin) = &self.quality_pin
+        {
+            found.insert(entry(None, pin, ".quality-version"));
         }
         for (path, text) in &self.workflows {
             for version in workflow_versions(&tool.repository, text) {
@@ -607,10 +607,11 @@ impl Repository {
             }
         }
         // A local Tilde has no version in the repository, but it is still in use.
-        if tool.id == "tilde" && found.is_empty() {
-            if let Some(source) = self.tilde_source() {
-                found.insert(entry(None, "unknown", source));
-            }
+        if tool.id == "tilde"
+            && found.is_empty()
+            && let Some(source) = self.tilde_source()
+        {
+            found.insert(entry(None, "unknown", source));
         }
         found
     }

@@ -566,13 +566,13 @@ impl<'a> Plan<'a> {
 
     fn note_major(&mut self, tool: &Tool, from: &str, to: &str) {
         let major = |version| numbers(version).and_then(|(parts, _)| parts.first().copied());
-        if let (Some(old), Some(new)) = (major(from), major(to)) {
-            if old < new {
-                self.notes.insert(format!(
-                    "{} {new} is a major version. Read what changed: {}",
-                    tool.name, tool.docs
-                ));
-            }
+        if let (Some(old), Some(new)) = (major(from), major(to))
+            && old < new
+        {
+            self.notes.insert(format!(
+                "{} {new} is a major version. Read what changed: {}",
+                tool.name, tool.docs
+            ));
         }
     }
 
@@ -812,10 +812,11 @@ fn old_inputs(tool: &Tool, value: &Value, found: &mut BTreeSet<(String, String)>
         return;
     };
     for (key, version) in inputs {
-        if let (Some(key), Some(version)) = (key.as_str(), version.as_str()) {
-            if names_version(tool, action, key) && is_outdated(tool, version) {
-                found.insert((key.to_owned(), version.to_owned()));
-            }
+        if let (Some(key), Some(version)) = (key.as_str(), version.as_str())
+            && names_version(tool, action, key)
+            && is_outdated(tool, version)
+        {
+            found.insert((key.to_owned(), version.to_owned()));
         }
     }
 }
