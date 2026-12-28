@@ -1,6 +1,8 @@
 //! Workflow references that keep a Quality 5 project on Quality 4: `santi020k/quality` Actions
 //! and reusable workflows pinned to an older release tag, and `version` or `quality-version`
-//! inputs that still name one. A valid `.quality-version` does not reach these.
+//! inputs that still name one. A valid `.quality-version` does not reach these. It also reports
+//! inputs that Quality 5 Actions refuse: version inputs that are not one exact release, and an
+//! incremental-ci `full` input other than `true` or `false`.
 
 use serde_json::Value;
 
@@ -13,6 +15,8 @@ const NAME: &str = "quality";
 pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
     let mut stale = Vec::new();
     let mut commits = Vec::new();
+    let mut refused = Vec::new();
+    let mut full = Vec::new();
     for (path, text) in files {
         // Workflows that do not parse are GitHub's to reject; nothing in them runs.
         let Ok(workflow) = yaml_serde::from_str::<Value>(text) else {
@@ -39,13 +43,59 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
                 continue;
             };
             for key in keys {
-                if let Some(value) = with.get(*key).and_then(scalar).filter(|v| older(v)) {
+                let Some(value) = with.get(*key).and_then(scalar) else {
+                    continue;
+                };
+                if older(&value) {
                     stale.push(format!("{path}: `{key}: {value}` for `{uses}`"));
+                    continue;
                 }
+                if let Some(rule) = version_rule(subpath, key).filter(|rule| !rule.accepts(&value))
+                {
+                    refused.push(format!(
+                        "{path}: `{key}: {value}` for `{uses}` ({})",
+                        rule.expects()
+                    ));
+                }
+            }
+            let invalid_full = with.get("full").filter(|value| {
+                subpath == "actions/incremental-ci"
+                    && with
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or("plan")
+                        == "plan"
+                    && !full_accepted(value)
+            });
+            if let Some(value) = invalid_full {
+                let shown = scalar(value).unwrap_or_else(|| value.to_string());
+                full.push(format!("{path}: `full: {shown}` for `{uses}`"));
             }
         }
     }
     let mut findings = Vec::new();
+    if !refused.is_empty() {
+        findings.push(Finding::action(
+            AREA,
+            format!(
+                "Quality {TARGET_MAJOR} refuses these version inputs:\n{}",
+                refused.join("\n")
+            ),
+            format!(
+                "Write one exact release without leading zeros, such as `{target}`. The reusable pnpm workflow needs the tag form `v{target}`. Remove the input to use .quality-version where the Action reads it."
+            ),
+        ));
+    }
+    if !full.is_empty() {
+        findings.push(Finding::action(
+            AREA,
+            format!(
+                "The incremental-ci Action accepts only `true` or `false` for `full`:\n{}",
+                full.join("\n")
+            ),
+            "Set `full` to `true` or `false`, or to an expression that evaluates to one of them.",
+        ));
+    }
     if !stale.is_empty() {
         findings.push(Finding::action(
             AREA,
@@ -74,7 +124,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::ready(
             AREA,
             format!(
-                "No workflow pins a `{OWNER}/{NAME}` Action, reusable workflow or version input older than Quality {TARGET_MAJOR}."
+                "No workflow pins a `{OWNER}/{NAME}` Action, reusable workflow or version input older than Quality {TARGET_MAJOR}, or passes an input it refuses."
             ),
         ));
     }
@@ -138,7 +188,67 @@ fn scalar(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
         Value::Number(number) => Some(number.to_string()),
+        Value::Bool(value) => Some(value.to_string()),
         _ => None,
+    }
+}
+
+/// How a Quality 5 Action or reusable workflow validates an explicit release input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum VersionRule {
+    /// The root Action: an exact release with an optional `v`, or `latest`.
+    ReleaseOrLatest,
+    /// `setup-quality` and `check-pr-title`: an exact release with an optional `v`.
+    Release,
+    /// The reusable pnpm workflow: an exact release tag with the `v` prefix.
+    Tag,
+}
+
+impl VersionRule {
+    pub(super) fn accepts(self, value: &str) -> bool {
+        // Empty inputs fall back to .quality-version or the Action release, and expressions are
+        // only known at run time.
+        if value.is_empty() || value.contains("${{") {
+            return true;
+        }
+        let release = match self {
+            Self::ReleaseOrLatest if value == "latest" => return true,
+            Self::ReleaseOrLatest | Self::Release => value.strip_prefix('v').unwrap_or(value),
+            Self::Tag => match value.strip_prefix('v') {
+                Some(release) => release,
+                None => return false,
+            },
+        };
+        Version::parse(release).is_ok()
+    }
+
+    fn expects(self) -> &'static str {
+        match self {
+            Self::ReleaseOrLatest => "expects an exact release or `latest`",
+            Self::Release => "expects an exact release",
+            Self::Tag => "expects an exact `v` release tag",
+        }
+    }
+}
+
+/// The validation the Quality 5 reference applies to an input, if any.
+fn version_rule(subpath: &str, key: &str) -> Option<VersionRule> {
+    match (subpath, key) {
+        ("", "version") => Some(VersionRule::ReleaseOrLatest),
+        ("actions/setup-quality", "version") | ("actions/check-pr-title", "quality-version") => {
+            Some(VersionRule::Release)
+        }
+        (".github/workflows/reusable-pnpm-ci.yml", "quality-version") => Some(VersionRule::Tag),
+        _ => None,
+    }
+}
+
+/// The incremental-ci Action fails unless `full` is exactly `true` or `false`.
+fn full_accepted(value: &Value) -> bool {
+    match value {
+        Value::Bool(_) => true,
+        Value::String(text) => matches!(text.as_str(), "true" | "false") || text.contains("${{"),
+        _ => false,
     }
 }
 
