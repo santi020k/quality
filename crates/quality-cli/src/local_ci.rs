@@ -101,13 +101,13 @@ pub fn execute(
         RunMode::Hook => None,
         RunMode::Local { step } => step,
     };
-    if let Some(number) = selected_step {
-        if number == 0 || number > hook.steps.len() {
-            anyhow::bail!(
-                "step {number} does not exist in hook `{hook_name}`; choose 1 through {}",
-                hook.steps.len()
-            );
-        }
+    if let Some(number) = selected_step
+        && (number == 0 || number > hook.steps.len())
+    {
+        anyhow::bail!(
+            "step {number} does not exist in hook `{hook_name}`; choose 1 through {}",
+            hook.steps.len()
+        );
     }
 
     let started_at_unix_ms = SystemTime::now()

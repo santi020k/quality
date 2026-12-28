@@ -18,16 +18,15 @@ fn emit(mut event: Value) {
         ("revision", "GITHUB_SHA"),
         ("cache", "QUALITY_DEPLOY_CACHE"),
     ] {
-        if let Ok(value) = std::env::var(var) {
-            if !value.is_empty()
-                && value.len() <= 200
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b" ._-/:".contains(&b))
-                && (key != "cache" || matches!(value.as_str(), "hit" | "miss"))
-            {
-                event[key] = json!(value);
-            }
+        if let Ok(value) = std::env::var(var)
+            && !value.is_empty()
+            && value.len() <= 200
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" ._-/:".contains(&b))
+            && (key != "cache" || matches!(value.as_str(), "hit" | "miss"))
+        {
+            event[key] = json!(value);
         }
     }
     if let Some(n) = std::env::var("GITHUB_RUN_ATTEMPT")

@@ -215,10 +215,10 @@ pub(crate) fn parse_output(
             }
         }
         // CSpell ends with its suggestion, `fix: (amount)`, which is not a rule.
-        if message.ends_with(" fix:") {
-            if let Some(suggestion) = rule.take() {
-                message = format!("{message} {suggestion}");
-            }
+        if message.ends_with(" fix:")
+            && let Some(suggestion) = rule.take()
+        {
+            message = format!("{message} {suggestion}");
         }
         diagnostics.push(Diagnostic {
             tool: tool.to_owned(),

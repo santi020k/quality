@@ -245,15 +245,14 @@ impl Deployment<'_> {
                 ));
             }
         }
-        if let Some(github) = &self.github {
-            if let Err(error) =
+        if let Some(github) = &self.github
+            && let Err(error) =
                 super::timing::measure("record", id, || github.record(id, &self.plan.head))
-            {
-                log.line(format_args!("[{id}] {error:#}"));
-                return Outcome::Failed(format!(
-                    "deployed, but not recorded, so the next run deploys it again: {error:#}"
-                ));
-            }
+        {
+            log.line(format_args!("[{id}] {error:#}"));
+            return Outcome::Failed(format!(
+                "deployed, but not recorded, so the next run deploys it again: {error:#}"
+            ));
         }
         Outcome::Deployed(started.elapsed())
     }

@@ -1,6 +1,13 @@
 {
   "workflow": "platform-compatibility.yml",
-  "shared": ["Cargo.lock", "Cargo.toml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"],
+  "shared": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml"
+  ],
   "ignore": ["**/*.md", "LICENSE", ".changeset/**", ".github/**", "apps/**", "docs/**", "playground/**", "scripts/**"],
   "jobs": {
     "test": {
