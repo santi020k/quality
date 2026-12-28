@@ -5,6 +5,8 @@
 - Run `pnpm test` after behavior changes and `pnpm build` after release or site
   changes.
 - Run `pnpm test:site` against the production build after documentation UI changes.
+- Run this checkout’s CLI with `pnpm quality <command>`.
+  `pnpm run migrate:check` is the read-only migration audit included in `pnpm check:versions`.
 - Keep the CLI deterministic. AI features may consume normalized reports, but
   must not become part of the checking path.
 - `tsc` in the GitHub Action is TypeScript 7 (`typescript-7` in `packages/action`). It has no
@@ -50,13 +52,13 @@
 
 ## Code quality
 
-- Run `quality doctor` after changing quality tooling or `quality.yml`.
-- Run `quality hooks status` after changing hook steps and `quality hooks install`
-  once after cloning the repository. Use `quality pull` to run the pre-pull gate.
+- Run `pnpm quality doctor` after changing quality tooling or `quality.yml`.
+- Run `pnpm quality hooks status` after changing hook steps and `pnpm hooks:install`
+  once after cloning the repository. Use `pnpm quality pull` to run the pre-pull gate.
 - Run `cargo run --locked --package quality -- check --changed` to test the edited CLI.
 - Run the complete `pnpm check` before handoff.
 - Treat every reported diagnostic as work to resolve.
-- Use `quality fix` only when modifications are intended, then inspect its changes.
+- Use `pnpm quality fix` only when modifications are intended, then inspect its changes.
 - Do not bypass configured checks or weaken `quality.yml` merely to obtain a passing result.
 - Keep Git hook behavior in `quality.yml`; do not add a package-manager-specific hook manager.
 

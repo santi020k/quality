@@ -23,6 +23,21 @@ test("review is opt-in, read-only, and never runs a pull request checkout", () =
   }
   assert.doesNotMatch(review, /checkout|: write|pull_request_target|run:|secrets: inherit/);
   assert.match(review, /publish-review: "false"/);
+  // This revision is the first with the review exclusion fixes.
+  const pin = "santi020k/quality/actions/review@2c429c2562f2617a80c4b60552097b6f6f292031";
+  assert.deepEqual(
+    [...review.matchAll(/uses: (santi020k\/quality\/actions\/review@\S+)/gu)].map((match) => match[1]),
+    [pin],
+  );
+});
+
+test("the reusable title check defaults to the package's npm major", () => {
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const major = version.split(".")[0];
+  assert.match(
+    workflow("pr-title"),
+    new RegExp(String.raw`quality-range:\n {8}description: .+\n {8}default: "${major}"\n`, "u"),
+  );
 });
 
 test("planning, building and publishing use the reviewed Quality 5 pin resolver", () => {

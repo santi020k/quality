@@ -8,8 +8,8 @@ on:
   workflow_call:
     inputs:
       quality-range:
-        description: npm version range of @santi020k/quality that checks the title. A range, not an exact version, so the release pull request still works before npm has its version.
-        default: "4"
+        description: npm version range of @santi020k/quality that checks the title. Defaults to the published major for this workflow.
+        default: "5"
         type: string
       skip-label:
         description: Pull requests with this label skip the check, such as the label a release bot adds.
