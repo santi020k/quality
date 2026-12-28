@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, matchesGlob, relative, resolve, sep } from "node:path";
 import test from "node:test";
+import { parse } from "yaml";
 import { gate, loadConfig, plan, pullRequestContext } from "../crates/quality-cli/templates/incremental-ci.mjs";
 
 const repository = resolve(import.meta.dirname, "..");
@@ -14,7 +15,15 @@ const impact = JSON.parse(read("quality-impact.json"));
 const commands = Object.values(impact.nodes).map((node) => [node.command, ...node.args].join(" "));
 
 test("release and pre-push gates stay full", () => {
-  assert.equal(scripts["pre-push"], "pnpm run validate");
+  assert.equal(scripts["pre-push"], "pnpm run ci --full");
+  assert.equal(scripts.ci, `${scripts.quality} impact run`);
+  assert.equal(ciRaw.impact, "quality-impact.json");
+  const steps = parse(read("quality.yml")).hooks["pre-push"].steps;
+  const hookCommands = steps.map(({ command, args }) => [command, ...(args ?? [])].join(" "));
+  const browser = hookCommands.indexOf("pnpm --filter @quality/site exec playwright install chromium");
+  assert.ok(browser >= 0 && browser < hookCommands.indexOf("env CI=true pnpm run pre-push"));
+  assert.ok(hookCommands.includes(`${scripts.quality} stack check`));
+  assert.ok(hookCommands.some((command) => command.includes(`${scripts.quality} release check`)));
   assert.doesNotMatch(scripts.validate, /impact/);
   assert.match(scripts.validate, / && pnpm run build && /);
   // Release validation is `pnpm validate` minus the release build of the CLI, which the Linux
@@ -127,6 +136,94 @@ const ciConfig = loadConfig(ciRaw, impact);
 const platformConfig = loadConfig(platformRaw);
 const ciJobs = workflowJobs(ciWorkflow);
 const platformJobs = workflowJobs(platformWorkflow);
+
+// Only runner setup, orchestration and release metadata live outside the graph.
+// Check the commands themselves so an extra line in an existing step also fails.
+const runnerActions = new Set([
+  "actions/checkout",
+  "actions/cache",
+  "actions/cache/restore",
+  "actions/upload-artifact",
+  "actions/download-artifact",
+  "dtolnay/rust-toolchain",
+  "./actions/setup-pnpm",
+]);
+const workflowScripts = {
+  plan: [
+    'scope=(--base "$QUALITY_CI_BASE")',
+    'if [[ "$QUALITY_CI_FULL" == true || "$FORCE_FULL" == true ]]; then scope=(--full); fi',
+    `pnpm --silent run ci:plan "\${scope[@]}" --format json > "$RUNNER_TEMP/quality-impact-plan.json"`,
+  ],
+  site: ["pnpm --filter @quality/site exec playwright install --with-deps chromium"],
+  analyzers: ['echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"'],
+  release: [
+    'if [[ "$HEAD_BRANCH" == release/* ]]; then',
+    `${scripts.quality} release check`,
+    "fi",
+    'if [[ -n "$QUALITY_CI_BASE" ]]; then',
+    `${scripts.quality} \\`,
+    'release status --since "$QUALITY_CI_BASE" --format markdown >> "$GITHUB_STEP_SUMMARY"',
+    "fi",
+    `${scripts.quality} stack check`,
+  ],
+  review: ["echo 'AI review skipped. The PR base does not yet contain the reviewer.' >> \"$GITHUB_STEP_SUMMARY\""],
+};
+
+function checkWorkflowCoverage({ jobs }) {
+  const guidance = "Add checks to quality-impact.json so pre-push runs them too";
+  assert.deepEqual(Object.keys(jobs).sort(), ["plan", ...Object.keys(ciRaw.jobs), "ci", "review"].sort(), guidance);
+  for (const [id, job] of Object.entries(jobs)) {
+    const graphJob = Object.hasOwn(ciRaw.jobs, id) && id !== "release";
+    if (graphJob) assert.ok(ciRaw.jobs[id].node, `${id}: ${guidance}`);
+    const lines = [];
+    const runners = [];
+    for (const step of job.steps) {
+      const action = step.uses?.split("@")[0];
+      if (step.run !== undefined) {
+        lines.push(...step.run.split("\n").map((line) => line.trim()));
+      } else if (action === "./actions/impact-jobs" && graphJob) {
+        runners.push(step.with);
+      } else if (action === "./actions/incremental-ci" && ["plan", "ci"].includes(id)) {
+        continue;
+      } else if (action === "./actions/impact-jobs" && id === "plan" && step.with.command === "select") {
+        continue;
+      } else if (action === "./actions/review" && id === "review") {
+        continue;
+      } else {
+        assert.ok(runnerActions.has(action), `${id}: ${action}. ${guidance}`);
+      }
+    }
+    const shellLines = lines.filter((line) => line && !line.startsWith("#"));
+    if (id === "analyzers")
+      assert.match(shellLines.shift(), /^go install github\.com\/rhysd\/actionlint\/cmd\/actionlint@v[\d.]+$/);
+    assert.deepEqual(shellLines, workflowScripts[id] ?? [], `${id}: ${guidance}`);
+    if (graphJob) {
+      assert.deepEqual(
+        runners,
+        [{ command: "run", nodes: `\${{ toJSON(fromJSON(needs.plan.outputs.nodes).${id}) }}` }],
+        id,
+      );
+    }
+  }
+}
+
+test("PR checks run through the same graph as pre-push", () => {
+  checkWorkflowCoverage(parse(ciWorkflow));
+});
+
+test("a new job, shell check or action outside the shared graph fails validation", () => {
+  const workflow = parse(ciWorkflow);
+  workflow.jobs.site.steps.find((step) => step.run).run += "\npnpm lint";
+  assert.throws(() => checkWorkflowCoverage(workflow), /quality-impact\.json/);
+  const extra = parse(ciWorkflow);
+  extra.jobs.extra_check = { steps: [] };
+  assert.throws(() => checkWorkflowCoverage(extra), /quality-impact\.json/);
+  for (const step of [{ run: "pnpm lint" }, { uses: "vendor/check@v1" }]) {
+    const changed = parse(ciWorkflow);
+    changed.jobs.rust.steps.push(step);
+    assert.throws(() => checkWorkflowCoverage(changed), /quality-impact\.json/);
+  }
+});
 
 function workflowJobs(workflow) {
   const body = workflow.slice(workflow.indexOf("\njobs:\n") + "\njobs:\n".length);

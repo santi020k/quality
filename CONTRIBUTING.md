@@ -24,7 +24,12 @@ selects everything. Use the explicit `run`: pnpm's own `pnpm ci` reinstalls
 dependencies. `pnpm validate`, pre-push, and release validation remain full gates.
 See [Impact pipelines](docs/impact-pipelines.md).
 
-Changes to the site or to shared inputs also run its browser suite.
+Pre-push prepares Chromium and runs every node with `pnpm run ci --full`,
+including the production browser tests. Run `pnpm quality ci local` to try the
+whole hook without pushing. Add new PR checks to `quality-impact.json` and map
+them to a job in `.github/incremental-ci.json` or depend on an existing node
+in that job. The workflow tests reject checks added directly to `ci.yml`
+outside the shared graph.
 
 This repository uses the Quality it is building. `pnpm quality <command>` runs
 this checkout's CLI with Cargo. After `pnpm install`, run `pnpm hooks:install`

@@ -34,7 +34,7 @@
     "playground": "sh playground/run.sh",
     "playground:setup": "sh playground/setup.sh",
     "playground:verify": "sh playground/verify.sh",
-    "pre-push": "pnpm run validate",
+    "pre-push": "pnpm run ci --full",
     "quality": "cargo run --locked --quiet --package quality --",
     "release": "cargo run --locked --quiet --package quality -- release",
     "stack:outdated": "node scripts/stack-update.mjs",
@@ -53,7 +53,8 @@
     "@santi020k/tilde": "1.1.0",
     "ajv": "8.21.0",
     "turbo": "2.11.17",
-    "wrangler": "4.177.0"
+    "wrangler": "4.177.0",
+    "yaml": "2.9.1"
   },
   "packageManager": "pnpm@12.31.0",
   "engines": {
