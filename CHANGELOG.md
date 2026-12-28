@@ -9,6 +9,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Run quality check without setup to discover repository tests, builds and type checks. Preview automatic profiles for existing projects with quality init --upgrade.
 
+- Share repository checks with extends, inspect the effective policy with quality config show and preview equivalent overrides with quality config simplify.
+
 ### Patch Changes
 
 - Use the pinned TypeScript 7.1.2 compiler for GitHub Action checks even when another compiler is on PATH. Keep the TypeScript 6 API available to the bundler.
