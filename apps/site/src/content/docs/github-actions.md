@@ -48,7 +48,7 @@ jobs:
 Omitting `version` installs the release that `version-file` names. It defaults
 to `.quality-version` in `working-directory`; when that default file is absent,
 the Action installs its own release, so `santi020k/quality@v5.0.1` installs
-5.0.0. A `version-file` you set must exist. An explicit `version` must be one
+the CLI with that same version. A `version-file` you set must exist. An explicit `version` must be one
 exact release, with or without the `v` prefix (for example `v5.0.1`); prerelease
 and build identifiers are supported. Quality 5 no longer accepts `latest`.
 Downloaded and cached exact-version binaries are checked with `quality --version`
