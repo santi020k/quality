@@ -13,7 +13,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Run browser tests after UI edits and dependency audits after manifest or lockfile edits with `quality check`.
 
-- Share checks across repositories with `extends`. Inspect the effective policy with `quality config show` and preview equivalent overrides with `quality config simplify`.
+- Use `extends` to share checks from a local file or the built-in `@santi020k/way` preset. Inspect the effective policy with `quality config show` and preview equivalent overrides with `quality config simplify`.
 
 - Write tasks and steps for hooks, releases and deployments as argument lists such as `[pnpm, test]`. Set a task to `off` to disable it.
 
