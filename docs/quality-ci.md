@@ -85,6 +85,12 @@ failure followed by a documentation edit retries only that step on Windows. Setu
 smoke test run on every selected lane. The gate, `Platform compatibility`, follows the same rules
 as `Affected checks`. A full run includes all lanes and steps.
 
+The `test` job is named `${{ matrix.os }}`. When a follow-up skips the whole matrix, GitHub
+reports one `matrix.os` job with `skipped`, which `skippedName` maps to `test`. The next push
+then compares against the last run in which the lanes ran, so several documentation-only pushes
+in a row still reuse it. A failure in that run, or a matrix input changed since it, reruns the
+affected lanes.
+
 ## Running the checks locally
 
 The full impact commands still work outside CI:
