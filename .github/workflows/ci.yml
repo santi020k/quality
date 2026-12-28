@@ -52,8 +52,10 @@ jobs:
           full: ${{ env.QUALITY_CI_FULL }}
       # A full run selects every graph node, so it plans from the graph without compiling the CLI
       # and the jobs start at once. `release` checks the CLI's full plan beside them.
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         if: env.QUALITY_CI_FULL != 'true' && steps.reuse.outputs.full != 'true'
+        with:
+          components: clippy, rustfmt
       - name: Restore Rust build cache
         if: env.QUALITY_CI_FULL != 'true' && steps.reuse.outputs.full != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -170,9 +172,9 @@ jobs:
       - uses: ./actions/setup-pnpm
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
-          components: rustfmt, clippy
+          components: clippy, rustfmt
       # This job builds the most, so it alone saves the shared Rust cache.
       - name: Restore Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -234,7 +236,9 @@ jobs:
       - uses: ./actions/setup-pnpm
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: clippy, rustfmt
       - name: Restore Rust build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -268,9 +272,9 @@ jobs:
       - uses: ./actions/setup-pnpm
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
-          components: rustfmt, clippy
+          components: clippy, rustfmt
       - name: Install actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -325,7 +329,9 @@ jobs:
       - uses: ./actions/setup-pnpm
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: clippy, rustfmt
       - name: Restore Rust build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
