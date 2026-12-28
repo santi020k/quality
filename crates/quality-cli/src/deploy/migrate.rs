@@ -254,7 +254,7 @@ fn mentions_revision_file(step: &DeployStep) -> bool {
     })
 }
 
-/// The words that output redirections in `script` point at, without evaluating the shell.
+/// The paths that `script` redirects output to, without running the shell.
 /// A descriptor copy such as `2>&1` has no file target and is skipped.
 fn redirect_targets(script: &str) -> impl Iterator<Item = &str> {
     script.match_indices('>').filter_map(move |(index, _)| {
