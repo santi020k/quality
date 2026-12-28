@@ -139,8 +139,10 @@ no persisted application-data migration.
 
 The required "Affected checks" job plans the pull request from its base commit,
 installs Chromium only when the plan selects `site-browser`, then runs the plan
-and uploads it with its results. Manual runs and release branches pass `--full`,
-which covers every part of `pnpm validate` and the browser suite. Pre-push runs the same graph with
+and uploads it with its results. Manual runs and release branches plan the full graph,
+which covers every part of `pnpm validate` and the browser suite. Manual runs never reuse
+earlier results. Release pull requests reuse jobs that already passed the full graph for an
+earlier commit when nothing they read changed. Pre-push runs the same graph with
 `pnpm run ci --full` after preparing Chromium. The Release workflow runs `pnpm run validate:release` alongside
 the native builds. The Linux x64 job supplies the locked release build of the
 CLI and smoke-tests its archive. Both registry publishers require that job
@@ -153,7 +155,8 @@ tests that started that binary would find it missing.
 
 Root documentation and change files are ignored inputs: the analyzers, the
 dependency audit and the release-reference checks run for every change anyway.
-Set `QUALITY_CI_FULL` to `true` in the workflow to turn selection off.
+Set `QUALITY_CI_FULL` to `true` in the workflow to turn selection and reuse off, or
+`QUALITY_CI_FULL_GRAPH` to `true` to plan every node while still reusing passed jobs.
 
 ## Release notes
 

@@ -32,17 +32,19 @@ to exactly one job. If the plan selects a node that no job owns, the plan fails.
    (lockfiles, `.github/`, `scripts/` and so on), to the graph itself, or to an unclassified path
    reruns every job.
 2. For ordinary pull requests, `quality impact plan` compares the change with the base branch.
-   On full runs, including release branches and manual runs, `plan` reads every node from the
-   graph in dependency order so checks can start before the CLI compiles. The required
-   `release` job runs `quality impact plan --full` in parallel with the other checks and fails
-   if the jobs or ordered node lists differ.
+   For release pull requests (`release/*` heads) and full runs, `plan` reads every node from the graph in dependency order so checks can start before the CLI
+   compiles. The required `release` job runs `quality impact plan --full` in parallel with the
+   other checks and fails if the jobs or ordered node lists differ.
 3. A job runs only when step 1 does not reuse it and step 2 selects at least one of its nodes.
    The step summary shows the nodes for each job. The impact plan is uploaded as the
    `quality-impact` artifact.
 
-The first run of a pull request has no earlier result, so no job is reused. A manual run
-(`workflow_dispatch`, which Quality's release automation also starts), the `ci:full` label, or an
-unreadable Actions API runs every job. `security`, `versions` and `analyzers` come from `always`
+The first run of a pull request has no earlier result, so no job is reused. On a release pull
+request that first run is therefore the whole graph. Later pushes reuse a heavy job only when it
+passed, with every node it owns, for an earlier commit on the same base and nothing it reads
+changed. A failed or cancelled job always runs again. A manual run (`workflow_dispatch`, which
+Quality's release automation also starts as the final release validation), the `ci:full` label,
+or an unreadable Actions API runs every job. `security`, `versions` and `analyzers` come from `always`
 graph nodes, and `release` is marked `fresh`, so they run on every event and are never reused.
 
 Each heavy job uses `actions/impact-jobs` with `command: run`. It reads the commands of its nodes from
