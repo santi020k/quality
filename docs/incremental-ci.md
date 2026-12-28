@@ -404,6 +404,12 @@ test:
   failed or cancelled lane is retried. A lane that is missing from a run where other lanes of the
   job ran was left out of that run's matrix, so the planner looks further back for it, as it does
   for a skipped job.
+- A matrix skipped as a whole is reported once, without lane names. The planner recognizes the
+  job id, or a name such as `Test` when every lane is named `Test (…)`. When the name is a bare
+  expression such as `${{ matrix.os }}`, GitHub reports the unexpanded text, such as
+  `matrix.os`. Set `jobs.<id>.skippedName` to that text. A run whose only record for the job
+  is that name with `skipped` counts as absent, so the planner looks further back. Any other
+  conclusion under that name reruns every lane. The name cannot be another job's display name.
 - When the job does not run, `matrix` still lists every lane, so the skipped job stays valid.
 
 ### Steps
