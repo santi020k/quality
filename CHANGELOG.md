@@ -7,9 +7,15 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 ### Minor Changes
 
-- Run quality check without setup to discover repository tests, builds and type checks. Preview automatic profiles for existing projects with quality init --upgrade.
+- Run `quality check` without setup to discover tests, builds and type checks. Preview automatic profiles for existing projects with `quality init --upgrade`.
 
-- Share repository checks with extends, inspect the effective policy with quality config show and preview equivalent overrides with quality config simplify.
+- Run browser tests after UI edits and dependency audits after manifest or lockfile edits with `quality check`.
+
+- Share checks across repositories with `extends`. Inspect the effective policy with `quality config show` and preview equivalent overrides with `quality config simplify`.
+
+- Write tasks and steps for hooks, releases and deployments as argument lists such as `[pnpm, test]`. Set a task to `off` to disable it.
+
+- Preview a shorter configuration with `quality config simplify --compact`. Quality checks that the preview preserves the full policy before printing it.
 
 ### Patch Changes
 
