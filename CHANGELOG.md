@@ -3,6 +3,16 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 5.1.0
+
+### Minor Changes
+
+- Run quality check without setup to discover repository tests, builds and type checks. Preview automatic profiles for existing projects with quality init --upgrade.
+
+### Patch Changes
+
+- Use the pinned TypeScript 7.1.2 compiler for GitHub Action checks even when another compiler is on PATH. Keep the TypeScript 6 API available to the bundler.
+
 ## 5.0.0
 
 ### Major Changes
