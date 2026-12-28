@@ -427,7 +427,7 @@ Each package accepts:
 | `tag`            | Git tag, ending in `{version}`. Without it, the package only gets a version.                  |
 | `github_release` | Set to `false` to create only the tag.                                                        |
 | `title`          | GitHub Release title. Defaults to the tag.                                                    |
-| `major_tag`      | Set to `true` to keep a tag such as `v4` on the newest stable release.                        |
+| `major_tag`      | Set to `true` to keep a tag such as `v5` on the newest stable release.                        |
 | `latest`         | Whether its releases become GitHub's latest. On by default when there is only one tag.        |
 | `npm`            | Directories to publish to npm.                                                                |
 

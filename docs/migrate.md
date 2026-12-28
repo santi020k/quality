@@ -30,6 +30,7 @@ Each finding has one status:
 | `deploy`         | Each target with `check.revision_url` declares `revision_file` or `external_revision: true`. Uses the same conversion as `quality deploy migrate`.                      |
 | `knip`           | When the default Knip adapter is in use, the installed Knip, or the range in `package.json`, is 5.64.0 or later. Custom `check_args` skip this check.                   |
 | `incremental-ci` | `.github/incremental-ci.json` passes the bundled planner's validation, and no workflow runs a copied planner script.                                                    |
+| `hooks`          | No managed Git hook launcher configured in `quality.yml` was written by an older Quality. Reported only when one needs updating.                                        |
 | `workflows`      | No `santi020k/quality` Action or reusable workflow is pinned to a Quality 4 tag, and no `version` or `quality-version` input names Quality 4.                           |
 
 The incremental CI check runs the planner that ships with Quality under Node.js
@@ -50,18 +51,25 @@ data only. Without Node.js, this check reports `review`.
 | Reserved `plan` or `lane` key              | Rename the job, lane or matrix key.                                                                                       |
 | Duplicate display name                     | Give each job and matrix lane a unique `name` that matches the workflow.                                                  |
 | Workflow runs a copied planner script      | Use `quality ci incremental plan` and `gate`, or the pinned Actions.                                                      |
+| Workflow sets `INCREMENTAL_CI_FULL`        | Use `quality ci incremental plan --full`, or the incremental CI Action's `full: true` input.                              |
+| Outdated managed hook launcher             | Run `quality hooks install` with the Quality 5 binary, then `quality hooks status`.                                       |
 | Workflow pins a Quality 4 tag or version   | Move the `uses` ref to the Quality 5 tag or its commit, and match `version` inputs to `.quality-version` or remove them.  |
 | Commit commented with a Quality 4 release  | `review`: the audit cannot resolve commits offline. Confirm the commit, then pin the Quality 5 commit and comment.        |
 
 The workflow check reads only `uses` entries for `santi020k/quality` itself. It
 ignores other repositories, commented-out lines, branches such as `main`, and
 expressions such as `${{ inputs.version }}`. A commit pin is reported only when
-its trailing comment, such as `# v4.5.1`, names an older release.
+its trailing comment, such as `# v4.5.1`, names an older release. The `version`
+input is checked on the root Action and `actions/setup-quality`, and
+`quality-version` on every `santi020k/quality` reference. The fix names the
+release of the running binary, or `v5.0.0` when it is older.
 
-The audit flags outdated managed hook launchers. Reinstall them with the Quality 5 binary
-after resolving configuration issues. It also checks pnpm catalogs, `scripts/incremental-*.json` files that
-declare a workflow and jobs, and workflows setting `INCREMENTAL_CI_FULL`.
-Use `--full` or the Action's `full` input instead. For old lane and step
+Reinstall outdated hook launchers with the Quality 5 binary after resolving
+configuration issues. The Knip check also reads ranges from pnpm catalogs, and
+the incremental CI check also validates `scripts/incremental-*.json` files that
+declare a workflow and jobs. When the planner rejects `requiredSteps`,
+`workspaceStep` or a job that sets both `name` and `lanes`, the fix line explains
+how to replace them. For old lane and step
 fields, follow the [upgrade guide](../apps/site/src/content/docs/upgrading-to-quality-5.md).
 
 Update the pin before running other Quality 5 commands. After fixing the

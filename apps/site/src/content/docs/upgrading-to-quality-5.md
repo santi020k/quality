@@ -11,6 +11,10 @@ The migration report leaves project files untouched.
 quality migrate --dry-run
 ```
 
+Resolve each `action` and check each `review` item by hand. The audit exits
+with code `1` when actions remain and `2` if the audit fails. A report with
+only `ready` and `review` items exits with code `0`.
+
 Use the report to decide which steps apply to your repository.
 
 - [Check the format of `.quality-version`](#check-the-pin-format).
@@ -25,6 +29,11 @@ Use the report to decide which steps apply to your repository.
 
 Update `.quality-version`, the Action and its `version` input, reusable workflows
 and install commands in one change. Check CI images and onboarding scripts too.
+The migration report lists each `santi020k/quality` reference still pinned to a
+Quality 4 tag, and each `version` or `quality-version` input that still names
+Quality 4. Move tags to `v5.0.0`, or pin the release commit with a `# v5.0.0`
+comment. The report can't resolve commits offline, so it asks you to confirm a commit
+whose comment names Quality 4.
 
 When the running CLI differs from the pin, Quality 5 looks for the exact release
 in the project's installed `@santi020k/quality` package and a per-version cache.
@@ -47,9 +56,10 @@ The new launchers look for the pinned release even if Quality 4 appears
 first on `PATH`. See [Upgrading Git hooks](https://github.com/santi020k/quality/blob/main/docs/hook-upgrade.md)
 for cache and standalone installs.
 
-After you complete the applicable steps below, run the full gate.
+After you complete the applicable steps below, repeat the audit and run the full gate.
 
 ```bash
+quality migrate --dry-run
 quality doctor
 quality check
 ```
@@ -154,4 +164,5 @@ failure.
 Restore the previous `.quality-version`, `quality.yml`, Action pin and workflow
 files from Git, then reinstall Quality 4. Remove `external_revision` and restore the
 revision settings and deploy steps supported by the previous version. Restore any planner
-scripts that your Quality 4 workflows imported.
+scripts that your Quality 4 workflows imported. Run `quality hooks install`
+with Quality 4 in each clone that uses managed hooks.

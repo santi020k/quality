@@ -7,7 +7,8 @@ description: Every Quality CLI command, from init and check to hooks, release, a
 ## `quality migrate`
 
 Run `quality migrate --dry-run` with Quality 5 before changing a 4.x pin.
-The audit checks the pin, configuration, deploy markers, Knip and incremental CI.
+The audit checks the pin, configuration, deploy markers, Knip, incremental CI,
+managed hook launchers and `santi020k/quality` workflow pins.
 It leaves repository files untouched and works even with an invalid pin.
 Use `--format json` for automation. Exit code 1 means there are actions to
 take. Review items need a manual check even when the exit code is 0.

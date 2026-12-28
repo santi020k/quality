@@ -154,7 +154,7 @@ quality ci github \
 The generated caller fetches full Git history and passes `quality-version`, read
 from `.quality-version` or else the running Quality release, so CI installs the
 same Quality that hooks and contributors run. A commit `--shared-ref` gets the
-release as a comment beside it, such as `@<sha> # v4.2.0`, which
+release as a comment beside it, such as `@<sha> # v5.0.0`, which
 [`quality stack check`](/stack/) reads. For the PR command the shared workflow sets `TURBO_SCM_BASE` to the event's base commit and `TURBO_SCM_HEAD` to the checked-out merge commit. Pushes to main and merge-queue checks run the full command. The cache option restores `.turbo/cache`, keys it on the root `turbo.json` or `turbo.jsonc`, and saves it on the default branch. Adjust the generated path if your workspace sets a custom Turbo cache directory. [Turborepo affected runs](https://turborepo.dev/docs/reference/run#--affected)
 
 Or call `.github/workflows/reusable-pnpm-ci.yml` directly from a job. The workflow
@@ -202,7 +202,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v4.2.0
+    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v5.0.0
 ```
 
 A job from a reusable workflow reports its check as `<caller job> / <called job>`, such as
@@ -218,7 +218,7 @@ jobs:
       actions: read
       contents: read
       security-events: write
-    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v4.2.0
+    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v5.0.0
     with:
       languages: '["javascript-typescript", "actions"]'
 ```
@@ -474,7 +474,7 @@ before GitHub assigns a runner.
 ### Migrate to Quality 5
 
 In `.github/incremental-ci.json`, give each job a nonempty list of `paths`, an
-impact graph `node`, or `fresh: true`. Match the display name of every job and
+impact graph `node` or `nodes` with inputs, or `fresh: true`. Match the display name of every job and
 matrix lane exactly. Each name must identify a single job.
 
 ```json
