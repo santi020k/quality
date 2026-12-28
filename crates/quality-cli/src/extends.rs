@@ -61,7 +61,7 @@ pub(crate) fn is_bundled(reference: &str) -> bool {
     )
 }
 
-/// Only package names are accepted. No subpaths, versions, URLs or executable entry points.
+/// Accept only package names. Reject paths, versions, URLs and executable entry points.
 pub(crate) fn package(reference: &str) -> Result<Option<&str>> {
     let Some(name) = reference.strip_prefix("npm:") else {
         return Ok(None);
