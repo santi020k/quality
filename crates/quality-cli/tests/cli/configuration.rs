@@ -168,6 +168,24 @@ fn agent_instructions_are_generated_without_project_discovery() {
     assert!(stdout.contains("\n## Pull requests\n"));
     assert!(stdout.contains("`quality impact plan --base origin/main`"));
     assert!(stdout.contains("`quality release status --since origin/main`"));
+    for guidance in [
+        "`quality --version`",
+        "`.quality-version`",
+        "`quality check --format agent`",
+        "`quality <command> --help`",
+        "`quality check --format json`",
+        "`ok` field",
+        "`quality check --dry-run`",
+        "`quality migrate --write`",
+        "\n## Permissions\n",
+        "execute repository commands",
+        "explicitly asks",
+        "\n## CI and release readiness\n",
+    ] {
+        assert!(stdout.contains(guidance), "missing {guidance}");
+    }
+    // The managed AGENTS.md section must not contain markers of its own.
+    assert!(!stdout.contains("<!--"));
 }
 
 #[cfg(unix)]

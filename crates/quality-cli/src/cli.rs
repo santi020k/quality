@@ -1162,3 +1162,26 @@ pub enum DoctorFormat {
     Json,
     Github,
 }
+
+#[test]
+fn agent_instructions_use_valid_cli_examples() {
+    use clap::error::ErrorKind;
+
+    // Parse the actual Markdown examples without running repository commands.
+    let guide = include_str!("../templates/agent-instructions.md");
+    for example in guide.split('`').skip(1).step_by(2) {
+        if !example.starts_with("quality ") {
+            continue;
+        }
+        let command = example.replace("<command>", "check");
+        if let Err(error) = Cli::try_parse_from(command.split_whitespace()) {
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ),
+                "{example}: {error}"
+            );
+        }
+    }
+}
