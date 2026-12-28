@@ -1514,6 +1514,14 @@ fn collect_invocations(
     selection: &AdapterSelection,
     cache_directory: Option<&std::path::Path>,
 ) -> Vec<Invocation> {
+    // A local policy edit can change any analyzer or task, including its input filters.
+    let preset_path = config
+        .inherited
+        .as_ref()
+        .and_then(|preset| preset.source.as_ref());
+    let changes = changes.filter(|set| {
+        !preset_path.is_some_and(|path| set.selection_paths().any(|changed| changed == path))
+    });
     let mut invocations: Vec<_> = tools::catalog()
         .into_iter()
         .flat_map(|tool| {
@@ -1530,6 +1538,14 @@ fn collect_invocations(
     invocations.extend(config.tasks.iter().filter_map(|(id, task_config)| {
         tools::task_invocation(id, task_config, project, operation, changes)
     }));
+    if let Some(path) = preset_path {
+        for spec in invocations
+            .iter_mut()
+            .filter_map(|invocation| invocation.cache.as_mut())
+        {
+            spec.inputs.push(path.to_string_lossy().replace('\\', "/"));
+        }
+    }
     invocations.retain(|invocation| {
         let adapter = invocation.id.split('@').next().unwrap_or(&invocation.id);
         selection.includes(adapter)

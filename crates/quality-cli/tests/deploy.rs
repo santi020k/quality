@@ -321,6 +321,26 @@ fn compares_root_manifests_by_what_they_change() {
 }
 
 #[test]
+fn compares_inherited_target_settings_at_each_commit() {
+    let repository = fixture();
+    let root = repository.path();
+    write(root, "quality.yml", "version: 1\nextends: ./team.yml\n");
+    write(root, "team.yml", CONFIG);
+    commit(root, "Move deploy policy to a preset");
+    assert!(ids(root).is_empty());
+    write(
+        root,
+        "team.yml",
+        &CONFIG.replace("name: Upload", "name: Publish"),
+    );
+    commit(root, "Change how web is deployed in the preset");
+    assert_eq!(
+        selected(root),
+        [("web".to_owned(), vec!["settings".to_owned()])]
+    );
+}
+
+#[test]
 fn explains_problems_before_deploying() {
     let repository = fixture();
     let root = repository.path();

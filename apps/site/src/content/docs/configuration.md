@@ -26,6 +26,44 @@ tools:
 Use `agent` for compact Markdown, `editor` for one diagnostic per line, and
 `json` or `sarif` for complete machine-readable reports.
 
+## Shared configuration
+
+Use `extends` to load a trusted base policy before applying repository settings.
+A profile controls automatic discovery independently.
+
+```yaml
+version: 1
+extends: santi020k@1
+profile: recommended
+```
+
+Quality includes the [Way preset](https://github.com/santi020k/santi020k-way/blob/main/packages/way/quality/santi020k.yml)
+for the seven-tool stack. Both `santi020k` and `santi020k@1` select version 1.
+It requires Actionlint and Tilde, adds the Pawl task, validates commit messages
+and checks whitespace before a pull. It leaves build order, release gates and
+deployments to each repository. Use `quality stack check` to check required tools.
+
+For your own policy, commit a YAML file such as `quality-presets/team.yml`
+and use `extends: team` or `extends: ./quality-presets/team.yml`. Review the
+file as executable code. Quality loads one base locally and rejects nested
+inheritance. Local keys override matching keys recursively. Lists such as
+`steps`, `args` and `stack.required` replace the entire inherited list.
+An empty mapping keeps inherited keys.
+
+### Preview a migration
+
+```sh
+quality config show
+quality config simplify --extends santi020k@1
+```
+
+Run these commands against the original file. The second prints a proposed
+`quality.yml` only if the resulting policy is equivalent. It never edits your
+file. Review comments and formatting separately, then compare `quality config show`
+and `quality check --full --dry-run` before and after applying the preview.
+Run `quality config simplify` again to remove redundant overrides.
+Adding a profile to a legacy repository can add checks, so review that change separately.
+
 ## Profiles and automatic checks
 
 The root `profile` key turns on defaults that Quality resolves in memory each

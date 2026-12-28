@@ -136,7 +136,7 @@ fn apply(root: &Path) -> Result<Vec<Written>> {
     let Ok(custom::Outcome::Converted {
         text: converted,
         ids,
-    }) = custom::convert(&text)
+    }) = custom::convert_at(&text, &path)
     else {
         return Ok(Vec::new());
     };
@@ -183,7 +183,8 @@ fn target_version() -> String {
 /// Launchers from Quality 4 start the first `quality` on PATH, which may not be the pin.
 fn hooks(root: &Path) -> Option<Finding> {
     // An unreadable or invalid quality.yml is reported by the configuration check.
-    let config = Config::parse_yaml(&fs::read_to_string(root.join("quality.yml")).ok()?).ok()?;
+    let config =
+        Config::parse_effective(&fs::read_to_string(root.join("quality.yml")).ok()?, root).ok()?;
     let events = crate::hooks::outdated(root, &config)?;
     (!events.is_empty()).then(|| {
         Finding::action(
@@ -307,7 +308,7 @@ fn configuration(root: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     if preview.manual.is_empty() {
         findings.push(
-            match Config::from_text(&preview.text, Path::new("quality.yml")) {
+            match Config::from_text(&preview.text, &root.join("quality.yml")) {
                 Ok(_) if preview.targets.is_empty() => {
                     Finding::ready("config", "quality.yml is valid for Quality 5.")
                 }
@@ -329,7 +330,7 @@ fn configuration(root: &Path) -> Vec<Finding> {
             "Resolve them, then run `quality migrate` again.",
         ));
     }
-    findings.extend(legacy_custom(&text));
+    findings.extend(legacy_custom(&text, root));
     if preview.targets.is_empty() && preview.manual.is_empty() {
         findings.push(Finding::ready(
             "deploy",
@@ -362,10 +363,10 @@ fn configuration(root: &Path) -> Vec<Finding> {
 }
 
 /// Quality 4 `custom` adapters, which Quality 5 runs as tasks until quality.yml says so.
-fn legacy_custom(text: &str) -> Option<Finding> {
+fn legacy_custom(text: &str, root: &Path) -> Option<Finding> {
     const AREA: &str = "custom";
     // A file that does not load is reported by the configuration check.
-    match custom::convert(text).ok()? {
+    match custom::convert_at(text, &root.join("quality.yml")).ok()? {
         custom::Outcome::Absent => None,
         custom::Outcome::Converted { ids, .. } => Some(Finding::review(
             AREA,
@@ -391,7 +392,7 @@ fn knip(root: &Path) -> Finding {
     // An unreadable or invalid quality.yml is reported by the configuration check.
     let config = fs::read_to_string(root.join("quality.yml"))
         .ok()
-        .and_then(|text| Config::parse_yaml(&text).ok())
+        .and_then(|text| Config::parse_effective(&text, root).ok())
         .unwrap_or_default();
     let settings = config.tools.get("knip");
     if settings.and_then(|settings| settings.enabled) == Some(false) {

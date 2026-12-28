@@ -20,7 +20,7 @@ pub(super) fn audit(root: &Path, files: &[(String, String)]) -> Vec<Finding> {
     }
     if let Some(config) = fs::read_to_string(root.join("quality.yml"))
         .ok()
-        .and_then(|text| super::Config::parse_yaml(&text).ok())
+        .and_then(|text| super::Config::parse_effective(&text, root).ok())
     {
         for (event, hook) in config.hooks {
             for (index, step) in hook.steps.iter().enumerate() {

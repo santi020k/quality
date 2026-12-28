@@ -110,6 +110,22 @@ guidance, while `preset setup --install` executes supported platform commands.
 `preset list`, `preset show` and `preset diff` accept `--format json` for scripts.
 The [preset schema](/quality-preset.schema.json) describes the applied-preset record.
 
+## `quality config`
+
+Inspect the full policy or preview a shorter file. Neither command writes files.
+
+```sh
+quality config show
+quality config show --format json
+quality config simplify
+quality config simplify --extends santi020k@1
+```
+
+`show` includes automatic checks and hooks. `simplify` removes redundant
+defaults and uses matching task and hook presets. It rejects a
+[shared configuration](/configuration/#shared-configuration) that changes
+the effective policy. Review the preview before replacing your file.
+
 ## `quality doctor`
 
 Validate configuration and explain enabled, available, optional, and missing

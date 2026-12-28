@@ -1,0 +1,315 @@
+//! Merge one trusted repository policy or a versioned snapshot bundled with Quality.
+//! Mappings merge recursively. Each local list replaces its inherited list.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use yaml_serde::{Mapping, Value};
+
+/// A preset is configuration, so anything larger is not one.
+const MAX_BYTES: u64 = 1024 * 1024;
+
+/// The preset that a loaded quality.yml builds on.
+#[derive(Clone, Debug)]
+pub(crate) struct Inherited {
+    /// What `extends` says, such as `santi020k`.
+    pub reference: String,
+    /// The preset file, relative to the repository.
+    pub source: Option<PathBuf>,
+    /// The preset's settings as written, without `version`.
+    pub base: Value,
+}
+
+fn key(name: &str) -> Value {
+    Value::String(name.to_owned())
+}
+
+/// What `extends` names in quality.yml, if anything.
+pub(crate) fn reference(local: &Value) -> Result<Option<String>> {
+    match local
+        .as_mapping()
+        .and_then(|mapping| mapping.get("extends"))
+    {
+        None => Ok(None),
+        Some(Value::String(reference)) if !reference.trim().is_empty() => {
+            Ok(Some(reference.clone()))
+        }
+        Some(_) => bail!(
+            "`extends` must name one preset, such as `santi020k`, or a repository-relative .yml file"
+        ),
+    }
+}
+
+/// quality.yml with its preset merged underneath, and the preset, when it names one.
+pub(crate) fn resolve(root: &Path, local: Value) -> Result<(Value, Option<Inherited>)> {
+    let Some(reference) = reference(&local)? else {
+        return Ok((local, None));
+    };
+    let inherited = load(root, &reference)?;
+    let mut merged = inherited.base.clone();
+    merge(&mut merged, local);
+    Ok((merged, Some(inherited)))
+}
+
+/// Reads and checks the preset that `reference` names.
+pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
+    let (source, text) = match reference {
+        "santi020k" | "santi020k@1" => (
+            None,
+            include_str!("../templates/santi020k-v1.yml").to_owned(),
+        ),
+        _ => {
+            let relative = locate(reference)?;
+            let root = fs::canonicalize(root)?;
+            let path = root.join(&relative);
+            let file = fs::canonicalize(&path)
+                .with_context(|| format!("cannot load preset {}", relative.display()))?;
+            ensure!(
+                file == path && file.starts_with(&root),
+                "preset must be an unlinked file within the repository"
+            );
+            ensure!(
+                file != root.join("quality.yml"),
+                "quality.yml cannot extend itself"
+            );
+            let metadata = fs::metadata(&file)?;
+            ensure!(
+                metadata.is_file() && metadata.len() <= MAX_BYTES,
+                "expected a YAML file up to {MAX_BYTES} bytes"
+            );
+            (Some(relative), fs::read_to_string(file)?)
+        }
+    };
+    let shown = reference;
+    let mut base: Value =
+        yaml_serde::from_str(&text).with_context(|| format!("invalid YAML in {shown}"))?;
+    let Some(mapping) = base.as_mapping_mut() else {
+        bail!("{shown} must be a mapping of quality.yml settings");
+    };
+    ensure!(
+        !mapping.contains_key("extends"),
+        "{shown} has its own `extends`; a preset cannot extend another preset"
+    );
+    ensure!(
+        !mapping.contains_key("custom"),
+        "{shown} uses the deprecated `custom` section; a preset defines `tasks` instead"
+    );
+    match mapping.remove("version") {
+        None => {}
+        Some(version) if version.as_u64() == Some(1) => {}
+        Some(_) => bail!("{shown} declares an unsupported version; expected 1"),
+    }
+    Ok(Inherited {
+        reference: reference.to_owned(),
+        source,
+        base,
+    })
+}
+
+pub(crate) fn locate(reference: &str) -> Result<PathBuf> {
+    let path = if reference
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        PathBuf::from("quality-presets").join(format!("{reference}.yml"))
+    } else {
+        PathBuf::from(reference.strip_prefix("./").unwrap_or(reference))
+    };
+    ensure!(
+        !reference.is_empty()
+            && !reference.contains([':', '\\', '*', '?', '[', ']'])
+            && matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("yml" | "yaml")
+            )
+            && path.components().all(
+                |c| matches!(c, Component::Normal(name) if name != "node_modules" && name != ".git")
+            ),
+        "expected a preset name or a repository-relative YAML path, got {reference}"
+    );
+    Ok(path)
+}
+
+/// Merges `local` over `base`: mappings key by key, every other value replaced.
+pub(crate) fn merge(base: &mut Value, local: Value) {
+    match local {
+        Value::Mapping(local) => {
+            if base.as_mapping().is_none() {
+                *base = Value::Mapping(Mapping::new());
+            }
+            if let Some(base) = base.as_mapping_mut() {
+                for (name, value) in local {
+                    match base.get_mut(&name) {
+                        Some(existing) => merge(existing, value),
+                        None => {
+                            base.insert(name, value);
+                        }
+                    }
+                }
+            }
+        }
+        other => *base = other,
+    }
+}
+
+/// What `full` sets beyond `base`, or `None` when `base` already gives all of it.
+/// Mappings are compared key by key; any other value is kept whole unless it is equal.
+pub(crate) fn subtract(full: &Value, base: &Value) -> Option<Value> {
+    if full == base {
+        return None;
+    }
+    let (Some(full), Some(base)) = (full.as_mapping(), base.as_mapping()) else {
+        return Some(full.clone());
+    };
+    let mut layer = Mapping::new();
+    for (name, value) in full {
+        let kept = match base.get(name) {
+            Some(inherited) => subtract(value, inherited),
+            None => Some(value.clone()),
+        };
+        if let Some(kept) = kept {
+            layer.insert(name.clone(), kept);
+        }
+    }
+    (!layer.is_empty()).then_some(Value::Mapping(layer))
+}
+
+/// A quality.yml mapping that starts with `version` and `extends`, then the rest of `layer`.
+pub(crate) fn with_header(layer: Option<Value>, version: Value, reference: Option<&str>) -> Value {
+    let mut mapping = Mapping::new();
+    mapping.insert(key("version"), version);
+    if let Some(reference) = reference {
+        mapping.insert(key("extends"), key(reference));
+    }
+    if let Some(Value::Mapping(layer)) = layer {
+        for (name, value) in layer {
+            if name != key("version") && name != key("extends") {
+                mapping.insert(name, value);
+            }
+        }
+    }
+    Value::Mapping(mapping)
+}
+
+/// Dotted paths where two configurations differ, such as `tasks.lint.args`.
+pub(crate) fn differences(
+    expected: &serde_json::Value,
+    actual: &serde_json::Value,
+    path: &str,
+    found: &mut Vec<String>,
+) {
+    if expected == actual {
+        return;
+    }
+    let (Some(left), Some(right)) = (expected.as_object(), actual.as_object()) else {
+        found.push(if path.is_empty() {
+            "the whole configuration".to_owned()
+        } else {
+            path.to_owned()
+        });
+        return;
+    };
+    let missing = serde_json::Value::Null;
+    let names = left
+        .keys()
+        .chain(right.keys().filter(|name| !left.contains_key(*name)));
+    for name in names {
+        let child = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}.{name}")
+        };
+        differences(
+            left.get(name).unwrap_or(&missing),
+            right.get(name).unwrap_or(&missing),
+            &child,
+            found,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn yaml(text: &str) -> Value {
+        yaml_serde::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn merges_mappings_and_replaces_sequences() {
+        let mut base = yaml(
+            "tools:\n  eslint:\n    enabled: true\n    check_args: [a]\nhooks:\n  pre-push:\n    steps: [{command: a}]\n",
+        );
+        merge(
+            &mut base,
+            yaml(
+                "tools:\n  eslint:\n    check_args: [b]\nhooks:\n  pre-push:\n    steps: [{command: b}]\n",
+            ),
+        );
+        assert_eq!(
+            base,
+            yaml(
+                "tools:\n  eslint:\n    enabled: true\n    check_args: [b]\nhooks:\n  pre-push:\n    steps: [{command: b}]\n"
+            )
+        );
+    }
+
+    #[test]
+    fn subtracts_only_equal_values() {
+        let base = yaml("tools:\n  eslint:\n    enabled: true\n    check_args: [a]\n");
+        let full = yaml(
+            "tools:\n  eslint:\n    enabled: true\n    check_args: [a, b]\ntasks:\n  x:\n    command: x\n",
+        );
+        assert_eq!(
+            subtract(&full, &base),
+            Some(yaml(
+                "tools:\n  eslint:\n    check_args: [a, b]\ntasks:\n  x:\n    command: x\n"
+            ))
+        );
+        assert_eq!(subtract(&base, &base), None);
+    }
+
+    #[test]
+    fn rejects_unsafe_references() {
+        for reference in [
+            "../preset.yml",
+            "/etc/preset.yml",
+            "santi020k@2",
+            "presets/../x.yml",
+            "https://example.com/x.yml",
+            "presets\\x.yml",
+            "preset.json",
+            "node_modules/.pnpm/x.yml",
+            "node_modules/@scope/x.yml",
+            "preset*.yaml",
+        ] {
+            assert!(locate(reference).is_err(), "{reference}");
+        }
+        assert_eq!(
+            locate("team").unwrap(),
+            Path::new("quality-presets/team.yml")
+        );
+        assert_eq!(locate("./team.yml").unwrap(), Path::new("team.yml"));
+    }
+
+    #[test]
+    fn loads_a_checked_in_preset_and_refuses_nesting() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("presets")).unwrap();
+        fs::write(
+            root.join("presets/team.yml"),
+            "version: 1\ntools:\n  eslint:\n    enabled: true\n",
+        )
+        .unwrap();
+        let inherited = load(root, "presets/team.yml").unwrap();
+        assert_eq!(
+            inherited.base,
+            yaml("tools:\n  eslint:\n    enabled: true\n")
+        );
+        fs::write(root.join("presets/nested.yml"), "extends: santi020k\n").unwrap();
+        assert!(load(root, "presets/nested.yml").is_err());
+    }
+}
