@@ -142,11 +142,11 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
             added,
         );
     }
+    // Every build that discovery finds, with its ID and the scripts it runs from,
+    // so browser tests can depend on whichever task actually runs it.
+    let mut builds: Vec<(String, TaskConfig, &Scripts)> = Vec::new();
     for (kind, label, names) in KINDS {
         if let Some(script) = usable_script(&scripts, names, kind) {
-            if unsafe_in_members(&scripts, &members, script) {
-                continue;
-            }
             let task = script_task(
                 manager,
                 script,
@@ -154,7 +154,14 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
                 format!("{label} ({manager} run {script})"),
                 None,
             );
-            insert(config, &scripts, format!("auto-{kind}"), task, added);
+            let id = format!("auto-{kind}");
+            if kind == "build" {
+                builds.push((id.clone(), task.clone(), &scripts));
+            }
+            if unsafe_in_members(&scripts, &members, script) {
+                continue;
+            }
+            insert(config, &scripts, id, task, added);
             continue;
         }
         for (directory, member) in &members {
@@ -170,6 +177,9 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
             }
             let name = format!("{label} in {directory} ({manager} run {script})");
             let task = script_task(manager, script, kind, name, Some(PathBuf::from(directory)));
+            if kind == "build" {
+                builds.push((id.clone(), task.clone(), member));
+            }
             insert(config, member, id, task, added);
         }
     }
@@ -190,19 +200,17 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
             None,
         );
         if browser {
-            // The root build may run inside another task, such as `auto-check`.
-            let build = usable_script(&scripts, BUILD_SCRIPTS, "build")
-                .map(|script| script_task(manager, script, "build", String::new(), None));
+            // A build may run as its own task, under a configured override of its
+            // ID, or inside another task such as `auto-check` or a member task.
+            // Disabled tasks never satisfy the dependency.
             task.depends_on = config
                 .tasks
                 .iter()
-                .filter(|(id, task)| {
-                    task.enabled
-                        && (*id == "auto-build"
-                            || id.starts_with("auto-build-")
-                            || build
-                                .as_ref()
-                                .is_some_and(|build| covers(&scripts, task, build)))
+                .filter(|(id, existing)| {
+                    existing.enabled
+                        && builds.iter().any(|(build_id, build, build_scripts)| {
+                            *id == build_id || covers(build_scripts, existing, build)
+                        })
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
@@ -309,8 +317,9 @@ fn covers(scripts: &Scripts, existing: &TaskConfig, task: &TaskConfig) -> bool {
     if same_command(&words(&line), &target_words) {
         return true;
     }
-    // Only the root manifest's scripts are known for comparison.
-    let reached = reached_scripts(scripts, &line);
+    // Only the scripts of the manifest in the task's directory are known, so
+    // steps that select other packages or directories do not count.
+    let reached = reached_scripts(scripts, &line, root_steps);
     let native = matches!(
         target_words.first().map(String::as_str),
         Some("go" | "cargo" | "swift")
@@ -323,11 +332,12 @@ fn covers(scripts: &Scripts, existing: &TaskConfig, task: &TaskConfig) -> bool {
                     .iter()
                     .filter_map(|name| scripts.get(name)?.as_str()),
             )
-            .any(|command| {
+            .flat_map(root_steps)
+            .any(|step| {
                 if native {
-                    runs_whole(command, &target_words)
+                    runs_whole(step, &target_words)
                 } else {
-                    contains_sequence(&words(command), &target_words)
+                    contains_sequence(&words(step), &target_words)
                 }
             }),
     }
@@ -463,7 +473,7 @@ fn unsafe_in_members(scripts: &Scripts, members: &[(String, Scripts)], script: &
     reached_commands(scripts, &run(script))
         .iter()
         .flat_map(|command| command.split([';', '&', '|', '\n']))
-        .filter(|step| fans_out(step))
+        .filter(|step| selects_other_packages(step))
         .any(|step| {
             // Workspace runners also accept shorthand and comma-separated targets.
             tokens(step)
@@ -512,24 +522,144 @@ fn placeholder(command: &str) -> bool {
 }
 
 fn unsuitable(command: &str) -> bool {
-    tokens(command).any(|token| {
-        matches!(
-            token,
-            "--fix"
-                | "--write"
-                | "publish"
-                | "deploy"
-                | "--watch"
-                | "--watchAll"
-                | "-w"
-                | "watch"
-                | "dev"
-                | "serve"
-                | "start"
-                | "nodemon"
-                | "chokidar"
-        ) || token.starts_with("--watch=")
+    steps(command).any(|step| {
+        let words: Vec<&str> = tokens(step).collect();
+        // Before the subcommand, `-w` is a package manager option, such as
+        // `pnpm -w run unit` (workspace root) or `npm -w app run test`, not a watch flag.
+        let options = manager_options(&words);
+        words.iter().enumerate().any(|(index, token)| {
+            if *token == "-w"
+                && options.contains(&index)
+                && matches!(file_name(words[options.start - 1]), "pnpm" | "npm")
+            {
+                return false;
+            }
+            matches!(
+                *token,
+                "--fix"
+                    | "--write"
+                    | "publish"
+                    | "deploy"
+                    | "--watch"
+                    | "--watchAll"
+                    | "-w"
+                    | "watch"
+                    | "dev"
+                    | "serve"
+                    | "start"
+                    | "nodemon"
+                    | "chokidar"
+            ) || token.starts_with("--watch=")
+        })
     })
+}
+
+/// The steps of a shell command, split the same way as script detection.
+fn steps(command: &str) -> impl Iterator<Item = &str> {
+    command.split([';', '&', '|', '(', ')', '\n'])
+}
+
+fn assignment(token: &str) -> bool {
+    !token.starts_with('-')
+        && token
+            .split_once('=')
+            .is_some_and(|(name, _)| !name.is_empty())
+}
+
+/// The position of the package manager in `words`, after any environment assignments.
+fn manager_position(words: &[&str]) -> Option<usize> {
+    let start = words.iter().position(|word| !assignment(word))?;
+    matches!(file_name(words[start]), "pnpm" | "npm" | "yarn" | "bun").then_some(start)
+}
+
+/// The indexes of the options a package manager receives before its subcommand.
+fn manager_options(words: &[&str]) -> std::ops::Range<usize> {
+    let Some(start) = manager_position(words) else {
+        return 0..0;
+    };
+    let end = words[start + 1..]
+        .iter()
+        .position(|word| !word.starts_with('-'))
+        .map_or(words.len(), |offset| start + 1 + offset);
+    start + 1..end
+}
+
+/// Whether a step runs scripts somewhere other than the root package, such as
+/// `pnpm --filter app run test`, `npm -w app run test`, or `yarn workspace app test`.
+fn selects_other_packages(step: &str) -> bool {
+    if fans_out(step) {
+        return true;
+    }
+    let words: Vec<&str> = tokens(step).collect();
+    let Some(start) = manager_position(&words) else {
+        return false;
+    };
+    let manager = file_name(words[start]);
+    // npm reads its options anywhere before `--`; the others only before the subcommand.
+    let options: &[&str] = if manager == "npm" {
+        let rest = &words[start + 1..];
+        &rest[..rest
+            .iter()
+            .position(|word| *word == "--")
+            .unwrap_or(rest.len())]
+    } else {
+        &words[manager_options(&words)]
+    };
+    options.iter().any(|option| {
+        let flag = option.split('=').next().unwrap_or_default();
+        match manager {
+            "npm" => matches!(flag, "-w" | "--workspace" | "--prefix" | "-C"),
+            "pnpm" => matches!(flag, "-F" | "-C" | "--dir" | "--filter-prod"),
+            "yarn" | "bun" => flag == "--cwd",
+            _ => false,
+        }
+    }) || (manager == "yarn" && words.get(start + 1) == Some(&"workspace"))
+}
+
+/// The steps of `command` that run in the root package, stopping at a `cd` that
+/// leaves it.
+fn root_steps(command: &str) -> Vec<&str> {
+    let mut root = Vec::new();
+    for step in steps(command) {
+        let words: Vec<&str> = tokens(step).collect();
+        if let ["cd", rest @ ..] = words.as_slice()
+            && !matches!(rest, [] | ["."] | ["./"])
+        {
+            break;
+        }
+        if !selects_other_packages(step) {
+            root.push(step);
+        }
+    }
+    root
+}
+
+/// Follow nested scripts and lifecycle hooks. Coverage only counts steps in
+/// this package, while safety checks must inspect all reachable steps.
+fn reached_scripts(
+    scripts: &Scripts,
+    command: &str,
+    select: fn(&str) -> Vec<&str>,
+) -> BTreeSet<String> {
+    let mut reached = BTreeSet::new();
+    let mut pending = vec![command.to_owned()];
+    while let Some(command) = pending.pop() {
+        let steps = select(&command);
+        for name in scripts.keys().filter(|name| {
+            steps
+                .iter()
+                .any(|step| config::command_invokes_script(step, name))
+        }) {
+            for name in [format!("pre{name}"), name.clone(), format!("post{name}")] {
+                if let Some(next) = scripts.get(&name).and_then(Value::as_str)
+                    && reached.insert(name)
+                {
+                    pending.push(next.to_owned());
+                }
+            }
+        }
+    }
+    reached
 }
 
 /// Whether the command runs a script in every workspace package.
@@ -550,30 +680,8 @@ fn fans_out(command: &str) -> bool {
     })
 }
 
-/// The scripts that `command` runs, directly or through other scripts and their
-/// lifecycle hooks.
-fn reached_scripts(scripts: &Scripts, command: &str) -> BTreeSet<String> {
-    let mut reached = BTreeSet::new();
-    let mut pending = vec![command.to_owned()];
-    while let Some(command) = pending.pop() {
-        for name in scripts
-            .keys()
-            .filter(|name| config::command_invokes_script(&command, name))
-        {
-            for name in [format!("pre{name}"), name.clone(), format!("post{name}")] {
-                if let Some(next) = scripts.get(&name).and_then(Value::as_str)
-                    && reached.insert(name)
-                {
-                    pending.push(next.to_owned());
-                }
-            }
-        }
-    }
-    reached
-}
-
 fn reached_commands(scripts: &Scripts, command: &str) -> Vec<String> {
-    reached_scripts(scripts, command)
+    reached_scripts(scripts, command, |line| vec![line])
         .iter()
         .filter_map(|name| scripts.get(name)?.as_str().map(str::to_owned))
         .collect()
@@ -960,6 +1068,191 @@ mod tests {
             config.tasks["auto-browser"].depends_on,
             ["auto-build-apps-site"]
         );
+    }
+
+    fn task(command: &str, args: &[&str], directory: Option<&str>) -> TaskConfig {
+        TaskConfig {
+            command: PathBuf::from(command),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            working_directory: directory.map(PathBuf::from),
+            ..TaskConfig::default()
+        }
+    }
+
+    fn discovered_with(
+        files: &[(&str, &str)],
+        tasks: Vec<(&str, TaskConfig)>,
+    ) -> (Vec<String>, Config) {
+        let directory = repository(files);
+        let mut config = Config::default();
+        for (id, task) in tasks {
+            config.tasks.insert(id.to_owned(), task);
+        }
+        let added = discover(&Project::discover(directory.path()).unwrap(), &mut config);
+        (added, config)
+    }
+
+    #[test]
+    fn browser_tests_depend_on_the_configured_task_that_runs_a_member_build() {
+        let files = [
+            (
+                "package.json",
+                r#"{"workspaces": ["apps/*"], "scripts": {"test:e2e": "playwright test"}}"#,
+            ),
+            (
+                "apps/site/package.json",
+                r#"{"scripts": {"build": "astro build"}}"#,
+            ),
+        ];
+        let site_build = || task("npm", &["run", "build"], Some("apps/site"));
+        let (added, config) = discovered_with(
+            &files,
+            vec![
+                ("site-build", site_build()),
+                // Not a build that discovery found, so it is not a dependency.
+                ("auto-build-legacy", task("node", &["legacy.js"], None)),
+            ],
+        );
+        assert_eq!(added, ["auto-browser"]);
+        assert_eq!(config.tasks["auto-browser"].depends_on, ["site-build"]);
+
+        // A disabled override never counts, but another enabled task still does.
+        let mut disabled = site_build();
+        disabled.enabled = false;
+        let (added, config) = discovered_with(
+            &files,
+            vec![
+                ("auto-build-apps-site", disabled.clone()),
+                ("site-build", site_build()),
+            ],
+        );
+        assert_eq!(added, ["auto-browser"]);
+        assert_eq!(config.tasks["auto-browser"].depends_on, ["site-build"]);
+
+        let (added, config) = discovered_with(
+            &files,
+            vec![
+                ("auto-build-apps-site", disabled.clone()),
+                ("site-build", disabled),
+            ],
+        );
+        assert_eq!(added, ["auto-browser"]);
+        assert!(config.tasks["auto-browser"].depends_on.is_empty());
+
+        // A task in another directory does not run this member's build.
+        let (added, config) = discovered_with(
+            &files,
+            vec![(
+                "other-build",
+                task("npm", &["run", "build"], Some("apps/other")),
+            )],
+        );
+        assert_eq!(added, ["auto-build-apps-site", "auto-browser"]);
+        assert_eq!(
+            config.tasks["auto-browser"].depends_on,
+            ["auto-build-apps-site"]
+        );
+    }
+
+    #[test]
+    fn workspace_root_flags_are_not_watch_flags() {
+        let (added, _) = discovered(&[
+            (
+                "package.json",
+                r#"{"scripts": {"test": "pnpm -w run unit", "unit": "vitest run"}}"#,
+            ),
+            ("pnpm-lock.yaml", ""),
+        ]);
+        assert_eq!(added, ["auto-test"]);
+
+        let (added, _) = discovered(&[(
+            "package.json",
+            r#"{"scripts": {"test": "pnpm -w run unit", "unit": "vitest -w"}}"#,
+        )]);
+        assert!(added.is_empty(), "{added:?}");
+
+        for command in [
+            "CI=1 pnpm -w run unit",
+            "npm -w app run test",
+            "yarn -W run unit",
+        ] {
+            assert!(!unsuitable(command), "{command}");
+        }
+        for command in [
+            "vitest -w",
+            "jest --watch",
+            "pnpm run unit -w",
+            "pnpm -w exec vitest -w",
+            "pnpm -w run dev",
+            "tsc -w && pnpm -w run unit",
+        ] {
+            assert!(unsuitable(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_select_other_packages_do_not_run_root_scripts() {
+        let scripts = scripts_of(&serde_json::json!({"scripts": {
+            "test": "vitest run",
+            "verify": "pnpm --filter frontend run test",
+            "nested": "pnpm run verify",
+            "root": "pnpm -w run test",
+            "moved": "cd apps/site && pnpm run test",
+            "here": "cd . && pnpm run test",
+        }}));
+        let test = task("pnpm", &["run", "test"], None);
+        for args in [
+            &["--filter", "frontend", "run", "test"][..],
+            &["--filter=frontend", "run", "test"],
+            &["-F", "frontend", "run", "test"],
+            &["-r", "run", "test"],
+            &["-C", "apps/site", "run", "test"],
+            &["--dir=apps/site", "run", "test"],
+            &["run", "verify"],
+            &["run", "nested"],
+            &["run", "moved"],
+        ] {
+            assert!(
+                !covers(&scripts, &task("pnpm", args, None), &test),
+                "{args:?}"
+            );
+        }
+        for (command, args) in [
+            ("npm", &["-w", "frontend", "run", "test"][..]),
+            ("npm", &["run", "test", "--workspace=frontend"][..]),
+            ("npm", &["--prefix", "apps/site", "run", "test"][..]),
+            ("yarn", &["workspace", "frontend", "run", "test"][..]),
+            ("yarn", &["--cwd", "apps/site", "run", "test"][..]),
+        ] {
+            assert!(
+                !covers(&scripts, &task(command, args, None), &test),
+                "{args:?}"
+            );
+        }
+        for args in [
+            &["run", "root"][..],
+            &["-w", "run", "test"],
+            &["run", "here"],
+        ] {
+            assert!(
+                covers(&scripts, &task("pnpm", args, None), &test),
+                "{args:?}"
+            );
+        }
+
+        let (added, _) = discovered(&[
+            (
+                "package.json",
+                r#"{"scripts": {"verify": "pnpm --filter frontend run test", "test": "vitest run"}}"#,
+            ),
+            ("pnpm-workspace.yaml", "packages:\n  - apps/*\n"),
+            ("pnpm-lock.yaml", ""),
+            (
+                "apps/frontend/package.json",
+                r#"{"scripts": {"test": "vitest run"}}"#,
+            ),
+        ]);
+        assert_eq!(added, ["auto-check", "auto-test"]);
     }
 
     #[test]
