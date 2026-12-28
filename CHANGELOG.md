@@ -21,6 +21,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Shorten hooks with `uses: pawl-changed`, `uses: commit-check` and `uses: whitespace-check`. The compact configuration preview recognizes matching hooks and wraps long path lists across fewer lines.
 
+- Group release and deployment paths on one line. Use `replace_all` to sync every version match in one or more files, and `worker: true` or `open_next: true` to deploy from the repository root.
+
 ### Patch Changes
 
 - Use the pinned TypeScript 7.1.2 compiler for GitHub Action checks even when another compiler is on PATH. Keep the TypeScript 6 API available to the bundler.

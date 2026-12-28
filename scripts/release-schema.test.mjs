@@ -59,6 +59,35 @@ test("the configuration schema accepts documented release sections", () => {
   }
 });
 
+test("release and deployment paths accept one level of groups", () => {
+  const config = (paths) => ({ release: { packages: { app: { version, paths } } } });
+  const deploy = (paths) => ({
+    deploy: { shared: paths, ignore: paths, targets: { web: { package: "web", inputs: paths } } },
+  });
+  for (const make of [config, deploy]) {
+    assert.equal(validateConfig(make(["src", ["a", "b"]])), true);
+    for (const paths of [[[]], [[""]], [[1]], [[["a"]]]]) {
+      assert.equal(validateConfig(make(paths)), false);
+    }
+  }
+});
+
+test("replace_all accepts a file or files and excludes conflicting selectors", () => {
+  const valid = (rule) => validateConfig({ release: { packages: { app: { version, sync: [rule] } } } });
+  const one = { file: "README.md", replace_all: "v{version}" };
+  assert.equal(valid(one), true);
+  assert.equal(valid({ files: ["a.md", "b.md"], replace_all: "v{version}" }), true);
+  for (const extra of [
+    { every: false },
+    { pattern: "v{version}" },
+    { pointer: "/version" },
+    { files: ["a"] },
+    { replace_all: "" },
+  ]) {
+    assert.equal(valid({ ...one, ...extra }), false);
+  }
+});
+
 test("compact tasks follow the same schema with or without a base policy", () => {
   for (const base of [{}, { extends: "team" }]) {
     assert.equal(validateConfig({ ...base, tasks: { verify: ["make", "test"], "auto-cargo-test": "off" } }), true);

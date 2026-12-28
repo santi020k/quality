@@ -1762,3 +1762,26 @@ esac
         assert!(forced(&["pr"]).contains("Opened"));
     }
 }
+
+#[test]
+fn replace_all_syncs_every_match_in_each_named_file() {
+    let directory = fixture();
+    let root = directory.path();
+    write(
+        root,
+        "quality.yml",
+        r#"release:
+  packages:
+    app:
+      version: app/package.json
+      sync:
+        - {files: [README.md, guide.md], replace_all: 'app@v{version}'}
+"#,
+    );
+    write(root, "app/package.json", r#"{"version":"1.2.0"}"#);
+    write(root, "guide.md", "app@v1.0.0 and app@v1.0.0\n");
+    succeeds(root, &["sync"]);
+    succeeds(root, &["sync", "--check"]);
+    assert_eq!(read(root, "README.md"), "Use app@v1.2.0 or app@v1.2.0.\n");
+    assert_eq!(read(root, "guide.md"), "app@v1.2.0 and app@v1.2.0\n");
+}
