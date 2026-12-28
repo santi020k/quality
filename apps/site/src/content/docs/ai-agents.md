@@ -153,6 +153,12 @@ exclude: |
   !dist/install.sh
 ```
 
+As in `.gitignore`, a pattern without a slash, such as `fixtures`, matches a file
+or folder with that name at any depth. A pattern with a leading or inner slash,
+such as `/docs` or `apps/site/public/og/`, matches from the repository root. A
+trailing slash matches only folders, `**` spans folders, and lines starting with
+`#` are comments. Paths with spaces work as written.
+
 The model can't read files the PR doesn't change, so the provider also receives
 the names of the files in the head commit, one folder at a time. The folders of
 changed files and their parent folders come first. The list takes about a tenth
