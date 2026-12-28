@@ -1116,6 +1116,135 @@ fn compact_preview_writes_true_only_for_exact_generated_root_steps() {
 }
 
 #[test]
+fn compact_preview_shortens_only_exact_same_origin_checks() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let target = |id: &str, check: &str| {
+        format!(
+            "    {id}:\n      inputs: [{id}]\n      steps: [{{command: wrangler, args: [deploy]}}]\n      revision_file: {id}/release.json\n      check:\n{check}"
+        )
+    };
+    let revision = "        revision_url: https://example.com/release.json\n";
+    let original = [
+        "version: 1\ndeploy:\n  targets:\n".to_owned(),
+        target(
+            "paths",
+            &format!("        urls: ['https://example.com/', 'https://example.com/docs/?a=1']\n{revision}"),
+        ),
+        target("marker", revision),
+        // Near misses keep the long form.
+        target(
+            "other",
+            &format!("        urls: ['https://example.com/', 'https://other.example/']\n{revision}"),
+        ),
+        target(
+            "sibling",
+            &format!("        urls: ['https://example.com.evil/']\n{revision}"),
+        ),
+        target(
+            "double",
+            &format!("        urls: ['https://example.com//docs']\n{revision}"),
+        ),
+        "    nomarker:\n      inputs: [nomarker]\n      steps: [{command: wrangler, args: [deploy]}]\n      check:\n        urls: ['https://example.com/', 'https://example.com/docs/']\n".to_owned(),
+    ]
+    .concat();
+    write(root, "quality.yml", &original);
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let short = preview();
+    let preview_yaml: Value = yaml_serde::from_str(&short).unwrap();
+    let targets = &preview_yaml["deploy"]["targets"];
+    let url = "https://example.com/release.json";
+    assert_eq!(targets["paths"]["revision_url"], url, "{short}");
+    assert_eq!(
+        targets["paths"]["check"],
+        serde_json::json!(["/", "/docs/?a=1"]),
+        "{short}"
+    );
+    assert_eq!(targets["marker"]["revision_url"], url, "{short}");
+    assert!(targets["marker"].get("check").is_none(), "{short}");
+    assert_eq!(
+        targets["nomarker"]["check"]["origin"],
+        "https://example.com"
+    );
+    for id in ["other", "sibling", "double"] {
+        assert!(targets[id]["check"].is_object(), "{id} changed in {short}");
+        assert!(
+            targets[id].get("revision_url").is_none(),
+            "{id} changed in {short}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("quality.yml")).unwrap(),
+        original
+    );
+    // The preview loads to the same configuration and is already as short as it gets.
+    write(root, "quality.yml", &short);
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}
+
+#[test]
+fn target_revision_url_keeps_the_marker_requirements_of_the_long_form() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let load = |fields: &str| {
+        write(
+            root,
+            "quality.yml",
+            &format!(
+                "version: 1\ndeploy:\n  targets:\n    docs:\n      inputs: [manual]\n      steps: [[wrangler, deploy]]\n{fields}"
+            ),
+        );
+        Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
+            .arg("--root")
+            .arg(root)
+            .args(["config", "show", "--format", "json"])
+            .output()
+            .unwrap()
+    };
+    let revision = "      revision_url: https://docs.test/release.json\n";
+    let long = load(
+        "      revision_file: dist/release.json\n      check:\n        urls: ['https://docs.test/']\n        revision_url: https://docs.test/release.json\n",
+    );
+    assert!(long.status.success(), "{long:?}");
+    let short = load(&format!(
+        "      revision_file: dist/release.json\n{revision}      check: [/]\n"
+    ));
+    assert!(short.status.success(), "{short:?}");
+    assert_eq!(short.stdout, long.stdout);
+    for fields in [
+        revision.to_owned(),
+        format!("{revision}      check: [/]\n"),
+        format!(
+            "{revision}      external_revision: true\n      revision_file: dist/release.json\n"
+        ),
+        format!(
+            "{revision}      revision_file: dist/release.json\n      check: {{urls: ['https://docs.test/']}}\n"
+        ),
+        "      revision_file: dist/release.json\n      check: [/]\n".to_owned(),
+    ] {
+        let output = load(&fields);
+        assert!(!output.status.success(), "{fields} loaded: {output:?}");
+    }
+    let external = load(&format!("{revision}      external_revision: true\n"));
+    assert!(external.status.success(), "{external:?}");
+}
+
+#[test]
 fn compact_deploy_syntax_preserves_the_plan_and_detects_changed_arguments() {
     let repository = fixture();
     let root = repository.path();

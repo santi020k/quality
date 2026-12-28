@@ -18,6 +18,23 @@ assert.ok(validateReport);
 
 const version = { file: "package.json" };
 
+test("compact release settings reject conflicting fields", () => {
+  const tag = { name: "v{version}", title: "App {version}", major: true };
+  const cargo = { cargo_version: ["Cargo.toml", "alias/Cargo.toml"] };
+  const valid = (fields) => validateConfig({ version: 1, release: { packages: { app: { version, ...fields } } } });
+  assert.equal(valid({ tag, sync: [cargo] }), true, JSON.stringify(validateConfig.errors));
+  for (const fields of [
+    { tag, title: "Duplicate" },
+    { tag, major_tag: false },
+    { tag: { major: true } },
+    { tag: { name: "invalid" } },
+    { sync: [{ cargo_version: [] }] },
+    { sync: [{ ...cargo, pattern: "{version}" }] },
+  ]) {
+    assert.equal(valid(fields), false, JSON.stringify(fields));
+  }
+});
+
 test("the configuration schema accepts documented release sections", () => {
   for (const release of [
     { packages: { app: { version } } },

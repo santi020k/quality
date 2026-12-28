@@ -23,6 +23,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Group release and deployment paths on one line. Use `replace_all` to sync every version match in one or more files, and `worker: true` or `open_next: true` to deploy from the repository root.
 
+- Group release tag settings under `tag`, sync matching Cargo manifests with `cargo_version`, and list deploy check paths relative to the host of `revision_url`.
+
 ### Patch Changes
 
 - Use the pinned TypeScript 7.1.2 compiler for GitHub Action checks even when another compiler is on PATH. Keep the TypeScript 6 API available to the bundler.
