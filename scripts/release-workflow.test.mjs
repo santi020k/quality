@@ -333,6 +333,28 @@ for (const [version, latest, tag] of [
   });
 }
 
+test("npm 12 dist-tags inside a one-element array still name the latest version", (t) => {
+  for (const [version, latest, tag] of [
+    ["4.8.0", "4.7.0", "latest"],
+    ["4.6.1", "4.7.0", "release-4.6"],
+  ]) {
+    const { result, published } = publishToNpm(t, version, { distTags: JSON.stringify([{ latest }]) });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.equal(published.length, npmPackages.length);
+    assert.equal(published.at(-1), publishCommand("quality", version, tag));
+  }
+});
+
+test("npm 12 version lists as a flat array find what npm has", (t) => {
+  const missing = publishToNpm(t, "4.8.0", { latest: "4.7.0", versions: '["0.0.0","4.6.0","4.7.0"]' });
+  assert.equal(missing.result.status, 0, missing.result.stderr + missing.result.stdout);
+  assert.equal(missing.published.length, npmPackages.length);
+
+  const present = publishToNpm(t, "4.7.0", { latest: "4.7.0", versions: '["0.0.0","4.7.0"]' });
+  assert.equal(present.result.status, 0, present.result.stderr + present.result.stdout);
+  assert.deepEqual(present.published, []);
+});
+
 test("prerelease tags never ask npm for its latest version", (t) => {
   for (const [version, tag] of [
     ["4.1.0-rc.1", "rc"],
@@ -364,6 +386,19 @@ test("an unreadable or unclear npm latest version stops a stable release before 
     '{"latest":"04.0.0"}',
     '{"latest":"3.0.0"} {"latest":"4.1.0"}',
     '["4.1.0"]',
+    "[]",
+    "[{}]",
+    "[null]",
+    "[[]]",
+    '[[{"latest":"4.0.0"}]]',
+    '[{"latest":"4.0.0"},{"latest":"4.1.0"}]',
+    '[{"latest":"4.0.0"}] [{"latest":"4.0.0"}]',
+    '[{"latest":"4.1.0-rc.1"}]',
+    '[{"latest":"04.0.0"}]',
+    '[{"latest":4}]',
+    '[{"next":"4.1.0-0"}]',
+    "null",
+    '"4.0.0"',
   ]) {
     const { result, published } = publishToNpm(t, "4.0.1", { distTags });
     assert.notEqual(result.status, 0, distTags);
