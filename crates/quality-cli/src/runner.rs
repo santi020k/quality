@@ -1544,17 +1544,22 @@ fn collect_invocations(
     invocations.extend(config.tasks.iter().filter_map(|(id, task_config)| {
         tools::task_invocation(id, task_config, project, operation, changes)
     }));
-    if let Some(path) = preset_path {
+    let cached_path = config
+        .inherited
+        .as_ref()
+        .and_then(|preset| preset.cached.as_ref());
+    if let Some(path) = cached_path {
         for spec in invocations
             .iter_mut()
             .filter_map(|invocation| invocation.cache.as_mut())
         {
-            let relative = path.to_string_lossy().replace('\\', "/");
             if path.starts_with("node_modules") {
-                // Git ignores installed dependencies. Hash this exact file instead.
-                spec.config_files.push(relative);
+                // Git ignores installed dependencies. Hash this exact file instead,
+                // at its verified path, because pnpm links the package directory.
+                spec.config_files
+                    .push(path.to_string_lossy().replace('\\', "/"));
             } else {
-                spec.inputs.push(relative);
+                spec.inputs.push(path.to_string_lossy().replace('\\', "/"));
             }
         }
     }

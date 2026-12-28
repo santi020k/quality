@@ -17,6 +17,9 @@ pub(crate) struct Inherited {
     pub reference: String,
     /// The preset file, relative to the repository.
     pub source: Option<PathBuf>,
+    /// The verified preset file without links, relative to the canonical
+    /// repository, for cache keys. pnpm links `source`'s package directory.
+    pub cached: Option<PathBuf>,
     /// The preset's settings as written, without `version`.
     pub base: Value,
 }
@@ -90,8 +93,9 @@ pub(crate) fn package(reference: &str) -> Result<Option<&str>> {
 /// Reads and checks the preset that `reference` names.
 pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
     let installed = package(reference)?;
-    let (source, text) = match reference {
+    let (source, cached, text) = match reference {
         name if is_bundled(name) => (
+            None,
             None,
             include_str!("../templates/santi020k-v1.yml").to_owned(),
         ),
@@ -131,7 +135,8 @@ pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
                 metadata.is_file() && metadata.len() <= MAX_BYTES,
                 "expected a YAML file up to {MAX_BYTES} bytes"
             );
-            (Some(relative), fs::read_to_string(file)?)
+            let cached = file.strip_prefix(&root)?.to_path_buf();
+            (Some(relative), Some(cached), fs::read_to_string(file)?)
         }
     };
     let shown = reference;
@@ -161,6 +166,7 @@ pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
     Ok(Inherited {
         reference: reference.to_owned(),
         source,
+        cached,
         base,
     })
 }
