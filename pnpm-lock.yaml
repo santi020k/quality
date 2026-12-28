@@ -194,6 +194,9 @@ importers:
       '@biomejs/biome':
         specifier: 2.6.12
         version: 2.6.12
+      '@quality/cli':
+        specifier: workspace:*
+        version: link:crates/quality-cli
       '@santi020k/commitprompt':
         specifier: 2.1.0
         version: 2.1.0

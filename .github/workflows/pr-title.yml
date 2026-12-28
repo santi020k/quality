@@ -17,15 +17,15 @@ jobs:
   title:
     name: Lint PR title
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
     steps:
-      # The commit rules live in these files. They come from the base branch, so a pull
-      # request cannot loosen the rules for its own title, and no code from it runs.
-      # quality.yml is left out: the published release rejects settings newer than itself,
-      # so keep commit rules out of it (scripts/setup-pnpm-action.test.mjs checks this).
+      # Quality checks its own titles with the Quality built from the base revision: the commit
+      # rules and the CLI both come from already merged code, so a pull request cannot loosen the
+      # rules for its own title, and no code from it is built or run. Building the base also keeps
+      # this repository on its in-development release instead of an older published one.
       - name: Resolve the pull request base revision
         id: policy
         if: >-
@@ -54,32 +54,29 @@ jobs:
         with:
           ref: ${{ steps.policy.outputs.base }}
           persist-credentials: false
-          sparse-checkout: |
-            /package.json
-            /.commitlintrc*
-          sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         if: >-
           !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
-        with:
-          node-version: 24
       # The squash commit takes the title, so it follows the same rules as `quality commit check`
-      # in the commit-msg hook. The latest published 4.x checks it, because this job builds
-      # nothing. Every 4.x release has `commit check --message`. An exact version would break
-      # the release pull request, which names a version npm does not have yet.
+      # in the commit-msg hook. No build cache is restored, so only base sources reach the binary.
       - name: Validate pull request title
         if: >-
           !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
         shell: bash
         env:
+          BASE: ${{ steps.policy.outputs.base }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           ENCODED_TITLE: ${{ steps.policy.outputs.title }}
         run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$BASE" ]] || exit 1
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             PR_TITLE=$(printf '%s' "$ENCODED_TITLE" | base64 --decode)
           fi
+          [[ -n "$PR_TITLE" ]] || exit 1
+          cargo build --locked --quiet --package quality
           # `--message=` keeps a title that starts with "-" from being read as an option.
-          if ! npm exec --yes --package @santi020k/quality@4 -- quality commit check --message="$PR_TITLE"; then
+          if ! target/debug/quality commit check --message="$PR_TITLE"; then
             echo "::error::Use a Conventional Commit title, for example: feat: add repository-aware checks"
             exit 1
           fi
