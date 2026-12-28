@@ -81,6 +81,7 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
             &["verify:quality", "verify", "validate", "check"],
             "check",
         )
+        && !unsafe_in_members(&scripts, &members, script)
     {
         let task = script_task(
             manager,
@@ -143,15 +144,7 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
     }
     for (kind, label, names) in KINDS {
         if let Some(script) = usable_script(&scripts, names, kind) {
-            let workspace_wide = reached_commands(&scripts, &run(script))
-                .iter()
-                .any(|command| fans_out(command));
-            // A workspace command runs each member's script of the same name.
-            if workspace_wide
-                && members.iter().any(|(_, member)| {
-                    member.contains_key(script) && usable_script(member, &[script], kind).is_none()
-                })
-            {
+            if unsafe_in_members(&scripts, &members, script) {
                 continue;
             }
             let task = script_task(
@@ -181,14 +174,18 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
         }
     }
     for &(id, names) in CONDITIONAL {
-        let Some(script) = usable_script(&scripts, names, id) else {
+        let browser = id == "auto-browser";
+        let kind = if browser { "test" } else { "audit" };
+        let Some(script) = usable_script(&scripts, names, kind) else {
             continue;
         };
-        let browser = id == "auto-browser";
+        if unsafe_in_members(&scripts, &members, script) {
+            continue;
+        }
         let mut task = script_task(
             manager,
             script,
-            if browser { "test" } else { "audit" },
+            kind,
             format!("{manager} run {script}"),
             None,
         );
@@ -432,13 +429,52 @@ fn usable_script<'a>(scripts: &Scripts, names: &[&'a str], kind: &str) -> Option
         !placeholder(command)
             && !runs_quality_through(scripts, name)
             && !reached.iter().any(|command| unsuitable(command))
-            && (kind != "lint"
-                || !reached.iter().any(|command| {
-                    ADAPTED
-                        .iter()
-                        .any(|tool| crate::tools::command_mentions(command, tool))
-                }))
+            && (kind != "lint" || !adapted_only(scripts, &reached))
     })
+}
+
+/// Whether every step of the reached commands runs an adapted tool or another
+/// package script, so `eslint . && node scripts/check.mjs` still runs its own check.
+fn adapted_only(scripts: &Scripts, reached: &[String]) -> bool {
+    let mut adapted = false;
+    let covered = reached
+        .iter()
+        .flat_map(|command| command.split([';', '&', '|', '\n']))
+        .map(str::trim)
+        .filter(|step| !step.is_empty())
+        .all(|step| {
+            if ADAPTED
+                .iter()
+                .any(|tool| crate::tools::command_mentions(step, tool))
+            {
+                adapted = true;
+                return true;
+            }
+            scripts
+                .keys()
+                .any(|name| config::command_invokes_script(step, name))
+        });
+    covered && adapted
+}
+
+/// Whether a workspace command reached from `script` runs a member script that
+/// is not safe to run, such as `pnpm -r run test` reaching `node --watch tests.js`.
+fn unsafe_in_members(scripts: &Scripts, members: &[(String, Scripts)], script: &str) -> bool {
+    reached_commands(scripts, &run(script))
+        .iter()
+        .flat_map(|command| command.split([';', '&', '|', '\n']))
+        .filter(|step| fans_out(step))
+        .any(|step| {
+            // Workspace runners also accept shorthand and comma-separated targets.
+            tokens(step)
+                .flat_map(|token| token.split(','))
+                .any(|target| {
+                    members.iter().any(|(_, member)| {
+                        member.contains_key(target)
+                            && usable_script(member, &[target], "check").is_none()
+                    })
+                })
+        })
 }
 
 /// Whether running the script starts Quality, which would check the repository again.
@@ -846,6 +882,38 @@ mod tests {
                 r#"{"scripts": {"test": "pnpm quality", "quality": "quality check"}}"#,
             ),
         ]);
+        assert!(added.is_empty(), "{added:?}");
+    }
+
+    #[test]
+    fn workspace_guard_follows_the_scripts_each_command_targets() {
+        let (added, _) = discovered(&[
+            (
+                "package.json",
+                r#"{"scripts": {"verify": "pnpm -r run test", "test:e2e": "pnpm --filter site run e2e"}}"#,
+            ),
+            ("pnpm-workspace.yaml", "packages:\n  - apps/*\n"),
+            ("pnpm-lock.yaml", ""),
+            (
+                "apps/site/package.json",
+                r#"{"scripts": {"test": "pnpm run unit", "unit": "node --watch tests.js", "e2e": "astro dev"}}"#,
+            ),
+        ]);
+        assert!(added.is_empty(), "{added:?}");
+    }
+
+    #[test]
+    fn a_lint_script_with_its_own_checks_is_kept() {
+        let (added, _) = discovered(&[(
+            "package.json",
+            r#"{"scripts": {"lint": "eslint . && node scripts/check-contracts.mjs"}}"#,
+        )]);
+        assert_eq!(added, ["auto-lint"]);
+
+        let (added, _) = discovered(&[(
+            "package.json",
+            r#"{"scripts": {"lint": "run-s lint:*", "lint:js": "eslint .", "lint:css": "prettier --check ."}}"#,
+        )]);
         assert!(added.is_empty(), "{added:?}");
     }
 
