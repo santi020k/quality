@@ -3,7 +3,9 @@
 //!
 //! - A command entry (task, hook step, release step, deploy step) may write
 //!   `run: [program, arg, ...]` instead of `command` and `args`.
-//! - A tool may be the scalar `required`, `reported`, or `off`.
+//! - A task or step may be the bare list `[program, arg, ...]`, which means
+//!   the same as a step with only `run`.
+//! - A task may be `off` to set `enabled: false`. A tool may be the scalar `required`, `reported`, or `off`.
 //! - A release package `version` and each `sync` item may be a file path.
 //! - A deploy target may write `worker: <directory>` for a single `wrangler deploy` step.
 
@@ -22,8 +24,10 @@ pub(crate) fn expand(value: &mut Value) -> Result<()> {
     }
     if let Some(tasks) = root.get_mut(key("tasks")).and_then(Value::as_mapping_mut) {
         for (id, task) in tasks.iter_mut() {
-            if let Some(task) = task.as_mapping_mut() {
-                expand_run(task, &format!("task `{}`", name(id)))?;
+            if task.as_str() == Some("off") {
+                *task = Value::Mapping(Mapping::from_iter([(key("enabled"), Value::Bool(false))]));
+            } else {
+                expand_command(task, &format!("task `{}`", name(id)))?;
             }
         }
     }
@@ -84,15 +88,19 @@ fn expand_steps(steps: &mut Value, label: &str) -> Result<()> {
         return Ok(());
     };
     for (index, step) in steps.iter_mut().enumerate() {
-        if let Some(step) = step.as_mapping_mut() {
-            expand_run(step, &format!("step {} in {label}", index + 1))?;
-        }
+        expand_command(step, &format!("step {} in {label}", index + 1))?;
     }
     Ok(())
 }
 
-/// Replaces `run: [program, args...]` with `command` and `args`.
-fn expand_run(entry: &mut Mapping, label: &str) -> Result<()> {
+/// Both list forms use the same validation and replace inherited arguments.
+fn expand_command(value: &mut Value, label: &str) -> Result<()> {
+    if value.is_sequence() {
+        *value = Value::Mapping(Mapping::from_iter([(key("run"), std::mem::take(value))]));
+    }
+    let Some(entry) = value.as_mapping_mut() else {
+        bail!("{label} must be a mapping or a list such as [pnpm, lint]");
+    };
     let Some(run) = entry.shift_remove("run") else {
         return Ok(());
     };
@@ -102,21 +110,15 @@ fn expand_run(entry: &mut Mapping, label: &str) -> Result<()> {
     let Value::Sequence(items) = run else {
         bail!("`run` for {label} must be a list such as [pnpm, run, test]");
     };
-    let mut words = Vec::with_capacity(items.len());
-    for item in items {
-        match item {
-            Value::String(word) => words.push(word),
-            _ => bail!("`run` for {label} must list only strings"),
-        }
+    if !items.iter().all(Value::is_string) {
+        bail!("`run` for {label} must list only strings");
     }
-    let mut words = words.into_iter();
-    let Some(command) = words.next().filter(|command| !command.is_empty()) else {
+    let mut words = items.into_iter();
+    let Some(command) = words.next().filter(|word| word.as_str() != Some("")) else {
         bail!("`run` for {label} must start with a command");
     };
-    entry.insert(key("command"), Value::String(command));
-    let args: Vec<Value> = words.map(Value::String).collect();
-    // A one-word command also replaces arguments from an inherited task.
-    entry.insert(key("args"), Value::Sequence(args));
+    entry.insert(key("command"), command);
+    entry.insert(key("args"), Value::Sequence(words.collect()));
     Ok(())
 }
 
@@ -310,6 +312,53 @@ mod tests {
             error("hooks:\n  pre-push:\n    steps:\n      - run: []\n")
                 .contains("step 1 in hook `pre-push`")
         );
+    }
+
+    #[test]
+    fn bare_lists_are_run_only_hook_and_release_steps() {
+        let bare = "hooks:\n  pre-commit: [[pnpm, lint], {name: Test, run: [pnpm, test]}]\n  pre-push:\n    expose_push_range: true\n    steps: [[cargo]]\n\
+             release:\n  before_publish: [[pnpm, build, '--', 'a b']]\n  after_version: [[pnpm, install]]\n";
+        let run = "hooks:\n  pre-commit: [{run: [pnpm, lint]}, {name: Test, run: [pnpm, test]}]\n  pre-push:\n    expose_push_range: true\n    steps: [{run: [cargo]}]\n\
+             release:\n  before_publish: [{run: [pnpm, build, '--', 'a b']}]\n  after_version: [{run: [pnpm, install]}]\n";
+        assert_eq!(expanded(bare).unwrap(), expanded(run).unwrap());
+        same(
+            "hooks:\n  pre-commit: [[pnpm, lint]]\n",
+            "hooks:\n  pre-commit:\n    steps:\n      - command: pnpm\n        args: [lint]\n",
+        );
+    }
+
+    #[test]
+    fn bare_steps_reject_malformed_lists() {
+        let hook = "step 1 in hook `pre-push`";
+        for (steps, message) in [
+            ("[[]]", format!("{hook} must start with a command")),
+            ("[['']]", format!("{hook} must start with a command")),
+            ("[[pnpm, 1]]", format!("{hook} must list only strings")),
+            ("[[pnpm, [lint]]]", format!("{hook} must list only strings")),
+            (
+                "[pnpm, lint]",
+                format!("{hook} must be a mapping or a list"),
+            ),
+            ("['pnpm lint']", "must be a mapping or a list".to_owned()),
+        ] {
+            let error = error(&format!("hooks:\n  pre-push: {steps}\n"));
+            assert!(error.contains(&message), "{message} missing from {error}");
+        }
+        assert!(
+            error("release:\n  after_version: [[pnpm], [7]]\n")
+                .contains("step 2 in release `after_version` must list only strings")
+        );
+    }
+
+    #[test]
+    fn task_and_deploy_lists_use_the_same_argument_rules() {
+        same(
+            "tasks: {verify: [make], lint: off}\ndeploy: {targets: {web: {steps: [[wrangler, deploy]]}}}",
+            "tasks: {verify: {command: make, args: []}, lint: {enabled: false}}\ndeploy: {targets: {web: {steps: [{command: wrangler, args: [deploy]}]}}}",
+        );
+        for invalid in ["[]", "[true]", "[make, 1]", "make test"] {
+            assert!(expanded(&format!("tasks: {{verify: {invalid}}}")).is_err());
+        }
     }
 
     #[test]

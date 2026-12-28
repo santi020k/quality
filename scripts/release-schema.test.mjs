@@ -59,6 +59,30 @@ test("the configuration schema accepts documented release sections", () => {
   }
 });
 
+test("compact tasks follow the same schema with or without a base policy", () => {
+  for (const base of [{}, { extends: "team" }]) {
+    assert.equal(validateConfig({ ...base, tasks: { verify: ["make", "test"], "auto-cargo-test": "off" } }), true);
+    for (const verify of [[], [true], "make test", false, ["make", 1]]) {
+      assert.equal(validateConfig({ ...base, tasks: { verify } }), false);
+    }
+  }
+});
+
+test("hook and release steps accept literal argument lists alongside named commands", () => {
+  const named = { name: "Build", run: ["make", "build"] };
+  for (const step of [["make"], ["pnpm", "run", "verify", "true", ""]]) {
+    const config = {
+      hooks: { "pre-push": [step, named], "pre-commit": { steps: [step] } },
+      release: { packages: { app: { version } }, after_version: [step], before_publish: [step] },
+    };
+    assert.equal(validateConfig(config), true, JSON.stringify(validateConfig.errors));
+  }
+  for (const step of [[], ["make", false], ["pnpm", 1], "make build"]) {
+    assert.equal(validateConfig({ hooks: { "pre-push": [step] } }), false);
+    assert.equal(validateConfig({ release: { packages: { app: { version } }, after_version: [step] } }), false);
+  }
+});
+
 test("the configuration schema rejects invalid release sections", () => {
   for (const release of [
     {},

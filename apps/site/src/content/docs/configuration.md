@@ -78,19 +78,19 @@ tools:
   actionlint: required
   astro-check: reported
 tasks:
-  verify:
-    run: [pnpm, run, verify]
+  verify: [pnpm, run, verify]
+  auto-cargo-test: off
 hooks:
   pre-push:
     - uses: frozen-lockfile
-    - run: [pnpm, run, verify]
+    - [pnpm, run, verify]
 release:
   packages:
     web:
       version: package.json
       sync: [apps/web/package.json]
   after_version:
-    - run: [pnpm, install, --lockfile-only]
+    - [pnpm, install, --lockfile-only]
 deploy:
   targets:
     web:
@@ -103,10 +103,16 @@ deploy:
         revision_url: /release.json
 ```
 
-- `run` takes an executable followed by literal string arguments. Quote numbers
-  and booleans. No shell interprets the list. Use either `run` or `command`
-  and `args` in an entry. Keep environment variables, parsers, dependencies
-  and working directories alongside it.
+- Write a task or a hook, release or deployment step as a list of strings.
+  The first word names the executable. Quality passes the remaining strings
+  literally, without a shell. Quote numbers and booleans. Each step needs its
+  own list, even for a single command like `- [make]`.
+- Use `run: [pnpm, run, verify]` alongside settings like `env`, `parser` or
+  `working_directory`. The expanded `command` and `args` form also works.
+  Both list forms replace inherited arguments, even when the list contains
+  only the executable.
+- Set a task to `off` to disable it. This sets only `enabled: false` and
+  keeps other settings inherited from a preset.
 - `required` enables a tool and requires it. `reported` also sets `check: false`.
   Use it when a task already runs that analyzer. `off` sets `enabled: false`.
 - A hook may list its steps directly. Keep the `steps` key when the hook

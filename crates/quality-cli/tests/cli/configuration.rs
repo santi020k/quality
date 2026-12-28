@@ -457,6 +457,7 @@ tasks:
     args: [run, verify, '--', 'a,b', 'x:y', 'true', '1', '', '$HOME']
     required: true
     parser: generic
+  skip: {enabled: false}
   build:
     command: pnpm
     args: [run, build]
@@ -468,6 +469,7 @@ hooks:
       - command: pnpm
         args: [run, verify]
         env: {CI: 'true'}
+      - run: [make, verify, --, 'one long argument that keeps this step on multiple lines in the compact preview without losing any spaces']
 release:
   repository: example/project
   packages:
@@ -480,6 +482,11 @@ release:
       args: [install, --lockfile-only]
 deploy:
   targets:
+    docs:
+      inputs: [docs]
+      steps:
+        - command: make
+          args: [publish]
     web:
       inputs: [apps/web]
       revision_file: apps/web/dist/release.json
@@ -508,6 +515,11 @@ deploy:
     let short = preview();
     for snippet in [
         "actionlint: required",
+        "verify: [pnpm, run, verify",
+        "skip: off",
+        "- [make, publish]",
+        "- [pnpm, install, --lockfile-only]",
+        "- run:\n        - make",
         "run: [pnpm",
         "worker: apps/web",
         "origin: https://example.com",
@@ -533,7 +545,7 @@ fn compact_commands_replace_inherited_arguments_even_when_empty() {
     .unwrap();
     fs::write(
         dir.path().join("quality.yml"),
-        "extends: ./base.yml\ntasks:\n  lint:\n    run: [make]\n",
+        "extends: ./base.yml\ntasks:\n  lint: [make]\n",
     )
     .unwrap();
     let result = quality(dir.path(), &["config", "show", "--format", "json"]);

@@ -12,6 +12,9 @@ fn entries(value: Option<&mut Value>) -> impl Iterator<Item = (&Value, &mut Valu
         .flat_map(|map| map.iter_mut())
 }
 
+/// The widest line the preview writes on its own, including indentation.
+const WIDTH: usize = 104;
+
 fn steps(value: Option<&mut Value>) {
     if let Some(items) = value.and_then(Value::as_sequence_mut) {
         items.iter_mut().for_each(command);
@@ -145,7 +148,15 @@ pub(crate) fn render(mut policy: Value, base: &Value) -> Result<String> {
                 map.shift_remove("parser");
             }
         }
-        command(task);
+        if task.as_mapping().is_some_and(|m| m.len() == 1) && task["enabled"] == Value::Bool(false)
+        {
+            *task = "off".into();
+        } else {
+            command(task);
+            if task.as_mapping().is_some_and(|m| m.len() == 1) && task["run"].is_sequence() {
+                *task = std::mem::take(&mut task["run"]);
+            }
+        }
     }
     for (_, hook) in entries(policy.get_mut("hooks")) {
         steps(hook.get_mut("steps"));
@@ -236,7 +247,7 @@ fn block(value: &Value, indent: usize) -> Result<String> {
             let key = scalar(key)?;
             if let Some(short) = inline(child)?
                 && (!(child.is_mapping() || child.is_sequence())
-                    || indent + key.len() + short.len() <= 104)
+                    || indent + key.len() + 2 + short.len() <= WIDTH)
                 && (!child.is_mapping()
                     || indent > 0
                     || child.as_mapping().is_some_and(|m| m.is_empty()))
@@ -248,9 +259,16 @@ fn block(value: &Value, indent: usize) -> Result<String> {
         }
     } else if let Some(items) = value.as_sequence() {
         for item in items {
-            if item.as_mapping().is_some_and(|m| m.len() > 1)
-                && let Some(short) = inline(item)?
-                && indent + short.len() <= 104
+            // Keep the run key for long steps. Other nested lists (such as
+            // release groups) are data and must never acquire a run key.
+            let candidate = match item.as_mapping() {
+                Some(map) if map.len() == 1 => map.get("run"),
+                _ => Some(item),
+            };
+            if let Some(value) = candidate
+                && (value.is_sequence() || value.is_mapping())
+                && let Some(short) = inline(value)?
+                && indent + 2 + short.len() <= WIDTH
             {
                 lines.push(format!("- {short}"));
             } else if item.as_str().is_some_and(|s| s.contains('\n')) {

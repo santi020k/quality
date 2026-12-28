@@ -23,6 +23,7 @@ test("the configuration schema accepts documented deploy sections", () => {
   for (const deploy of [
     { targets: { web: { package: "@app/web" } } },
     { targets: { docs: { inputs: ["manual"], steps } } },
+    { targets: { docs: { inputs: ["manual"], steps: [["wrangler", "deploy"]] } } },
     { targets: { web: { package: "a", check: { urls: ["https://example.com/"] } } } },
     { targets: { web: { package: "a", check, revision_file: "dist/release.json" } } },
     { targets: { web: { package: "a", check, external_revision: true } } },
