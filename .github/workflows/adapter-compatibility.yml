@@ -84,7 +84,8 @@ jobs:
         run: |
           mkdir -p compatibility/python
           printf '%s\n' 'value = "quality"' > compatibility/python/app.py
-          target/debug/quality --root compatibility/python preset apply recommended --only python --install
+          target/debug/quality --root compatibility/python preset apply recommended --only python
+          target/debug/quality --root compatibility/python preset setup --install
       - name: Run real Python adapter
         run: target/debug/quality --root compatibility/python check --require-checks
 
@@ -102,7 +103,8 @@ jobs:
           cargo build --locked --package quality
           mkdir -p compatibility/swift
           printf '%s\n' 'struct Example {}' > compatibility/swift/Example.swift
-          target/debug/quality --root compatibility/swift preset apply recommended --only swift --install
+          target/debug/quality --root compatibility/swift preset apply recommended --only swift
+          target/debug/quality --root compatibility/swift preset setup --install
           target/debug/quality --root compatibility/swift format
       - name: Run real Swift adapters
         run: target/debug/quality --root compatibility/swift check --require-checks

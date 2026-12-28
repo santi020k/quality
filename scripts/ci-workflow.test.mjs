@@ -179,6 +179,18 @@ test("every declared impact input still exists", () => {
   for (const path of inputs) assert.ok(existsSync(resolve(repository, path)), path);
 });
 
+test("non-JavaScript fixtures install their preset tools before running adapters", () => {
+  const jobs = workflowJobs(read(".github/workflows/adapter-compatibility.yml"));
+  for (const id of ["python", "swift"]) {
+    const command = `target/debug/quality --root compatibility/${id}`;
+    const apply = jobs[id].indexOf(`${command} preset apply recommended --only ${id}`);
+    const setup = jobs[id].indexOf(`${command} preset setup --install`);
+    const check = jobs[id].indexOf(`${command} check --require-checks`);
+    assert.ok(apply >= 0 && apply < setup && setup < check, id);
+    if (id === "swift") assert.ok(jobs[id].indexOf(`${command} format`) > setup);
+  }
+});
+
 // --- Incremental PR workflows -------------------------------------------------------------------
 
 const ciPath = ".github/workflows/ci.yml";
