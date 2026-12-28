@@ -18,6 +18,8 @@ use crate::project::Project;
 
 type Scripts = Map<String, Value>;
 
+const BUILD_SCRIPTS: &[&str] = &["build"];
+
 /// The kind of package script a task runs, with the script names that provide it.
 const KINDS: [(&str, &str, &[&str]); 4] = [
     (
@@ -27,7 +29,7 @@ const KINDS: [(&str, &str, &[&str]); 4] = [
     ),
     ("lint", "Lint", &["lint"]),
     ("test", "Tests", &["test", "test:unit", "tests"]),
-    ("build", "Build", &["build"]),
+    ("build", "Build", BUILD_SCRIPTS),
 ];
 
 pub(crate) const CONDITIONAL: &[(&str, &[&str])] = &[
@@ -191,11 +193,19 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
             None,
         );
         if browser {
+            // The root build may run inside another task, such as `auto-check`.
+            let build = usable_script(&scripts, BUILD_SCRIPTS, "build")
+                .map(|script| script_task(manager, script, "build", String::new(), None));
             task.depends_on = config
                 .tasks
                 .iter()
                 .filter(|(id, task)| {
-                    task.enabled && (*id == "auto-build" || id.starts_with("auto-build-"))
+                    task.enabled
+                        && (*id == "auto-build"
+                            || id.starts_with("auto-build-")
+                            || build
+                                .as_ref()
+                                .is_some_and(|build| covers(&scripts, task, build)))
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
@@ -274,12 +284,23 @@ fn insert(
 }
 
 fn covered(config: &Config, scripts: &Scripts, task: &TaskConfig) -> bool {
+    config
+        .tasks
+        .values()
+        .any(|existing| covers(scripts, existing, task))
+}
+
+/// Whether the enabled `existing` task runs `task` in the same directory.
+fn covers(scripts: &Scripts, existing: &TaskConfig, task: &TaskConfig) -> bool {
     let directory = |task: &TaskConfig| {
         task.working_directory
             .as_deref()
             .filter(|path| !matches!(path.to_str(), Some("" | ".")))
             .map(Path::to_path_buf)
     };
+    if !existing.enabled || directory(existing) != directory(task) {
+        return false;
+    }
     let target = command_line(task);
     let target_words = words(&target);
     let script = task
@@ -287,40 +308,74 @@ fn covered(config: &Config, scripts: &Scripts, task: &TaskConfig) -> bool {
         .first()
         .filter(|arg| *arg == "run")
         .and(task.args.get(1));
-    config
-        .tasks
-        .values()
-        .filter(|existing| existing.enabled && directory(existing) == directory(task))
-        .any(|existing| {
-            let line = command_line(existing);
-            if same_command(&words(&line), &target_words) {
-                return true;
+    let line = command_line(existing);
+    if same_command(&words(&line), &target_words) {
+        return true;
+    }
+    // Only the root manifest's scripts are known for comparison.
+    let reached = reached_scripts(scripts, &line);
+    let native = matches!(
+        target_words.first().map(String::as_str),
+        Some("go" | "cargo" | "swift")
+    );
+    match script {
+        Some(script) => reached.contains(script),
+        None => std::iter::once(line.as_str())
+            .chain(
+                reached
+                    .iter()
+                    .filter_map(|name| scripts.get(name)?.as_str()),
+            )
+            .any(|command| {
+                if native {
+                    runs_whole(command, &target_words)
+                } else {
+                    contains_sequence(&words(command), &target_words)
+                }
+            }),
+    }
+}
+
+/// Whether `command` runs the native subcommand of `target` without narrowing it
+/// to fewer packages or targets, so `cargo test -p app` or `go test ./internal/x`
+/// does not cover `cargo test --workspace` or `go test ./...`.
+fn runs_whole(command: &str, target: &[String]) -> bool {
+    let Some(head) = target.get(..2) else {
+        return false;
+    };
+    // Only ignore options known to preserve scope. For example, a bare Cargo
+    // command may use default-members, and a test filter may select just one test.
+    command.split([';', '&', '|', '\n']).any(|step| {
+        let mut args = words(step);
+        if args.len() < 2 || !same_command(&args[..2], head) {
+            return false;
+        }
+        match head[0].as_str() {
+            "cargo" => {
+                let options = [
+                    "--locked",
+                    "--frozen",
+                    "--offline",
+                    "--all-features",
+                    "--release",
+                    "--quiet",
+                    "-q",
+                ];
+                args.retain(|arg| !options.contains(&arg.as_str()));
             }
-            // Only the root manifest's scripts are known for comparison.
-            let reached = reached_scripts(scripts, &line);
-            match script {
-                Some(script) => reached.contains(script),
-                None => std::iter::once(line.as_str())
-                    .chain(
-                        reached
-                            .iter()
-                            .filter_map(|name| scripts.get(name)?.as_str()),
-                    )
-                    .any(|command| {
-                        contains_sequence(
-                            &words(command),
-                            if matches!(
-                                target_words.first().map(String::as_str),
-                                Some("go" | "cargo" | "swift")
-                            ) {
-                                &target_words[..2]
-                            } else {
-                                &target_words
-                            },
-                        )
-                    }),
+            "go" => args.retain(|arg| !matches!(arg.as_str(), "-race" | "-v" | "-count=1")),
+            "swift" => {
+                if let [flag, mode] = &args[2..]
+                    && matches!(flag.as_str(), "-c" | "--configuration")
+                    && matches!(mode.as_str(), "debug" | "release")
+                {
+                    args.truncate(2);
+                }
             }
-        })
+            _ => {}
+        }
+        same_command(&args, target)
+    })
 }
 
 /// Whether two commands match, ignoring the directory of the executable.
@@ -811,6 +866,97 @@ mod tests {
             added,
             ["auto-test", "auto-build-apps-mobile-client", "auto-pytest"]
         );
+    }
+
+    #[test]
+    fn browser_tests_depend_on_the_task_that_runs_the_build() {
+        let (added, config) = discovered(&[(
+            "package.json",
+            r#"{"scripts": {"verify": "npm test && npm run build", "test": "jest", "build": "tsc", "test:browser": "playwright test"}}"#,
+        )]);
+        assert_eq!(added, ["auto-check", "auto-browser"]);
+        assert_eq!(config.tasks["auto-browser"].depends_on, ["auto-check"]);
+
+        let (added, config) = discovered(&[
+            (
+                "package.json",
+                r#"{"workspaces": ["apps/*"], "scripts": {"test:e2e": "playwright test"}}"#,
+            ),
+            (
+                "apps/site/package.json",
+                r#"{"scripts": {"build": "astro build"}}"#,
+            ),
+        ]);
+        assert_eq!(added, ["auto-build-apps-site", "auto-browser"]);
+        assert_eq!(
+            config.tasks["auto-browser"].depends_on,
+            ["auto-build-apps-site"]
+        );
+    }
+
+    #[test]
+    fn scoped_native_commands_do_not_cover_whole_repository_tasks() {
+        let (added, _) = discovered(&[
+            (
+                "package.json",
+                r#"{"scripts": {"test": "cargo test -p frontend && go test ./internal/foo"}}"#,
+            ),
+            ("Cargo.toml", "[workspace]\n"),
+            ("go.mod", "module demo\n"),
+        ]);
+        assert_eq!(
+            added,
+            [
+                "auto-test",
+                "auto-cargo-test",
+                "auto-cargo-build",
+                "auto-go-vet",
+                "auto-go-test",
+                "auto-go-build"
+            ]
+        );
+
+        let (added, _) = discovered(&[
+            (
+                "package.json",
+                r#"{"scripts": {"test": "cargo test --workspace --all-features && go test -race ./... && swift build && swift test --filter Unit"}}"#,
+            ),
+            ("Cargo.toml", "[workspace]\n"),
+            ("go.mod", "module demo\n"),
+            ("Package.swift", ""),
+            ("Tests/a.swift", ""),
+        ]);
+        assert_eq!(
+            added,
+            [
+                "auto-test",
+                "auto-cargo-build",
+                "auto-go-vet",
+                "auto-go-build",
+                "auto-swift-test"
+            ]
+        );
+    }
+
+    #[test]
+    fn native_coverage_rejects_narrowing_flags_and_prefixes() {
+        let cargo = words("cargo test --workspace");
+        let go = words("go test ./...");
+        let swift = words("swift build");
+        assert!(!runs_whole("cargo test", &cargo));
+        assert!(!runs_whole("cargo test --workspace --lib", &cargo));
+        assert!(!runs_whole("cargo test --workspace -- filter", &cargo));
+        assert!(runs_whole("cargo test --workspace --locked", &cargo));
+        assert!(!runs_whole("cargo test --package=frontend", &cargo));
+        assert!(!runs_whole("cargo test -pfrontend", &cargo));
+        assert!(!runs_whole("cargo test --workspace --exclude app", &cargo));
+        assert!(!runs_whole("cargo testing", &cargo));
+        assert!(runs_whole("go test -count=1 ./...", &go));
+        assert!(!runs_whole("go test", &go));
+        assert!(!runs_whole("go test ./internal/...", &go));
+        assert!(runs_whole("swift build -c release", &swift));
+        assert!(!runs_whole("swift build --product App", &swift));
+        assert!(!runs_whole("swift build-tool", &swift));
     }
 
     #[test]
