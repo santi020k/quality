@@ -7,11 +7,11 @@ description: Every Quality CLI command, from init and check to hooks, release, a
 ## `quality migrate`
 
 Run `quality migrate` with Quality 5 before changing a 4.x pin.
-The audit checks the pin, configuration, `custom` adapters, deploy markers, Knip,
-incremental CI, managed hook launchers and `santi020k/quality` workflow pins.
-It previews by default, leaves repository files untouched and works even with an
-invalid pin. `quality migrate --write` applies the conversions it can make, such
-as moving `custom` adapters to `tasks`.
+The audit checks the pin, configuration, custom adapters, deploy markers, Knip,
+incremental CI, managed hook launchers, root npm dependencies and scripts,
+and `santi020k/quality` workflow pins and inputs. It previews by default and
+works even with an invalid pin. Use `quality migrate --write` to convert
+`custom` adapters into tasks.
 Use `--format json` for automation. Exit code 1 means there are actions to
 take. Review items need a manual check even when the exit code is 0.
 
@@ -167,18 +167,21 @@ quality check --fail-level error
 quality check --strict
 quality check --fail-fast
 quality check --jobs 4 --timeout-seconds 120
+quality check --jobs 2 --job-budget 6
 quality check --max-output-bytes 1048576
-quality check --require-checks
+quality check --strict --require-checks
 quality check --only eslint --only astro-check
 quality check --exclude cargo-clippy
 ```
 
-`--sarif PATH` writes a SARIF 2.1.0 log next to the console output. `format` and
-`fix` accept it too.
+`--sarif PATH` writes a SARIF 2.1.0 log alongside the console output.
+`format` and `fix` accept it too. Use `--job-budget` to cap the worker budget
+that analyzers share with nested Cargo, Turbo and Vitest runs. See
+[worker counts](/configuration/#control-diagnostics-and-worker-counts).
 
 `--report-level` controls which diagnostics are displayed and written to SARIF. `--fail-level` independently controls which severities fail the command.
 Both default to `warning`. A diagnostic at or above `--fail-level` fails the
-command even when its analyzer exits successfully. `--strict` shows and fails on
+command even when its analyzer exits successfully. `--strict` conflicts with both flags. It shows and fails on
 every diagnostic, including information, and on a missing analyzer or truncated
 result.
 
@@ -276,6 +279,18 @@ already use the same IDs. `--format json` prints the plan and its result as JSON
 When the plan contains direct commands, keep the original gate if they rely on
 its package-script environment, such as `npm_lifecycle_event`.
 
+## `quality tasks presets`
+
+```sh
+quality tasks presets                 # List tasks and hook steps that match a preset
+quality tasks presets --format json
+quality tasks presets --write         # Name the preset in quality.yml, keeping overrides
+```
+
+Finds tasks and hook steps that run exactly what a `uses` preset runs. Without
+`--write`, nothing changes. See
+[task and hook presets](https://github.com/santi020k/quality/blob/main/docs/ecosystem-presets.md).
+
 ## `quality format`
 
 Apply configured formatters:
@@ -318,7 +333,17 @@ quality baseline create --max-output-bytes 4194304 --timeout-seconds 120
 A task whose `depends_on` prerequisite fails with findings the baseline records
 still runs, so its own findings are recorded too, and later checks treat that
 prerequisite as passed. Creation is refused when a task could not run or did not
-report complete file findings.
+report complete file findings. Use `--output PATH` to write somewhere other than
+the configured baseline.
+
+After an analyzer renames rules, verify the renames against fresh findings:
+
+```bash
+quality baseline migrate --tool unused-code          # Dry run
+quality baseline migrate --tool unused-code --write  # Replace the baseline
+```
+
+See [baselines](/changed-files-and-baselines/) for details.
 
 ## `quality completions`
 
@@ -352,9 +377,14 @@ quality hooks status --format json
 quality hooks uninstall
 ```
 
-When the project installs `@santi020k/quality`, the launchers and their steps use
-that version from `node_modules/.bin`. Otherwise they use `quality` from your
-`PATH`. Run `quality hooks install` again to update launchers from 4.6.0 or older.
+By default, a pinned launcher looks for an exact match in the project’s
+untracked `node_modules/.bin/quality`, the per-user version cache and then
+`PATH` entries outside the checkout. If no exact match exists, it prefers
+a newer release. See [pinning the CLI](/local-ci/#pin-the-project-cli).
+`quality hooks status` warns about launchers written by an older release. Run
+`quality hooks install` once with Quality 5 to update them; it reports each one as
+`Updated` and removes a leftover managed `pre-pull` launcher, which Git never runs.
+See [Upgrading Git hooks](https://github.com/santi020k/quality/blob/main/docs/hook-upgrade.md).
 
 Git calls `quality hooks run <event>` through the managed launchers. Hook steps
 run in order, stop at the first failure, report per-step and total wall time,
@@ -465,6 +495,70 @@ status and timing changes. Automatic history omits command output and diagnostic
 [`quality local CI report schema`](/quality-local-ci.schema.json); do not commit
 reports from commands that may print sensitive information. JSON plans follow
 the [`local CI plan schema`](/quality-ci-plan.schema.json).
+
+## `quality ci incremental`
+
+Plan which pull request jobs need to run, enforce the required gate, and test
+the rules offline. These commands need Node.js 20 or later.
+
+```bash
+quality ci incremental plan                          # Select jobs; writes GitHub outputs
+quality ci incremental plan --full                   # Require fresh results for every job
+quality ci incremental gate                          # Validate INCREMENTAL_CI_NEEDS
+quality ci incremental test                          # Built-in examples
+quality ci incremental test --fixtures ci/scenarios.json
+```
+
+`plan` reads `.github/incremental-ci.json` and needs read access to Actions and
+contents. Successful results stay reusable for `maxAgeHours`, from 1 to 168 and
+four by default. See [incremental CI](/github-actions/#test-before-pushing) and
+the [configuration reference](https://github.com/santi020k/quality/blob/main/docs/incremental-ci.md).
+
+## `quality ci readiness`, `ci parity`, `ci diagnose` and `release doctor`
+
+```bash
+quality ci readiness --workflow .github/workflows/ci.yml  # Preview a policy
+quality ci readiness --write                              # Save quality-readiness.json
+quality ci parity                                         # Compare local tools with policy pins
+quality ci parity --evidence jobs.json                    # Against observed CI versions
+quality release doctor --pr 154                           # Check release readiness
+quality ci diagnose --pr 154                              # Failing jobs and rerun commands
+quality ci diagnose --evidence jobs.json --format json
+```
+
+`readiness` generates a policy from workflow definitions. Review its notes for
+conditional jobs and runtime names. If discovery omits a workflow, select
+workflows explicitly with repeated `--workflow` flags before writing.
+Add `--force` with `--write` to replace a policy. `--pr` reads the pull request through the authenticated GitHub CLI.
+`--policy PATH` selects another policy file. These reports never run checks or
+change a pull request. Exit code 1 means blocking findings, 2 an input or
+collection error. See
+[release readiness](https://github.com/santi020k/quality/blob/main/docs/release-readiness.md).
+
+## `quality release validate` and `quality ci flaky`
+
+```bash
+(
+  out=$(mktemp -d) || exit 1
+  result=0
+  quality release validate --full --repeat 2 --environment linux-x64-node22 \
+    --history "$out/history.json" || result=$?
+  quality ci flaky --history "$out/history.json" --format json || result=1
+  exit "$result"
+)
+```
+
+Use a fresh history path outside the checkout for each run. To select only
+affected checks, replace `--full` with `--base "$LAST_VALIDATED"`, where
+`LAST_VALIDATED` names the last successful ancestor on this branch.
+
+`release validate` runs the checks from `quality-validation.json` on a clean
+commit, repeats each selected check up to 10 times, and records every test
+attempt. A failure always fails the run, and command timeouts are recorded.
+`ci flaky` finds tests with both passing and failing attempts on the same
+revision and environment, and reports infrastructure causes separately.
+See
+[continuous validation](https://github.com/santi020k/quality/blob/main/docs/continuous-validation.md).
 
 ## `quality impact run`
 
@@ -579,8 +673,25 @@ Every command accepts a repeatable `--target` and an `--environment`, which defa
 same time, and `--jobs` limits how many. `--no-record` leaves the history unchanged, so
 the next run deploys the same targets again.
 
+`run --require-revision-check` refuses to deploy a selected target without a
+production revision check.
+
 `build` and `run` exit `1` when a build or a target fails. Invalid configuration and
 failed GitHub requests exit `2`. `quality check` never runs any of these commands.
+
+Supporting commands:
+
+```bash
+quality deploy migrate                   # Preview revision marker conversions for Quality 5
+quality deploy migrate --write           # Convert recognized steps to revision_file
+quality deploy artifact create dist      # Bind a built site to this revision and run
+quality deploy artifact verify dist      # Verify it before deploying in another job
+quality deploy history today.jsonl       # Summarize phase timings and repeated work
+quality deploy cache-key --dependency wrangler --importer .  # Key a deploy tool cache
+```
+
+See [migrate revision checks](/deployments/#migrate-revision-checks-to-quality-5)
+and the [deployments guide](/deployments/) for each one.
 
 ## `quality ci github`
 
@@ -655,6 +766,13 @@ The adoption report includes readiness state, detected adapters, generated
 tasks, the exact IDs of missing toolchains, invalid configurations, and created
 files for every repository. Pretty output prints missing IDs below the affected
 repository, while JSON exposes them through `missing_toolchains`.
+
+Find identical package scripts, script files and workflows across the
+repositories, with suggested shared replacements:
+
+```bash
+quality --root ~/Projects repositories duplicates --format json
+```
 
 ## `quality stack`
 

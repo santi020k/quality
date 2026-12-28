@@ -140,8 +140,11 @@ no persisted application-data migration.
 The required "Affected checks" job plans the pull request from its base commit,
 installs Chromium only when the plan selects `site-browser`, then runs the plan
 and uploads it with its results. Manual runs and release branches pass `--full`,
-which covers every part of `pnpm validate` and the browser suite. Pre-push and
-the Release workflow keep running `pnpm validate` itself.
+which covers every part of `pnpm validate` and the browser suite. Pre-push runs
+`pnpm validate`. The Release workflow runs `pnpm run validate:release` alongside
+the native builds. The Linux x64 job supplies the locked release build of the
+CLI and smoke-tests its archive. Both registry publishers require that job
+and all the other validation steps to pass.
 
 The `rust` node's tests build into `target/tests`. Every Cargo command deletes
 and links `target/debug/quality` again, even when nothing changed, and the

@@ -33,8 +33,9 @@ also works with your existing tools.
 [Issues](https://github.com/santi020k/quality/issues) ·
 [Contributing](CONTRIBUTING.md)
 
-> Status: stable. The CLI, configuration, reports, and Action follow the documented
-> [compatibility policy](https://quality.santi020k.com/compatibility/).
+> This branch documents Quality 5. Before using a versioned example, check
+> [published releases](https://github.com/santi020k/quality/releases) for the
+> matching tag. For an earlier version, open the README at that release’s tag.
 
 [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 
@@ -203,6 +204,8 @@ quality ci plan        # Compare PR workflow steps with the local pre-push gate
 quality ci local       # Run and time the local pre-push gate
 quality ci history     # Inspect retained metadata-only runs
 quality ci compare     # Compare recent runs with matching executed steps
+quality ci incremental test # Test incremental CI rules offline (Node.js 20+)
+quality ci readiness   # Preview a readiness policy from your workflows
 quality hooks install   # Install the Git hooks declared in quality.yml
 quality hooks status    # Verify that every configured hook is installed
 quality commit check --since origin/main # Check commit messages without Node.js
@@ -248,8 +251,10 @@ The text preview shows each executable, argument list, and working directory.
 uses the same invocation builder as execution, including workspace scope,
 configuration changes, and tasks. A preview does not verify
 installed tools or prove that checks pass; use `quality doctor` and a real run.
-`--explain` implies `--dry-run`. A preview prints text with `--format pretty`,
-the default, or a plan with `--format json`, and cannot write `--sarif`.
+A preview defaults to text. Use `--dry-run --format pretty` explicitly or
+`--dry-run --format json` for a machine-readable plan. Use `--dry-run --github-output`
+to write the selection to `GITHUB_OUTPUT`. A preview cannot write `--sarif`.
+`--explain` implies `--dry-run` and conflicts with `--format`.
 
 Select adapters by ID for focused local or CI runs. Flags can be repeated or
 receive comma-separated IDs, and work with `check`, `format`, and `fix`:
@@ -696,9 +701,15 @@ sensitive data.
 Quality enforces project pins. Write the version shown by
 `quality --version` without the `quality ` prefix to `.quality-version` in the
 selected project root.
-A mismatch stops before checks run and prints the exact
-checksum-verified installation command on macOS and Linux or the matching
-Windows release location, keeping hooks reproducible across a team.
+By default, on a mismatch Quality looks for the pinned release in the project's
+installed `@santi020k/quality` package and in the per-user cache at
+`$QUALITY_HOME/versions/<pin>`. Set `QUALITY_PIN_RESOLUTION=cache` to use only the
+cache, or `off` to disable this lookup. When no matching binary exists, a newer
+release of the same major version runs with a warning. Hooks accept any newer
+release with a warning. Other mismatches stop
+before checks run and print the exact checksum-verified installation command on
+macOS and Linux or the matching Windows release location, keeping hooks
+reproducible across a team. See [the local CLI notes](docs/local-cli.md).
 
 Local execution is an early feedback gate, not proof of the GitHub environment.
 Hosted actions, secrets, permissions, services, deployments, releases, and the

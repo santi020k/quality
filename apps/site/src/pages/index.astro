@@ -1,5 +1,5 @@
 ---
-import { CodeTabs, Icon } from "@santi020k/lumen-astro";
+import { CodeTabs, DotField, Icon, MotionToggle } from "@santi020k/lumen-astro";
 import CompanionWorkflow from "../components/CompanionWorkflow.astro";
 import ExampleRun from "../components/ExampleRun.astro";
 import RunReplay from "../components/RunReplay.astro";
@@ -54,8 +54,12 @@ const guides = [
 				</div>
 			</div>
 			<div class="demo-panel">
+				<DotField backdrop calm density="high" interactive={false} speed={0.5} />
 				<ExampleRun />
-				<a class="demo-link" href="/changed-files-and-baselines/">How changed-file checks work <Icon name="arrow-right" decorative /></a>
+				<div class="demo-foot">
+					<a class="demo-link" href="/changed-files-and-baselines/">How changed-file checks work <Icon name="arrow-right" decorative /></a>
+					<MotionToggle class="demo-motion" />
+				</div>
 			</div>
 		</section>
 		<section class="spread" aria-labelledby="quickstart-title">
@@ -102,8 +106,12 @@ const guides = [
 	.upgrade { color: hsl(var(--brand)); }
 	.upgrade:hover { color: hsl(var(--ink)); }
 	.home :global(svg) { width: 1.1rem; height: 1.1rem; }
-	.demo-panel { min-width: 0; padding: clamp(.75rem, 2vw, 1.75rem) clamp(.75rem, 2vw, 1.75rem) .5rem; background-color: hsl(var(--brand-soft)); background-image: radial-gradient(hsl(var(--brand) / .22) .8px, transparent .9px); background-size: 12px 12px; border: 1px solid hsl(var(--line)); border-radius: 1.5rem; }
-	.demo-link { display: flex; gap: .7rem; align-items: center; justify-content: space-between; margin-top: .5rem; padding: .5rem .25rem; min-height: 44px; color: hsl(var(--ink)); font-size: .84rem; font-weight: 600; text-decoration: none; }
+	/* The dots drift slowly behind the terminal and keep clear of it; with reduced motion they hold still, and without JavaScript they stay a CSS lattice. */
+	.demo-panel { position: relative; isolation: isolate; min-width: 0; padding: clamp(.75rem, 2vw, 1.75rem) clamp(.75rem, 2vw, 1.75rem) .5rem; background-color: hsl(var(--brand-soft)); border: 1px solid hsl(var(--line)); border-radius: 1.5rem; }
+	@media (scripting: none) { .demo-foot :global(.demo-motion) { display: none; } }
+	.demo-foot { display: flex; gap: .5rem; align-items: center; margin-top: .5rem; }
+	.demo-foot :global(.demo-motion) { border-color: hsl(var(--line)); background: hsl(var(--surface)); }
+	.demo-link { flex: 1; display: flex; gap: .7rem; align-items: center; justify-content: space-between; padding: .5rem .25rem; min-height: 44px; color: hsl(var(--ink)); font-size: .84rem; font-weight: 600; text-decoration: none; }
 	.demo-link:hover { text-decoration: underline; text-underline-offset: .25em; }
 	.spread, .guides { border-top: 1px solid hsl(var(--line)); padding-block: clamp(2.5rem, 5vw, 4.7rem); }
 	/* The companion card already ends in a border. */

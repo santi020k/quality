@@ -6,6 +6,12 @@ description: Install Quality and run the first repository check.
 
 ## Install Quality
 
+These examples target Quality 5. Unpinned installs use the latest published
+release. Check [available releases](https://github.com/santi020k/quality/releases)
+before pinning a version, then run `quality --version` to verify the installation.
+If your project still uses 4.x, follow the [upgrade guide](/upgrading-to-quality-5/)
+before changing its pin.
+
 Quality is one native binary for Apple Silicon and Intel macOS, ARM64 and
 x86-64 Linux with glibc, and x86-64 Windows. Install it with
 [npm](#in-a-javascript-project) in a JavaScript project, with the installer
@@ -127,14 +133,11 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-When the active CLI is older, or belongs to another major version, Quality
-stops before executing project commands. It prints the checksum-verified
-installation command on macOS and Linux and the matching archive and checksum
-location on Windows. A newer release of the same major version runs with a
-warning that shows how to update the pin, so you can inspect and upgrade a
-project with the newer CLI. Hooks accept any newer release with that warning,
-so a merge or the commit that updates the pin is not blocked. Older binaries
-ignore this file. A nested project selected with `--root` needs its own pin.
+On a mismatch, Quality 5 looks for the exact version locally. It checks the
+project’s npm install, then the per-user cache. It never downloads a missing
+version. See [Pin the project CLI](/local-ci/#pin-the-project-cli) for the
+lookup controls and fallback rules. A nested project selected with `--root`
+needs its own pin.
 
 Quality 5 validates the pin using the same rules as release versions. Remove
 leading zeros from version numbers and numeric prerelease identifiers. For

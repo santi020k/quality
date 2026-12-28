@@ -235,7 +235,7 @@ Keep repository-specific commands, conditions, matrices, credentials and deploym
 gates in the consuming workflow:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@eec1701b98bcc0b76d36af288ee78a0369cd84cc # v1.1.1
+- uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
   with:
     node-version-file: .node-version
 
@@ -269,7 +269,7 @@ reviewed commit, configure the registry without a token, and expose the token on
 to the publishing step:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@eec1701b98bcc0b76d36af288ee78a0369cd84cc # v1.1.1
+- uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
   with:
     node-version: 24
     registry-url: https://registry.npmjs.org
@@ -530,8 +530,13 @@ doesn't pass. Keep independent security requirements in place.
 A changed base, missing evidence, an unknown path or an unavailable Actions API
 can trigger a full run. The plan summary explains each decision. Set the
 Action's `full` input to `true`, or pass `--full` to `plan`, to request a fresh
-run of every job. The planner no longer reads `INCREMENTAL_CI_FULL` and fails
-with guidance when it is set.
+run of every job. Remove `INCREMENTAL_CI_FULL` from the environment. The planner
+rejects any value except an empty string or `false`.
+
+Successful results stay reusable for four hours after their run was created. For
+slow workflows, set `maxAgeHours` to a whole number from 1 to 168, and use
+`ageHours` in offline scenarios to test the cutoff. The planner reads up to 1000
+jobs per earlier run and runs every job when the pages it reads disagree.
 
 ## Cost-aware CI
 

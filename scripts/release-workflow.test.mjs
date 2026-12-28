@@ -295,11 +295,16 @@ test("a failed npm publication stops before @santi020k/quality names the missing
  * just after publishing: until attempt `ready`, it installs the launcher without this runner's
  * binary, and it reuses an install that its cache already has, as npm exec does.
  */
-function installFromNpm(t, ready) {
+function installFromNpm(t, ready, { printed = "quality $VERSION" } = {}) {
   const f = fixture(t);
   const attempts = join(f.directory, "attempts");
+  const sleeps = join(f.directory, "sleeps");
   writeFileSync(attempts, "0");
-  writeFileSync(join(f.bin, "sleep"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(sleeps, "");
+  // Each wait is logged after the attempt count at that moment, so the test sees when it happened.
+  writeFileSync(join(f.bin, "sleep"), '#!/bin/sh\nprintf "%s %s\\n" "$(cat "$ATTEMPTS")" "$1" >> "$SLEEPS"\n', {
+    mode: 0o755,
+  });
   writeFileSync(
     join(f.bin, "npm"),
     [
@@ -311,7 +316,7 @@ function installFromNpm(t, ready) {
       '  mkdir -p "$cache/_npx"; touch "$cache/_npx/launcher"',
       '  echo "@santi020k/quality-linux-x64-gnu is not installed" >&2; exit 1',
       "fi",
-      'echo "quality $VERSION"',
+      `echo "${printed}"`,
       "",
     ].join("\n"),
     { mode: 0o755 },
@@ -319,27 +324,69 @@ function installFromNpm(t, ready) {
   const result = f.run("npm-verify", "Install @santi020k/quality from npm", {
     VERSION: "4.0.0",
     ATTEMPTS: attempts,
+    SLEEPS: sleeps,
     READY: String(ready),
     HOME: f.directory,
     TMPDIR: f.directory,
   });
+  const waits = readFileSync(sleeps, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" ").map(Number));
 
-  return { result, attempts: Number(readFileSync(attempts, "utf8")) };
+  return {
+    result,
+    attempts: Number(readFileSync(attempts, "utf8")),
+    // Each wait as [the attempts made before it, its seconds].
+    waits,
+    seconds: waits.map(([, seconds]) => seconds),
+  };
 }
 
-test("the npm check starts each attempt from an empty cache, so an install without the binary is not reused", (t) => {
-  const { result, attempts } = installFromNpm(t, 3);
+test("the npm check tries at once and starts each attempt from an empty cache", (t) => {
+  const first = installFromNpm(t, 1);
+  assert.equal(first.result.status, 0, first.result.stderr + first.result.stdout);
+  assert.equal(first.attempts, 1);
+  assert.deepEqual(first.waits, [], "The first attempt does not wait.");
 
+  // An install without the binary would be reused from the cache if the attempts shared one.
+  const { result, attempts, waits } = installFromNpm(t, 3);
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.equal(attempts, 3);
+  assert.deepEqual(waits, [
+    [1, 1],
+    [2, 2],
+  ]);
 });
 
-test("the npm check fails after 30 attempts if npm never installs the package", (t) => {
-  const { result, attempts } = installFromNpm(t, 100);
+test("the npm check retries for at least 300 seconds in short waits and fails without a final wait", (t) => {
+  const { result, attempts, waits, seconds } = installFromNpm(t, 1000);
 
   assert.notEqual(result.status, 0);
-  assert.equal(attempts, 30);
-  assert.match(result.stdout, /::error::npm does not install @santi020k\/quality@4\.0\.0\./);
+  assert.match(result.stdout, /::error::npm does not install @santi020k\/quality@4\.0\.0 after \d+ attempts\./);
+  const total = seconds.reduce((sum, value) => sum + value, 0);
+  assert.ok(total >= 300, `The retries wait ${total} seconds`);
+  assert.ok(total - seconds.at(-1) < 300, "The retries stop once they wait 300 seconds");
+  assert.ok(
+    seconds.every((value) => value >= 1 && value <= 5),
+    seconds.join(" "),
+  );
+  assert.deepEqual(seconds.slice(0, 5), [1, 2, 4, 5, 5]);
+  // One wait between each two attempts, and none after the last.
+  assert.equal(waits.length, attempts - 1);
+  assert.deepEqual(
+    waits.map(([before]) => before),
+    waits.map((_, index) => index + 1),
+  );
+});
+
+test("the npm check fails at once when npm installs another version", (t) => {
+  const { result, attempts, waits } = installFromNpm(t, 1, { printed: "quality 3.9.9" });
+
+  assert.equal(result.status, 1);
+  assert.equal(attempts, 1);
+  assert.deepEqual(waits, []);
+  assert.match(result.stdout, /::error::npm installed @santi020k\/quality@4\.0\.0, but it printed: quality 3\.9\.9/);
 });
 
 test("npm is published and installable before the GitHub release, and only one job can publish it", () => {
@@ -538,6 +585,69 @@ test("the binaries build while the repository is validated, and nothing is publi
   }
   assert.ok(needs("publish").includes("crates-publish"));
   assert.ok(needs("publish").includes("npm-verify"));
+});
+
+test("the Linux native build supplies the locked CLI build required by both publishers", () => {
+  const cli = JSON.parse(readFileSync("crates/quality-cli/package.json", "utf8")).scripts.build;
+  assert.equal(cli, "cargo build --locked --release --package quality");
+  const build = job("build");
+  assert.match(build, /- os: ubuntu-22\.04\n {12}target: x86_64-unknown-linux-gnu\n/);
+  assert.ok(build.includes(`run: ${cli} --target \${{ matrix.target }}\n`));
+  // Both publishers require prepublish-smoke, as checked above.
+  assert.ok(needs("prepublish-smoke").includes("build"));
+  assert.match(job("prepublish-smoke"), /name: release-x86_64-unknown-linux-gnu\n/);
+});
+
+test("only preparation and validation cache dependencies and both remove workspace outputs before saving", () => {
+  const cached = ["prepare", "validate"];
+  for (const [, name] of workflow.split("\njobs:\n")[1].matchAll(/^ {2}([a-z][a-z-]*):\n/gm)) {
+    assert.equal(/actions\/cache|restore-rust-cache|save-rust-cache/.test(job(name)), cached.includes(name), name);
+  }
+  const prepare = job("prepare");
+  for (const part of [
+    "github.job",
+    "runner.os",
+    "runner.arch",
+    "steps.toolchain.outputs.cachekey",
+    "hashFiles('Cargo.lock')",
+  ]) {
+    assert.ok(prepare.includes(part), part);
+  }
+  assert.match(prepare, /target\/debug\/\n {12}target\/tests\/debug\/\n/);
+  const cleanup = runStep("prepare", "Remove workspace output from the Rust cache");
+  assert.match(cleanup, /for dir in target target\/tests/);
+  assert.match(cleanup, /cargo clean --locked --target-dir "\$dir" --package quality --package quality-cli/);
+  for (const name of cached) {
+    const section = job(name);
+    const order = ["id: toolchain", "restore-rust-cache", "prune-rust-cache", "save-rust-cache"].map((step) =>
+      section.indexOf(step),
+    );
+    assert.ok(
+      order.every((index, position) => index > (order[position - 1] ?? -1)),
+      `${name}: ${order}`,
+    );
+  }
+});
+
+test("binary builds check out without history or credentials, and archives upload uncompressed", () => {
+  for (const name of ["build-intel", "build"]) {
+    const checkout = job(name).match(/uses: actions\/checkout@.*\n(?: {8}.*\n)*/)[0];
+    assert.doesNotMatch(checkout, /fetch-depth/, name);
+    assert.match(checkout, /persist-credentials: false/, name);
+  }
+  assert.match(job("package-intel"), /- \*checkout-release\n/);
+  // Release validation reads the history, such as for the migration audit and release notes.
+  assert.match(job("validate"), /uses: actions\/checkout@.*\n {8}with:\n {10}fetch-depth: 0\n/);
+  for (const [name, artifact] of [
+    ["build", `release-\${{ matrix.target }}`],
+    ["npm", "npm-packages"],
+  ]) {
+    const upload = job(name)
+      .split(`name: ${artifact}\n`)[1]
+      .split(/\n {6}- |\n\n/)[0];
+    assert.match(upload, /retention-days: 7\n/, name);
+    assert.match(upload, /compression-level: 0$/m, name);
+  }
 });
 
 test("the released binary publishes itself, and only a verified stable release is promoted", () => {
