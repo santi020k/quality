@@ -65,7 +65,7 @@
         "@santi020k/lumen-elements",
         "@santi020k/lumen-react"
       ],
-      "recommended": "7.0.0"
+      "recommended": "7.1.0"
     },
     {
       "id": "astro-doctor",
