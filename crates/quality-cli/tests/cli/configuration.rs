@@ -422,7 +422,12 @@ fn installed_presets_merge_offline_and_report_the_exact_source() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let path = root.join("quality.yml");
-    for name in ["team-policy", "@team/quality-preset"] {
+    for (reference, requested) in [
+        ("npm:team-policy", "npm:team-policy"),
+        ("@team/quality-preset", "npm:@team/quality-preset"),
+        ("npm:@team/quality-preset", "@team/quality-preset"),
+    ] {
+        let name = reference.strip_prefix("npm:").unwrap_or(reference);
         let package = root.join("node_modules").join(name);
         fs::create_dir_all(&package).unwrap();
         fs::write(
@@ -430,7 +435,6 @@ fn installed_presets_merge_offline_and_report_the_exact_source() {
             "version: 1\ntools:\n  eslint: {enabled: true, required: true}\n",
         )
         .unwrap();
-        let reference = format!("npm:{name}");
         fs::write(
             &path,
             format!("version: 1\nextends: '{reference}'\ntools:\n  eslint: {{required: false}}\n"),
@@ -455,12 +459,14 @@ fn installed_presets_merge_offline_and_report_the_exact_source() {
         );
         assert_eq!(shown["config"]["tools"]["eslint"]["enabled"], true);
         assert_eq!(shown["config"]["tools"]["eslint"]["required"], false);
-        let preview = quality(root, &["config", "simplify", "--extends", &reference]);
+        let preview = quality(root, &["config", "simplify", "--extends", requested]);
         assert!(
             preview.status.success(),
             "{}",
             String::from_utf8_lossy(&preview.stderr)
         );
+        let policy: yaml_serde::Value = yaml_serde::from_slice(&preview.stdout).unwrap();
+        assert_eq!(policy["extends"], requested);
     }
 }
 
@@ -477,6 +483,7 @@ fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
         "santi020k@1",
         "@santi020k/way",
         "@santi020k/way@1",
+        "npm:@santi020k/way",
     ] {
         fs::write(&path, format!("version: 1\nextends: '{name}'\n")).unwrap();
         let result = quality(temp.path(), &["config", "show"]);

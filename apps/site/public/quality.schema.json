@@ -36,7 +36,7 @@
       "default": 1
     },
     "extends": {
-      "description": "A shared policy merged under this file: the bundled `@santi020k/way` preset, an installed package (`npm:@team/quality-preset` reads its root quality.yml), a name under quality-presets/, or a repository-relative .yml/.yaml path. Mappings merge, lists and other values written here replace the preset's. A preset cannot extend another.",
+      "description": "A shared policy merged under this file: the bundled `@santi020k/way` preset, an installed package (`@team/quality-preset` or `npm:@team/quality-preset`, use `npm:` for unscoped packages), a name under quality-presets/, or a repository-relative .yml/.yaml path. Mappings merge, lists and other values written here replace the preset's. A preset cannot extend another.",
       "type": "string",
       "minLength": 1
     },

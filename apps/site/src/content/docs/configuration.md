@@ -89,12 +89,18 @@ In the consuming repository's `quality.yml`, choose that package as the base.
 
 ```yaml
 version: 1
-extends: "npm:@team/quality-preset"
+extends: "@team/quality-preset"
 ```
 
-Quality reads `node_modules/@team/quality-preset/quality.yml`. Unscoped packages
-use the same convention, for example `npm:team-preset`. Use the package manager
-to select the version. Quality never downloads a preset or imports JavaScript.
+Quote scoped names in YAML. Both `"@team/quality-preset"` and
+`"npm:@team/quality-preset"` read `node_modules/@team/quality-preset/quality.yml`.
+Quality reserves `@santi020k/way` for its bundled policy, even with the prefix.
+
+Use `npm:team-preset` for an unscoped package. A bare `team-preset` selects
+`quality-presets/team-preset.yml` in the repository. Paths ending in `.yml`
+or `.yaml` stay local, so keep `npm:` for packages with those endings.
+
+Use the package manager to select the version. Quality never downloads a preset or imports JavaScript.
 Install locked dependencies before running Quality in CI. Missing packages fail
 the check. A pnpm package link must resolve inside the root `node_modules`,
 and the YAML file itself must be a regular file of at most 1 MiB.

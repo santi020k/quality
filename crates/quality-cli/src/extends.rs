@@ -39,7 +39,7 @@ pub(crate) fn reference(local: &Value) -> Result<Option<String>> {
             Ok(Some(reference.clone()))
         }
         Some(_) => bail!(
-            "`extends` must name one preset such as `@santi020k/way`, `npm:@team/preset` or a repository-relative .yml file"
+            "`extends` must name one preset such as `@santi020k/way`, `@team/quality-preset` or a repository-relative .yml file"
         ),
     }
 }
@@ -60,14 +60,25 @@ pub(crate) fn resolve(root: &Path, mut local: Value) -> Result<(Value, Option<In
 pub(crate) fn is_bundled(reference: &str) -> bool {
     matches!(
         reference,
-        "@santi020k/way" | "@santi020k/way@1" | "santi020k" | "santi020k@1"
+        "@santi020k/way" | "@santi020k/way@1" | "santi020k" | "santi020k@1" | "npm:@santi020k/way"
     )
 }
 
 /// Accept only package names. Reject paths, versions, URLs and executable entry points.
 pub(crate) fn package(reference: &str) -> Result<Option<&str>> {
-    let Some(name) = reference.strip_prefix("npm:") else {
+    if is_bundled(reference) {
         return Ok(None);
+    }
+    let name = match reference.strip_prefix("npm:") {
+        Some(name) => name,
+        // Preserve repository YAML paths, including those under a directory such as @team/.
+        None if reference.starts_with('@')
+            && !reference.ends_with(".yml")
+            && !reference.ends_with(".yaml") =>
+        {
+            reference
+        }
+        None => return Ok(None),
     };
     let valid = |part: &str| {
         !part.is_empty()
@@ -85,9 +96,17 @@ pub(crate) fn package(reference: &str) -> Result<Option<&str>> {
     };
     ensure!(
         name.len() <= 214 && valid_name,
-        "expected npm:package or npm:@scope/package, got {reference}"
+        "expected @scope/package, npm:@scope/package or npm:package, got {reference}"
     );
     Ok(Some(name))
+}
+
+/// A preview may switch spellings, but must keep the same source.
+pub(crate) fn same_preset(left: &str, right: &str) -> Result<bool> {
+    if left == right || (is_bundled(left) && is_bundled(right)) {
+        return Ok(true);
+    }
+    Ok(matches!((package(left)?, package(right)?), (Some(a), Some(b)) if a == b))
 }
 
 /// Reads and checks the preset that `reference` names.
@@ -376,6 +395,19 @@ mod tests {
         ] {
             assert!(package(&format!("npm:{name}")).is_err(), "{name}");
         }
+        for name in [
+            "@scope",
+            "@team/../x",
+            "@team/name@1",
+            "@team/a/b",
+            "@santi020k/way@2",
+        ] {
+            assert!(package(name).is_err(), "{name}");
+        }
+        assert_eq!(package("@team/base.yml").unwrap(), None);
+        assert!(!same_preset("team", "npm:team").unwrap());
+        assert!(!same_preset("@team/preset", "npm:@other/preset").unwrap());
+        assert!(load(root, "@team/missing").is_err());
         assert!(load(root, "npm:missing").is_err());
         let dir = root.join("node_modules/team");
         fs::create_dir_all(&dir).unwrap();

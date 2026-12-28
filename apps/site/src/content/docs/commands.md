@@ -124,7 +124,9 @@ quality config simplify --compact --extends @santi020k/way@1
 
 For a [team preset](/configuration/#share-a-preset-through-an-npm-package)
 already installed in the project, preview adoption with
-`quality config simplify --extends npm:@team/quality-preset`.
+`quality config simplify --extends @team/quality-preset`. The `npm:` prefix
+is optional for scoped packages. To preview removing it from an existing
+reference, run the same command and review the printed YAML.
 
 `show` includes automatic checks and hooks. `simplify` removes redundant
 defaults and uses matching task and hook presets. It rejects a

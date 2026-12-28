@@ -325,8 +325,12 @@ fn installed_presets_leave_deployment_history_in_git() {
     let repository = fixture();
     let root = repository.path();
     write(root, ".gitignore", "node_modules/\n");
-    write(root, "node_modules/team/quality.yml", "version: 1\n");
-    let policy = format!("extends: npm:team\n{CONFIG}");
+    write(
+        root,
+        "node_modules/@team/preset/quality.yml",
+        "version: 1\n",
+    );
+    let policy = format!("extends: '@team/preset'\n{CONFIG}");
     write(root, "quality.yml", &policy);
     commit(root, "Adopt an installed policy");
     assert!(ids(root).is_empty());
