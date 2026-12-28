@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-deploy-run.schema.json",
+  "title": "quality deploy build, run, and record reports",
+  "description": "JSON output from quality deploy build, run, and record. Progress and the output of builds and steps go to standard error.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/build"
+    },
+    {
+      "$ref": "#/$defs/run"
+    },
+    {
+      "$ref": "#/$defs/record"
+    }
+  ],
+  "$defs": {
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "ok", "operation", "environment", "head", "selected", "plan"],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Whether the build passed."
+        },
+        "operation": {
+          "const": "build"
+        },
+        "environment": {
+          "$ref": "#/$defs/environment"
+        },
+        "head": {
+          "$ref": "#/$defs/commit"
+        },
+        "selected": {
+          "$ref": "#/$defs/ids",
+          "description": "The targets that need a deployment, which the build covered."
+        },
+        "plan": {
+          "$ref": "#/$defs/plan"
+        }
+      },
+      "description": "quality deploy build --format json"
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "ok",
+        "operation",
+        "environment",
+        "head",
+        "selected",
+        "build",
+        "record",
+        "targets",
+        "pending",
+        "plan"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Whether every selected target was deployed."
+        },
+        "operation": {
+          "const": "run"
+        },
+        "environment": {
+          "$ref": "#/$defs/environment"
+        },
+        "head": {
+          "$ref": "#/$defs/commit"
+        },
+        "selected": {
+          "$ref": "#/$defs/ids"
+        },
+        "build": {
+          "enum": ["none", "prebuilt", "passed", "failed"],
+          "description": "none when nothing needed a deployment, prebuilt with --skip-build, and failed when nothing was deployed."
+        },
+        "record": {
+          "type": "boolean",
+          "description": "Whether each deployment is recorded on GitHub. --no-record turns it off."
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/outcome"
+          }
+        },
+        "pending": {
+          "$ref": "#/$defs/ids",
+          "description": "Selected targets that were not deployed. The next run includes them."
+        },
+        "plan": {
+          "$ref": "#/$defs/plan"
+        }
+      },
+      "description": "quality deploy run --format json"
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "ok", "operation", "environment", "revision", "targets"],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "operation": {
+          "const": "record"
+        },
+        "environment": {
+          "$ref": "#/$defs/environment"
+        },
+        "revision": {
+          "$ref": "#/$defs/commit",
+          "description": "The recorded commit."
+        },
+        "targets": {
+          "$ref": "#/$defs/ids"
+        }
+      },
+      "description": "quality deploy record --format json"
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "status": {
+          "enum": ["deployed", "failed", "skipped"]
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the deployment failed."
+        },
+        "blocked_by": {
+          "$ref": "#/$defs/id",
+          "description": "The target that was not deployed, so this one was skipped."
+        }
+      }
+    },
+    "environment": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]+$"
+    },
+    "ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/id"
+      }
+    },
+    "plan": {
+      "type": "object",
+      "description": "The plan, as quality deploy plan --format json describes it.",
+      "additionalProperties": false,
+      "required": ["schema_version", "environment", "head", "targets", "unused"],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "environment": {
+          "$ref": "#/$defs/environment"
+        },
+        "head": {
+          "$ref": "#/$defs/commit"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/target"
+          }
+        },
+        "unused": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "deploy", "reason"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "deploy": {
+          "type": "boolean"
+        },
+        "reason": {
+          "enum": ["changed", "unchanged", "first-deployment", "base-missing", "superseded", "forced"]
+        },
+        "base": {
+          "$ref": "#/$defs/commit"
+        },
+        "causes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "enum": ["input", "shared", "dependency", "settings"]
+              },
+              "path": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  }
+}

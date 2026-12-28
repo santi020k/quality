@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::step::command_display;
 use super::{
-    LocalCiReport, LocalCiStatus, LocalCiStepResult, REPORT_SCHEMA_VERSION, print_report,
-    write_report,
+    HISTORY_SCHEMA_VERSION, LEGACY_REPORT_SCHEMA_VERSION, LocalCiReport, LocalCiStatus,
+    LocalCiStepResult, REPORT_SCHEMA_VERSION, print_report, write_report,
 };
 use crate::cli::CiOutputFormat;
 use crate::config::Config;
@@ -80,7 +80,11 @@ pub fn retain_report(
             step.command = command_display(configured, &[]);
         }
     }
+    // Keep the private run files readable by Quality 4 when switching branches.
+    // Only the public latest.json and ci show output include the version 2 outcome.
+    retained.schema_version = LEGACY_REPORT_SCHEMA_VERSION;
     let run_path = write_history_report(&directory, &retained)?;
+    retained.schema_version = REPORT_SCHEMA_VERSION;
     write_report(&retained, &directory.join("latest.json"))?;
     prune_history(&directory)?;
     Ok(Some(run_path))
@@ -104,7 +108,7 @@ pub fn print_history(
         CiOutputFormat::Json => println!(
             "{}",
             serde_json::to_string_pretty(&LocalCiHistory {
-                schema_version: REPORT_SCHEMA_VERSION,
+                schema_version: HISTORY_SCHEMA_VERSION,
                 runs: entries,
             })?
         ),
@@ -241,16 +245,22 @@ fn read_history_in(directory: &Path, hook: Option<&str>) -> Result<Vec<StoredRun
                 return Err(error).with_context(|| format!("could not read {}", path.display()));
             }
         };
-        let report: LocalCiReport = serde_json::from_str(&text)
+        let mut report: LocalCiReport = serde_json::from_str(&text)
             .with_context(|| format!("invalid local CI history in {}", path.display()))?;
-        if report.schema_version != REPORT_SCHEMA_VERSION {
+        if report.schema_version != REPORT_SCHEMA_VERSION
+            && report.schema_version != LEGACY_REPORT_SCHEMA_VERSION
+        {
             anyhow::bail!(
-                "unsupported local CI history schema {} in {}; expected {}",
+                "unsupported local CI history schema {} in {}; expected {} or {}",
                 report.schema_version,
                 path.display(),
+                LEGACY_REPORT_SCHEMA_VERSION,
                 REPORT_SCHEMA_VERSION
             );
         }
+        // A run retained before Quality 5 has the same fields; `ok` is derived when it is shown,
+        // so it is shown as the current report version.
+        report.schema_version = REPORT_SCHEMA_VERSION;
         if hook.is_some_and(|selected| selected != report.hook) {
             continue;
         }
@@ -406,7 +416,7 @@ fn compare_runs(base: &StoredRun, head: &StoredRun) -> LocalCiComparison {
     }
     let duration_delta_ms = signed_delta(base.report.duration_ms, head.report.duration_ms);
     LocalCiComparison {
-        schema_version: REPORT_SCHEMA_VERSION,
+        schema_version: HISTORY_SCHEMA_VERSION,
         base: history_entry(&base.id, &base.report),
         head: history_entry(&head.id, &head.report),
         duration_delta_ms,
@@ -894,6 +904,35 @@ mod tests {
         assert_eq!(comparison.steps[0].head_duration_ms, Some(0));
         assert_eq!(comparison.steps[0].duration_delta_ms, None);
         assert_eq!(comparison.steps[1].duration_delta_ms, Some(5));
+    }
+
+    #[test]
+    fn history_reads_runs_retained_before_and_after_the_report_version_change() {
+        let temporary = tempfile::tempdir().unwrap();
+        let legacy = r#"{"schema_version":1,"hook":"pre-commit","started_at_unix_ms":1,"duration_ms":4,"status":"passed","steps":[]}"#;
+        fs::write(temporary.path().join("run-1.json"), legacy).unwrap();
+        write_history_report(temporary.path(), &history_report(2, 5)).unwrap();
+        let unsupported = r#"{"schema_version":3,"hook":"pre-commit","started_at_unix_ms":3,"duration_ms":6,"status":"passed","steps":[]}"#;
+
+        let runs = read_history_in(temporary.path(), None).unwrap();
+
+        assert_eq!(runs.len(), 2);
+        assert!(
+            runs.iter()
+                .all(|run| run.report.schema_version == REPORT_SCHEMA_VERSION)
+        );
+        let shown = serde_json::to_value(runs[1].report.outcome()).unwrap();
+        assert_eq!(shown["schema_version"], 2);
+        assert_eq!(shown["ok"], true);
+        assert_eq!(compare_runs(&runs[1], &runs[0]).schema_version, 1);
+        // The file on disk is left as it was retained.
+        assert!(
+            fs::read_to_string(temporary.path().join("run-1.json"))
+                .unwrap()
+                .contains(r#""schema_version":1"#)
+        );
+        fs::write(temporary.path().join("run-3.json"), unsupported).unwrap();
+        assert!(read_history_in(temporary.path(), None).is_err());
     }
 
     fn history_report(started_at_unix_ms: u128, duration_ms: u128) -> LocalCiReport {

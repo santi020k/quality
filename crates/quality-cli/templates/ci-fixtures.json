@@ -1,0 +1,8 @@
+{
+  "scenarios": [
+    { "name": "unchanged jobs reuse success", "changed": ["docs/help.md"], "run": ["audit"] },
+    { "name": "web only", "changed": ["web/index.html"], "run": ["web", "audit"] },
+    { "name": "retry failed API", "changed": ["docs/help.md"], "failed": ["api"], "run": ["api", "audit"] },
+    { "name": "shared dependency", "changed": ["pnpm-lock.yaml"], "run": ["web", "api", "audit"] }
+  ]
+}

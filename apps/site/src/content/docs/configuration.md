@@ -73,12 +73,42 @@ tasks:
     config_files: [package.json, tsconfig.json, pnpm-lock.yaml]
 ```
 
-Tasks run concurrently with built-in and custom adapters. Set
+Tasks run concurrently with built-in adapters. Set
 `working_directory` for a workspace-specific command. In changed-file mode,
 `extensions`, `config_files`, and `inputs` each give Quality a reason to select
 the task. A task with none of these filters stays selected on every run.
 
-Tasks and custom adapters also accept `timeout_seconds`. In noninteractive Unix
+Tasks also replace the Quality 4 `custom` section for external analyzers. Run
+`quality migrate --write` to convert existing entries. Besides `args` for
+`quality check`, a task accepts:
+
+- `enabled`: set to `false` to keep the task in `quality.yml` without running it.
+- `file_mode`: `project` runs the command as configured. `append`
+  adds the selected source paths to the arguments, so a changed-file run passes
+  only the files that changed. Both modes require a matching source extension when
+  `extensions` is set. Omit `file_mode` for a project task that also runs when
+  there are no matching files on a full check.
+- `format_args`: arguments for `quality format`. Without them, the task does not
+  format.
+- `format_check_args` supplies the arguments for `quality format --check`.
+- `fix_args` supplies the arguments for `quality fix`. When omitted, the task uses
+  `format_args` if available.
+
+```yaml
+tasks:
+  acme-lint:
+    name: ACME Lint
+    command: ./tools/acme-lint
+    args: [scan]
+    extensions: [swift, kt]
+    config_files: [.acme-lint.yml]
+    file_mode: append
+    format_args: [format]
+    fix_args: [fix]
+    parser: generic
+```
+
+Tasks also accept `timeout_seconds`. In noninteractive Unix
 runs, a timeout stops the analyzer and descendants in its isolated process group.
 On Windows, timeout cleanup stops the process tree. Deliberately detached
 processes are outside these boundaries. Unix analyzers that inherit terminal
@@ -88,7 +118,7 @@ an inherited pipe open. If tree cleanup fails, the report includes recovery
 guidance and the check remains failed.
 
 Each analyzer keeps at most `--max-output-bytes` of output, 1 MiB by default. A
-structured report cut short cannot be parsed, so a task or custom adapter whose
+structured report cut short cannot be parsed, so a task whose
 report grows with the repository can set `max_output_bytes` to the bytes it
 needs. Quality keeps the larger of that and `--max-output-bytes`. The setting
 needs Quality 4.1 or later. As a guide, `santi-og audit --json` prints about 1 to
@@ -262,6 +292,7 @@ split or relax the order of a gate that `init` already split:
 
 ```sh
 quality tasks import --dry-run          # print the plan and the resulting tasks
+quality tasks import --dry-run --format json # the same plan as JSON
 quality tasks import verify             # write quality.yml
 quality tasks import verify --independent-known
 quality tasks import verify --independent docs,spell
@@ -427,7 +458,7 @@ Each package accepts:
 | `tag`            | Git tag, ending in `{version}`. Without it, the package only gets a version.                  |
 | `github_release` | Set to `false` to create only the tag.                                                        |
 | `title`          | GitHub Release title. Defaults to the tag.                                                    |
-| `major_tag`      | Set to `true` to keep a tag such as `v4` on the newest stable release.                        |
+| `major_tag`      | Set to `true` to keep a tag such as `v5` on the newest stable release.                        |
 | `latest`         | Whether its releases become GitHub's latest. On by default when there is only one tag.        |
 | `npm`            | Directories to publish to npm.                                                                |
 
@@ -524,8 +555,12 @@ A target needs a `package`, or `inputs` and `steps`:
 | `build`                | Turbo task that builds the package. Defaults to `build` when `turbo.json` defines it. Use `false` if the steps build. |
 | `steps`                | Commands to run in order. Defaults to the package's `deploy` script.                                                  |
 | `revision_file`        | Repository-relative JSON file that receives the deployed commit before publishing. Its folder must already exist.     |
+| `external_revision`    | Set to `true` when a platform or custom command supplies the checked revision instead of `revision_file`.             |
 | `revision_before_step` | One-based step that `revision_file` is written before. Defaults to `1`, right after the shared build.                 |
 | `check`                | `urls` that must respond in production, and a `revision_url` that must show the deployed commit. Use either or both.  |
+
+In Quality 5, `check.revision_url` requires either `revision_file` or `external_revision: true`.
+Use [the migration guide](/deployments/#migrate-revision-checks-to-quality-5) to convert old shell steps.
 
 Paths are repository-relative files, directories, or glob patterns. A step has a
 `command`, and optionally `args`, a `name`, and a `working_directory`. It runs without a
@@ -566,14 +601,42 @@ prepare its outputs first. Formatting and fixes do not start build tasks.
 
 ## Control diagnostics and worker counts
 
-`quality check --strict --require-checks` fails for visible warnings, hints,
-missing analyzers, skipped checks and truncated output, including findings from
-a successful process. The summary separates baselined findings from unchanged
-tasks. Use a structured parser for tools that otherwise print prose.
+`check`, `format` and `fix` show and fail on warnings and errors by default:
+`--report-level` and `--fail-level` both default to `warning`. A diagnostic at or
+above `--fail-level` fails the run even when its analyzer exits successfully.
+Set `--fail-level error` to show warnings without failing on them.
+
+`quality check --strict --require-checks` also includes information
+diagnostics, and fails for visible warnings, hints, missing analyzers, skipped
+checks and truncated output. The summary separates baselined findings from
+unchanged tasks. Use a structured parser for tools that otherwise print prose.
+
+Quality 5 shares worker slots between concurrent checks and other Quality
+runs on the same machine. The default budget comes from available processors.
+Use `QUALITY_MACHINE_JOBS` to set the pool size and `QUALITY_JOB_BUDGET` to
+cap one run. Nested checks inherit their parent's share. If every slot is
+busy, a check can start with one worker to avoid blocking another check.
 
 `quality check --jobs 2 --job-budget 6` allows two analyzers and gives each up
 to three workers through `CARGO_BUILD_JOBS`, `TURBO_CONCURRENCY` and
-`VITEST_MAX_WORKERS`. A lower positive numeric limit wins. These are requests
+`VITEST_MAX_WORKERS`. Stricter caller and task limits win. These are requests
 to nested tools. Their own command-line overrides and other process pools may
 still consume additional resources. The GitHub Action accepts `strict: "true"`
 and `job-budget: "6"`. Strict mode replaces the Action's severity thresholds.
+
+## Generate a readiness policy
+
+Run `quality ci readiness --workflow .github/workflows/ci.yml` to preview a
+policy. Review the notes for conditional jobs and names that depend on runtime
+values. Add `--write` to save the policy to `quality-readiness.json`.
+See [readiness generation](https://github.com/santi020k/quality/blob/main/docs/readiness-generation.md)
+for multiple workflows and the limits of static analysis.
+
+## Diagnose intermittent failures
+
+Run `quality ci flaky --history history.json` on the samples from release
+validation. A test reporter can include `cause` in its JSON lines to identify
+an assertion failure, timeout or resource shortage. Quality records its own
+command timeouts automatically. An infrastructure failure still fails validation.
+See [worker budgets and failure causes](https://github.com/santi020k/quality/blob/main/docs/resource-budgets.md)
+for examples.

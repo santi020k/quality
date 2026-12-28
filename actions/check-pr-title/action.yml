@@ -4,9 +4,12 @@ inputs:
   installation:
     description: Use cli for the verified release archive or npm for the exact npm package.
     default: cli
-  quality-version:
-    description: Exact version. Defaults to the trusted checkout's .quality-version.
+  version:
+    description: Exact Quality CLI release, such as 5.0.0, v5.0.0 or 5.0.0-rc.1. Empty reads version-file.
     default: ""
+  version-file:
+    description: Repository-relative file in the base revision that names the release when version is empty. It is added to the sparse checkout.
+    default: .quality-version
   node-version:
     description: Node release for npm. Use an empty value to read .nvmrc.
     default: "24"
@@ -42,7 +45,9 @@ runs:
       with:
         ref: ${{ steps.policy.outputs.base }}
         persist-credentials: false
-        sparse-checkout: ${{ inputs.rules }}
+        sparse-checkout: |
+          ${{ inputs.rules }}
+          /${{ inputs.version-file }}
         sparse-checkout-cone-mode: false
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       if: inputs.installation == 'npm'
@@ -54,7 +59,8 @@ runs:
       shell: bash
       env:
         INSTALLATION: ${{ inputs.installation }}
-        VERSION: ${{ inputs.quality-version }}
+        VERSION: ${{ inputs.version }}
+        VERSION_FILE: ${{ inputs.version-file }}
         PR_TITLE: ${{ github.event.pull_request.title }}
         ENCODED_TITLE: ${{ steps.policy.outputs.title }}
       run: |
@@ -63,9 +69,8 @@ runs:
           PR_TITLE=$(printf '%s' "$ENCODED_TITLE" | base64 --decode)
         fi
         [[ -n "$PR_TITLE" ]] || exit 1
-        if [[ -z "$VERSION" ]]; then VERSION=$(cat .quality-version); fi
-        VERSION="${VERSION#v}"
-        [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+        # Quality 5 reads the pin with its release parser; the shared resolver reads it the same way.
+        VERSION=$(bash "$GITHUB_ACTION_PATH/../quality-version.sh" "$VERSION" "${VERSION_FILE:-.quality-version}")
         case "$INSTALLATION" in
           cli)
             export QUALITY_INSTALL_DIR

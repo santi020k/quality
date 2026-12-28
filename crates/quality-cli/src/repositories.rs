@@ -57,9 +57,11 @@ struct AdoptionSummary {
     created: usize,
 }
 
-pub fn run(parent: &Path, command: RepositoriesCommand) -> Result<()> {
+pub fn run(parent: &Path, command: RepositoriesCommand) -> Result<bool> {
     let (apply, dry_run, format, fail_on, action_target) = match command {
-        RepositoriesCommand::Duplicates { format } => return duplicates(parent, format),
+        RepositoriesCommand::Duplicates { format } => {
+            return duplicates(parent, format).map(|()| true);
+        }
         RepositoriesCommand::Audit {
             format,
             fail_on,
@@ -68,11 +70,9 @@ pub fn run(parent: &Path, command: RepositoriesCommand) -> Result<()> {
         RepositoriesCommand::Apply { dry_run, format } => (true, dry_run, format, Vec::new(), None),
     };
     let report = inspect(parent, apply, dry_run, action_target)?;
-    print_report(&report, format)?;
-    if audit_failed(&report, &fail_on) {
-        std::process::exit(1);
-    }
-    Ok(())
+    let failed = audit_failed(&report, &fail_on);
+    print_report(&report, !failed, format)?;
+    Ok(!failed)
 }
 
 fn audit_failed(report: &AdoptionReport, fail_on: &[AuditFailureCondition]) -> bool {
@@ -124,7 +124,7 @@ fn inspect(
         created: entries.iter().filter(|entry| entry.created).count(),
     };
     Ok(AdoptionReport {
-        schema_version: runner::REPORT_SCHEMA_VERSION,
+        schema_version: runner::OK_REPORT_SCHEMA_VERSION,
         parent: parent.display().to_string(),
         action_target,
         repositories: entries,
@@ -238,6 +238,7 @@ pub(crate) fn workflow_improvements(root: &Path, config: &Config) -> Vec<String>
     if let Some(deploy) = &config.deploy {
         for (id, target) in &deploy.targets {
             if target.revision_file.is_none()
+                && !target.external_revision
                 && target.steps.iter().any(|step| {
                     matches!(step.command.as_str(), "sh" | "bash")
                         && step.args.iter().any(|arg| {
@@ -419,9 +420,13 @@ fn repository_roots(parent: &Path) -> Result<Vec<PathBuf>> {
     Ok(roots)
 }
 
-fn print_report(report: &AdoptionReport, format: AdoptionFormat) -> Result<()> {
+/// `ok` is false exactly when a `--fail-on` condition holds and the command exits with status 1.
+fn print_report(report: &AdoptionReport, ok: bool, format: AdoptionFormat) -> Result<()> {
     match format {
-        AdoptionFormat::Json => println!("{}", serde_json::to_string_pretty(report)?),
+        AdoptionFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&crate::output::Outcome::new(ok, report))?
+        ),
         AdoptionFormat::Pretty => {
             println!("Repositories: {}", report.parent);
             println!();

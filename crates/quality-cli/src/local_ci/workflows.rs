@@ -11,7 +11,8 @@ use super::step::{command_display, step_name};
 use crate::cli::CiOutputFormat;
 use crate::config::{Config, HookStepConfig};
 
-const PLAN_SCHEMA_VERSION: u8 = 1;
+/// The version of the `quality ci plan` report. Version 2 requires `ok`.
+const PLAN_SCHEMA_VERSION: u8 = 2;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LocalCiPlan {
@@ -103,9 +104,12 @@ pub fn plan(root: &Path, config: &Config, hook_name: &str) -> Result<LocalCiPlan
     })
 }
 
-pub fn print_plan(plan: &LocalCiPlan, format: CiOutputFormat) -> Result<()> {
+pub fn print_plan(plan: &LocalCiPlan, format: CiOutputFormat, ok: bool) -> Result<()> {
     match format {
-        CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(plan)?),
+        CiOutputFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&crate::output::Outcome::new(ok, plan))?
+        ),
         CiOutputFormat::Pretty => {
             println!("Local CI plan ({})", plan.hook);
             println!();

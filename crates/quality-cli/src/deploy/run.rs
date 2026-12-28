@@ -13,11 +13,44 @@ use anyhow::{Context, Result, ensure};
 use super::github::{GitHub, PRODUCTION};
 use super::plan::{DeployPlan, Planner, names};
 use super::settings::{DeploySettings, DeployStep};
+use crate::cli::CiOutputFormat;
 use crate::process::AnalyzerProcess;
 
 /// How long to wait for output after a step ends. A process it left behind can keep the
 /// pipe open for good.
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// Where progress and the output of builds and steps go. A JSON report owns standard
+/// output, so everything else moves to standard error.
+#[derive(Clone, Copy, Debug)]
+pub enum Log {
+    Stdout,
+    Stderr,
+}
+
+impl Log {
+    pub fn for_format(format: CiOutputFormat) -> Self {
+        match format {
+            CiOutputFormat::Pretty => Self::Stdout,
+            CiOutputFormat::Json => Self::Stderr,
+        }
+    }
+
+    pub fn line(self, text: impl std::fmt::Display) {
+        match self {
+            Self::Stdout => println!("{text}"),
+            Self::Stderr => eprintln!("{text}"),
+        }
+    }
+
+    /// Standard output for a child process.
+    fn stdio(self) -> Stdio {
+        match self {
+            Self::Stdout => Stdio::inherit(),
+            Self::Stderr => std::io::stderr().into(),
+        }
+    }
+}
 
 /// Builds every selected package in one Turbo run per task, which shares the packages they
 /// have in common and uses all cores.
@@ -26,6 +59,7 @@ pub fn build(
     settings: &DeploySettings,
     planner: &Planner,
     selected: &BTreeSet<String>,
+    log: Log,
 ) -> Result<bool> {
     let mut tasks: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     let mut builds = BTreeSet::new();
@@ -45,13 +79,14 @@ pub fn build(
                 .context("Turbo is not installed; install the repository's dependencies first")?;
             let mut args = vec!["run".to_owned(), task];
             args.extend(packages.iter().map(|package| format!("--filter={package}")));
-            println!("Building: turbo {}", args.join(" "));
+            log.line(format_args!("Building: turbo {}", args.join(" ")));
             let mut command = Command::new(turbo);
             command
                 .args(&args)
                 .current_dir(root)
                 .env("PATH", search_path(root, root)?)
-                .stdin(Stdio::null());
+                .stdin(Stdio::null())
+                .stdout(log.stdio());
             let status = AnalyzerProcess::spawn(command)
                 .context("could not start Turbo")?
                 .wait()?;
@@ -90,6 +125,7 @@ pub struct Deployment<'a> {
     /// make it deploy again.
     pub github: Option<GitHub<'a>>,
     pub jobs: usize,
+    pub log: Log,
 }
 
 #[derive(Default)]
@@ -171,8 +207,9 @@ impl Deployment<'_> {
         } else {
             target.steps.clone()
         };
+        let log = self.log;
         for (number, step) in steps.iter().enumerate() {
-            println!("[{id}] > {}", step.label());
+            log.line(format_args!("[{id}] > {}", step.label()));
             if let Err(error) =
                 super::timing::measure(&format!("publish-{}", number + 1), id, || {
                     if let Some(file) = target
@@ -187,7 +224,7 @@ impl Deployment<'_> {
                     self.step(id, step)
                 })
             {
-                println!("[{id}] {error:#}");
+                log.line(format_args!("[{id}] {error:#}"));
                 return Outcome::Failed(format!("{}: {error:#}", step.label()));
             }
         }
@@ -195,26 +232,27 @@ impl Deployment<'_> {
             // The URLs are public production addresses, so they say nothing about another
             // environment.
             if self.plan.environment == PRODUCTION {
-                let log = |message: &str| println!("[{id}] {message}");
+                let report = |message: &str| log.line(format_args!("[{id}] {message}"));
                 if let Err(error) = super::timing::measure("verify", id, || {
-                    super::check::run(check, &self.plan.head, log)
+                    super::check::run(check, &self.plan.head, report)
                 }) {
-                    println!("[{id}] {error:#}");
+                    log.line(format_args!("[{id}] {error:#}"));
                     return Outcome::Failed(format!("deployed, but its check failed: {error:#}"));
                 }
             } else {
-                println!("[{id}] Not checked, because `check` is for {PRODUCTION}.");
-            }
-        }
-        if let Some(github) = &self.github {
-            if let Err(error) =
-                super::timing::measure("record", id, || github.record(id, &self.plan.head))
-            {
-                println!("[{id}] {error:#}");
-                return Outcome::Failed(format!(
-                    "deployed, but not recorded, so the next run deploys it again: {error:#}"
+                log.line(format_args!(
+                    "[{id}] Not checked, because `check` is for {PRODUCTION}."
                 ));
             }
+        }
+        if let Some(github) = &self.github
+            && let Err(error) =
+                super::timing::measure("record", id, || github.record(id, &self.plan.head))
+        {
+            log.line(format_args!("[{id}] {error:#}"));
+            return Outcome::Failed(format!(
+                "deployed, but not recorded, so the next run deploys it again: {error:#}"
+            ));
         }
         Outcome::Deployed(started.elapsed())
     }
@@ -239,10 +277,10 @@ impl Deployment<'_> {
             .with_context(|| format!("could not start `{}`", step.command))?;
         let (sender, finished) = mpsc::channel::<()>();
         if let Some(output) = process.take_stdout() {
-            stream(id, output, sender.clone());
+            stream(id, output, sender.clone(), self.log);
         }
         if let Some(output) = process.take_stderr() {
-            stream(id, output, sender.clone());
+            stream(id, output, sender.clone(), self.log);
         }
         drop(sender);
         let status = process.wait()?;
@@ -258,7 +296,7 @@ fn lock(progress: &Mutex<Progress>) -> MutexGuard<'_, Progress> {
 }
 
 /// Prints output as it arrives, marked with its target, because targets run together.
-fn stream(id: &str, output: impl Read + Send + 'static, finished: mpsc::Sender<()>) {
+fn stream(id: &str, output: impl Read + Send + 'static, finished: mpsc::Sender<()>, log: Log) {
     let id = id.to_owned();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(output);
@@ -272,9 +310,9 @@ fn stream(id: &str, output: impl Read + Send + 'static, finished: mpsc::Sender<(
             // GitHub reads workflow commands, such as masking a secret, only at the start
             // of a line.
             if text.starts_with("::") {
-                println!("{text}");
+                log.line(text);
             } else {
-                println!("[{id}] {text}");
+                log.line(format_args!("[{id}] {text}"));
             }
             line.clear();
         }

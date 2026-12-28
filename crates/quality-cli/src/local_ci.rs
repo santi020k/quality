@@ -19,7 +19,12 @@ pub use history::{print_comparison, print_history, print_history_run, retain_rep
 use step::{HookRepository, StepEnvironment, execute_step, skipped_step, step_name};
 pub use workflows::{plan, print_plan};
 
-const REPORT_SCHEMA_VERSION: u8 = 1;
+/// `quality ci local` reports. Version 2 requires `ok` in the public JSON.
+const REPORT_SCHEMA_VERSION: u8 = 2;
+/// Runs retained before Quality 5 carry version 1. They have the same fields, so they still load.
+const LEGACY_REPORT_SCHEMA_VERSION: u8 = 1;
+/// `quality ci history` lists and comparisons, whose contract did not change.
+const HISTORY_SCHEMA_VERSION: u8 = 1;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LocalCiReport {
@@ -66,6 +71,12 @@ impl LocalCiReport {
     pub fn passed(&self) -> bool {
         self.status == LocalCiStatus::Passed
     }
+
+    /// The public JSON form: the report with `ok`, which is true exactly when the run passed.
+    /// Retained history keeps the plain report; reading ignores `ok`, so either form loads.
+    fn outcome(&self) -> crate::output::Outcome<'_, Self> {
+        crate::output::Outcome::new(self.passed(), self)
+    }
 }
 
 pub enum RunMode {
@@ -95,13 +106,13 @@ pub fn execute(
         RunMode::Hook => None,
         RunMode::Local { step } => step,
     };
-    if let Some(number) = selected_step {
-        if number == 0 || number > hook.steps.len() {
-            anyhow::bail!(
-                "step {number} does not exist in hook `{hook_name}`; choose 1 through {}",
-                hook.steps.len()
-            );
-        }
+    if let Some(number) = selected_step
+        && (number == 0 || number > hook.steps.len())
+    {
+        anyhow::bail!(
+            "step {number} does not exist in hook `{hook_name}`; choose 1 through {}",
+            hook.steps.len()
+        );
     }
 
     let started_at_unix_ms = SystemTime::now()
@@ -169,7 +180,7 @@ pub fn execute(
 
 pub fn print_report(report: &LocalCiReport, format: CiOutputFormat) -> Result<()> {
     match format {
-        CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(report)?),
+        CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report.outcome())?),
         CiOutputFormat::Pretty => {
             println!("Local CI ({})", report.hook);
             println!();
@@ -261,7 +272,7 @@ pub fn write_report(report: &LocalCiReport, path: &Path) -> Result<()> {
         fs::create_dir_all(parent)
             .with_context(|| format!("could not create report directory {}", parent.display()))?;
     }
-    let serialized = serde_json::to_vec_pretty(report)?;
+    let serialized = serde_json::to_vec_pretty(&report.outcome())?;
     crate::atomic::write(path, &serialized)
         .with_context(|| format!("could not write local CI report to {}", path.display()))
 }

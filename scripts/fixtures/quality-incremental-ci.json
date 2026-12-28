@@ -1,0 +1,41 @@
+{
+  "$comment": "Offline scenarios for .github/incremental-ci.json. See docs/testing-incremental-ci.md.",
+  "scenarios": [
+    {
+      "name": "site source reruns only the site",
+      "changed": ["apps/site/src/pages/index.astro"],
+      "run": ["site", "security", "versions", "analyzers", "release"]
+    },
+    {
+      "name": "documentation reuses every selectable job",
+      "changed": ["docs/testing-incremental-ci.md"],
+      "run": ["security", "versions", "analyzers", "release"]
+    },
+    {
+      "name": "rust source reruns only rust",
+      "changed": ["crates/quality-cli/src/config.rs"],
+      "run": ["rust", "security", "versions", "analyzers", "release"]
+    },
+    {
+      "name": "site manifest reruns site and rust",
+      "changed": ["apps/site/package.json"],
+      "run": ["site", "rust", "security", "versions", "analyzers", "release"]
+    },
+    {
+      "name": "failed action job reruns despite a documentation change",
+      "changed": ["docs/incremental-ci.md"],
+      "failed": ["action"],
+      "run": ["action", "security", "versions", "analyzers", "release"]
+    },
+    {
+      "name": "lockfile change reruns every job",
+      "changed": ["pnpm-lock.yaml"],
+      "run": ["site", "action", "rust", "security", "versions", "analyzers", "release"]
+    },
+    {
+      "name": "unmapped path reruns every job",
+      "changed": ["notes/unmapped.txt"],
+      "run": ["site", "action", "rust", "security", "versions", "analyzers", "release"]
+    }
+  ]
+}

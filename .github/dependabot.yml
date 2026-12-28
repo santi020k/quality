@@ -54,7 +54,7 @@ updates:
       prefix: "chore(deps)"
     ignore:
       # Each toolchain is a branch of this action, so Dependabot moves the `stable` pin to the
-      # newest commit of any branch, such as `1.85.0`. Update the pins by hand.
+      # newest commit of any branch, such as `1.101.0`. Update the pins by hand.
       - dependency-name: dtolnay/rust-toolchain
     groups:
       actions:

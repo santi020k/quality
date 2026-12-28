@@ -1,7 +1,9 @@
 # Contributing
 
-Install Rust 1.85 or newer, Node.js 24 (the CI version), and pnpm 12.30. The
-private development workspace requires Node.js 22.23.4 or newer.
+Install Node.js 24 (the CI version) and pnpm 12.31.0. The private development
+workspace requires Node.js 22.23.4 or newer. The workspace `rust-toolchain.toml`
+pins Rust 1.101.0 with rustfmt and clippy, so rustup installs it automatically.
+Published crates support Rust 1.88 or newer.
 Then run:
 
 ```sh
@@ -24,7 +26,21 @@ selects everything. Use the explicit `run`: pnpm's own `pnpm ci` reinstalls
 dependencies. `pnpm validate`, pre-push, and release validation remain full gates.
 See [Impact pipelines](docs/impact-pipelines.md).
 
-Changes to the site or to shared inputs also run its browser suite.
+Pre-push prepares Chromium and runs every node with `pnpm run ci --full`,
+including the production browser tests. Run `pnpm quality ci local` to try the
+whole hook without pushing. Add new PR checks to `quality-impact.json` and map
+them to a job in `.github/incremental-ci.json` or depend on an existing node
+in that job. The workflow tests reject checks added directly to `ci.yml`
+outside the shared graph.
+
+This repository uses the Quality it is building. `pnpm quality <command>` runs
+this checkout's CLI with Cargo. After `pnpm install`, run `pnpm hooks:install`
+once to let Git hooks use the same workspace binary. Repeat this when
+`pnpm quality hooks status` reports outdated launchers.
+
+`pnpm run migrate:check` runs the read-only migration audit as part of
+`pnpm check:versions`. Blocking findings fail validation locally and in CI. The PR title job builds Quality from the pull
+request's base revision and never builds or runs code from the pull request.
 
 For documentation UI changes, also run `pnpm test:site` after the production
 build. Install its browser with `pnpm --filter @quality/site exec playwright

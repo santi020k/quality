@@ -1,4 +1,6 @@
 name: CI
+# The plan reads the base back from earlier runs' names (baseFromRunName in .github/incremental-ci.json).
+run-name: ${{ github.event_name == 'pull_request' && format('CI · PR {0} · base {1}', github.event.pull_request.number, github.event.pull_request.base.sha) || 'CI' }}
 
 on:
   pull_request:
@@ -15,12 +17,256 @@ concurrency:
 
 env:
   QUALITY_CI_BASE: ${{ github.event.pull_request.base.sha }}
-  QUALITY_CI_FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') }}
+  # A manual run (including the final release validation that `quality release pr` starts) reruns
+  # every job. A release pull request always plans the full graph, but later pushes still reuse
+  # jobs that passed with that full graph when nothing they read changed.
+  QUALITY_CI_FULL: ${{ github.event_name == 'workflow_dispatch' }}
+  QUALITY_CI_FULL_GRAPH: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') }}
   QUALITY_REVIEW_ENABLED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.QUALITY_REVIEW_ANTHROPIC_MODEL != '' || vars.QUALITY_REVIEW_OPENAI_MODEL != '') }}
 
+# Each job maps to quality-impact.json through .github/incremental-ci.json. `plan` reuses a job
+# that already passed for an earlier commit of this PR when nothing it reads changed, and drops a
+# job whose graph nodes the PR does not affect. A full graph (manual runs and release PRs) is
+# planned from the graph and `release` confirms it with the CLI beside the checks. The
+# `Affected checks` gate is the required check.
 jobs:
-  ci:
-    name: Affected checks
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      jobs: ${{ steps.select.outputs.jobs }}
+      nodes: ${{ steps.select.outputs.nodes }}
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./actions/setup-pnpm
+        with:
+          node-version: 24
+          install: "false"
+      # Only job conclusions from the Actions API are trusted. A first run, a manual run, the
+      # `ci:full` label or an unreadable API runs every job. A failed job always runs again.
+      - name: Find reusable jobs
+        id: reuse
+        uses: ./actions/incremental-ci
+        with:
+          full: ${{ env.QUALITY_CI_FULL }}
+      # A full graph selects every node, so it plans from the graph without compiling the CLI
+      # and the jobs start at once. `release` checks the CLI's full plan beside them.
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        if: env.QUALITY_CI_FULL_GRAPH != 'true' && steps.reuse.outputs.full != 'true'
+        with:
+          components: clippy, rustfmt
+      - name: Restore Rust build cache
+        if: env.QUALITY_CI_FULL_GRAPH != 'true' && steps.reuse.outputs.full != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: Plan affected checks
+        id: scope
+        env:
+          FORCE_FULL: ${{ steps.reuse.outputs.full }}
+        run: |
+          if [[ "$QUALITY_CI_FULL_GRAPH" == true || "$FORCE_FULL" == true ]]; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            node scripts/full-impact-plan.mjs > "$RUNNER_TEMP/quality-impact-plan.json"
+          else
+            echo "full=false" >> "$GITHUB_OUTPUT"
+            pnpm --silent run ci:plan --base "$QUALITY_CI_BASE" --format json > "$RUNNER_TEMP/quality-impact-plan.json"
+          fi
+      - name: Assign graph nodes
+        id: select
+        uses: ./actions/impact-jobs
+        with:
+          command: select
+          plan: ${{ runner.temp }}/quality-impact-plan.json
+          jobs: ${{ steps.reuse.outputs.jobs }}
+      # A full run saves the CLI's plan from `release` instead.
+      - name: Save the plan
+        if: always() && steps.scope.outputs.full != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-impact
+          path: ${{ runner.temp }}/quality-impact-plan.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  site:
+    name: Site and browser
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).site
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./actions/setup-pnpm
+        with:
+          node-version: 24
+      - name: Restore Turborepo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .turbo
+          key: turbo-${{ runner.os }}-site-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-site-
+            turbo-${{ runner.os }}-
+      - name: Install Chromium
+        if: contains(fromJSON(needs.plan.outputs.nodes).site, 'site-browser')
+        run: pnpm --filter @quality/site exec playwright install --with-deps chromium
+      - name: Run graph nodes
+        env:
+          QUALITY_CHECK_FAIL_FAST: "true"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).site) }}
+
+  action:
+    name: GitHub Action and dist
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).action
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./actions/setup-pnpm
+        with:
+          node-version: 24
+      - name: Restore Turborepo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .turbo
+          key: turbo-${{ runner.os }}-action-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-action-
+            turbo-${{ runner.os }}-
+      - name: Run graph nodes
+        env:
+          QUALITY_CHECK_FAIL_FAST: "true"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).action) }}
+
+  rust:
+    name: Rust and playground
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./actions/setup-pnpm
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: clippy, rustfmt
+      # This job builds the most, so it alone saves the shared Rust cache.
+      - name: Restore Rust build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: Restore Turborepo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .turbo
+          key: turbo-${{ runner.os }}-rust-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-rust-
+            turbo-${{ runner.os }}-
+      - name: Run graph nodes
+        env:
+          QUALITY_CHECK_FAIL_FAST: "true"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).rust) }}
+
+  security:
+    name: Security audit
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).security
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./actions/setup-pnpm
+        with:
+          node-version: 24
+      - name: Run graph nodes
+        env:
+          QUALITY_CHECK_FAIL_FAST: "true"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).security) }}
+
+  versions:
+    name: Version contracts
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./actions/setup-pnpm
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: clippy, rustfmt
+      - name: Restore Rust build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: Run graph nodes
+        env:
+          QUALITY_CHECK_FAIL_FAST: "true"
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).versions) }}
+
+  analyzers:
+    name: Analyzers
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).analyzers
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -33,15 +279,15 @@ jobs:
       - uses: ./actions/setup-pnpm
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
-          components: rustfmt, clippy
+          components: clippy, rustfmt
       - name: Install actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Restore Rust build cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -49,6 +295,91 @@ jobs:
             target
           key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
+      - name: Restore Turborepo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .turbo
+          key: turbo-${{ runner.os }}-analyzers-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-analyzers-
+            turbo-${{ runner.os }}-
+      - name: Run graph nodes
+        env:
+          QUALITY_CHECK_FAIL_FAST: "true"
+          QUALITY_CHECK_REPORT: ${{ env.QUALITY_REVIEW_ENABLED == 'true' && format('{0}/quality.sarif', runner.temp) || '' }}
+        uses: ./actions/impact-jobs
+        with:
+          command: run
+          nodes: ${{ toJSON(fromJSON(needs.plan.outputs.nodes).analyzers) }}
+      - name: Save findings for PR review
+        id: findings
+        if: ${{ !cancelled() && env.QUALITY_REVIEW_ENABLED == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-findings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality.sarif
+          retention-days: 1
+          if-no-files-found: warn
+
+  release:
+    name: Release checks
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./actions/setup-pnpm
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+        with:
+          components: clippy, rustfmt
+      - name: Restore Rust build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+      # Reuse this mandatory job’s Rust build to verify the full plan in parallel with other checks.
+      - name: Plan the full graph with the CLI
+        if: needs.plan.outputs.full == 'true'
+        run: pnpm --silent run ci:plan --full --format json > "$RUNNER_TEMP/quality-impact-plan.json"
+      - name: Assign graph nodes
+        id: select
+        if: needs.plan.outputs.full == 'true'
+        uses: ./actions/impact-jobs
+        with:
+          command: select
+          plan: ${{ runner.temp }}/quality-impact-plan.json
+          jobs: ${{ needs.plan.outputs.jobs }}
+      - name: Require the planned jobs and graph nodes
+        if: needs.plan.outputs.full == 'true'
+        env:
+          PLANNED_JOBS: ${{ needs.plan.outputs.jobs }}
+          PLANNED_NODES: ${{ needs.plan.outputs.nodes }}
+          CLI_JOBS: ${{ steps.select.outputs.jobs }}
+          CLI_NODES: ${{ steps.select.outputs.nodes }}
+        run: |
+          if [[ -z "$CLI_NODES" || "$CLI_JOBS" != "$PLANNED_JOBS" || "$CLI_NODES" != "$PLANNED_NODES" ]]; then
+            echo "::error::The full CLI plan disagrees with the scheduled jobs or nodes."
+            exit 1
+          fi
+      - name: Save the plan
+        if: always() && needs.plan.outputs.full == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-impact
+          path: ${{ runner.temp }}/quality-impact-plan.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Check release notes
         if: github.actor != 'dependabot[bot]'
         env:
@@ -62,62 +393,37 @@ jobs:
             cargo run --locked --quiet --package quality -- \
               release status --since "$QUALITY_CI_BASE" --format markdown >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Restore Turborepo cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ github.sha }}
-          restore-keys: turbo-${{ runner.os }}-
-      - name: Plan affected checks
-        id: plan
-        run: |
-          scope=(--base "$QUALITY_CI_BASE")
-          if [[ "$QUALITY_CI_FULL" == true ]]; then scope=(--full); fi
-          pnpm --silent run ci:plan "${scope[@]}" --format json > "$RUNNER_TEMP/quality-impact-plan.json"
-          browser="$(jq 'any(.selected[]; .id == "site-browser")' "$RUNNER_TEMP/quality-impact-plan.json")"
-          echo "browser=$browser" >> "$GITHUB_OUTPUT"
       # Offline: it compares the repository with the versions this commit of Quality
       # recommends, so it changes only with this repository.
       - name: Check santi020k tool versions
         run: cargo run --locked --quiet --package quality -- stack check
-      - name: Install Chromium
-        if: steps.plan.outputs.browser == 'true'
-        run: pnpm --filter @quality/site exec playwright install --with-deps chromium
-      - name: Check affected projects
-        env:
-          QUALITY_CHECK_FAIL_FAST: "true"
-          QUALITY_CHECK_REPORT: ${{ env.QUALITY_REVIEW_ENABLED == 'true' && format('{0}/quality.sarif', runner.temp) || '' }}
-        run: |
-          scope=(--base "$QUALITY_CI_BASE")
-          if [[ "$QUALITY_CI_FULL" == true ]]; then scope=(--full); fi
-          pnpm run ci "${scope[@]}" \
-            --plan "$RUNNER_TEMP/quality-impact-plan.json" \
-            --results "$RUNNER_TEMP/quality-impact-results.json"
-      - name: Save findings for PR review
-        id: findings
-        if: ${{ !cancelled() && env.QUALITY_REVIEW_ENABLED == 'true' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+
+  ci:
+    name: Affected checks
+    needs: [plan, site, action, rust, security, versions, analyzers, release]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          name: quality-findings-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/quality.sarif
-          retention-days: 1
-          if-no-files-found: warn
-      - name: Save the plan and its results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          persist-credentials: false
+          sparse-checkout: |
+            actions/incremental-ci/action.yml
+            crates/quality-cli/templates/incremental-ci.mjs
+          sparse-checkout-cone-mode: false
+      # Fails unless `plan` passed, every selected job passed, and every other job was skipped
+      # or passed. A job missing from `needs` fails it too.
+      - name: Require every selected job
+        uses: ./actions/incremental-ci
         with:
-          name: quality-impact
-          path: |
-            ${{ runner.temp }}/quality-impact-plan.json
-            ${{ runner.temp }}/quality-impact-results.json
-          if-no-files-found: ignore
-          retention-days: 14
+          command: gate
+          needs: ${{ toJSON(needs) }}
 
   review:
     name: AI PR review
-    needs: ci
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.ci.outputs.review-artifact != '' }}
+    needs: analyzers
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.analyzers.outputs.review-artifact != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     continue-on-error: true
@@ -139,7 +445,7 @@ jobs:
       - name: Read findings from this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.ci.outputs.review-artifact }}
+          artifact-ids: ${{ needs.analyzers.outputs.review-artifact }}
           path: review-findings
       # Each configured reviewer runs on its own and posts its review on the PR as a comment. One
       # that fails, for example when its account is out of credits, leaves a warning and the next

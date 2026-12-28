@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { deploymentEligibility, githubApi } from "./deployment-eligibility.mjs";
+import { canReuseReleaseCli, deploymentEligibility, githubApi } from "./deployment-eligibility.mjs";
 
 const sha = "a".repeat(40);
 const tagSha = "b".repeat(40);
@@ -46,7 +50,7 @@ test("documentation after a verified release uses its exact main source SHA", as
   const result = await deploymentEligibility(context, fixture());
   assert.equal(result.eligible, true);
   assert.equal(result.sha, sha);
-  assert.equal(result.exact, false);
+  assert.equal(result.tagSha, tagSha);
   assert.equal(result.tag, "v2.0.0");
 });
 
@@ -210,7 +214,7 @@ test("the plan selects the site from its inputs, and the deploy job only carries
   );
   assert.match(plan, /fetch-depth: 0/);
   assert.match(plan, /deploy: \$\{\{ steps\.plan\.outputs\.site \}\}/);
-  assert.equal(plan.match(/if: steps\.release\.outputs\.eligible == 'true'/g)?.length, 5);
+  assert.equal(plan.match(/if: steps\.release\.outputs\.eligible == 'true'/g)?.length, 7);
   assert.match(plan, /if \[ "\$FORCE" = true \]; then\n {12}args\+=\(--force\)/);
   // The deploy job has no history, so it deploys what the plan job selected.
   assert.doesNotMatch(jobs.deploy, /fetch-depth/);
@@ -231,7 +235,33 @@ test("every main push plans a replacement when a newer source commit supersedes 
   );
 });
 
-test("only the verified tag itself uses the attested binary", async () => {
+test("release CLI reuse requires a complete documentation-only diff from the verified tag", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "quality-deploy-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  mkdirSync(join(cwd, "apps/site/src/content/docs"), { recursive: true });
+  mkdirSync(join(cwd, "crates"));
+  writeFileSync(join(cwd, "crates/main.rs"), "fn main() {}");
+  git("add", ".");
+  const base = git("write-tree");
+  assert.equal(canReuseReleaseCli(base, base, cwd), true);
+  writeFileSync(join(cwd, "apps/site/src/content/docs/guide.md"), "Guide");
+  writeFileSync(join(cwd, "README.md"), "Read me");
+  git("add", ".");
+  const docs = git("write-tree");
+  assert.equal(canReuseReleaseCli(base, docs, cwd), true);
+  assert.equal(canReuseReleaseCli(tagSha, docs, cwd), false, "missing tag tree");
+  for (const path of ["Cargo.lock", "crates/main.rs", "quality.yml", "unknown"]) {
+    writeFileSync(join(cwd, path), "changed");
+    git("add", path);
+    const changed = git("write-tree");
+    assert.equal(canReuseReleaseCli(base, changed, cwd), false, path);
+    git("read-tree", docs);
+  }
+});
+
+test("the CLI attestation is bound to the release commit, independent of the site revision", async () => {
   const current = await deploymentEligibility(
     context,
     fixture({
@@ -242,13 +272,272 @@ test("only the verified tag itself uses the attested binary", async () => {
       },
     }),
   );
-  assert.equal(current.exact, true);
+  assert.equal(current.tagSha, sha);
   const { jobs, workflow } = workflowJobs();
-  assert.equal(jobs.plan.match(/outputs\.exact != 'true'/g)?.length, 3);
+  // The toolchain, the cache restore, the build, the cache cleanup and the cache save.
+  assert.equal(jobs.plan.match(/outputs\.reuse_cli != 'true'/g)?.length, 5);
   assert.match(
     jobs.plan,
-    /outputs\.exact == 'true'[\s\S]*sha256sum[\s\S]*gh attestation verify[\s\S]*--source-digest "\$SOURCE_SHA"[\s\S]*--signer-workflow[\s\S]*tar -xzf/,
+    /outputs\.reuse_cli == 'true'[\s\S]*TAG_SHA: \$\{\{ steps\.release\.outputs\.tag_sha \}\}[\s\S]*sha256sum[\s\S]*gh attestation verify[\s\S]*--source-digest "\$TAG_SHA"[\s\S]*--signer-workflow[\s\S]*tar -xzf/,
   );
   assert.match(jobs.plan, /deploy cache-key --dependency wrangler/);
-  assert.equal(workflow.match(/needs\.plan\.outputs\.toolchain/g)?.length, 2);
+  // Only the preparation job looks the toolchain up in the cache.
+  assert.equal(workflow.match(/needs\.plan\.outputs\.toolchain/g)?.length, 1);
+  assert.ok(jobs["prepare-deploy-toolchain"].includes("needs.plan.outputs.toolchain"));
+});
+
+/** The steps of a job, each with the text of its YAML entry. */
+function jobSteps(jobName) {
+  const { jobs } = workflowJobs();
+  assert.ok(jobs[jobName], `Missing ${jobName} job`);
+  return jobs[jobName].split(/(?=^ {6}- )/m).slice(1);
+}
+
+function step(jobName, text) {
+  const found = jobSteps(jobName).find((part) => part.includes(text));
+  assert.ok(found, `Missing step with ${text} in ${jobName}`);
+  return found;
+}
+
+/** The shell script of a named step. */
+function runStep(jobName, stepName) {
+  const run = step(jobName, `name: ${stepName}\n`).split("        run: |\n")[1];
+  assert.ok(run, `Missing shell script for ${stepName}`);
+  return run
+    .split("\n")
+    .filter((line) => line.startsWith("          "))
+    .map((line) => line.slice(10))
+    .join("\n");
+}
+
+function stepIf(jobName, stepName) {
+  return step(jobName, `name: ${stepName}\n`).match(/^ {8}if: (.+)$/m)?.[1];
+}
+
+function assertInOrder(section, texts) {
+  const positions = texts.map((text) => section.indexOf(text));
+  assert.ok(
+    positions.every((position, index) => position >= 0 && position > (positions[index - 1] ?? -1)),
+    texts.map((text, index) => `${text}: ${positions[index]}`).join(", "),
+  );
+}
+
+/** A scratch directory with `bin` first on PATH, and `sha256sum` even where only `shasum` exists. */
+function scratch(t) {
+  const directory = mkdtempSync(join(tmpdir(), "quality-deploy-steps-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bin = join(directory, "bin");
+  mkdirSync(bin);
+  if (spawnSync("sh", ["-c", "command -v sha256sum"]).status !== 0) {
+    writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\nexec shasum -a 256 "$@"\n', { mode: 0o755 });
+  }
+  const outputs = join(directory, "outputs");
+  writeFileSync(outputs, "");
+  return {
+    directory,
+    bin,
+    run(script, env = {}) {
+      return spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", script], {
+        cwd: directory,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: outputs, ...env },
+        encoding: "utf8",
+      });
+    },
+    outputs() {
+      return Object.fromEntries(
+        readFileSync(outputs, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+      );
+    },
+  };
+}
+
+/** Writes `.deploy/wrangler-toolchain.tar` with a fake wrangler that prints `version`. */
+function toolchainArchive(s, version) {
+  const source = join(s.directory, "source");
+  mkdirSync(join(source, "node_modules/.bin"), { recursive: true });
+  writeFileSync(join(source, "node_modules/.bin/wrangler"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  mkdirSync(join(s.directory, ".deploy"), { recursive: true });
+  const archive = join(s.directory, ".deploy/wrangler-toolchain.tar");
+  execFileSync("tar", ["-cf", archive, "node_modules"], { cwd: source });
+  rmSync(source, { recursive: true, force: true });
+  return archive;
+}
+
+const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
+test("the plan job caches Rust dependencies like the release workflow", () => {
+  const { jobs } = workflowJobs();
+  const plan = jobs.plan;
+  const release = readFileSync(".github/workflows/release.yml", "utf8");
+  assert.doesNotMatch(plan, /actions\/cache@/, "restore and save are separate steps");
+  const restore = step("plan", "name: Restore Rust dependency cache\n");
+  assert.match(restore, /uses: actions\/cache\/restore@[0-9a-f]{40} # v6\n/);
+  assert.match(restore, /id: rust-cache\n/);
+  assert.match(step("plan", "uses: dtolnay/rust-toolchain@"), /id: toolchain\n/);
+  const key = restore.match(/^ {10}key: (.+)$/m)?.[1];
+  assert.ok(key);
+  for (const part of [
+    "github.job",
+    "runner.os",
+    "runner.arch",
+    "steps.toolchain.outputs.cachekey",
+    "hashFiles('Cargo.lock')",
+  ]) {
+    assert.ok(key.includes(part), part);
+    assert.ok(release.includes(part), `release.yml no longer keys on ${part}`);
+  }
+  // A new lockfile starts from the newest cache of the same toolchain.
+  const fallback = restore.match(/restore-keys: \|\n {12}(.+)\n/)?.[1];
+  assert.equal(fallback, key.slice(0, key.lastIndexOf("$")));
+  assert.match(
+    restore,
+    /~\/\.cargo\/registry\/index\/\n {12}~\/\.cargo\/registry\/cache\/\n {12}~\/\.cargo\/git\/db\/\n {12}target\/debug\/\n/,
+  );
+
+  // The workspace crates are removed only after the CLI is uploaded, and only then saved.
+  assertInOrder(plan, [
+    "name: Restore Rust dependency cache",
+    "cargo build --locked --package quality",
+    "deploy plan --target site --github-output",
+    "name: quality-cli\n          path: target/debug/quality",
+    "name: Remove workspace output from the Rust cache",
+    "name: Save Rust dependency cache",
+  ]);
+  assert.match(
+    runStep("plan", "Remove workspace output from the Rust cache"),
+    /cargo clean --locked --package quality --package quality-cli/,
+  );
+  const save = step("plan", "name: Save Rust dependency cache\n");
+  assert.match(save, /uses: actions\/cache\/save@[0-9a-f]{40} # v6\n/);
+  assert.match(save, /key: \$\{\{ steps\.rust-cache\.outputs\.cache-primary-key \}\}\n/);
+  assert.match(release, /name: Save Rust dependency cache\n/, "both workflows name the save step alike");
+  // Skipped only on an exact hit or when the release CLI is reused, with no Rust build.
+  const condition =
+    "steps.release.outputs.eligible == 'true' && steps.release.outputs.reuse_cli != 'true' && steps.rust-cache.outputs.cache-hit != 'true'";
+  assert.equal(stepIf("plan", "Save Rust dependency cache"), condition);
+  assert.equal(stepIf("plan", "Remove workspace output from the Rust cache"), condition);
+  for (const name of ["Restore Rust dependency cache", "Build Quality"]) {
+    assert.equal(
+      stepIf("plan", name),
+      "steps.release.outputs.eligible == 'true' && steps.release.outputs.reuse_cli != 'true'",
+    );
+  }
+});
+
+test("the Rust cache cleanup removes the workspace crates only when there is output", (t) => {
+  const s = scratch(t);
+  const log = join(s.directory, "cargo.log");
+  writeFileSync(log, "");
+  writeFileSync(join(s.bin, "cargo"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$CARGO_LOG"\n', { mode: 0o755 });
+  const script = runStep("plan", "Remove workspace output from the Rust cache");
+  assert.equal(s.run(script, { CARGO_LOG: log }).status, 0);
+  assert.equal(readFileSync(log, "utf8"), "");
+  mkdirSync(join(s.directory, "target/debug"), { recursive: true });
+  assert.equal(s.run(script, { CARGO_LOG: log }).status, 0);
+  assert.equal(readFileSync(log, "utf8"), "clean --locked --package quality --package quality-cli\n");
+});
+
+test("only the preparation job uses the deploy toolchain cache, and the deploy job installs nothing", () => {
+  const { jobs, workflow } = workflowJobs();
+  const prepare = jobs["prepare-deploy-toolchain"];
+  assert.doesNotMatch(prepare, /actions\/cache@/);
+  assert.match(
+    step("prepare-deploy-toolchain", "name: Restore lockfile-pinned deploy toolchain\n"),
+    /uses: actions\/cache\/restore@/,
+  );
+  assert.equal(
+    stepIf("prepare-deploy-toolchain", "Install lockfile-pinned deploy toolchain"),
+    "steps.deploy-toolchain-cache.outputs.cache-hit != 'true'",
+  );
+  // A cache hit is verified like a fresh install before it is saved, digested or uploaded.
+  assert.equal(stepIf("prepare-deploy-toolchain", "Verify prepared deploy toolchain"), undefined);
+  assertInOrder(prepare, [
+    "name: Restore lockfile-pinned deploy toolchain",
+    "name: Install lockfile-pinned deploy toolchain",
+    "name: Verify prepared deploy toolchain",
+    "name: Save lockfile-pinned deploy toolchain",
+    "uses: actions/upload-artifact@",
+  ]);
+  const save = step("prepare-deploy-toolchain", "name: Save lockfile-pinned deploy toolchain\n");
+  assert.match(save, /if: steps\.deploy-toolchain-cache\.outputs\.cache-hit != 'true'\n/);
+  assert.match(save, /uses: actions\/cache\/save@/);
+  assert.match(
+    step("prepare-deploy-toolchain", "uses: actions/upload-artifact@"),
+    /name: deploy-toolchain\n {10}path: \.deploy\/wrangler-toolchain\.tar\n/,
+  );
+  assert.match(prepare, /outputs:\n {6}digest: \$\{\{ steps\.verify\.outputs\.digest \}\}\n/);
+
+  const deploy = jobs.deploy;
+  assert.doesNotMatch(deploy, /actions\/cache/);
+  assert.doesNotMatch(deploy, /\b(?:npm|pnpm|yarn|npx) |setup-pnpm|cargo /);
+  assert.match(
+    step("deploy", "name: Retrieve prepared deploy toolchain\n"),
+    /name: deploy-toolchain\n {10}path: \.deploy\n/,
+  );
+  assert.match(
+    step("deploy", "name: Verify prepared deploy toolchain digest\n"),
+    /TOOLCHAIN_DIGEST: \$\{\{ needs\.prepare-deploy-toolchain\.outputs\.digest \}\}\n/,
+  );
+  // The archive is checked before it is extracted, and both happen before any secret loads.
+  assertInOrder(deploy, [
+    "name: Retrieve prepared deploy toolchain",
+    "name: Verify prepared deploy toolchain digest",
+    "tar -C .deploy -xf .deploy/wrangler-toolchain.tar",
+    "Infisical/secrets-action",
+    "quality deploy run",
+  ]);
+  for (const [, reference] of workflow.matchAll(/^ +(?:- )?uses: ([^\s]+)/gm)) {
+    if (!reference.startsWith("./")) assert.match(reference, /@[0-9a-f]{40}$/, reference);
+  }
+});
+
+test("preparation verifies the pinned wrangler of a cached or fresh archive and reports its digest", (t) => {
+  const script = runStep("prepare-deploy-toolchain", "Verify prepared deploy toolchain");
+  const good = scratch(t);
+  writeFileSync(join(good.directory, "package.json"), JSON.stringify({ devDependencies: { wrangler: "4.20.0" } }));
+  const archive = toolchainArchive(good, "4.20.0");
+  const result = good.run(script);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.deepEqual(good.outputs(), { digest: sha256(archive) });
+
+  const stale = scratch(t);
+  writeFileSync(join(stale.directory, "package.json"), JSON.stringify({ devDependencies: { wrangler: "4.21.0" } }));
+  toolchainArchive(stale, "4.20.0");
+  const failed = stale.run(script);
+  assert.notEqual(failed.status, 0);
+  assert.match(
+    failed.stdout,
+    /::error::The deploy toolchain runs wrangler 4\.20\.0, but package\.json pins 4\.21\.0\./,
+  );
+  assert.deepEqual(stale.outputs(), {}, "an unverified archive gets no digest");
+});
+
+test("the deploy job extracts only the archive whose digest the preparation job reported", (t) => {
+  const script = `${runStep("deploy", "Verify prepared deploy toolchain digest")}\ntouch verified\n`;
+  const s = scratch(t);
+  const archive = toolchainArchive(s, "4.20.0");
+  const digest = sha256(archive);
+  assert.equal(s.run(script, { TOOLCHAIN_DIGEST: digest }).status, 0);
+
+  for (const [value, message] of [
+    ["", /reported no deploy toolchain digest/],
+    ["not-a-digest", /reported no deploy toolchain digest/],
+    [digest.toUpperCase(), /reported no deploy toolchain digest/],
+    ["0".repeat(64), /is not the archive that the preparation job verified/],
+  ]) {
+    rmSync(join(s.directory, "verified"), { force: true });
+    const result = s.run(script, { TOOLCHAIN_DIGEST: value });
+    assert.notEqual(result.status, 0, value);
+    assert.match(result.stdout, message, value);
+    assert.ok(!existsSync(join(s.directory, "verified")), value);
+  }
+
+  writeFileSync(archive, "tampered", { flag: "a" });
+  rmSync(join(s.directory, "verified"), { force: true });
+  const tampered = s.run(script, { TOOLCHAIN_DIGEST: digest });
+  assert.notEqual(tampered.status, 0);
+  assert.ok(!existsSync(join(s.directory, "verified")));
 });

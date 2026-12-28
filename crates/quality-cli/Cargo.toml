@@ -2,9 +2,9 @@
 # the same command under the name of this folder.
 [package]
 name = "quality"
-version = "4.7.0"
+version = "5.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "One fast code-quality workflow for multi-platform projects"
 license = "MIT"
 readme = "README.md"
@@ -34,7 +34,7 @@ anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 clap_complete = "4.6"
 regex = "1.11"
-sha2 = "0.11"
+sha2 = "0.11.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 yaml_serde = "0.10.7"
@@ -46,4 +46,4 @@ which = "8.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
-signal-hook = "0.4.6"
+signal-hook = "0.4.7"

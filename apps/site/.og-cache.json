@@ -108,6 +108,12 @@
       "digest": "4c8a4a36a53bdf6357e2a0d89a0bfce39a1d6f9267be4fdffa0e667fbd8755e1",
       "fingerprint": "0b24be94ca8b39d212c2b85d5ebec61fb5d9cbb224e909e4d8cedce2d3f224cd",
       "output": "upgrading-to-quality-4.webp"
+    },
+    "upgrading-to-quality-5.webp": {
+      "baseDirectory": "public/og/pages",
+      "digest": "b00277105d26a4ee792a66be4761406fff780101174159fa73070dfd3efbb86f",
+      "fingerprint": "526525c33c3c04dfda718722a7a046aaa1da645739e9c3e5b3be5fffd042459e",
+      "output": "upgrading-to-quality-5.webp"
     }
   },
   "generatorVersion": "2.0.1",

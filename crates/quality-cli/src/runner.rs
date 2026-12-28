@@ -19,6 +19,10 @@ use crate::process::AnalyzerProcess;
 use crate::project::Project;
 use crate::tools::{self, Invocation};
 
+mod resources;
+
+use resources::Allocation;
+
 /// The first bytes of one stream.
 #[derive(Clone, Default)]
 struct CapturedOutput {
@@ -41,7 +45,11 @@ impl Retain for CapturedOutput {
 type Reader = OutputReader<CapturedOutput>;
 type OutputReaders = (Option<Reader>, Option<Reader>);
 
+/// The version of reports whose contract did not change in Quality 5.
 pub const REPORT_SCHEMA_VERSION: u8 = 1;
+/// The version of reports whose contract Quality 5 changed to require `ok`: `check`, `format`,
+/// `fix`, `doctor`, `repositories`, and `stack check`.
+pub const OK_REPORT_SCHEMA_VERSION: u8 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Operation {
@@ -187,7 +195,7 @@ impl RunReport {
         execution: ExecutionSettings,
     ) -> Self {
         let mut report = Self {
-            schema_version: REPORT_SCHEMA_VERSION,
+            schema_version: OK_REPORT_SCHEMA_VERSION,
             results,
             summary: RunSummary::default(),
             scope,
@@ -434,30 +442,11 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
                 .collect()
         })
         .collect();
-    entries.extend(config.tasks.iter().map(|(id, task_config)| {
-        let invocation = tools::task_invocation(id, task_config, project, Operation::Check, None)
-            .expect("check tasks always create an invocation");
-        let available = command_available(&invocation.working_directory, Some(&invocation.command));
-        DoctorEntry {
-            tool: invocation.id,
-            name: invocation.name,
-            detected: true,
-            enabled: true,
-            check_enabled: true,
-            format_or_fix_available: false,
-            available,
-            required: task_config.required,
-            command: invocation.command.display().to_string(),
-            working_directory: invocation.working_directory.display().to_string(),
-            guidance: (!available && task_config.required).then_some(invocation.install_hint),
-        }
-    }));
-    entries.extend(config.custom_tools.iter().map(|(id, tool_config)| {
-        let detected = tools::external_detects(project, tool_config);
+    entries.extend(config.tasks.iter().map(|(id, tool_config)| {
+        let detected = tools::task_detects(project, tool_config);
         let enabled = tool_config.enabled && detected;
         let required = tool_config.required;
-        let invocation =
-            tools::external_invocation(id, tool_config, project, Operation::Check, None);
+        let invocation = tools::task_invocation(id, tool_config, project, Operation::Check, None);
         let command = invocation
             .as_ref()
             .map(|value| value.command.display().to_string())
@@ -476,7 +465,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
             detected,
             enabled,
             check_enabled: enabled,
-            format_or_fix_available: false,
+            format_or_fix_available: enabled && tool_config.supports_format_or_fix(),
             available,
             required,
             command,
@@ -492,7 +481,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         }
     }));
     DoctorReport {
-        schema_version: REPORT_SCHEMA_VERSION,
+        schema_version: OK_REPORT_SCHEMA_VERSION,
         root: project.root.display().to_string(),
         config: if project.root.join("quality.yml").exists() {
             "quality.yml".to_owned()
@@ -520,21 +509,38 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
 }
 
 fn enforce_strict_result(result: &mut ToolResult) {
+    enforce_complete_result(result);
+    enforce_fail_level(result, Severity::Info);
+}
+
+/// `--strict` also fails a missing analyzer and a pass whose output was cut short.
+/// Neither can be settled by a baseline, so this applies before or after one.
+fn enforce_complete_result(result: &mut ToolResult) {
     if matches!(result.status, Status::Missing) {
         result
             .guidance
             .get_or_insert_with(|| "Install this analyzer for a strict check.".to_owned());
-    } else if matches!(result.status, Status::Passed)
-        && (result.output_truncated || !result.diagnostics.is_empty())
-    {
+    } else if matches!(result.status, Status::Passed) && result.output_truncated {
         result.status = Status::Failed;
-        result.failure_kind = Some(if result.output_truncated {
-            FailureKind::Toolchain
-        } else {
-            FailureKind::Code
-        });
+        result.failure_kind = Some(FailureKind::Toolchain);
         result.baseline_safe = false;
     }
+}
+
+/// Fails a pass that reported diagnostics at or above `level`, whatever its exit
+/// status. The findings stay baseline-safe, so a baseline can still suppress them.
+/// Returns whether the result was promoted.
+fn enforce_fail_level(result: &mut ToolResult, level: Severity) -> bool {
+    let promote = matches!(result.status, Status::Passed)
+        && result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| level.includes(&diagnostic.severity));
+    if promote {
+        result.status = Status::Failed;
+        result.failure_kind = Some(FailureKind::Code);
+    }
+    promote
 }
 
 /// How a failure affects the rest of a run.
@@ -542,8 +548,12 @@ fn enforce_strict_result(result: &mut ToolResult) {
 pub struct FailurePolicy<'a> {
     /// Stop starting tasks after a failure at this level (`--fail-fast`).
     pub stop_at: Option<Severity>,
-    /// Promote diagnostics before scheduling dependents when no baseline can suppress them.
-    pub strict_diagnostics: bool,
+    /// Fail a task, and hold back its dependents, when it reports diagnostics at
+    /// or above this level, even after a successful exit. `None` keeps the exit
+    /// status as the only verdict, as fixes and formatting need.
+    pub fail_level: Option<Severity>,
+    /// Fail missing analyzers and truncated passes before scheduling dependents (`--strict`).
+    pub strict_results: bool,
     /// Failures that still count as passed for the tasks that depend on them.
     pub settles: &'a dyn Fn(&ToolResult) -> bool,
 }
@@ -553,7 +563,8 @@ impl FailurePolicy<'static> {
     pub fn strict(stop_at: Option<Severity>) -> Self {
         Self {
             stop_at,
-            strict_diagnostics: false,
+            fail_level: None,
+            strict_results: false,
             settles: &passes_only,
         }
     }
@@ -616,6 +627,7 @@ pub fn execute(
             .iter()
             .filter(|(id, task)| {
                 !task.inputs.is_empty()
+                    && tools::task_active(project, task)
                     && selection.includes(id)
                     && !invocations.iter().any(|invocation| &invocation.id == *id)
             })
@@ -630,14 +642,13 @@ pub fn execute(
     };
     // Adapter caches are written during fixes too, so the directory must ignore
     // itself before any tool creates files in it.
-    if let Some(directory) = &cache_directory {
-        if invocations.iter().any(uses_cache_directory) {
-            if let Err(error) = crate::cache::prepare_directory(directory) {
-                crate::progress::note(&format!(
-                    "Warning: could not prepare the quality cache: {error:#}"
-                ));
-            }
-        }
+    if let Some(directory) = &cache_directory
+        && invocations.iter().any(uses_cache_directory)
+        && let Err(error) = crate::cache::prepare_directory(directory)
+    {
+        crate::progress::note(&format!(
+            "Warning: could not prepare the quality cache: {error:#}"
+        ));
     }
     let cache = cache_directory
         .filter(|_| matches!(operation, Operation::Check))
@@ -725,32 +736,21 @@ pub(crate) fn run_invocations(
     cache: Option<TaskCache>,
 ) -> Execution {
     let mut settings = settings;
-    let mut invocations = invocations;
-    if let Some(budget) = settings.job_budget {
-        settings.jobs = settings.jobs.min(budget);
-        let share = budget / settings.jobs.min(invocations.len()).max(1);
-        for invocation in &mut invocations {
-            for name in [
-                "CARGO_BUILD_JOBS",
-                "TURBO_CONCURRENCY",
-                "VITEST_MAX_WORKERS",
-            ] {
-                let limit = invocation
-                    .env
-                    .get(name)
-                    .cloned()
-                    .or_else(|| std::env::var(name).ok())
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .filter(|v| *v > 0)
-                    .map_or(share, |n| n.min(share));
-                invocation.env.insert(name.to_owned(), limit.to_string());
-            }
-        }
-    }
+    // Worker limits reach each process when it starts, not the declared environment,
+    // so a budget or the load of the machine never changes a cache key.
+    let allocation = resources::allocate(
+        resources::Environment::current(),
+        settings.jobs,
+        settings.job_budget,
+        invocations.len(),
+    );
+    settings.jobs = allocation.jobs;
+    let allocation = Arc::new(allocation);
     let FailurePolicy {
         stop_at,
+        fail_level,
+        strict_results,
         settles,
-        strict_diagnostics,
     } = failures;
     let present: BTreeSet<String> = invocations.iter().map(|item| item.id.clone()).collect();
     let mut hits = cache
@@ -780,6 +780,7 @@ pub(crate) fn run_invocations(
         let result_sender = result_sender.clone();
         let root = root.to_path_buf();
         let cache = cache.clone();
+        let allocation = Arc::clone(&allocation);
         let worker = thread::Builder::new().spawn(move || {
             loop {
                 let job = job_receiver.lock().ok().and_then(|jobs| jobs.recv().ok());
@@ -788,9 +789,9 @@ pub(crate) fn run_invocations(
                 };
                 let result = match (cache.as_deref(), dependency_keys) {
                     (Some(cache), Some(keys)) => {
-                        run_for_cache(&root, invocation, settings, cache, &keys)
+                        run_for_cache(&root, invocation, settings, &allocation, cache, &keys)
                     }
-                    _ => (run_one(&root, invocation, settings), None),
+                    _ => (run_one(&root, invocation, settings, &allocation), None),
                 };
                 if result_sender.send(result).is_err() {
                     break;
@@ -883,11 +884,7 @@ pub(crate) fn run_invocations(
             break;
         };
         running -= 1;
-        if strict_diagnostics {
-            enforce_strict_result(&mut result);
-        }
-        // Settled now, passed once the baseline applies.
-        let settled = matches!(result.status, Status::Failed) && settles(&result);
+        let settled = settle(&mut result, fail_level, strict_results, settles);
         if matches!(result.status, Status::Missing) {
             crate::progress::skipped(&result.tool);
         } else {
@@ -937,6 +934,41 @@ pub(crate) fn run_invocations(
     results.sort_by(|left, right| left.tool.cmp(&right.tool));
     skipped.sort_by(|left, right| left.tool.cmp(&right.tool));
     Execution { results, skipped }
+}
+
+/// Applies the failure policy to a finished result and returns whether its
+/// failure is settled: it still lets dependents run because the baseline,
+/// applied after the run, passes it.
+///
+/// A pass promoted only for its diagnostics fails for nothing else, so it
+/// settles when the baseline covers every diagnostic at or above the fail
+/// level. Those that stay below it do not fail the run after the baseline.
+fn settle(
+    result: &mut ToolResult,
+    fail_level: Option<Severity>,
+    strict_results: bool,
+    settles: &dyn Fn(&ToolResult) -> bool,
+) -> bool {
+    if strict_results {
+        enforce_complete_result(result);
+    }
+    let promoted = match fail_level {
+        Some(level) if enforce_fail_level(result, level) => Some(level),
+        _ => None,
+    };
+    if !matches!(result.status, Status::Failed) {
+        return false;
+    }
+    match promoted {
+        Some(level) => {
+            let mut failing = result.clone();
+            failing
+                .diagnostics
+                .retain(|diagnostic| level.includes(&diagnostic.severity));
+            settles(&failing)
+        }
+        None => settles(result),
+    }
 }
 
 /// Decides, before anything runs, which invocations are served from cache.
@@ -1036,11 +1068,12 @@ fn run_for_cache(
     root: &std::path::Path,
     invocation: Invocation,
     settings: ExecutionSettings,
+    allocation: &Allocation,
     cache: &TaskCache,
     dependency_keys: &[String],
 ) -> (ToolResult, Option<String>) {
     let key = cache.key(&invocation, dependency_keys).ok();
-    let result = run_one(root, invocation.clone(), settings);
+    let result = run_one(root, invocation.clone(), settings, allocation);
     if !matches!(result.status, Status::Passed)
         || !result.diagnostics.is_empty()
         || result.output_truncated
@@ -1165,6 +1198,7 @@ struct PlannedCheck<'a> {
 /// What `quality check --dry-run --format json` prints.
 #[derive(Serialize)]
 struct CheckPlanReport<'a> {
+    ok: bool,
     schema_version: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<&'a str>,
@@ -1208,6 +1242,7 @@ pub fn write_check_plan(
         }
     };
     let report = CheckPlanReport {
+        ok: true,
         schema_version: REPORT_SCHEMA_VERSION,
         base: changes.map(|changes| changes.base.as_str()),
         selected: selected.iter().map(|check| check.id.as_str()).collect(),
@@ -1406,7 +1441,8 @@ pub fn print_check_plan(
                 } else if invocation.args != candidate.args || invocation.env != candidate.env {
                     "Changed-file scope; arguments or environment restrict the input."
                 } else if config.tasks.get(&invocation.id).is_some_and(|task| {
-                    task.extensions.is_empty()
+                    task.file_mode.is_none()
+                        && task.extensions.is_empty()
                         && task.config_files.is_empty()
                         && task.inputs.is_empty()
                 }) {
@@ -1449,8 +1485,8 @@ pub fn print_check_plan(
                 println!("\nSKIP {}\n  Reason: {reason}", tool.id);
             }
         }
-        for (id, policy) in &config.custom_tools {
-            if !policy.enabled || !tools::external_detects(project, policy) {
+        for (id, policy) in &config.tasks {
+            if !policy.enabled || !tools::task_detects(project, policy) {
                 println!(
                     "\nSKIP {id}\n  Reason: {}",
                     if policy.enabled {
@@ -1492,9 +1528,6 @@ fn collect_invocations(
         .collect();
     invocations.extend(config.tasks.iter().filter_map(|(id, task_config)| {
         tools::task_invocation(id, task_config, project, operation, changes)
-    }));
-    invocations.extend(config.custom_tools.iter().filter_map(|(id, tool_config)| {
-        tools::external_invocation(id, tool_config, project, operation, changes)
     }));
     invocations.retain(|invocation| {
         let adapter = invocation.id.split('@').next().unwrap_or(&invocation.id);
@@ -1546,14 +1579,16 @@ fn run_one(
     root: &std::path::Path,
     invocation: Invocation,
     settings: ExecutionSettings,
+    allocation: &Allocation,
 ) -> ToolResult {
-    run_one_with_readers(root, invocation, settings, start_output_readers)
+    run_one_with_readers(root, invocation, settings, allocation, start_output_readers)
 }
 
 fn run_one_with_readers(
     root: &std::path::Path,
     invocation: Invocation,
     settings: ExecutionSettings,
+    allocation: &Allocation,
     start_readers: impl FnOnce(&mut AnalyzerProcess, usize) -> io::Result<OutputReaders>,
 ) -> ToolResult {
     let started = Instant::now();
@@ -1594,6 +1629,10 @@ fn run_one_with_readers(
         .current_dir(&invocation.working_directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Held until the process is reaped, so other checks and other Quality runs see
+    // these workers as busy. A stricter task or caller limit is kept.
+    let lease = allocation.lease();
+    command.envs(allocation.limits(&lease, &invocation.env));
     let child = spawn_analyzer(command, root, &invocation);
 
     match child {
@@ -1662,12 +1701,12 @@ fn run_one_with_readers(
                 Ok(status) => status,
                 Err(error) => return execution_error(invocation, command_display, started, error),
             };
-            if status.success() {
-                if let Some(file) = invocation.outputs.iter().find(|f| !root.join(f).is_file()) {
-                    let error =
-                        io::Error::other(format!("Build did not produce declared output `{file}`"));
-                    return execution_error(invocation, command_display, started, error);
-                }
+            if status.success()
+                && let Some(file) = invocation.outputs.iter().find(|f| !root.join(f).is_file())
+            {
+                let error =
+                    io::Error::other(format!("Build did not produce declared output `{file}`"));
+                return execution_error(invocation, command_display, started, error);
             }
             let stdout_text = String::from_utf8_lossy(&stdout.bytes);
             let stderr_text = String::from_utf8_lossy(&stderr.bytes);
@@ -1895,7 +1934,7 @@ fn classify_failure(output: &str) -> FailureKind {
 }
 
 pub fn environment_failure_detail(output: &str) -> Option<&str> {
-    const PATTERNS: [&str; 8] = [
+    const PATTERNS: [&str; 9] = [
         "address already in use",
         "port is already in use",
         "unable to locate a java runtime",
@@ -1904,6 +1943,7 @@ pub fn environment_failure_detail(output: &str) -> Option<&str> {
         "no space left on device",
         "too many open files",
         "cannot allocate memory",
+        "javascript heap out of memory",
     ];
     output.lines().find(|line| {
         let normalized = line.to_ascii_lowercase();
@@ -1991,10 +2031,21 @@ mod tests {
             depends_on: Vec::new(),
             cache: None,
         };
+        let allocation = resources::allocate(
+            resources::Environment {
+                processors: 1,
+                nested: true,
+                ..resources::Environment::default()
+            },
+            1,
+            None,
+            1,
+        );
         let result = run_one_with_readers(
             root,
             invocation,
             ExecutionSettings::default(),
+            &allocation,
             |child, limit| {
                 let _stdout = Reader::spawn(child.take_stdout().unwrap(), limit).unwrap();
                 let start = Instant::now();
@@ -2020,6 +2071,130 @@ mod tests {
         assert!(!root.join("leftover.txt").exists());
     }
 
+    fn finding(severity: &str) -> Diagnostic {
+        Diagnostic {
+            tool: "lint".to_owned(),
+            path: Some("src/a.ts".to_owned()),
+            line: Some(1),
+            column: None,
+            severity: severity.to_owned(),
+            message: format!("{severity} finding"),
+            rule: Some("rule".to_owned()),
+        }
+    }
+
+    fn passed_with(severities: &[&str]) -> ToolResult {
+        ToolResult {
+            tool: "lint".to_owned(),
+            name: "Lint".to_owned(),
+            status: Status::Passed,
+            failure_kind: None,
+            duration_ms: 0,
+            command: "lint".to_owned(),
+            diagnostics: severities
+                .iter()
+                .map(|severity| finding(severity))
+                .collect(),
+            output: String::new(),
+            output_truncated: false,
+            guidance: None,
+            cached: false,
+            baseline_safe: true,
+            owns_baseline: false,
+            executed: true,
+        }
+    }
+
+    #[test]
+    fn findings_at_the_fail_level_fail_a_successful_exit() {
+        let mut result = passed_with(&["warning"]);
+        assert!(!settle(
+            &mut result,
+            Some(Severity::Warning),
+            false,
+            &passes_only
+        ));
+        assert!(matches!(result.status, Status::Failed));
+        assert!(matches!(result.failure_kind, Some(FailureKind::Code)));
+        // A baseline can still suppress them.
+        assert!(result.baseline_safe);
+        assert!(RunReport::result_failed_at(&result, Severity::Warning));
+
+        let mut result = passed_with(&["warning"]);
+        settle(&mut result, Some(Severity::Error), false, &passes_only);
+        assert!(matches!(result.status, Status::Passed));
+
+        let mut result = passed_with(&["info"]);
+        settle(&mut result, Some(Severity::Info), false, &passes_only);
+        assert!(matches!(result.status, Status::Failed));
+    }
+
+    #[test]
+    fn without_a_fail_level_the_exit_status_decides() {
+        let mut result = passed_with(&["error"]);
+        assert!(!settle(&mut result, None, false, &passes_only));
+        assert!(matches!(result.status, Status::Passed));
+    }
+
+    #[test]
+    fn a_promoted_pass_settles_on_its_findings_at_the_fail_level() {
+        // Stands in for a baseline that covers warnings only.
+        let covers_warnings = |result: &ToolResult| {
+            result
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity == "warning")
+        };
+        let mut result = passed_with(&["warning", "info"]);
+        assert!(settle(
+            &mut result,
+            Some(Severity::Warning),
+            false,
+            &covers_warnings
+        ));
+        assert!(matches!(result.status, Status::Failed));
+        // The settlement saw only the findings that fail the task.
+        assert_eq!(result.diagnostics.len(), 2);
+
+        let mut result = passed_with(&["warning", "error"]);
+        assert!(!settle(
+            &mut result,
+            Some(Severity::Warning),
+            false,
+            &covers_warnings
+        ));
+    }
+
+    #[test]
+    fn strict_results_fail_missing_analyzers_and_truncated_passes() {
+        let mut truncated = passed_with(&[]);
+        truncated.output_truncated = true;
+        assert!(!settle(
+            &mut truncated,
+            Some(Severity::Info),
+            true,
+            &passes_only
+        ));
+        assert!(matches!(truncated.status, Status::Failed));
+        assert!(matches!(
+            truncated.failure_kind,
+            Some(FailureKind::Toolchain)
+        ));
+        assert!(!truncated.baseline_safe);
+
+        let mut missing = passed_with(&[]);
+        missing.status = Status::Missing;
+        settle(&mut missing, Some(Severity::Info), true, &passes_only);
+        assert!(missing.guidance.is_some());
+        assert!(RunReport::result_failed_at(&missing, Severity::Error));
+
+        // Without `--strict`, neither fails the task.
+        let mut truncated = passed_with(&[]);
+        truncated.output_truncated = true;
+        settle(&mut truncated, Some(Severity::Info), false, &passes_only);
+        assert!(matches!(truncated.status, Status::Passed));
+    }
+
     fn captured(bytes: &[u8]) -> CapturedOutput {
         CapturedOutput {
             bytes: bytes.to_vec(),
@@ -2039,6 +2214,12 @@ mod tests {
     fn classifies_resource_conflicts_as_environment_failures() {
         assert!(matches!(
             classify_failure("Error: address already in use 127.0.0.1:4321"),
+            FailureKind::Environment
+        ));
+        assert!(matches!(
+            classify_failure(
+                "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
+            ),
             FailureKind::Environment
         ));
         assert!(matches!(

@@ -194,6 +194,8 @@ fn add_status_and_version_prepare_a_release_that_check_accepts() {
         root,
         &["check", "--tag", "v1.1.0", "--format", "json"],
     ));
+    assert_eq!(checked["schema_version"], 2);
+    assert_eq!(checked["ok"], true);
     assert_eq!(checked["passed"], true);
     assert_eq!(checked["packages"][0]["tag"], "v1.1.0");
     assert!(succeeds(root, &["notes", "-p", "app"]).starts_with("### Minor Changes\n"));
@@ -648,11 +650,32 @@ fn init_converts_changesets_and_detects_tags() {
     assert!(fails(root, &["workflow"], 2).contains("--force"));
 
     // The pin decides the release, and a release job installs no analyzers.
-    write(root, ".quality-version", "4.0.1\n");
+    // An earlier prerelease of the running major is accepted and differs from the default above.
+    let pinned = concat!(
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        ".",
+        env!("CARGO_PKG_VERSION_MINOR"),
+        ".",
+        env!("CARGO_PKG_VERSION_PATCH"),
+        "-rc.1"
+    );
+    assert_ne!(pinned, env!("CARGO_PKG_VERSION"));
+    write(root, ".quality-version", &format!("{pinned}\n"));
     write(root, ".github/workflows/ci.yml", "on: push\n");
     succeeds(root, &["workflow", "--force"]);
     let workflow = read(root, ".github/workflows/release.yml");
-    assert!(workflow.contains("santi020k/quality v4.0.1"), "{workflow}");
+    assert!(
+        workflow.contains(&format!("santi020k/quality v{pinned}\n")),
+        "{workflow}"
+    );
+    assert!(
+        !workflow.contains(concat!(
+            "santi020k/quality v",
+            env!("CARGO_PKG_VERSION"),
+            "\n"
+        )),
+        "{workflow}"
+    );
     assert!(!workflow.contains("actionlint"), "{workflow}");
 }
 
@@ -884,6 +907,8 @@ fn previews_what_a_pull_request_releases() {
         root,
         &["status", "--since", "main", "--format", "json"],
     ));
+    assert_eq!(status["schema_version"], 2);
+    assert_eq!(status["ok"], true);
     assert_eq!(status["prepared"][1]["next"], "1.1.0");
     assert_eq!(status["missing"], serde_json::json!([]));
 }
@@ -1078,6 +1103,8 @@ esac
         let root = remote.root();
         let commit = git(root, &["rev-parse", "HEAD"]);
         let planned = report(&remote.ok(&["publish", "--dry-run", "--format", "json"]));
+        assert_eq!(planned["schema_version"], 2);
+        assert_eq!(planned["ok"], true);
         assert_eq!(planned["published"], true);
         assert_eq!(planned["packages"][0]["state"], "absent");
         assert!(remote.writes().is_empty());

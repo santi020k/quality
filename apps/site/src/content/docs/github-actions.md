@@ -30,13 +30,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v4.7.0
+      - uses: santi020k/quality@v5.0.0
         id: quality
         with:
-          version: v4.7.0
           changed-only: true
-          report-level: warning
-          fail-level: warning
           require-checks: true
           jobs: 4
           timeout-seconds: 120
@@ -48,15 +45,19 @@ jobs:
           sarif_file: ${{ steps.quality.outputs.sarif }}
 ```
 
-Omitting `version` installs the same CLI version as the pinned
-Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v4.7.0`);
-prerelease and build identifiers are supported. Use `version: latest` explicitly
-to follow the latest release. Downloaded and cached exact-version binaries are
-checked with `quality --version` before checks run.
+Omitting `version` installs the release that `version-file` names. It defaults
+to `.quality-version` in `working-directory`; when that default file is absent,
+the Action installs its own release, so `santi020k/quality@v5.0.0` installs
+5.0.0. A `version-file` you set must exist. An explicit `version` must be one
+exact release, with or without the `v` prefix (for example `v5.0.0`); prerelease
+and build identifiers are supported. Quality 5 no longer accepts `latest`.
+Downloaded and cached exact-version binaries are checked with `quality --version`
+before checks run.
 
-Warnings fail by default; set `fail-level: error` only for an intentional,
-documented migration period.
+`report-level` and `fail-level` default to `warning`, so warnings appear and fail
+the job, including those from an analyzer that exits successfully. Set
+`fail-level: error` only for an intentional, documented migration period, or
+`strict: true` to include information diagnostics.
 
 The Action exposes `sarif`, `findings`, `tools`, and `duration-ms` outputs. Set
 `sarif: ""` to disable the public report; counts still come from a private report
@@ -82,7 +83,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v4.7.0
+- uses: santi020k/quality@v5.0.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -113,7 +114,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.7.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v5.0.0 --locked'
 ```
 
 The generated workflow:
@@ -151,10 +152,10 @@ quality ci github \
   --turbo-cache
 ```
 
-The generated caller fetches full Git history and passes `quality-version`, read
+The generated caller fetches full Git history and passes `version`, read
 from `.quality-version` or else the running Quality release, so CI installs the
 same Quality that hooks and contributors run. A commit `--shared-ref` gets the
-release as a comment beside it, such as `@<sha> # v4.2.0`, which
+release as a comment beside it, such as `@<sha> # v5.0.0`, which
 [`quality stack check`](/stack/) reads. For the PR command the shared workflow sets `TURBO_SCM_BASE` to the event's base commit and `TURBO_SCM_HEAD` to the checked-out merge commit. Pushes to main and merge-queue checks run the full command. The cache option restores `.turbo/cache`, keys it on the root `turbo.json` or `turbo.jsonc`, and saves it on the default branch. Adjust the generated path if your workspace sets a custom Turbo cache directory. [Turborepo affected runs](https://turborepo.dev/docs/reference/run#--affected)
 
 Or call `.github/workflows/reusable-pnpm-ci.yml` directly from a job. The workflow
@@ -202,7 +203,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v4.2.0
+    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v5.0.0
 ```
 
 A job from a reusable workflow reports its check as `<caller job> / <called job>`, such as
@@ -218,7 +219,7 @@ jobs:
       actions: read
       contents: read
       security-events: write
-    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v4.2.0
+    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v5.0.0
     with:
       languages: '["javascript-typescript", "actions"]'
 ```
@@ -234,7 +235,7 @@ Keep repository-specific commands, conditions, matrices, credentials and deploym
 gates in the consuming workflow:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@eec1701b98bcc0b76d36af288ee78a0369cd84cc # v1.1.1
+- uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
   with:
     node-version-file: .node-version
 
@@ -268,7 +269,7 @@ reviewed commit, configure the registry without a token, and expose the token on
 to the publishing step:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@eec1701b98bcc0b76d36af288ee78a0369cd84cc # v1.1.1
+- uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
   with:
     node-version: 24
     registry-url: https://registry.npmjs.org
@@ -313,7 +314,7 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v4.7.0
+      version-file: .quality-version
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       cache-save: default-branch
@@ -364,9 +365,11 @@ jobs:
 - **Changed-file checks**: `pull-request-command` replaces `command` on
   `pull_request` events. `QUALITY_BASE_REF` is `origin/<base branch>`;
   `fetch-depth: 0` makes that history available.
-- **`quality-version`** installs that exact release on Linux, macOS, or Windows
-  after verifying the archive checksum. Leave it empty when the repository
-  installs Quality itself.
+- **`version`** or **`version-file`** installs that exact release on Linux,
+  macOS, or Windows after verifying the archive checksum. `version` takes one
+  exact release, such as `5.0.0`, and wins over the file. Leave both empty when
+  the repository installs Quality itself. They replace the Quality 4
+  `quality-version` input.
 
 Jobs that keep their own steps get the same caches from the composite action:
 
@@ -403,8 +406,15 @@ release that `.quality-version` pins, so the version lives in one file:
 
 The action downloads the release for the runner, checks its SHA-256 checksum, and
 fails unless `quality --version` reports that release. A prerelease pin, such as
-`4.3.0-rc.1`, installs that prerelease. Set `version: 4.2.0` to install another release, or `version-file` to read another file. It runs on Linux,
+`5.0.0-rc.1`, installs that prerelease. Set `version: 5.0.0` to install another release, or `version-file` to read another file. It runs on Linux,
 macOS, and Windows runners, and its `version` output names the release.
+
+Every Action and reusable workflow that installs Quality, including the root
+Action, `setup-quality`, `check-pr-title` and the reusable workflows, takes the
+same `version` and `version-file` inputs and reads the pin as Quality 5 does. A
+`v` prefix or leading zeros in the file, such as `v5.0.0` or `05.0.0-rc.01`, fail
+the job before Quality is installed. You can keep the `v` prefix when setting
+`version` explicitly.
 
 ## Inspect production metadata
 
@@ -458,6 +468,76 @@ jobs:
           limit: "25"
 ```
 
+## Reuse jobs across pull request updates
+
+Suppose a pull request changes the CLI and the docs. The CLI tests pass, but a
+link check fails. After you fix the link, `--affected` still sees both changes
+against the base branch. Incremental CI compares each job with its last successful
+run on this pull request. It can rerun the link check and skip the CLI tests
+before GitHub assigns a runner.
+
+### Migrate to Quality 5
+
+In `.github/incremental-ci.json`, give each job a nonempty list of `paths`, an
+impact graph `node` or `nodes` with inputs, or `fresh: true`. Match the display name of every job and
+matrix lane exactly. Each name must identify a single job.
+
+```json
+{
+  "workflow": "ci.yml",
+  "shared": ["package.json", "pnpm-lock.yaml", ".node-version"],
+  "jobs": {
+    "cli": { "name": "CLI tests", "paths": ["src/**", "tests/**"] },
+    "links": { "name": "Link check", "paths": ["docs/**"] },
+    "security": { "name": "Security audit", "fresh": true }
+  }
+}
+```
+
+Use `needs` to declare dependencies between jobs or between steps in one job.
+If a build fails, its consumers retry with it. If only the browser tests fail,
+Quality selects their build prerequisite without rerunning unrelated consumers.
+
+For individual matrix retries, replace a job's `name` array with `lanes`.
+Give each lane its exact display name and its matrix values. Use `steps` to
+identify checks by their exact step names and inputs. Keep setup steps outside
+the selection so tools and dependencies exist on every selected runner.
+
+### Test before pushing
+
+Quality 5 bundles the planner, gate and fixture runner. These commands need
+Node.js 20 or later. No repository helper script or GitHub token is needed for
+offline tests.
+
+```sh
+quality ci incremental test
+quality ci incremental test --fixtures ci/scenarios.json
+```
+
+The first command runs the built-in examples. The second checks your own
+configuration against [offline scenarios](https://github.com/santi020k/quality/blob/main/docs/testing-incremental-ci.md).
+Include a small follow-up change, a failed check and a shared lockfile change.
+To use the CLI in Actions, run `quality ci incremental plan` with read access
+and `quality ci incremental gate` with the workflow's needs JSON in
+`INCREMENTAL_CI_NEEDS`. The pinned incremental Action exposes the same decisions.
+
+Follow the [plan and gate example](https://github.com/santi020k/quality/blob/main/docs/incremental-ci.md#workflow)
+to connect the jobs. Give the planner read access to Actions and contents.
+Keep the required check name on an always-running gate that depends on the plan
+and every selectable job. The gate fails if the plan fails or a selected job
+doesn't pass. Keep independent security requirements in place.
+
+A changed base, missing evidence, an unknown path or an unavailable Actions API
+can trigger a full run. The plan summary explains each decision. Set the
+Action's `full` input to `true`, or pass `--full` to `plan`, to request a fresh
+run of every job. Remove `INCREMENTAL_CI_FULL` from the environment. The planner
+rejects any value except an empty string or `false`.
+
+Successful results stay reusable for four hours after their run was created. For
+slow workflows, set `maxAgeHours` to a whole number from 1 to 168, and use
+`ageHours` in offline scenarios to test the cutoff. The planner reads up to 1000
+jobs per earlier run and runs every job when the pages it reads disagree.
+
 ## Cost-aware CI
 
 Run JavaScript, Android, Kotlin, and Rust jobs on Linux whenever platform requirements permit. Reserve macOS runners for Swift and Xcode work.
@@ -486,13 +566,18 @@ early feedback; keep the protected GitHub check for the exact pushed commit.
 
 ## Reporting and failure levels
 
-Reporting and build policy are independent:
+Reporting and build policy are independent. Both default to `warning`:
 
 ```bash
-quality check --report-level warning --fail-level error
+quality check --fail-level error
+quality check --strict
 ```
 
-Warnings appear as annotations and in SARIF, while only errors fail the job. Required tools that are missing always fail regardless of severity settings.
+With `--fail-level error`, warnings appear as annotations and in SARIF, while
+only errors fail the job. A diagnostic at or above the fail level fails the job
+even when its analyzer exits successfully. `--strict` also shows and fails on
+information diagnostics. Required tools that are missing always fail regardless
+of severity settings.
 
 ## Share a read-only review
 
@@ -501,7 +586,8 @@ full commit SHA of the release from a `pull_request` workflow. Grant only
 `contents: read` and `pull-requests: read`. Pass the named
 `QUALITY_REVIEW_API_KEY` secret. Set `QUALITY_REVIEW_PROVIDER` and
 `QUALITY_REVIEW_MODEL` as repository variables to opt in to sending diffs.
-Add sensitive paths to `QUALITY_REVIEW_EXCLUDE`. The job skips drafts, forks
+The workflow already leaves out `.env*`, `*.pem` and `*.key` files at any depth;
+add other sensitive paths to `QUALITY_REVIEW_EXCLUDE`. The job skips drafts, forks
 and Dependabot. It never checks out pull request code. Results go to the job
 summary and have no effect on deterministic checks.
 
@@ -522,7 +608,7 @@ duplicates and suggested replacements. Suggestions identify files for review
 without printing their contents. Pin actions to a reviewed release commit.
 
 - `santi020k/quality/actions/check-pr-title` reads the base branch rules and
-  `.quality-version`. Use `installation: npm` and `quality-version` for an
+  `.quality-version`. Use `installation: npm` and `version` for an
   explicit npm release. Set `rules` to the original sparse checkout patterns.
   The action supports pull requests and manual branch checks. Keep label
   conditions on the caller step. Grant contents read access and, for manual runs,

@@ -42,9 +42,14 @@ struct Message {
     text: String,
 }
 
+/// The version of the `quality commit check` report. Version 2 requires `ok`.
+const REPORT_SCHEMA_VERSION: u8 = 2;
+
 #[derive(Serialize)]
 struct Output {
     schema_version: u8,
+    /// Whether the command succeeded; the same value as `passed`, which stays for existing readers.
+    ok: bool,
     passed: bool,
     messages: Vec<CheckedMessage>,
 }
@@ -82,7 +87,8 @@ pub fn run(root: &Path, config: Option<&CommitConfig>, command: CommitCommand) -
     match format {
         CiOutputFormat::Json => {
             let output = Output {
-                schema_version: 1,
+                schema_version: REPORT_SCHEMA_VERSION,
+                ok: passed,
                 passed,
                 messages: checked,
             };

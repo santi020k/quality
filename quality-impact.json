@@ -9,8 +9,11 @@
     "turbo.json",
     "Cargo.toml",
     "Cargo.lock",
+    "rust-toolchain.toml",
     ".github/",
     "scripts/",
+    "actions/impact-jobs/",
+    "actions/incremental-ci/",
     "crates/quality-cli/templates/",
     "install.sh",
     "install.ps1",
@@ -35,7 +38,14 @@
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/action"]
     },
     "rust": {
-      "inputs": ["crates/quality-cli/", "crates/quality-cli-alias/", "playground/"],
+      "inputs": [
+        "crates/quality-cli/",
+        "crates/quality-cli-alias/",
+        "playground/",
+        "quality-readiness.json",
+        "apps/site/package.json",
+        "packages/action/package.json"
+      ],
       "command": "pnpm",
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/cli"]
     },

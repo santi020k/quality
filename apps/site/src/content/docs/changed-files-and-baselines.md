@@ -15,12 +15,11 @@ quality format --changed
 quality fix --changed
 ```
 
-In CI, reporting and failure thresholds can be tuned separately:
+In CI, reporting and failure thresholds can be tuned separately. Both default to
+`warning`; this run shows warnings and fails only on errors:
 
 ```bash
-quality check --changed origin/main \
-  --report-level warning \
-  --fail-level error
+quality check --changed origin/main --fail-level error
 ```
 
 Without a base, `quality` includes staged, unstaged, and untracked files. With a base, it also includes branch changes since that revision.
@@ -78,8 +77,9 @@ Existing baselines also leave findings visible when a failed analyzer's output
 cannot be fully parsed. A recorded warning cannot turn an execution failure into
 a passing check.
 
-Failure thresholds apply to fully parsed findings. An unsuccessful analyzer with
-unrecognized output still fails when `--fail-level error` is selected.
+Failure thresholds apply to fully parsed findings, including those from an
+analyzer that exits successfully. An unsuccessful analyzer with unrecognized
+output still fails when `--fail-level error` is selected.
 
 Baseline creation accepts the same `--jobs`, `--timeout-seconds`, and
 `--max-output-bytes` controls as checks. Raise the capture limit when a structured

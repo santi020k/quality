@@ -6,7 +6,7 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{GateProfile, PresetEcosystem, PresetProfile};
+use crate::cli::{CiOutputFormat, GateProfile, PresetEcosystem, PresetProfile};
 use crate::config::project_package_manager as package_manager;
 use crate::project::Project;
 
@@ -156,33 +156,72 @@ pub fn doctor_status(project: &Project) -> Option<PresetDoctorStatus> {
     .into()
 }
 
-pub fn print_list() {
-    println!("minimal      Essential analyzers with low-ceremony defaults");
-    println!("recommended  Balanced language-aware defaults for most repositories");
-    println!("strict       Stronger limits and warning-free CI-oriented policies");
+pub fn print_list(format: CiOutputFormat) {
+    let profiles = [
+        (
+            PresetProfile::Minimal,
+            "Essential analyzers with low-ceremony defaults",
+        ),
+        (
+            PresetProfile::Recommended,
+            "Balanced language-aware defaults for most repositories",
+        ),
+        (
+            PresetProfile::Strict,
+            "Stronger limits and warning-free CI-oriented policies",
+        ),
+    ];
+    if matches!(format, CiOutputFormat::Json) {
+        let profiles = profiles
+            .map(|(name, description)| serde_json::json!({"name":name,"description":description}));
+        println!(
+            "{}",
+            serde_json::json!({"schema_version":1,"ok":true,"profiles":profiles})
+        );
+    } else {
+        for (name, description) in profiles {
+            println!("{:<13}{description}", name.to_string());
+        }
+    }
 }
 
-pub fn print_profile(profile: PresetProfile) {
-    println!("Preset: {profile}");
-    println!();
-    match profile {
-        PresetProfile::Minimal => {
-            println!("Essential ecosystem analyzers and formatters only.");
-            println!("JavaScript: Pawl with its standard policy");
-        }
-        PresetProfile::Recommended => {
-            println!("Balanced defaults plus spelling and unused-code checks.");
-            println!("JavaScript: Pawl with its standard policy, Knip, and Tilde");
-        }
-        PresetProfile::Strict => {
-            println!("Tighter complexity/size limits and warnings promoted to failures.");
-            println!("JavaScript: Pawl with @santi020k/pawl-policy, Knip, and Tilde");
-        }
+pub fn print_profile(profile: PresetProfile, format: CiOutputFormat) {
+    let (description, javascript) = match profile {
+        PresetProfile::Minimal => (
+            "Essential ecosystem analyzers and formatters only.",
+            "Pawl with its standard policy",
+        ),
+        PresetProfile::Recommended => (
+            "Balanced defaults plus spelling and unused-code checks.",
+            "Pawl with its standard policy, Knip, and Tilde",
+        ),
+        PresetProfile::Strict => (
+            "Tighter complexity/size limits and warnings promoted to failures.",
+            "Pawl with @santi020k/pawl-policy, Knip, and Tilde",
+        ),
+    };
+    let spelling = (profile != PresetProfile::Minimal)
+        .then_some("Tilde, unless the repository already runs CSpell, Codespell, or Typos");
+    let ecosystems = [
+        "javascript",
+        "python",
+        "rust",
+        "swift",
+        "kotlin",
+        "github-actions",
+    ];
+    if matches!(format, CiOutputFormat::Json) {
+        println!(
+            "{}",
+            serde_json::json!({"schema_version":1,"ok":true,"profile":profile,"description":description,"javascript":javascript,"spelling":spelling,"ecosystems":ecosystems})
+        );
+        return;
     }
-    if profile != PresetProfile::Minimal {
-        println!("Spelling: Tilde, unless the repository already runs CSpell, Codespell, or Typos");
+    println!("Preset: {profile}\n\n{description}\nJavaScript: {javascript}");
+    if let Some(spelling) = spelling {
+        println!("Spelling: {spelling}");
     }
-    println!("Ecosystems: javascript, python, rust, swift, kotlin, github-actions");
+    println!("Ecosystems: {}", ecosystems.join(", "));
     println!("Use `quality preset apply {profile} --dry-run` for a repository-specific preview.");
 }
 
@@ -231,11 +270,18 @@ pub fn apply(
     Ok(())
 }
 
-pub fn diff(project: &Project) -> Result<bool> {
+pub fn diff(project: &Project, format: CiOutputFormat) -> Result<bool> {
     let metadata = require_metadata(&project.root)?;
     let ecosystems = metadata.ecosystems.iter().copied().collect::<Vec<_>>();
     let plan = build_plan(project, metadata.profile, &ecosystems, metadata.gate)?;
     let changes = collect_diff(project, &plan, Some(&metadata))?;
+    if matches!(format, CiOutputFormat::Json) {
+        println!(
+            "{}",
+            serde_json::json!({"schema_version":1,"ok":changes.is_empty(),"profile":metadata.profile,"changes":changes})
+        );
+        return Ok(!changes.is_empty());
+    }
     if changes.is_empty() {
         println!(
             "{} preset is current (catalog {}).",

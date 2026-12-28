@@ -22,7 +22,7 @@ quality stack check
 | Every project | [Commitprompt](https://commitprompt.santi020k.com)               | 2.1.0                | Writes and validates commit messages              |
 | Every project | [Tilde](https://github.com/santi020k/tilde#readme)               | 1.1.0                | Checks spelling in code and documentation         |
 | Every project | [OG](https://og.santi020k.com)                                   | 2.0.1                | Generates and checks social images                |
-| Every project | [Lumen UI](https://lumen.santi020k.com)                          | 7.0.0                | Components for the web                            |
+| Every project | [Lumen UI](https://lumen.santi020k.com)                          | 7.1.0                | Components for the web                            |
 | Astro         | [Astro Doctor](https://github.com/santi020k/astro-doctor#readme) | 2.0.0                | Finds Astro mistakes that a type check misses     |
 
 Pawl and Commitprompt need Node.js. A repository without it can check commit messages
@@ -49,7 +49,7 @@ The check compares each tool's version with the recommended one. It reads:
 - `.quality-version` and the local `@santi020k/quality` dependency, when present.
   Both count, so a current pin cannot hide an older installed CLI.
 - Actions, reusable workflows, and installers in `.github/workflows`. An Action pinned
-  to a commit takes its version from the comment beside it, such as `# v4.0.0`.
+  to a commit takes its version from the comment beside it, such as `# v5.0.0`.
 
 Tilde's version comes from the `@santi020k/tilde` package, or from its Action or installer
 in a workflow. Where only
@@ -112,7 +112,8 @@ quality stack update
 ```
 
 Name tools to update only those, such as `quality stack update pawl lumen`. The names are the
-`id` values in `quality stack list --format json`.
+`id` values in `quality stack list --format json`. `quality stack update --format json`
+reports the changes and what is left to do by hand, with `schema_version: 1` and `ok`.
 
 The command uses the recommended versions of the Quality that runs it. Install the new
 Quality release first, then run the command in each repository. It changes:
@@ -123,7 +124,7 @@ Quality release first, then run the command in each repository. It changes:
 - `.quality-version`.
 - Actions, reusable workflows, and their Quality version inputs in `.github/workflows` and
   `.github/actions`. An Action pinned to a commit gets the commit of the new release and a
-  new comment. A moving tag such as `v4` stays a moving tag.
+  new comment. A moving tag such as `v5` stays a moving tag.
 
 It keeps comments and formatting, never lowers a `newer` version, and leaves
 [exceptions](#require-tools-and-preserve-a-frozen-application) alone. It does not install

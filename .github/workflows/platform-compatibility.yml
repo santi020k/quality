@@ -1,4 +1,6 @@
 name: Platform Compatibility
+# The plan reads the base back from earlier runs' names (baseFromRunName in .github/platform-compatibility-ci.json).
+run-name: ${{ github.event_name == 'pull_request' && format('Platform Compatibility · PR {0} · base {1}', github.event.pull_request.number, github.event.pull_request.base.sha) || 'Platform Compatibility' }}
 
 on:
   pull_request:
@@ -10,13 +12,16 @@ on:
       - "actions/review/**"
       - action.yml
       - Cargo.lock
+      - rust-toolchain.toml
       - Cargo.toml
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - ".github/workflows/platform-compatibility.yml"
+      - ".github/platform-compatibility-ci.json"
       - install.ps1
       - "npm/**"
+      - "actions/incremental-ci/**"
       - "scripts/npm-launcher.test.mjs"
       - "scripts/install-ps1.test.mjs"
   workflow_dispatch: {}
@@ -28,20 +33,69 @@ concurrency:
   group: platform-compatibility-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# Each OS and named check needs its own successful evidence. Setup and the review smoke test
+# still run for every selected lane.
 jobs:
-  test:
-    name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, xcode-27, windows-2022]
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      checks: ${{ steps.plan.outputs.steps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+          sparse-checkout: |
+            .github/platform-compatibility-ci.json
+            actions/incremental-ci/action.yml
+            crates/quality-cli/templates/incremental-ci.mjs
+          sparse-checkout-cone-mode: false
+      - name: Find reusable jobs
+        id: plan
+        uses: ./actions/incremental-ci
+        with:
+          config: .github/platform-compatibility-ci.json
+
+  gate:
+    name: Platform compatibility
+    needs: [plan, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            actions/incremental-ci/action.yml
+            crates/quality-cli/templates/incremental-ci.mjs
+          sparse-checkout-cone-mode: false
+      - name: Require every selected lane
+        uses: ./actions/incremental-ci
+        with:
+          command: gate
+          needs: ${{ toJSON(needs) }}
+
+  test:
+    name: ${{ matrix.os }}
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix).test }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
           components: clippy, rustfmt
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -54,12 +108,16 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - name: Test portable CLI behavior
-        run: cargo test --locked --package quality --test cross_platform --test runner_processes
+        if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].cli
+        run: cargo test --locked --package quality --test cross_platform --test runner_processes --test incremental
       - name: Test GitHub Action logic
+        if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].action
         run: pnpm --filter @quality/action test
       - name: Test the npm launcher and the PowerShell installer
+        if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].launcher
         run: node --test scripts/npm-launcher.test.mjs scripts/install-ps1.test.mjs
       - name: Type-check GitHub Action
+        if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].types
         run: pnpm --filter @quality/action check
       - name: Smoke-test bundled review Action without credentials
         id: review

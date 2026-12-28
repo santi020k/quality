@@ -33,12 +33,14 @@ Android Gradle wrappers are located independently. In a monorepo, each adapter
 runs from the workspace it belongs to and diagnostics remain relative to the
 repository root.
 
-The Knip adapter runs `knip --reporter github-actions --no-progress` and reads each finding
-with its file, position, severity, and issue type, such as `knip/unused-dependencies`, so its
-findings can be baselined. Knip added that reporter in 5.64.0. When the Knip in
-`node_modules` is older, the adapter runs plain `knip` as Quality 4.1 did: its exit status
-still decides the check, but its findings are not read reliably and cannot be baselined, so
-update Knip to 5.64.0 or later.
+The default Knip adapter requires **Knip 5.64.0 or later**. It runs
+`knip --reporter github-actions --no-progress` so Quality can read each finding's file,
+position, severity, and issue type, such as `knip/unused-dependencies`, for baselines.
+
+Quality 5 stops checking `node_modules` for older Knip versions. If you relied on Quality 4
+running plain `knip`, upgrade Knip before switching to Quality 5. Custom `check_args` under
+`tools.knip` still replace the default arguments. Setting `check_args: []` runs plain
+`knip` but loses the structured findings needed for baselines.
 
 Actionlint runs in every repository with a workflow in `.github/workflows`. Found that way,
 it is optional: it checks the workflows where actionlint is installed, and a machine without it
@@ -262,27 +264,31 @@ Pawl owns its baseline and warning budget. Quality displays allowed warnings, fa
 
 ## External adapters
 
-Add an analyzer without changing the `quality` binary:
+Add an analyzer as a [repository task](/configuration/#repository-tasks), without changing the `quality` binary:
 
 ```yaml
 version: 1
 output: pretty
 tools: {}
-custom:
+tasks:
   acme-lint:
     name: ACME Lint
     command: ./tools/acme-lint
+    args: [scan]
     extensions: [swift, kt]
     config_files: [.acme-lint.yml]
-    check_args: [scan]
-    format_check_args: [format, --check]
+    file_mode: append
     format_args: [format]
     fix_args: [fix]
-    file_mode: append
     parser: generic
 ```
 
-Use `file_mode: append` to append changed source paths to configured arguments. Use `project` for analyzers that must inspect the whole repository.
+Quality 5 replaces the `custom` section with tasks. Run `quality migrate --write`
+to convert existing entries; `check_args` becomes `args`. Use `file_mode: append`
+to append changed source paths to the configured arguments. Set
+`file_mode: project` for analyzers that must inspect the whole repository. `format_args`
+and `fix_args` let `quality format` and `quality fix` run the task, and
+`enabled: false` turns it off.
 
 Supported parsers are `generic`, `codespell`, `eslint-json`,
 `github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, `pawl-json`,
@@ -294,4 +300,4 @@ from standard output. Generic diagnostics use:
 path/to/file:line:column: warning: Message (rule-id)
 ```
 
-External adapters participate in diagnostics, changed-file filtering, concurrent execution, GitHub annotations, SARIF, and baselines.
+Tasks participate in diagnostics, changed-file filtering, concurrent execution, GitHub annotations, SARIF, and baselines.

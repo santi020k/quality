@@ -33,10 +33,20 @@ also works with your existing tools.
 [Issues](https://github.com/santi020k/quality/issues) ·
 [Contributing](CONTRIBUTING.md)
 
-> Status: stable. The CLI, configuration, reports, and Action follow the documented
-> [compatibility policy](https://quality.santi020k.com/compatibility/).
+> This branch documents Quality 5. Before using a versioned example, check
+> [published releases](https://github.com/santi020k/quality/releases) for the
+> matching tag. For an earlier version, open the README at that release’s tag.
 
 [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
+
+## Upgrading from Quality 4
+
+Before changing `.quality-version`, run `quality migrate` with the Quality 5
+binary from your repository root. The [migration audit](docs/migrate.md) previews
+the changes without writing them; `quality migrate --write` applies the
+conversions it can make, such as moving `custom` adapters to `tasks`. Follow the
+[Quality 5 upgrade guide](apps/site/src/content/docs/upgrading-to-quality-5.md)
+to update your configuration, report flags, workflow pins and Git hooks.
 
 ## GitHub Action
 
@@ -45,16 +55,17 @@ also works with your existing tools.
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v4.7.0
+- uses: santi020k/quality@v5.0.0
   with:
-    version: v4.7.0
     changed-only: true
     fail-fast: true
-    report-level: warning
-    fail-level: warning
 ```
 
-The Action verifies the downloaded release checksum, adds pull-request annotations, writes a job summary, and produces SARIF for GitHub code scanning.
+The Action installs the exact release in `.quality-version` from its
+`working-directory`, or its own release when that file is absent. Set `version`
+to an exact release, such as `5.0.0`, or `version-file` to read another file.
+It verifies the downloaded release checksum, adds pull-request annotations, writes a job summary, and produces SARIF for GitHub code scanning.
+Warnings and errors are shown and fail the job by default.
 
 Reusable pnpm projects can also call
 `.github/workflows/reusable-pnpm-ci.yml` for frozen installs, build or test commands,
@@ -64,7 +75,8 @@ credentials, migrations and smoke checks project-owned. Pin shared automation to
 reviewed full commit SHA. For a monorepo job that only builds one package, set
 `install-filter: "@scope/site..."` on the reusable workflow or setup action. A job that runs
 `quality` can use `santi020k/quality/actions/setup-quality@<full-commit-sha>`, which installs
-the checksum-verified release that `.quality-version` pins.
+the checksum-verified release that `.quality-version` pins. Every Action and reusable
+workflow that installs Quality accepts the same `version` and `version-file` inputs.
 The frozen install includes the selected package and its workspace dependencies.
 Use the full install for jobs that also need tools from the workspace root.
 After a deploy, `santi020k/quality/actions/inspect-metadata@<full-commit-sha>` checks
@@ -138,7 +150,7 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v4.7.0`, or set `$env:QUALITY_VERSION = "v4.7.0"` before PowerShell runs
+`sh -s -- v5.0.0`, or set `$env:QUALITY_VERSION = "v5.0.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
@@ -170,6 +182,8 @@ quality preset list      # Compare built-in setup profiles
 quality preset apply recommended --dry-run # Preview language configs and dependencies
 quality preset apply recommended # Generate configs without overwriting existing files
 quality preset apply strict --install # Generate strict configs and install pinned JS tools
+quality migrate         # Preview what upgrading to Quality 5 needs
+quality migrate --write # Apply the conversions the audit can make
 quality doctor          # Explain what is enabled, installed, or missing
 quality stack check     # Compare santi020k tools and versions with the recommended stack
 quality stack update --dry-run # Preview raising outdated tools to the recommended versions
@@ -184,12 +198,15 @@ quality format --check  # Check formatting without modifying files
 quality fix             # Apply fixes supported by the configured tools
 quality baseline create # Record existing findings and block new regressions
 quality completions zsh # Generate native shell completions
-quality instructions --format agents # Print sections for a repository AGENTS.md
+quality instructions --format agents # Preview the recommended Markdown
+quality instructions --write         # Create or update the managed section of AGENTS.md
 quality ci github --install '…' # Generate a runnable GitHub Actions workflow
 quality ci plan        # Compare PR workflow steps with the local pre-push gate
 quality ci local       # Run and time the local pre-push gate
 quality ci history     # Inspect retained metadata-only runs
 quality ci compare     # Compare recent runs with matching executed steps
+quality ci incremental test # Test incremental CI rules offline (Node.js 20+)
+quality ci readiness   # Preview a readiness policy from your workflows
 quality hooks install   # Install the Git hooks declared in quality.yml
 quality hooks status    # Verify that every configured hook is installed
 quality commit check --since origin/main # Check commit messages without Node.js
@@ -233,9 +250,12 @@ quality check --dry-run --explain --changed origin/main
 The text preview shows each executable, argument list, and working directory.
 `--explain` also lists changed inputs and explains why checks run or skip. It
 uses the same invocation builder as execution, including workspace scope,
-configuration changes, tasks, and custom adapters. A preview does not verify
+configuration changes, and tasks. A preview does not verify
 installed tools or prove that checks pass; use `quality doctor` and a real run.
-`--explain` requires `--dry-run`; previews cannot use `--format` or `--report`.
+A preview defaults to text. Use `--dry-run --format pretty` explicitly or
+`--dry-run --format json` for a machine-readable plan. Use `--dry-run --github-output`
+to write the selection to `GITHUB_OUTPUT`. A preview cannot write `--sarif`.
+`--explain` implies `--dry-run` and conflicts with `--format`.
 
 Select adapters by ID for focused local or CI runs. Flags can be repeated or
 receive comma-separated IDs, and work with `check`, `format`, and `fix`:
@@ -262,12 +282,21 @@ quality check --format editor
 quality check --format github
 ```
 
-Write SARIF while keeping readable terminal or GitHub output with `--report`:
+Write SARIF while keeping readable terminal or GitHub output with `--sarif`:
 
 ```bash
-quality check --report quality.sarif
-quality check --format github --report artifacts/quality.sarif
+quality check --sarif quality.sarif
+quality check --format github --sarif artifacts/quality.sarif
 ```
+
+`quality check` shows and fails on warnings and errors by default. A
+diagnostic at or above `--fail-level` fails the run even when its analyzer exits
+successfully. Use `--report-level` and `--fail-level` to change the thresholds,
+or `--strict` to include information diagnostics.
+
+Check reports use `schema_version: 2` and include `ok`. Check previews use version 1.
+See [compatibility](https://quality.santi020k.com/compatibility/) for the
+commands and their published schemas.
 
 ## Reuse task and hook commands
 
@@ -394,7 +423,7 @@ refresh untouched generated output. `quality doctor` reports current,
 update-available, and incompatible preset states.
 
 Preset updates merge tool policy into `quality.yml` without removing existing
-tasks, hooks, or custom adapters. Kotlin rules use a marked managed block in
+tasks or hooks. Kotlin rules use a marked managed block in
 `.editorconfig`, leaving unrelated editor settings intact. Whole generated
 files are replaced only while their recorded fingerprint proves they were not
 edited, unless `--force` is explicitly supplied.
@@ -418,30 +447,32 @@ resolved from `PATH` or can be overridden in `quality.yml`.
 
 ## External adapters
 
-Add an organization-specific or emerging analyzer without changing `quality`:
+Add an organization-specific or emerging analyzer as a task, without changing `quality`:
 
 ```yaml
 version: 1
 output: pretty
 baseline: .quality-baseline.json
 tools: {}
-custom:
+tasks:
   acme-lint:
     name: ACME Lint
     command: ./tools/acme-lint
+    args: [scan]
     extensions: [swift, kt]
     config_files: [.acme-lint.yml]
-    check_args: [scan]
-    format_check_args: [format, --check]
     format_args: [format]
     fix_args: [fix]
     file_mode: append
     parser: generic
 ```
 
-With `file_mode: append`, changed source paths are appended to the configured
-arguments. Use `project` for analyzers that must always inspect the whole
-project. Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
+Quality 5 replaces the `custom` section with tasks; `quality migrate --write`
+converts existing entries. With `file_mode: append`, changed source paths are
+appended to the configured arguments. Set `file_mode: project` to run the command
+against the whole project. `format_args` and `fix_args` let `quality format` and
+`quality fix` run the task, and `enabled: false` turns it off without removing it.
+Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
 `github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`,
 `typos-json`, and `tilde-json`. Generic diagnostics use the familiar format:
 
@@ -449,7 +480,7 @@ project. Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json
 path/to/file:line:column: warning: Message (rule-id)
 ```
 
-External adapters participate in `doctor`, concurrent execution, changed-file
+Tasks participate in `doctor`, concurrent execution, changed-file
 filtering, JSON/SARIF reports, GitHub annotations, and baselines. Commands are
 executed directly without a shell, so arguments remain explicit and portable.
 
@@ -581,6 +612,11 @@ step builds the site, set `revision_before_step: 2` to write it before the secon
 The output directory must already exist inside the repository. Pair the file with
 `check.revision_url` to verify the published commit.
 
+In Quality 5, each `check.revision_url` needs a `revision_file` or an explicit
+`external_revision: true` for a marker served by your platform. Preview old shell
+steps with `quality deploy migrate`, then run `quality deploy migrate --write` to
+convert recognized steps. [Migrate custom steps by hand](apps/site/src/content/docs/deployments.md#migrate-revision-checks-to-quality-5).
+
 A failed target stays pending until it succeeds. See the
 [deployments guide](https://quality.santi020k.com/deployments/).
 
@@ -628,7 +664,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v4.7.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v5.0.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:
@@ -658,7 +694,7 @@ guessing from script names.
 The latest 20 metadata-only runs per hook are retained in the Git directory at
 `quality/local-ci/`, separately for linked worktrees. Output and diagnostics are
 omitted from automatic history. Use `ci history`,
-`ci show`, and `ci compare` to inspect timing regressions. Pass `--report PATH`
+`ci show`, and `ci compare` to inspect timing regressions. Pass `--json PATH`
 when a complete, versioned JSON report is needed. That explicit report can
 contain command output and should not be committed when checks may print
 sensitive data.
@@ -666,9 +702,15 @@ sensitive data.
 Quality enforces project pins. Write the version shown by
 `quality --version` without the `quality ` prefix to `.quality-version` in the
 selected project root.
-A mismatch stops before checks run and prints the exact
-checksum-verified installation command on macOS and Linux or the matching
-Windows release location, keeping hooks reproducible across a team.
+By default, on a mismatch Quality looks for the pinned release in the project's
+installed `@santi020k/quality` package and in the per-user cache at
+`$QUALITY_HOME/versions/<pin>`. Set `QUALITY_PIN_RESOLUTION=cache` to use only the
+cache, or `off` to disable this lookup. When no matching binary exists, a newer
+release of the same major version runs with a warning. Hooks accept any newer
+release with a warning. Other mismatches stop
+before checks run and print the exact checksum-verified installation command on
+macOS and Linux or the matching Windows release location, keeping hooks
+reproducible across a team. See [the local CLI notes](docs/local-cli.md).
 
 Local execution is an early feedback gate, not proof of the GitHub environment.
 Hosted actions, secrets, permissions, services, deployments, releases, and the
@@ -687,6 +729,11 @@ The stable core is deliberately small:
 Future adapters can implement a documented plugin protocol. AI integrations
 can consume the same normalized diagnostics through `--format agent` to explain
 or propose fixes, without putting AI inside the deterministic checking path.
+
+See [AI coding agents](apps/site/src/content/docs/ai-agents.md) for agent
+detection and managed instructions. Tools can read the
+[documentation index](https://quality.santi020k.com/llms.txt) or the
+[complete Markdown guide](https://quality.santi020k.com/llms-full.txt).
 
 For pull requests, the opt-in `actions/review` Action sends the diff, the names
 of the repository's files at the PR head, and optional Quality SARIF findings to
@@ -751,6 +798,7 @@ playground workflow automatically.
 
 | Resource                                                                      | Use it for                                              |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------- |
+| [Upgrade to Quality 5](https://quality.santi020k.com/upgrading-to-quality-5/) | Moving a repository from Quality 4.x to 5.0.            |
 | [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/) | Moving a repository from Quality 3.x to 4.0.            |
 | [Releases](https://quality.santi020k.com/releases/)                           | Versioning, tagging, and publishing packages.           |
 | [Deployments](https://quality.santi020k.com/deployments/)                     | Deploying only the apps that changed.                   |

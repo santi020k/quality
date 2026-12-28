@@ -12,6 +12,8 @@ fn stack_report(root: &std::path::Path) -> (Option<i32>, serde_json::Value) {
         &report,
         include_str!("../../../../apps/site/public/quality-stack.schema.json"),
     );
+    assert_eq!(report["schema_version"], 2, "{report:#}");
+    assert_eq!(report["ok"], report["passed"], "{report:#}");
     (output.status.code(), report)
 }
 
@@ -647,7 +649,7 @@ fn stack_update_moves_actions_to_the_commit_of_the_release() {
       - name: Title
         uses: \"santi020k/quality/actions/check-pr-title@{commit}\" # v{version}
         with:
-          quality-version: \"{version}\"
+          version: \"{version}\"
       - uses: santi020k/quality@{tag}
         with:
           version: v{version} # the CLI

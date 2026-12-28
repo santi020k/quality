@@ -2,9 +2,9 @@
 # this crate only starts the `quality` crate of the same version, in crates/quality-cli.
 [package]
 name = "quality-cli"
-version = "4.7.0"
+version = "5.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Installs the quality command: one fast code-quality workflow for multi-platform projects"
 license = "MIT"
 readme = "README.md"
@@ -29,4 +29,4 @@ name = "quality"
 path = "src/main.rs"
 
 [dependencies]
-quality = { path = "../quality-cli", version = "=4.7.0" }
+quality = { path = "../quality-cli", version = "=5.0.0" }

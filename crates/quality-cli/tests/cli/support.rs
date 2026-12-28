@@ -18,12 +18,23 @@ pub fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         "QUALITY_HOOK",
         // Quality keeps a developer's Pawl format; fixtures test its default.
         "PAWL_FORMAT",
+        // A developer's pinned-version choices and a parent's hand-over mark.
+        "QUALITY_PIN_RESOLUTION",
+        "QUALITY_PIN_BINARY",
+        "QUALITY_PIN_DELEGATED",
     ] {
         command.env_remove(variable);
     }
     // A person's run, whatever coding agent runs the tests.
     command.env("QUALITY_AGENT", "0");
+    // Pinned binaries that a developer keeps must not answer a fixture's pin.
+    command.env("QUALITY_HOME", empty_quality_home());
     command
+}
+
+/// A per-user Quality folder that holds no versions.
+pub fn empty_quality_home() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("empty-quality-home")
 }
 
 pub fn quality(root: &std::path::Path, args: &[&str]) -> Output {

@@ -182,6 +182,55 @@ such as a login or a database check, add a step with your own script. To check t
 pages' social and search metadata, add the
 [metadata inspection action](/github-actions/#inspect-production-metadata) after the deploy.
 
+## Migrate revision checks to Quality 5
+
+Every target with `check.revision_url` must say who supplies the commit. Use
+`revision_file` for a static marker in the published output. Targets that only check
+`urls` need no change.
+
+Run these commands with Quality 5 from the repository root. If the project pins a
+version in `.quality-version`, update the pin and the CLI used in CI together.
+
+```bash
+quality deploy migrate          # Preview proposed changes to quality.yml
+quality deploy migrate --write  # Convert recognized marker steps
+git diff -- quality.yml
+quality doctor
+```
+
+The migration recognizes standalone shell commands that write the revision JSON with
+`printf` or `echo`. It never runs the commands or deploys the site. Review custom
+scripts, computed paths and commands joined with `&&` by hand. If any marker needs
+manual review, Quality leaves the whole file unchanged. Resolve those targets and rerun
+the migration.
+
+For example, if your steps build the site, write the marker and publish, remove only
+the marker command. Put the file in the directory the publisher actually uploads.
+Count the remaining steps from 1. The publisher is now step 2.
+
+```yaml
+deploy:
+  targets:
+    docs:
+      inputs: [manual]
+      revision_file: apps/docs/dist/release.json
+      revision_before_step: 2
+      steps:
+        - command: pnpm
+          args: [build]
+        - command: wrangler
+          working_directory: apps/docs
+          args: [deploy]
+      check:
+        revision_url: https://docs.example.org/release.json
+```
+
+If the platform or a custom script already serves the revision, keep that command
+and set `external_revision: true` on the target. Omit `revision_file` and
+`revision_before_step`. The endpoint must still return the planned commit in the
+`revision` field. A missing or stale value still fails verification and prevents
+Quality from recording a successful deployment.
+
 ## Preview a deployment
 
 ```bash
@@ -240,8 +289,8 @@ jobs:
       - name: Install Quality
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
-            https://raw.githubusercontent.com/santi020k/quality/v4.7.0/install.sh \
-            | sh -s -- santi020k/quality v4.7.0
+            https://raw.githubusercontent.com/santi020k/quality/v5.0.0/install.sh \
+            | sh -s -- santi020k/quality v5.0.0
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Find what changed
@@ -357,6 +406,8 @@ recorded by its commit. They exit `1` when a build or a target fails, and `2` wh
 configuration or the history cannot be read.
 
 See the [plan schema](/quality-deploy.schema.json) for `quality deploy plan --format json`.
+`build`, `run`, and `record` also accept `--format json`. Each result includes
+`schema_version: 1` and `ok`.
 
 ## Share planning and verify a static site
 

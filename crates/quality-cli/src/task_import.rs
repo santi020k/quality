@@ -96,7 +96,7 @@ struct Step {
 /// Steps that may run together; every stage waits for the one before it.
 type Stage = Vec<Step>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct PlannedTask {
     pub id: String,
     pub source: String,
@@ -222,35 +222,17 @@ fn plan_tasks(
     let replaces = config
         .tasks
         .iter()
-        .find(|(_, task)| {
-            task.command.as_os_str() == manager.as_str()
-                && task.args == ["run".to_owned(), script.clone()]
-                // The imported script belongs to the root manifest. A matching
-                // command in another workspace is a different gate. Likewise,
-                // splitting a customized task must not discard its execution
-                // or selection policy; keep it for explicit reconciliation.
-                && runs_at_root(task)
-                && task.required
-                && task.parser == DiagnosticParser::Generic
-                && task.timeout_seconds.is_none()
-                && task.max_output_bytes.is_none()
-                && task.depends_on.is_empty()
-                && task.extensions.is_empty()
-                && task.config_files.is_empty()
-                && task.inputs.is_empty()
-                && task.cache.is_none()
-        })
+        .find(|(_, task)| replaceable_wrapper(task, &manager, &script))
         .map(|(id, _)| id.clone());
-    if let Some(replaced) = &replaces {
-        if let Some((consumer, _)) = config
+    if let Some(replaced) = &replaces
+        && let Some((consumer, _)) = config
             .tasks
             .iter()
             .find(|(_, task)| task.depends_on.contains(replaced))
-        {
-            bail!(
-                "`{consumer}` depends on `{replaced}`; importing would replace that prerequisite. Update the dependency before importing `{script}`."
-            );
-        }
+    {
+        bail!(
+            "`{consumer}` depends on `{replaced}`; importing would replace that prerequisite. Update the dependency before importing `{script}`."
+        );
     }
     let tasks = plan_steps(project, config, scripts, &manager, stages, options)?;
     let inlined = inlined_tasks(config, &initial, &tasks)?;
@@ -275,7 +257,7 @@ fn plan_steps(
     let mut reserved: BTreeSet<String> = crate::tools::catalog()
         .into_iter()
         .map(|tool| tool.id.to_owned())
-        .chain(config.custom_tools.keys().cloned())
+        .chain(config.migrated_custom.iter().cloned())
         .collect();
 
     let mut tasks: Vec<PlannedTask> = Vec::new();
@@ -306,22 +288,10 @@ fn plan_steps(
             tasks.push(PlannedTask {
                 source: render_tokens(&step.tokens),
                 task: TaskConfig {
-                    name: None,
                     command,
                     args,
-                    working_directory: None,
-                    env: BTreeMap::new(),
-                    required: true,
-                    extensions: Vec::new(),
-                    config_files: Vec::new(),
-                    parser: DiagnosticParser::Generic,
-                    timeout_seconds: None,
-                    max_output_bytes: None,
-                    requires_files: Vec::new(),
-                    outputs: Vec::new(),
                     depends_on,
-                    inputs: Vec::new(),
-                    cache: None,
+                    ..TaskConfig::default()
                 },
                 id,
                 independent,
@@ -347,6 +317,62 @@ fn plan_steps(
         );
     }
     Ok(tasks)
+}
+
+/// Whether `task` is a plain root wrapper for `script` that importing may
+/// replace. The imported script belongs to the root manifest; a matching
+/// command in another workspace is a different gate. Splitting a customized
+/// task must not discard its execution, selection, or format and fix policy,
+/// so such a task is kept for explicit reconciliation. The destructuring is
+/// exhaustive: a new task field must be classified here before it compiles.
+fn replaceable_wrapper(task: &TaskConfig, manager: &str, script: &str) -> bool {
+    let TaskConfig {
+        outputs,
+        requires_files,
+        // Display-only metadata does not change what the gate runs.
+        name: _,
+        install_hint: _,
+        command,
+        args,
+        working_directory: _,
+        env,
+        required,
+        extensions,
+        config_files,
+        parser,
+        timeout_seconds,
+        max_output_bytes,
+        depends_on,
+        inputs,
+        cache,
+        enabled,
+        file_mode,
+        format_check_args,
+        format_args,
+        fix_args,
+    } = task;
+    command.as_os_str() == manager
+        && args.len() == 2
+        && args[0] == "run"
+        && args[1] == script
+        && runs_at_root(task)
+        && *required
+        && *enabled
+        && *parser == DiagnosticParser::Generic
+        && timeout_seconds.is_none()
+        && max_output_bytes.is_none()
+        && depends_on.is_empty()
+        && extensions.is_empty()
+        && config_files.is_empty()
+        && inputs.is_empty()
+        && outputs.is_empty()
+        && requires_files.is_empty()
+        && env.is_empty()
+        && cache.is_none()
+        && file_mode.is_none()
+        && format_check_args.is_none()
+        && format_args.is_none()
+        && fix_args.is_none()
 }
 
 fn runs_at_root(task: &TaskConfig) -> bool {
@@ -682,23 +708,23 @@ fn expand(
 ) -> Result<Vec<Stage>> {
     let mut stages = Vec::new();
     for step in steps {
-        if let Some((parallel, names)) = run_all_scripts(&step.tokens) {
-            if names.iter().all(|name| scripts.contains_key(name)) {
-                let steps: Vec<Step> = names
-                    .iter()
-                    .map(|name| Step {
-                        tokens: vec![manager.to_owned(), "run".to_owned(), name.clone()],
-                    })
-                    .collect();
-                if parallel {
-                    stages.push(steps);
-                } else {
-                    for step in steps {
-                        stages.extend(expand_step(project, scripts, manager, step, visiting)?);
-                    }
+        if let Some((parallel, names)) = run_all_scripts(&step.tokens)
+            && names.iter().all(|name| scripts.contains_key(name))
+        {
+            let steps: Vec<Step> = names
+                .iter()
+                .map(|name| Step {
+                    tokens: vec![manager.to_owned(), "run".to_owned(), name.clone()],
+                })
+                .collect();
+            if parallel {
+                stages.push(steps);
+            } else {
+                for step in steps {
+                    stages.extend(expand_step(project, scripts, manager, step, visiting)?);
                 }
-                continue;
             }
+            continue;
         }
         stages.extend(expand_step(project, scripts, manager, step, visiting)?);
     }
@@ -1787,6 +1813,14 @@ mod tests {
             "config_files: [tsconfig.json]",
             "inputs: ['src/**']",
             "cache: false",
+            "format_args: [run, verify, --write]",
+            "format_check_args: [run, verify, --check]",
+            "fix_args: [run, verify, --fix]",
+            "file_mode: project",
+            "enabled: false",
+            "env: {CI: '1'}",
+            "outputs: [reports/gate.json]",
+            "requires_files: [reports/input.json]",
         ] {
             let (directory, project) = project(serde_json::json!({
                 "packageManager": "pnpm@11.22.0",

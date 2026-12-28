@@ -209,7 +209,7 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 			const observer = new IntersectionObserver((entries) => {
 				if (entries.some((entry) => entry.isIntersecting)) {
 					observer.disconnect();
-					replay();
+					if (!root.closest('[data-ui-motion="reduce"]')) replay();
 				}
 			}, { threshold: 0.35 });
 			observer.observe(root);

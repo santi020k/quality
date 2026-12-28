@@ -302,7 +302,7 @@ fn nested_android_workspace_uses_its_wrapper_and_rebases_diagnostics() {
     let doctor = quality_with_path(temp.path(), &["doctor", "--format", "json"], &fake_bin);
     assert!(doctor.status.success());
     let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
-    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["schema_version"], 2);
     assert_matches_published_schema(
         &report,
         include_str!("../../../../apps/site/public/quality-doctor.schema.json"),

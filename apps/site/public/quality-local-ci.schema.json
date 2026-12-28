@@ -4,9 +4,13 @@
   "title": "quality local CI report",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "hook", "started_at_unix_ms", "duration_ms", "status", "steps"],
+  "required": ["schema_version", "ok", "hook", "started_at_unix_ms", "duration_ms", "status", "steps"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
+    "ok": {
+      "description": "Whether the run passed, which is when status is passed. quality ci local exits with status 1 when it is false.",
+      "type": "boolean"
+    },
     "hook": { "type": "string" },
     "started_at_unix_ms": { "type": "integer", "minimum": 0 },
     "duration_ms": { "type": "integer", "minimum": 0 },
@@ -16,6 +20,9 @@
       "items": { "$ref": "#/$defs/step" }
     }
   },
+  "if": { "properties": { "status": { "const": "passed" } }, "required": ["status"] },
+  "then": { "properties": { "ok": { "const": true } } },
+  "else": { "properties": { "ok": { "const": false } } },
   "$defs": {
     "status": {
       "enum": ["passed", "failed", "skipped"]

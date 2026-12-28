@@ -1,0 +1,228 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-release-local.schema.json",
+  "title": "quality release offline reports",
+  "description": "JSON output from quality release version, sync, notes, and init, which work offline on the checkout.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/version"
+    },
+    {
+      "$ref": "#/$defs/sync"
+    },
+    {
+      "$ref": "#/$defs/notes"
+    },
+    {
+      "$ref": "#/$defs/init"
+    }
+  ],
+  "$defs": {
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "ok", "dry_run", "prerelease", "releases", "files", "removed_changes"],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "prerelease": {
+          "type": ["string", "null"],
+          "description": "The prerelease name from --prerelease."
+        },
+        "releases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "bump", "current", "next", "tag", "changes"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "bump": {
+                "enum": ["none", "patch", "minor", "major"]
+              },
+              "current": {
+                "type": "string"
+              },
+              "next": {
+                "type": "string"
+              },
+              "tag": {
+                "type": ["string", "null"]
+              },
+              "changes": {
+                "$ref": "#/$defs/paths"
+              }
+            }
+          }
+        },
+        "files": {
+          "$ref": "#/$defs/paths",
+          "description": "Files that were updated, or would be in a dry run."
+        },
+        "removed_changes": {
+          "$ref": "#/$defs/paths",
+          "description": "Change files that were consumed, or would be in a dry run. A prerelease keeps them."
+        }
+      },
+      "description": "quality release version --format json"
+    },
+    "sync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "ok", "check", "files", "updated"],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "False only with --check when a file is out of date."
+        },
+        "check": {
+          "type": "boolean",
+          "description": "Whether --check only compared the files."
+        },
+        "files": {
+          "$ref": "#/$defs/paths",
+          "description": "Files whose copy of a version differs from the package's version."
+        },
+        "updated": {
+          "type": "boolean",
+          "description": "Whether those files were written."
+        }
+      },
+      "description": "quality release sync --format json"
+    },
+    "notes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "ok", "packages", "version", "notes", "output"],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "packages": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "The packages that the notes describe, in name order."
+        },
+        "version": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string",
+          "description": "The Markdown of the changelog section."
+        },
+        "output": {
+          "type": ["string", "null"],
+          "description": "The file that --output wrote."
+        }
+      },
+      "description": "quality release notes --format json"
+    },
+    "init": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "ok",
+        "dry_run",
+        "written",
+        "file",
+        "section",
+        "packages",
+        "after_version",
+        "before_publish",
+        "notes"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "written": {
+          "type": "boolean",
+          "description": "Whether quality.yml was changed."
+        },
+        "file": {
+          "const": "quality.yml"
+        },
+        "section": {
+          "type": "string",
+          "description": "The YAML of the proposed release section."
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "version_file", "changelog", "tag", "npm"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version_file": {
+                "type": "string"
+              },
+              "changelog": {
+                "type": ["string", "null"]
+              },
+              "tag": {
+                "type": ["string", "null"],
+                "description": "The tag pattern, such as v{version}."
+              },
+              "npm": {
+                "$ref": "#/$defs/paths"
+              }
+            }
+          }
+        },
+        "after_version": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "before_publish": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "quality release init --format json"
+    }
+  }
+}

@@ -360,6 +360,26 @@
         "TechArticle"
       ],
       "title": "Upgrade to Quality 4"
+    },
+    "/upgrading-to-quality-5/": {
+      "alt": "Upgrade to Quality 5 — Quality by santi020k",
+      "description": "Move a repository from Quality 4 to 5. Fix the version pin, report flags and severity defaults, custom adapters, Action inputs, JSON consumers, deploy revision checks, Knip and incremental CI, then roll back if needed.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "upgrading-to-quality-5.webp",
+          "primary": true,
+          "url": "/og/pages/upgrading-to-quality-5.webp?v=526525c33c3c",
+          "version": "526525c33c3c",
+          "width": 1200
+        }
+      ],
+      "pathname": "/upgrading-to-quality-5/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Upgrade to Quality 5"
     }
   },
   "version": 1

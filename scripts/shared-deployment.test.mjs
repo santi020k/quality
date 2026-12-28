@@ -23,6 +23,36 @@ test("review is opt-in, read-only, and never runs a pull request checkout", () =
   }
   assert.doesNotMatch(review, /checkout|: write|pull_request_target|run:|secrets: inherit/);
   assert.match(review, /publish-review: "false"/);
+  // This revision is the first with the review exclusion fixes.
+  const pin = "santi020k/quality/actions/review@2c429c2562f2617a80c4b60552097b6f6f292031";
+  assert.deepEqual(
+    [...review.matchAll(/uses: (santi020k\/quality\/actions\/review@\S+)/gu)].map((match) => match[1]),
+    [pin],
+  );
+});
+
+test("the reusable title check defaults to the package's npm major", () => {
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const major = version.split(".")[0];
+  const title = workflow("pr-title");
+  assert.ok(title.includes(`"package=@santi020k/quality@" + (version ?? "${major}")`));
+  assert.match(title, /if \(file !== "\.quality-version"\)/u);
+});
+
+test("planning, building and publishing use the reviewed Quality 5 pin resolver", () => {
+  // This revision introduced BOM handling and strict SemVer in setup-quality.
+  const setup = "santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f";
+  for (const [name, count] of [
+    ["deploy-plan", 1],
+    ["deploy", 2],
+  ]) {
+    const actions = [...workflow(name).matchAll(/uses: (santi020k\/quality\/actions\/setup-quality@\S+)/gu)];
+    assert.deepEqual(
+      actions.map((match) => match[1]),
+      Array(count).fill(setup),
+      name,
+    );
+  }
 });
 
 test("deployment credentials are scoped to publication after artifact and revision checks", () => {
@@ -62,6 +92,12 @@ test("shared checks preserve base policy, development scope and dependency sever
   assert.match(title, /ref: \$\{\{ steps\.policy\.outputs\.base \}\}/);
   assert.match(title, /persist-credentials: false/);
   assert.match(title, /commit check --message="\$PR_TITLE"/);
+  // The base revision's pin is read by the resolver that setup-quality shares.
+  assert.match(
+    title,
+    /VERSION=\$\(bash "\$GITHUB_ACTION_PATH\/\.\.\/quality-version\.sh" "\$VERSION" "\$\{VERSION_FILE:-\.quality-version\}"\)/,
+  );
+  assert.doesNotMatch(title, /cat \.quality-version|tr -d/);
   assert.doesNotMatch(title, /pull_request_target|pull_request\.head/);
   const oidc = composite("check-infisical");
   assert.match(oidc, /method: oidc[\s\S]*env-slug: dev[\s\S]*secret-path: \/\n[\s\S]*recursive: true/);

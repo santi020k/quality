@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-readiness.schema.json",
+  "title": "quality readiness report",
+  "description": "Versioned JSON output from quality release doctor, quality ci parity, and quality ci diagnose. Commands that read workflow policies print one report per workflow.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "workflows"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "ok": {
+      "description": "True when no workflow report has an error finding. False exactly when the command exits with status 1.",
+      "type": "boolean"
+    },
+    "workflows": {
+      "description": "Reports keyed by workflow path.",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/report" }
+    }
+  },
+  "$defs": {
+    "argv": {
+      "description": "A command as an argument vector. Display it; never pass it to a shell.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "command", "ok", "findings"],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "command": { "type": "string", "enum": ["release_doctor", "ci_parity", "ci_diagnose"] },
+        "ok": { "type": "boolean" },
+        "revision": { "type": "string" },
+        "evidence": { "$ref": "#/$defs/evidence" },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "diagnosis": { "$ref": "#/$defs/diagnosis" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "created_at", "workflow"],
+      "properties": {
+        "revision": { "type": "string" },
+        "created_at": { "type": "string" },
+        "workflow": { "type": "string" },
+        "run_id": { "type": "string" },
+        "url": { "type": "string" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "severity", "message"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "evidence-missing",
+            "evidence-invalid",
+            "evidence-stale",
+            "evidence-from-future",
+            "revision-mismatch",
+            "workflow-mismatch",
+            "job-missing",
+            "job-incomplete",
+            "job-skipped",
+            "job-failed",
+            "job-blocked",
+            "hosted-only-failed",
+            "hosted-only",
+            "optional-job-failed",
+            "tool-missing-local",
+            "tool-missing-ci",
+            "tool-mismatch",
+            "environment-missing-local",
+            "environment-missing-ci",
+            "environment-mismatch"
+          ]
+        },
+        "severity": { "type": "string", "enum": ["error", "warning", "note"] },
+        "subject": { "type": "string" },
+        "message": { "type": "string" },
+        "reproduce": { "$ref": "#/$defs/argv" },
+        "rerun_in_ci": { "$ref": "#/$defs/argv" }
+      }
+    },
+    "diagnosis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["upstream", "downstream"],
+      "properties": {
+        "upstream": {
+          "description": "Failed jobs with no failed dependency: fix these first.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/diagnosedJob" }
+        },
+        "downstream": {
+          "description": "Jobs that did not succeed because a dependency failed.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/diagnosedJob" }
+        }
+      }
+    },
+    "diagnosedJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "status", "required", "hosted_only", "blocked_by"],
+      "properties": {
+        "name": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "success",
+            "failure",
+            "cancelled",
+            "timed_out",
+            "skipped",
+            "neutral",
+            "in_progress",
+            "queued",
+            "pending",
+            "unknown"
+          ]
+        },
+        "failing_step": { "type": "string" },
+        "reason": { "type": "string" },
+        "url": { "type": "string" },
+        "required": { "type": "boolean" },
+        "hosted_only": { "type": "boolean" },
+        "blocked_by": { "type": "array", "items": { "type": "string" } },
+        "reproduce": { "$ref": "#/$defs/argv" },
+        "rerun_in_ci": { "$ref": "#/$defs/argv" }
+      }
+    }
+  }
+}

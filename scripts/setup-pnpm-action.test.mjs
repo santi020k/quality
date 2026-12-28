@@ -9,6 +9,7 @@ import test from "node:test";
 const actionPath = "actions/setup-pnpm/action.yml";
 const documentationPath = "apps/site/src/content/docs/github-actions.md";
 const reusableWorkflowPath = ".github/workflows/reusable-pnpm-ci.yml";
+const deployWorkflowPath = ".github/workflows/reusable-deploy.yml";
 
 test("the shared pnpm action forwards its registry URL through every Node setup path", async () => {
   const action = await readFile(actionPath, "utf8");
@@ -39,9 +40,15 @@ test("shared pnpm automation offers an opt-in, revision-safe task cache", async 
 });
 
 test("the registry documentation keeps credentials in the consuming workflow", async () => {
-  const documentation = await readFile(documentationPath, "utf8");
+  const [documentation, deployWorkflow] = await Promise.all([
+    readFile(documentationPath, "utf8"),
+    readFile(deployWorkflowPath, "utf8"),
+  ]);
+  const pin = deployWorkflow.match(/santi020k\/quality\/actions\/setup-pnpm@[0-9a-f]{40} # .+$/m)?.[0];
 
-  assert.match(documentation, /santi020k\/quality\/actions\/setup-pnpm@eec1701b98bcc0b76d36af288ee78a0369cd84cc/);
+  assert.ok(pin, `${deployWorkflowPath} must pin setup-pnpm to a full commit SHA`);
+  const examples = documentation.match(/^- uses: santi020k\/quality\/actions\/setup-pnpm@[0-9a-f]{40}\b.*$/gm) ?? [];
+  assert.deepEqual(examples, [`- uses: ${pin}`, `- uses: ${pin}`]);
   assert.match(documentation, /registry-url: https:\/\/registry\.npmjs\.org/);
   assert.match(documentation, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
   assert.match(documentation, /dependency installation also requires a\nprivate registry/);
@@ -97,12 +104,20 @@ test("ordinary PRs use their actual base while release and manual CI stay full",
   const workflow = await readFile(".github/workflows/ci.yml", "utf8");
   assert.match(workflow, /branches: \[main, "release\/v\*"\]/);
   assert.match(workflow, /QUALITY_CI_BASE: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
+  assert.match(workflow, /QUALITY_CI_FULL: \$\{\{ github\.event_name == 'workflow_dispatch' \}\}\n/);
   assert.match(
     workflow,
-    /QUALITY_CI_FULL:.*github\.event_name == 'workflow_dispatch'.*startsWith\(github\.head_ref, 'release\/'\)/,
+    /QUALITY_CI_FULL_GRAPH:.*github\.event_name == 'workflow_dispatch'.*startsWith\(github\.head_ref, 'release\/'\)/,
   );
   assert.match(workflow, /"\$HEAD_BRANCH" == release\/\* \]\]; then\n\s+cargo run .* -- release check\n/);
   assert.match(workflow, /release status --since "\$QUALITY_CI_BASE" --format markdown >> "\$GITHUB_STEP_SUMMARY"/);
+  // A release PR plans the full graph, yet its follow-up commits still reuse passed jobs: only
+  // manual runs, full labels and unreadable history force every job, and release checks stay fresh.
+  assert.match(workflow, /uses: \.\/actions\/incremental-ci\n/);
+  assert.doesNotMatch(workflow, /INCREMENTAL_CI_FULL|incremental-ci\.mjs plan --full/);
+  const config = JSON.parse(await readFile(".github/incremental-ci.json", "utf8"));
+  assert.equal(config.jobs.release.fresh, true);
+  assert.equal(config.impact, "quality-impact.json");
 });
 
 test("the workflows that Quality starts on its release pull request accept it", async () => {
@@ -116,24 +131,33 @@ test("the workflows that Quality starts on its release pull request accept it", 
   assert.match(await readFile(".github/workflows/release-pr.yml", "utf8"), /^ {6}actions: write$/m);
 });
 
-test("the PR title check gets the commit rules without the rest of quality.yml", async () => {
-  const [workflow, config] = await Promise.all([
-    readFile(".github/workflows/pr-title.yml", "utf8"),
-    readFile("quality.yml", "utf8"),
-  ]);
-  // The latest published release checks the title, and it rejects a quality.yml with settings
-  // newer than itself. So the job leaves quality.yml out, and no commit rules may live there.
-  assert.match(workflow, /sparse-checkout: \|\n {12}\/package\.json\n {12}\/\.commitlintrc\*\n/);
-  assert.doesNotMatch(workflow, /quality\.yml\n/);
-  assert.doesNotMatch(config, /^commit:/m, "Move commit rules to .commitlintrc.json so the PR title check reads them.");
-  assert.match(workflow, /quality commit check --message="\$PR_TITLE"/);
+test("the PR title check builds Quality from the trusted base revision only", async () => {
+  const workflow = await readFile(".github/workflows/pr-title.yml", "utf8");
+  // Quality checks its own titles with its in-development CLI, built from already merged code.
+  const checkouts = workflow.match(/uses: actions\/checkout@[^\n]+\n(?: {8}.+\n)+/g) ?? [];
+  assert.equal(checkouts.length, 1);
+  assert.match(checkouts[0], /ref: \$\{\{ steps\.policy\.outputs\.base \}\}\n/);
+  assert.match(checkouts[0], /persist-credentials: false\n/);
+  assert.doesNotMatch(workflow, /pull_request_target|pull_request\.head|github\.sha|github\.head_ref/);
+  assert.doesNotMatch(workflow, /uses: \.\//, "A local Action would load the pull request's files.");
+  assert.doesNotMatch(workflow, /actions\/cache|npm exec|@santi020k\/quality@/);
+  assert.match(workflow, /\[\[ "\$\(git rev-parse HEAD\)" == "\$BASE" \]\] \|\| exit 1\n/);
+  assert.match(workflow, /cargo build --locked --quiet --package quality\n/);
+  assert.match(workflow, /target\/debug\/quality commit check --message="\$PR_TITLE"/);
 });
 
 test("the reusable PR title check reads the base branch rules and can check out private repositories", async () => {
   const workflow = await readFile(".github/workflows/reusable-pr-title.yml", "utf8");
-  assert.match(workflow, /sparse-checkout: \|\n {12}\/package\.json\n {12}\/\.commitlintrc\*\n/);
+  assert.match(
+    workflow,
+    /sparse-checkout: \|\n {12}\/package\.json\n {12}\/\.commitlintrc\*\n {12}\/\$\{\{ inputs\.version-file \}\}\n/,
+  );
   assert.match(workflow, /permissions:\n {6}contents: read\n {6}pull-requests: read\n/);
   assert.match(workflow, /quality commit check --message="\$PR_TITLE"/);
+  // One exact release, or the base revision's pin; ranges are gone.
+  assert.match(workflow, /^ {6}version:\n/m);
+  assert.match(workflow, /^ {6}version-file:\n {8}description: .+\n {8}default: \.quality-version\n/m);
+  assert.doesNotMatch(workflow, /quality-range|QUALITY_RANGE|quality-version:/);
 });
 
 test("CodeQL refreshes the default branch baseline after merges", async () => {
@@ -186,7 +210,9 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   ]);
 
   assert.match(reusableWorkflow, /^ {6}pull-request-command:$/m);
-  assert.match(reusableWorkflow, /^ {6}quality-version:$/m);
+  assert.match(reusableWorkflow, /^ {6}version:$/m);
+  assert.match(reusableWorkflow, /^ {6}version-file:$/m);
+  assert.doesNotMatch(reusableWorkflow, /quality-version:|inputs\.quality-version/);
   assert.match(
     reusableWorkflow,
     /QUALITY_CI_COMMAND: \$\{\{ github\.event_name == 'pull_request' && inputs\.pull-request-command != '' && inputs\.pull-request-command \|\| inputs\.command \}\}/,
@@ -200,12 +226,14 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
     /QUALITY_PR_BASE_SHA: \$\{\{ github\.event_name == 'pull_request' && inputs\.pull-request-command != '' && github\.event\.pull_request\.base\.sha \|\| '' \}\}/,
   );
   assert.ok(reusableWorkflow.includes('export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"'));
-  // An exact release, prereleases included; setup-quality-action.test.mjs checks the full pattern.
-  assert.match(reusableWorkflow, /\[\[ ! "\$QUALITY_VERSION" =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\(-\S+\$ \]\]/);
-  assert.match(reusableWorkflow, /if: inputs\.quality-version != '' && runner\.os != 'Windows'/);
+  // setup-quality-action.test.mjs runs the resolver against the shared one.
+  assert.match(reusableWorkflow, /if: inputs\.version != '' \|\| inputs\.version-file != ''\n/);
+  assert.match(reusableWorkflow, /if: steps\.quality-release\.outputs\.version != '' && runner\.os != 'Windows'/);
+  assert.match(reusableWorkflow, /installed="\$\("\$HOME\/\.local\/bin\/quality" --version\)"/);
   const windowsInstall = reusableWorkflow.split("- name: Install quality on Windows\n")[1]?.split("- name:")[0];
   assert.ok(windowsInstall);
-  assert.match(windowsInstall, /if: inputs\.quality-version != '' && runner\.os == 'Windows'/);
+  assert.match(windowsInstall, /if: steps\.quality-release\.outputs\.version != '' && runner\.os == 'Windows'/);
+  assert.match(windowsInstall, /\$installed -ne "quality \$env:QUALITY_VERSION"/);
   assert.match(windowsInstall, /shell: pwsh/);
   assert.match(windowsInstall, /quality-x86_64-pc-windows-msvc\.zip/);
   const checksum = windowsInstall.indexOf("Get-FileHash -LiteralPath $archive -Algorithm SHA256");

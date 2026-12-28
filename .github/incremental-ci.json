@@ -1,0 +1,14 @@
+{
+  "workflow": "ci.yml",
+  "impact": "quality-impact.json",
+  "baseFromRunName": true,
+  "jobs": {
+    "site": { "name": "Site and browser", "node": "site-build" },
+    "action": { "name": "GitHub Action and dist", "node": "action" },
+    "rust": { "name": "Rust and playground", "node": "rust" },
+    "security": { "name": "Security audit", "node": "security" },
+    "versions": { "name": "Version contracts", "node": "release-contracts" },
+    "analyzers": { "name": "Analyzers", "node": "analyzers" },
+    "release": { "name": "Release checks", "fresh": true }
+  }
+}

@@ -19,7 +19,10 @@ use crate::tools::Invocation;
 
 pub(crate) mod validation;
 
+/// The version of impact policies, plans, and results, which `impact verify` reads.
 const SCHEMA_VERSION: u8 = 1;
+/// The version of the `impact verify` report. Version 2 requires `ok`.
+const VERIFICATION_SCHEMA_VERSION: u8 = 2;
 const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -192,6 +195,8 @@ enum ResultStatus {
 #[derive(Debug, Serialize)]
 struct VerificationReport {
     schema_version: u8,
+    /// Whether the gate passed; the same value as `passed`, which stays for existing readers.
+    ok: bool,
     plan_id: String,
     head: String,
     passed: bool,
@@ -205,7 +210,7 @@ struct VerificationFailure {
     reason: &'static str,
 }
 
-pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
+pub fn run(root: &Path, command: ImpactCommand) -> Result<bool> {
     match command {
         ImpactCommand::Plan {
             config,
@@ -300,7 +305,10 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 eprintln!("Warning: could not record cached results: {error:#}");
             }
             match format {
-                CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                CiOutputFormat::Json => println!(
+                    "{}",
+                    crate::output::run_json(&report, crate::cli::Severity::Info)?
+                ),
                 CiOutputFormat::Pretty => {
                     println!(
                         "Impact run: {} ({} selected, {} skipped by the plan)",
@@ -319,7 +327,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 }
             }
             if report.failed() {
-                std::process::exit(1);
+                return Ok(false);
             }
         }
         ImpactCommand::Verify {
@@ -348,11 +356,11 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 }
             }
             if !report.passed {
-                std::process::exit(1);
+                return Ok(false);
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Runs the plan's selected nodes through the shared worker pool. A node
@@ -1029,7 +1037,8 @@ fn verify(root: &Path, plan: &ImpactPlan, results: &ImpactResults) -> Result<Ver
         }
     }
     Ok(VerificationReport {
-        schema_version: SCHEMA_VERSION,
+        schema_version: VERIFICATION_SCHEMA_VERSION,
+        ok: failures.is_empty(),
         plan_id: plan.plan_id.clone(),
         head: head.to_owned(),
         passed: failures.is_empty(),
@@ -1627,11 +1636,13 @@ mod tests {
             plan.batches,
             vec![vec!["audit", "core"], vec!["web"], vec!["browser"]]
         );
-        assert!(
-            verify(repo.path(), &plan, &passing_results(&plan))
-                .unwrap()
-                .passed
-        );
+        assert_eq!(plan.schema_version, 1);
+        let report = verify(repo.path(), &plan, &passing_results(&plan)).unwrap();
+        assert!(report.passed);
+        // Plans and results stay at version 1; the verification report requires `ok`.
+        let report = serde_json::to_value(&report).unwrap();
+        assert_eq!(report["schema_version"], 2);
+        assert_eq!(report["ok"], true);
     }
 
     #[test]

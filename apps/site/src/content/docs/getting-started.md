@@ -6,6 +6,12 @@ description: Install Quality and run the first repository check.
 
 ## Install Quality
 
+These examples target Quality 5. Unpinned installs use the latest published
+release. Check [available releases](https://github.com/santi020k/quality/releases)
+before pinning a version, then run `quality --version` to verify the installation.
+If your project still uses 4.x, follow the [upgrade guide](/upgrading-to-quality-5/)
+before changing its pin.
+
 Quality is one native binary for Apple Silicon and Intel macOS, ARM64 and
 x86-64 Linux with glibc, and x86-64 Windows. Install it with
 [npm](#in-a-javascript-project) in a JavaScript project, with the installer
@@ -39,12 +45,12 @@ curl -fsSL https://quality.santi020k.com/install.sh | sh
 It installs the latest release. To install a version, pass it to the script:
 
 ```bash
-curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v4.7.0
+curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v5.0.0
 ```
 
 Set `QUALITY_INSTALL_DIR` to use another directory. To run the installer from
 the release itself, as `.quality-version` mismatch messages do, download it from
-`https://raw.githubusercontent.com/santi020k/quality/v4.7.0/install.sh`.
+`https://raw.githubusercontent.com/santi020k/quality/v5.0.0/install.sh`.
 
 ### Windows x86-64
 
@@ -57,13 +63,13 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 It installs the latest release. To install a version, set it first, like
-`$env:QUALITY_VERSION = "v4.7.0"`. Set `QUALITY_INSTALL_DIR` to use another
+`$env:QUALITY_VERSION = "v5.0.0"`. Set `QUALITY_INSTALL_DIR` to use another
 folder, or `QUALITY_NO_MODIFY_PATH=1` to leave `Path` as it is. Terminals that
 were already open need a restart to see the new `Path`.
 
 To install by hand, download `quality-x86_64-pc-windows-msvc.zip` and its
 matching `.zip.sha256` file from
-[the v4.7.0 release](https://github.com/santi020k/quality/releases/tag/v4.7.0).
+[the v5.0.0 release](https://github.com/santi020k/quality/releases/tag/v5.0.0).
 Open PowerShell in the download folder and run the whole block to verify
 the checksum before extracting the CLI.
 
@@ -127,14 +133,19 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-When the active CLI is older, or belongs to another major version, Quality
-stops before executing project commands. It prints the checksum-verified
-installation command on macOS and Linux and the matching archive and checksum
-location on Windows. A newer release of the same major version runs with a
-warning that shows how to update the pin, so you can inspect and upgrade a
-project with the newer CLI. Hooks accept any newer release with that warning,
-so a merge or the commit that updates the pin is not blocked. Older binaries
-ignore this file. A nested project selected with `--root` needs its own pin.
+On a mismatch, Quality 5 looks for the exact version locally. It checks the
+project’s npm install, then the per-user cache. It never downloads a missing
+version. See [Pin the project CLI](/local-ci/#pin-the-project-cli) for the
+lookup controls and fallback rules. A nested project selected with `--root`
+needs its own pin.
+
+Quality 5 validates the pin using the same rules as release versions. Remove
+leading zeros from version numbers and numeric prerelease identifiers. For
+example, change `05.0.0-rc.01` to `5.0.0-rc.1`. The major, minor, and patch
+numbers must each fit in an unsigned 64-bit integer. If the release includes
+build metadata such as `+build.01`, copy it exactly. When only a `v` prefix or
+leading zeros make the pin invalid, the error prints the corrected version and
+the command that writes it. See [Upgrade to Quality 5](/upgrading-to-quality-5/).
 
 ## Initialize a repository
 

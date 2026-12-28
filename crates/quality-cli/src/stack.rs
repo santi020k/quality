@@ -169,6 +169,8 @@ struct Summary {
 #[derive(Debug, Serialize)]
 struct StackReport {
     schema_version: u8,
+    /// Whether the command succeeded; the same value as `passed`, which stays for existing readers.
+    ok: bool,
     quality_version: &'static str,
     root: String,
     passed: bool,
@@ -188,7 +190,11 @@ pub fn run(root: &Path, command: StackCommand) -> Result<bool> {
             print_report(&report, format)?;
             Ok(report.passed)
         }
-        StackCommand::Update { tools, dry_run } => update::run(root, &tools, dry_run),
+        StackCommand::Update {
+            tools,
+            dry_run,
+            format,
+        } => update::run(root, &tools, dry_run, format),
     }
 }
 
@@ -261,7 +267,8 @@ fn inspect(root: &Path, catalog: &[Tool]) -> Result<StackReport> {
     let quiet = |status| count(&|tool| tool.status == status && !tool.needs_attention());
     let (missing, unknown) = (quiet(Status::Missing), quiet(Status::Unknown));
     Ok(StackReport {
-        schema_version: REPORT_SCHEMA_VERSION,
+        schema_version: crate::runner::OK_REPORT_SCHEMA_VERSION,
+        ok: needs_attention == 0,
         quality_version: env!("CARGO_PKG_VERSION"),
         root: root.display().to_string(),
         passed: needs_attention == 0,
@@ -500,17 +507,17 @@ impl Repository {
             return Some(noted(tool, "covered by `quality commit check`"));
         }
         // A task or hook may run a tool that no manifest installs, such as a global one.
-        if found.is_empty() {
-            if let Some(source) = self.command_source(tool) {
-                found.insert(Found {
-                    manifest: None,
-                    exception: None,
-                    package: None,
-                    version: "unknown".to_owned(),
-                    source: source.to_owned(),
-                    status: Status::Unknown,
-                });
-            }
+        if found.is_empty()
+            && let Some(source) = self.command_source(tool)
+        {
+            found.insert(Found {
+                manifest: None,
+                exception: None,
+                package: None,
+                version: "unknown".to_owned(),
+                source: source.to_owned(),
+                status: Status::Unknown,
+            });
         }
         if found.is_empty() && !expected && !required {
             return None;
@@ -589,10 +596,10 @@ impl Repository {
                 ..entry(Some(&package.name), &package.version, &package.source)
             })
             .collect();
-        if tool.id == "quality" {
-            if let Some(pin) = &self.quality_pin {
-                found.insert(entry(None, pin, ".quality-version"));
-            }
+        if tool.id == "quality"
+            && let Some(pin) = &self.quality_pin
+        {
+            found.insert(entry(None, pin, ".quality-version"));
         }
         for (path, text) in &self.workflows {
             for version in workflow_versions(&tool.repository, text) {
@@ -600,10 +607,11 @@ impl Repository {
             }
         }
         // A local Tilde has no version in the repository, but it is still in use.
-        if tool.id == "tilde" && found.is_empty() {
-            if let Some(source) = self.tilde_source() {
-                found.insert(entry(None, "unknown", source));
-            }
+        if tool.id == "tilde"
+            && found.is_empty()
+            && let Some(source) = self.tilde_source()
+        {
+            found.insert(entry(None, "unknown", source));
         }
         found
     }

@@ -16,6 +16,7 @@ const validatePlan = ajv.getSchema("quality-deploy.schema.json");
 assert.ok(validateConfig);
 assert.ok(validatePlan);
 
+const check = { revision_url: "https://example.com/release.json" };
 const steps = [{ command: "wrangler", args: ["deploy"] }];
 
 test("the configuration schema accepts documented deploy sections", () => {
@@ -23,7 +24,8 @@ test("the configuration schema accepts documented deploy sections", () => {
     { targets: { web: { package: "@app/web" } } },
     { targets: { docs: { inputs: ["manual"], steps } } },
     { targets: { web: { package: "a", check: { urls: ["https://example.com/"] } } } },
-    { targets: { web: { package: "a", check: { revision_url: "https://example.com/release.json" } } } },
+    { targets: { web: { package: "a", check, revision_file: "dist/release.json" } } },
+    { targets: { web: { package: "a", check, external_revision: true } } },
     { targets: { web: { package: "a", revision_file: "dist/release.json", steps } } },
     { targets: { web: { package: "a", revision_file: "dist/release.json", revision_before_step: 1, steps } } },
     {
@@ -54,6 +56,11 @@ test("the configuration schema rejects invalid deploy sections", () => {
     { targets: { web: { package: "a", build: "a#build" } } },
     { targets: { web: { package: "a", steps: ["wrangler deploy"] } } },
     { targets: { web: { package: "a", check: {} } } },
+    { targets: { web: { package: "a", check } } },
+    { targets: { web: { package: "a", check, external_revision: false } } },
+    { targets: { web: { package: "a", external_revision: true } } },
+    { targets: { web: { package: "a", check, external_revision: true, revision_file: "dist/release.json" } } },
+    { targets: { web: { package: "a", check, external_revision: true, revision_before_step: 2 } } },
     { targets: { web: { package: "a", check: { urls: ["http://example.com/"] } } } },
     { targets: { web: { package: "a", unknown: true } } },
     { targets: { web: { package: "a", revision_file: "dist/release.txt" } } },

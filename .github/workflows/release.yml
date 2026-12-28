@@ -32,7 +32,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+      # Only prepare and validate cache Rust output. The jobs that build published binaries
+      # always compile from a clean target directory.
+      - &restore-rust-cache
+        name: Restore Rust dependency cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: &rust-cache-paths |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/debug/
+            target/tests/debug/
+          key: release-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-
       - run: cargo build --locked --package quality
       - id: release
         name: Resolve version
@@ -57,6 +74,23 @@ jobs:
           fi
           jq -r '.packages[0] | "release=\(.publish)", "state=\(.state)", "tag=\(.tag)", "version=\(.version)", "prerelease=\(.prerelease)"' \
             "$plan" >> "$GITHUB_OUTPUT"
+      # Only cache dependencies. Cargo tracks fingerprints and test binaries for each package.
+      - &prune-rust-cache
+        name: Remove workspace output from the Rust cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: |
+          for dir in target target/tests; do
+            if [ -d "$dir/debug" ]; then
+              cargo clean --locked --target-dir "$dir" --package quality --package quality-cli
+            fi
+          done
+      - &save-rust-cache
+        name: Save Rust dependency cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: *rust-cache-paths
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   validate:
     name: Validate release candidate
@@ -73,17 +107,23 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
           components: clippy, rustfmt
+      - *restore-rust-cache
       - name: Install actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm validate
+      # `pnpm validate` without the release build of the CLI: the Linux native build compiles
+      # that same locked package, and both publishers wait for it.
+      - run: pnpm run validate:release
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
+      - *prune-rust-cache
+      - *save-rust-cache
 
   # Building has no side effects, so the binaries compile while `validate` runs. Every job that
   # publishes needs `validate`, and each check that runs before it, so nothing is published until
@@ -95,10 +135,11 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
+      # Compiling and the archive smoke tests read no Git history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
           targets: x86_64-apple-darwin
       - run: cargo build --locked --release --package quality --target x86_64-apple-darwin
@@ -137,8 +178,8 @@ jobs:
       - &checkout-release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
           targets: ${{ matrix.target }}
       - name: Build binary
@@ -173,7 +214,7 @@ jobs:
           "$binary" --root release/init-smoke init
           "$binary" --root release/init-smoke doctor --format json \
             > release/init-smoke/doctor.json
-          jq -e '.schema_version == 1' release/init-smoke/doctor.json >/dev/null
+          jq -e '.schema_version == 2' release/init-smoke/doctor.json >/dev/null
 
           cat > release/check-smoke/quality.yml <<YAML
           version: 1
@@ -186,9 +227,9 @@ jobs:
               args: [--version]
           YAML
           "$binary" --root release/check-smoke check --format json \
-            --report "$PWD/release/check-smoke/quality.sarif" \
+            --sarif "$PWD/release/check-smoke/quality.sarif" \
             > release/check-smoke/pass.json
-          jq -e '.schema_version == 1' release/check-smoke/pass.json >/dev/null
+          jq -e '.schema_version == 2' release/check-smoke/pass.json >/dev/null
           jq -e '.version == "2.1.0"' release/check-smoke/quality.sarif >/dev/null
 
           sed -i.bak 's/args: \[--version\]/args: [--invalid-release-smoke-flag]/' \
@@ -199,7 +240,7 @@ jobs:
           smoke_exit=$?
           set -e
           test "$smoke_exit" -eq 1
-          jq -e '.schema_version == 1' release/check-smoke/fail.json >/dev/null
+          jq -e '.schema_version == 2' release/check-smoke/fail.json >/dev/null
 
       - name: Package and smoke-test Windows binary
         if: matrix.format == 'zip'
@@ -227,8 +268,8 @@ jobs:
           & $binary --root release/init-smoke init
           & $binary --root release/init-smoke doctor --format json |
             Set-Content -Encoding utf8NoBOM release/init-smoke/doctor.json
-          if ((Get-Content -Raw release/init-smoke/doctor.json | ConvertFrom-Json).schema_version -ne 1) {
-            throw "Doctor report schema version is not 1"
+          if ((Get-Content -Raw release/init-smoke/doctor.json | ConvertFrom-Json).schema_version -ne 2) {
+            throw "Doctor report schema version is not 2"
           }
 
           @"
@@ -242,11 +283,11 @@ jobs:
               args: [--version]
           "@ | Set-Content -Encoding utf8NoBOM release/check-smoke/quality.yml
           $reportPath = (Join-Path (Get-Location) "release/check-smoke/quality.sarif")
-          & $binary --root release/check-smoke check --format json --report $reportPath |
+          & $binary --root release/check-smoke check --format json --sarif $reportPath |
             Set-Content -Encoding utf8NoBOM release/check-smoke/pass.json
           if ($LASTEXITCODE -ne 0) { throw "Passing archive check failed" }
-          if ((Get-Content -Raw release/check-smoke/pass.json | ConvertFrom-Json).schema_version -ne 1) {
-            throw "Check report schema version is not 1"
+          if ((Get-Content -Raw release/check-smoke/pass.json | ConvertFrom-Json).schema_version -ne 2) {
+            throw "Check report schema version is not 2"
           }
           if ((Get-Content -Raw $reportPath | ConvertFrom-Json).version -ne "2.1.0") {
             throw "SARIF version is not 2.1.0"
@@ -259,8 +300,8 @@ jobs:
           & $binary --root release/check-smoke check --format json |
             Set-Content -Encoding utf8NoBOM release/check-smoke/fail.json
           if ($LASTEXITCODE -ne 1) { throw "Failing archive check did not exit 1" }
-          if ((Get-Content -Raw release/check-smoke/fail.json | ConvertFrom-Json).schema_version -ne 1) {
-            throw "Failure report schema version is not 1"
+          if ((Get-Content -Raw release/check-smoke/fail.json | ConvertFrom-Json).schema_version -ne 2) {
+            throw "Failure report schema version is not 2"
           }
           exit 0
 
@@ -304,6 +345,8 @@ jobs:
           path: release/quality-*
           if-no-files-found: error
           retention-days: 7
+          # The archives are compressed already, and the checksums are tiny.
+          compression-level: 0
 
   # The cross-compiled Intel binary is packaged and smoke-tested on an Intel Mac, so the archive is
   # checked on the machine that runs it. The one-entry matrix gives the shared steps their values.
@@ -444,6 +487,8 @@ jobs:
           path: packs/
           if-no-files-found: error
           retention-days: 7
+          # npm tarballs are gzipped already.
+          compression-level: 0
 
   npm-test:
     name: Install from npm on ${{ matrix.package }}
@@ -502,12 +547,12 @@ jobs:
             '    args: [--version]' \
             > quality.yml
           npm exec --no -- quality check --format json > pass.json
-          jq -e '.schema_version == 1' pass.json > /dev/null
+          jq -e '.schema_version == 2' pass.json > /dev/null
           sed -i.bak 's/args: \[--version\]/args: [--invalid-npm-smoke-flag]/' quality.yml
           status=0
           npm exec --no -- quality check --format json > fail.json || status=$?
           test "$status" = 1
-          jq -e '.schema_version == 1' fail.json > /dev/null
+          jq -e '.schema_version == 2' fail.json > /dev/null
       - name: Run quality from PowerShell
         if: runner.os == 'Windows'
         shell: pwsh
@@ -563,8 +608,21 @@ jobs:
               ;;
             *)
               tag=latest
-              latest=$(npm view @santi020k/quality dist-tags.latest 2> /dev/null || true)
-              if [ -n "$latest" ] && [ "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
+              # Every package exists on npm, at least as its placeholder, so a failed lookup is a
+              # registry or network error. Guessing `latest` then could move it back to an older
+              # line, so the release stops instead.
+              if ! tags=$(npm view @santi020k/quality dist-tags --json); then
+                echo "::error::Could not read the npm dist-tags of @santi020k/quality, so nothing is published. Run the failed jobs again."
+                exit 1
+              fi
+              if ! latest=$(jq -ser '
+                select(length == 1) | .[0].latest | strings |
+                select(test("^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"))
+              ' <<< "$tags"); then
+                echo "::error::npm did not name a stable latest version of @santi020k/quality, so nothing is published."
+                exit 1
+              fi
+              if [ "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
                 tag="release-$(printf '%s' "$VERSION" | cut -d . -f 1-2)"
               fi
               ;;
@@ -572,7 +630,23 @@ jobs:
           echo "Publishing Quality $VERSION to the npm tag $tag."
           publish() {
             name=$(tar -xzOf "$1" package/package.json | jq -r .name)
-            if [ "$(npm view "$name@$VERSION" version 2> /dev/null)" = "$VERSION" ]; then
+            # The package exists, so only its version list tells a rerun what npm has. A failed
+            # lookup is an error, not a missing version.
+            if ! versions=$(npm view "$name" versions --json); then
+              echo "::error::Could not check whether npm has $name@$VERSION. A package that npm does not have yet needs a placeholder and a trusted publisher first. See Set up npm in RELEASING.md."
+              return 1
+            fi
+            # npm prints a lone version as a string. Every package has its placeholder at least.
+            if ! present=$(jq -sr --arg version "$VERSION" '
+              if length != 1 then error("expected one version list") else .[0] end |
+              if type == "string" then [.] else . end |
+              if type == "array" and length > 0 and all(type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+([-+].+)?$"))
+              then any(. == $version) else error("invalid version list") end
+            ' <<< "$versions"); then
+              echo "::error::npm did not answer with a version list for $name."
+              return 1
+            fi
+            if [ "$present" = true ]; then
               echo "$name@$VERSION is already on npm."
               return
             fi
@@ -581,10 +655,24 @@ jobs:
               return 1
             }
           }
-          # The binaries come first, so that @santi020k/quality never names one that npm lacks.
+          # The binaries publish at the same time, and @santi020k/quality only once every one of
+          # them is on npm, so it never names one that npm lacks. Each keeps its own log.
+          logs=$(mktemp -d "$RUNNER_TEMP/npm-publish.XXXXXX")
+          workers=()
           for tarball in ./packs/*.tgz; do
-            if [ "$tarball" != "$main" ]; then publish "$tarball"; fi
+            if [ "$tarball" = "$main" ]; then continue; fi
+            publish "$tarball" > "$logs/$(basename "$tarball").log" 2>&1 &
+            workers+=("$!")
           done
+          failed=0
+          for pid in "${workers[@]}"; do
+            wait "$pid" || failed=1
+          done
+          cat "$logs"/*.log
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::A binary package is not on npm, so @santi020k/quality is not published. Run the failed jobs again to publish the rest."
+            exit 1
+          fi
           publish "$main"
 
   npm-verify:
@@ -604,15 +692,29 @@ jobs:
           # The registry can take a moment to serve a new version, and until it serves this
           # runner's binary, npm installs the launcher without it, because the binary is an
           # optional dependency. npm exec would then reuse that install, so each attempt starts
-          # from an empty cache.
-          for _ in $(seq 1 30); do
+          # from an empty cache. Retry after 1, 2 and 4 seconds, then every 5 seconds
+          # for at least five minutes while the registry propagates the release.
+          delay=1
+          waited=0
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
             if output=$(npm exec --cache "$(mktemp -d)" --yes --package "@santi020k/quality@$VERSION" -- quality --version); then
-              test "$output" = "quality $VERSION"
-              exit 0
+              if [ "$output" = "quality $VERSION" ]; then
+                echo "npm installed quality $VERSION on attempt $attempt."
+                exit 0
+              fi
+              echo "::error::npm installed @santi020k/quality@$VERSION, but it printed: $output"
+              exit 1
             fi
-            sleep 10
+            if [ "$waited" -ge 300 ]; then break; fi
+            echo "Attempt $attempt did not install quality $VERSION; retrying in ${delay}s."
+            sleep "$delay"
+            waited=$((waited + delay))
+            delay=$((delay * 2))
+            if [ "$delay" -gt 5 ]; then delay=5; fi
           done
-          echo "::error::npm does not install @santi020k/quality@$VERSION."
+          echo "::error::npm does not install @santi020k/quality@$VERSION after $attempt attempts."
           exit 1
 
   # `cargo publish` builds a crate before it uploads it, and running a crate's build scripts with
@@ -628,7 +730,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
       # The quality-cli alias cannot be packaged until crates.io has this version of quality.
       # CI builds it from the workspace, and it only calls `quality::run`.
       - run: cargo package --locked --package quality
@@ -656,7 +758,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
       - id: crates
         name: Find the crates that crates.io does not have
         run: |

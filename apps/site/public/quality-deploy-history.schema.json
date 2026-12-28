@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-deploy-history.schema.json",
+  "title": "quality deploy history report",
+  "description": "Versioned JSON output from quality deploy history --format json: timing statistics per repository, target, phase, and cache state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "phases", "repeated_work"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "ok": {
+      "description": "The report only summarizes timings, so it is always true; invalid input exits with an error instead.",
+      "const": true
+    },
+    "phases": { "type": "array", "items": { "$ref": "#/$defs/phase" } },
+    "repeated_work": {
+      "description": "Phases that more than one workflow ran for the same repository and revision.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/repeat" }
+    }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "milliseconds": { "type": ["number", "null"], "minimum": 0 },
+    "phase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "target",
+        "phase",
+        "cache",
+        "passed",
+        "skipped",
+        "failed",
+        "retried_samples",
+        "median_ms",
+        "p95_ms",
+        "trend"
+      ],
+      "properties": {
+        "repository": { "type": "string" },
+        "target": { "type": "string" },
+        "phase": { "type": "string", "minLength": 1 },
+        "cache": { "enum": ["hit", "miss", "unknown"] },
+        "passed": { "description": "Successful samples with a duration.", "$ref": "#/$defs/count" },
+        "skipped": { "$ref": "#/$defs/count" },
+        "failed": { "$ref": "#/$defs/count" },
+        "retried_samples": { "$ref": "#/$defs/count" },
+        "median_ms": { "$ref": "#/$defs/milliseconds" },
+        "p95_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "trend": {
+          "description": "Medians of the previous and the most recent ten samples, once there are at least twenty.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["previous_median_ms", "recent_median_ms"],
+              "properties": {
+                "previous_median_ms": { "type": "number", "minimum": 0 },
+                "recent_median_ms": { "type": "number", "minimum": 0 }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "repeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "revision", "phase", "workflows"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "revision": { "type": "string", "pattern": "^[0-9a-fA-F]{40}$" },
+        "phase": { "type": "string", "minLength": 1 },
+        "workflows": { "type": "array", "minItems": 2, "items": { "type": "string" } }
+      }
+    }
+  }
+}

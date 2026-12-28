@@ -10,18 +10,21 @@ use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
+use serde::Serialize;
 use yaml_serde::Value;
 
 use super::{
     Dependency, Frozen, Repository, StackPolicy, Status, Tool, catalog, catalog_version, classify,
     inspect, matches, numbers, portable, read,
 };
+use crate::cli::CiOutputFormat;
 use crate::project::Project;
+use crate::runner::REPORT_SCHEMA_VERSION;
 
 const WORKSPACE: &str = "pnpm-workspace.yaml";
 const PIN: &str = ".quality-version";
 
-pub fn run(root: &Path, only: &[String], dry_run: bool) -> Result<bool> {
+pub fn run(root: &Path, only: &[String], dry_run: bool, format: CiOutputFormat) -> Result<bool> {
     let tools = catalog()?;
     if let Some(unknown) = only.iter().find(|id| !tools.iter().any(|t| &t.id == *id)) {
         let known: Vec<_> = tools.iter().map(|tool| tool.id.as_str()).collect();
@@ -49,12 +52,41 @@ pub fn run(root: &Path, only: &[String], dry_run: bool) -> Result<bool> {
             crate::atomic::write(&path, text.as_bytes())?;
         }
     }
-    plan.print(&project, dry_run);
+    match format {
+        CiOutputFormat::Pretty => plan.print(&project, dry_run),
+        CiOutputFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&plan.report(&project, dry_run))?
+        ),
+    }
     Ok(plan.by_hand.is_empty())
 }
 
+/// `quality stack update --format json`.
+#[derive(Serialize)]
+struct UpdateReport<'a> {
+    schema_version: u8,
+    /// False when something is left to change by hand, which also exits with 1.
+    ok: bool,
+    quality_version: &'static str,
+    root: String,
+    dry_run: bool,
+    /// Every version that changed, or would change in a dry run.
+    updates: &'a [Update],
+    /// The files those versions are in.
+    files: BTreeSet<&'a str>,
+    /// Whether a lockfile has to be installed again to follow the manifests.
+    install: bool,
+    by_hand: &'a [String],
+    notes: &'a BTreeSet<String>,
+    /// The closing sentence of the readable output.
+    message: String,
+}
+
 /// One or more places in a file that got a new version.
+#[derive(Serialize)]
 struct Update {
+    #[serde(rename = "tool")]
     name: String,
     from: String,
     to: String,
@@ -534,13 +566,13 @@ impl<'a> Plan<'a> {
 
     fn note_major(&mut self, tool: &Tool, from: &str, to: &str) {
         let major = |version| numbers(version).and_then(|(parts, _)| parts.first().copied());
-        if let (Some(old), Some(new)) = (major(from), major(to)) {
-            if old < new {
-                self.notes.insert(format!(
-                    "{} {new} is a major version. Read what changed: {}",
-                    tool.name, tool.docs
-                ));
-            }
+        if let (Some(old), Some(new)) = (major(from), major(to))
+            && old < new
+        {
+            self.notes.insert(format!(
+                "{} {new} is a major version. Read what changed: {}",
+                tool.name, tool.docs
+            ));
         }
     }
 
@@ -609,6 +641,26 @@ impl<'a> Plan<'a> {
             println!();
         }
         println!("{}", self.outcome(project, dry_run));
+    }
+
+    fn report(&self, project: &Project, dry_run: bool) -> UpdateReport<'_> {
+        UpdateReport {
+            schema_version: REPORT_SCHEMA_VERSION,
+            ok: self.by_hand.is_empty(),
+            quality_version: env!("CARGO_PKG_VERSION"),
+            root: self.root.display().to_string(),
+            dry_run,
+            updates: &self.updates,
+            files: self
+                .updates
+                .iter()
+                .map(|update| update.file.as_str())
+                .collect(),
+            install: self.install,
+            by_hand: &self.by_hand,
+            notes: &self.notes,
+            message: self.outcome(project, dry_run),
+        }
     }
 
     fn outcome(&self, project: &Project, dry_run: bool) -> String {
@@ -726,7 +778,13 @@ fn same_precision(reference: &str, recommended: &str) -> String {
 /// Whether an input of one of the tool's Actions is the version that the Action installs.
 fn names_version(tool: &Tool, action: &str, input: &str) -> bool {
     match input {
-        "version" => matches!(action, "" | "/actions/setup-quality"),
+        "version" => matches!(
+            action,
+            "" | "/actions/setup-quality"
+                | "/actions/check-pr-title"
+                | "/.github/workflows/reusable-pnpm-ci.yml"
+                | "/.github/workflows/reusable-pr-title.yml"
+        ),
         "quality-version" | "quality-range" => tool.id == "quality",
         _ => false,
     }
@@ -754,10 +812,11 @@ fn old_inputs(tool: &Tool, value: &Value, found: &mut BTreeSet<(String, String)>
         return;
     };
     for (key, version) in inputs {
-        if let (Some(key), Some(version)) = (key.as_str(), version.as_str()) {
-            if names_version(tool, action, key) && is_outdated(tool, version) {
-                found.insert((key.to_owned(), version.to_owned()));
-            }
+        if let (Some(key), Some(version)) = (key.as_str(), version.as_str())
+            && names_version(tool, action, key)
+            && is_outdated(tool, version)
+        {
+            found.insert((key.to_owned(), version.to_owned()));
         }
     }
 }

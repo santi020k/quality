@@ -33,8 +33,11 @@ or the working tree invalidate the measurement. These reports do not authorize p
 
 ## Test reporters
 
-Without a reporter, the result represents the whole command and uses the reserved name
-`[command]`. For individual tests, append one JSON object per line to the file named by
+Every attempt records the command's result under the reserved name `[command]` alongside any
+reported tests. If only the command fails and a retry succeeds, `quality ci flaky` lists
+`[command]` as flaky even when all reported tests passed both times.
+A runner timeout is recorded there with the cause `timeout`, and a node that did not run is
+`skipped`. For individual tests, also append one JSON object per line to the file named by
 `QUALITY_TEST_RESULTS`. The path is unique to a node and attempt. Use unique, stable names
 including file and test group. Do not include secrets or command output.
 

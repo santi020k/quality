@@ -7,8 +7,11 @@ branding:
 
 inputs:
   version:
-    description: Exact release version to install, or latest. Empty uses this Action's release version.
+    description: Exact Quality CLI release to install, such as 5.0.0, v5.0.0 or 5.0.0-rc.1. Empty reads version-file.
     default: ""
+  version-file:
+    description: File relative to working-directory that names the release when version is empty. Only when the default .quality-version is absent does this Action install its own release.
+    default: .quality-version
   working-directory:
     description: Project directory to check.
     default: .

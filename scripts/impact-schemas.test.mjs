@@ -86,7 +86,8 @@ const results = {
   results: plan.selected.map(({ id }) => ({ id, status: "passed", exit_code: 0 })),
 };
 const verification = {
-  schema_version: 1,
+  schema_version: 2,
+  ok: true,
   plan_id: planId,
   head: commit,
   passed: true,
@@ -102,7 +103,7 @@ test("impact schemas validate repository policy and complete contract fixtures",
   valid("verification", verification);
   for (const kind of Object.keys(names)) {
     const fixture = { config, plan, results, verification }[kind];
-    invalid(kind, { ...fixture, schema_version: 2 }, `${kind}: schema version`);
+    invalid(kind, { ...fixture, schema_version: fixture.schema_version === 1 ? 2 : 1 }, `${kind}: schema version`);
     invalid(kind, { ...fixture, unexpected: true }, `${kind}: unknown property`);
   }
 });
@@ -245,18 +246,20 @@ test("impact result success requires an exact zero exit and bounded integer valu
 test("impact verification reports enforce counts and pass/failure consistency", () => {
   invalid("verification", { ...verification, checked_nodes: -1 }, "negative count");
   invalid("verification", { ...verification, checked_nodes: 0.5 }, "fractional count");
-  invalid("verification", { ...verification, passed: false }, "failure without reasons");
+  const failures = [{ id: "audit", reason: "missing result" }];
+  invalid("verification", { ...verification, ok: false, passed: false }, "failure without reasons");
+  invalid("verification", { ...verification, failures }, "success with failures");
   invalid(
     "verification",
-    { ...verification, failures: [{ id: "audit", reason: "missing result" }] },
-    "success with failures",
-  );
-  invalid(
-    "verification",
-    { ...verification, passed: false, failures: [{ id: "audit", reason: "unknown" }] },
+    { ...verification, ok: false, passed: false, failures: [{ id: "audit", reason: "unknown" }] },
     "unknown failure reason",
   );
-  valid("verification", { ...verification, passed: false, failures: [{ id: "audit", reason: "missing result" }] });
+  invalid("verification", { ...verification, ok: false }, "ok differs from a passing gate");
+  invalid("verification", { ...verification, passed: false, failures }, "ok differs from a failing gate");
+  const withoutOk = structuredClone(verification);
+  delete withoutOk.ok;
+  invalid("verification", withoutOk, "missing ok");
+  valid("verification", { ...verification, ok: false, passed: false, failures });
 });
 
 test("real CLI affected/full plans and successful/failed verification conform to public schemas", () => {

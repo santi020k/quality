@@ -1,7 +1,10 @@
 {
   "name": "@quality/cli",
-  "version": "4.7.0",
+  "version": "5.0.0",
   "private": true,
+  "bin": {
+    "quality": "./quality.mjs"
+  },
   "scripts": {
     "build": "cargo build --locked --release --package quality",
     "check": "cargo fmt --check && cargo clippy --locked --all-targets --all-features --package quality --package quality-cli -- -D warnings",

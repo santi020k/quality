@@ -128,7 +128,8 @@ fn summary(mut samples: Vec<Sample>) -> Result<Value> {
         .map(|((repository,revision,phase),workflows)| {
             json!({"repository":repository,"revision":revision,"phase":phase,"workflows":workflows})
         }).collect();
-    Ok(json!({"schema_version":1,"phases":phases,"repeated_work":repeats}))
+    // The summary only describes timings; reading them is the outcome, so `ok` is always true.
+    Ok(json!({"schema_version":1,"ok":true,"phases":phases,"repeated_work":repeats}))
 }
 
 fn median(values: &[u64]) -> Option<f64> {
@@ -236,6 +237,8 @@ mod tests {
         assert_eq!(s["failed"], 1);
         assert_eq!(s["retried_samples"], 1);
         assert_eq!(result["phases"][0]["passed"], 1);
+        assert_eq!(result["schema_version"], 1);
+        assert_eq!(result["ok"], true);
     }
     #[test]
     fn compares_only_same_revision_work_in_distinct_workflows() {

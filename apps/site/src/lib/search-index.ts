@@ -19,17 +19,22 @@ export interface SearchRecord {
 const sectionHeading = /^(#{2,3})\s+(.+?)\s*#*\s*$/;
 const fence = /^\s*(```|~~~)/;
 
-/** Reduce Markdown to the words a reader would type, keeping identifiers such as `depends_on`. */
+// Match code first so placeholders inside it survive HTML and Markdown removal.
+const inlineMarkup = /(`+)([^\n]*?)\1(?!`)|<[^>\n]+>|[*|>#]/g;
+
+/**
+ * Reduce Markdown to the words a reader would type, keeping identifiers such as `depends_on`.
+ * Inline code keeps its text, including placeholders such as `<caller job>`, while HTML elsewhere
+ * is dropped.
+ */
 export const plainText = (markdown: string) =>
   markdown
     .replace(/^\s*(```|~~~).*$/gm, " ")
     .replace(/^\s*:{3,}[\w-]*(?:\[(.*)\])?.*$/gm, " $1 ")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>]+>/g, " ")
     .replace(/^\s*\|?\s*:?-{3,}.*$/gm, " ")
-    .replace(/`/g, "")
-    .replace(/[*|>#]/g, " ")
+    .replace(inlineMarkup, (_, _ticks: string | undefined, code: string | undefined) => code?.trim() ?? " ")
     .replace(/\s+/g, " ")
     .trim();
 

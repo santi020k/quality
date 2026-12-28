@@ -1,0 +1,62 @@
+[
+  {
+    "environment": [],
+    "jobs": [
+      {
+        "hosted_only": true,
+        "name": "Plan"
+      },
+      {
+        "hosted_only": true,
+        "name": "Affected checks",
+        "needs": ["Plan"]
+      }
+    ],
+    "max_evidence_age_hours": 24,
+    "schema_version": 1,
+    "tools": [],
+    "workflow": {
+      "event": "pull_request",
+      "name": "CI",
+      "path": ".github/workflows/ci.yml"
+    }
+  },
+  {
+    "environment": [],
+    "jobs": [
+      {
+        "hosted_only": true,
+        "name": "Analyze javascript-typescript"
+      },
+      {
+        "hosted_only": true,
+        "name": "Analyze rust"
+      }
+    ],
+    "max_evidence_age_hours": 24,
+    "schema_version": 1,
+    "tools": [],
+    "workflow": {
+      "event": "pull_request",
+      "name": "CodeQL",
+      "path": ".github/workflows/codeql.yml"
+    }
+  },
+  {
+    "environment": [],
+    "jobs": [
+      {
+        "hosted_only": true,
+        "name": "Lint PR title"
+      }
+    ],
+    "max_evidence_age_hours": 24,
+    "schema_version": 1,
+    "tools": [],
+    "workflow": {
+      "event": "pull_request",
+      "name": "PR Title",
+      "path": ".github/workflows/pr-title.yml"
+    }
+  }
+]

@@ -9,15 +9,24 @@ description: Understand Quality's stable contracts, exit codes, supported platfo
 `quality.yml` has its own integer `version`. A release rejects configuration
 versions it cannot interpret instead of silently changing their meaning.
 
-The native JSON produced by `check`, `format`, `fix`, `doctor`, `repositories`,
-`stack check`, `stack list`,
-`ci plan`, `ci local`, `ci history`, `ci show`, `ci compare`, `impact plan`, and
-`impact verify`, and by `commit check`, `deploy plan`, `release check`, `release status`, and `release publish`,
-includes `schema_version: 1`. Consumers should require a schema
-version they understand. Published schemas validate the exact current producer
+Read `schema_version` for each JSON result. Quality 5 uses version 2 for
+`check`, `format`, `fix`, `doctor`, `repositories`, `stack check`, `ci plan`,
+`ci local`, `ci show`, `impact verify`, `commit check`, `release check`,
+`release status` and `release publish`. These reports require a boolean `ok`.
+Other reports, including `check --dry-run`, keep version 1. A version 1 report can also have
+`ok` if the command introduced JSON output in Quality 5.
+
+`ci show` reads retained version 1 runs and prints version 2 JSON without
+rewriting the saved files. The history list and comparisons stay at version 1.
+For other saved Quality 4 reports, use the schema from the producing release and
+read the original outcome fields. Published schemas validate the exact current producer
 contract. Forward-compatible report readers should validate the fields they
 consume and tolerate newly added report fields. Configuration and impact
 verification inputs reject unknown fields.
+
+SARIF output follows SARIF 2.1.0 and always contains a `runs` array. A SARIF log
+that Quality reads, such as the review Action's `sarif` input, must contain
+`runs` too.
 
 Published schemas describe the current contract:
 
@@ -25,6 +34,7 @@ Published schemas describe the current contract:
 - [`doctor` reports](/quality-doctor.schema.json)
 - [`repositories` reports](/quality-repositories.schema.json)
 - [`stack check` reports](/quality-stack.schema.json)
+- [`.quality-preset.json` metadata](/quality-preset.schema.json)
 - [`local CI plans`](/quality-ci-plan.schema.json)
 - [`local CI run reports`](/quality-local-ci.schema.json)
 - [`local CI history`](/quality-local-ci-history.schema.json)
@@ -36,6 +46,18 @@ Published schemas describe the current contract:
 - [`commit check` reports](/quality-commit.schema.json)
 - [`deploy plan` reports](/quality-deploy.schema.json)
 - [`release check`, `release status`, and `release publish` reports](/quality-release.schema.json)
+- [Check previews](/quality-check-plan.schema.json)
+- [Migration audits](/quality-migrate.schema.json)
+- [Stack updates](/quality-stack-update.schema.json)
+- [Hook status](/quality-hooks-status.schema.json)
+- [Preset inspection](/quality-preset-inspection.schema.json)
+- [Task preset suggestions](/quality-task-presets.schema.json)
+- [Task imports](/quality-tasks-import.schema.json)
+- [Flaky test reports](/quality-flaky.schema.json)
+- [Readiness reports](/quality-readiness.schema.json)
+- [Deployment history](/quality-deploy-history.schema.json)
+- [Deployment operations](/quality-deploy-run.schema.json)
+- [Local release operations](/quality-release-local.schema.json)
 - [`quality.yml`](/quality.schema.json)
 
 Impact configuration and execution results also use `schema_version: 1`. Their
@@ -94,8 +116,10 @@ upstream analyzer requires a different invocation.
 
 Pin exact release tags in CI for reproducibility. Review the changelog, update the pinned version, then run `quality doctor` and the full
 repository gate. Keep the previous binary and configuration available. To
-[roll back](/upgrading-to-quality-4/#roll-back), restore the working
+[roll back](/upgrading-to-quality-5/#roll-back), restore the working
 `quality.yml`, scripts and version pins together, then rerun the full gate.
 
+For a 4.x repository, run `quality migrate` with the Quality 5 binary
+and follow [Upgrade to Quality 5](/upgrading-to-quality-5/).
 To move from 3.x, follow [Upgrade to Quality 4](/upgrading-to-quality-4/). From
 2.x, start with [Upgrade to Quality 3](/upgrading-to-quality-3/).

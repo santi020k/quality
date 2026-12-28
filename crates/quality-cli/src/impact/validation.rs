@@ -15,7 +15,7 @@ use super::{
 use crate::cli::{CiOutputFormat, ImpactComparison, ValidationArgs};
 use crate::runner::{ExecutionSettings, FailureKind, RunReport, Status};
 
-use crate::flaky::{Sample, Status as Outcome, validate};
+use crate::flaky::{Cause, Sample, Status as Outcome, validate};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +24,8 @@ struct Measurement {
     status: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cause: Option<Cause>,
 }
 
 fn measurements(path: &Path) -> Result<Vec<Measurement>> {
@@ -72,15 +74,22 @@ fn samples(
             Some(r) if matches!(r.failure_kind, Some(FailureKind::Code)) => Outcome::Failed,
             Some(_) => Outcome::InfraError,
         };
-        if results.is_empty()
-            || (status != Outcome::Passed && !results.iter().any(|r| r.status == Outcome::Failed))
-        {
-            results.push(Measurement {
-                test: "[command]".into(),
-                status,
-                duration_ms: command.map(|r| r.duration_ms as u64),
+        // Only the runner's timeout diagnostic is evidence of a timeout. Never
+        // classify a slow assertion or a failed command by matching its output.
+        let timed_out = status == Outcome::InfraError
+            && command.is_some_and(|result| {
+                result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.rule.as_deref() == Some("tool-timeout"))
             });
-        }
+        // A clean retry needs a matching command sample even when every test passed.
+        results.push(Measurement {
+            test: "[command]".into(),
+            status,
+            cause: timed_out.then_some(Cause::Timeout),
+            duration_ms: command.map(|r| r.duration_ms as u64),
+        });
         for result in results {
             let sample = Sample {
                 revision: plan.source.head.clone().context("no release revision")?,
@@ -90,6 +99,7 @@ fn samples(
                 test: result.test,
                 status: result.status,
                 duration_ms: result.duration_ms,
+                cause: result.cause,
             };
             validate(&sample)?;
             samples.push(sample);

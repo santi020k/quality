@@ -4,9 +4,10 @@
   "title": "quality local CI plan",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "hook", "local_steps", "workflow_steps", "summary"],
+  "required": ["schema_version", "ok", "hook", "local_steps", "workflow_steps", "summary"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
+    "ok": { "type": "boolean" },
     "hook": { "type": "string" },
     "local_steps": {
       "type": "array",

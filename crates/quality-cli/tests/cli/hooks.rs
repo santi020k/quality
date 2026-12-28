@@ -386,6 +386,431 @@ fn an_installed_launcher_prefers_the_quality_that_the_project_installs() {
     assert!(project.ends_with("hooks\nrun\npre-commit\n"), "{project}");
 }
 
+/// What `quality hooks install` wrote before the launcher chose among installed releases.
+#[cfg(unix)]
+const LEGACY_LAUNCHER: &str = r#"#!/bin/sh
+# Managed by quality. Do not edit.
+export QUALITY_HOOK=pre-commit
+root="$(git rev-parse --show-toplevel)"
+bin="$(cd "$root/node_modules/.bin" 2>/dev/null && pwd)"
+if [ -x "$bin/quality" ] && command -v node >/dev/null 2>&1; then
+  PATH="$bin:$PATH"
+  export PATH
+fi
+exec quality --root "$root" hooks run pre-commit "$@"
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_launcher_runs_an_installed_release_of_the_pin_instead_of_a_stale_one_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    initialize_git(&root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+    assert!(quality(&root, &["hooks", "install"]).status.success());
+    // The pin is read when the hook runs, so it can name releases that only fakes report.
+    fs::write(root.join(".quality-version"), "77.1.0\n").unwrap();
+
+    // Each fake answers `--version` like Quality and records which one ran the hook.
+    let fake = |folder: &Path, reported: &str, label: &str| -> PathBuf {
+        fs::create_dir_all(folder).unwrap();
+        let binary = folder.join("quality");
+        fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'quality {reported}'; exit 0; fi\nprintf '%s\\n' {label} \"$@\" > used.txt\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        folder.to_path_buf()
+    };
+    let tools = temp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for tool in ["git", "find", "id"] {
+        std::os::unix::fs::symlink(which::which(tool).unwrap(), tools.join(tool)).unwrap();
+    }
+    let stale = fake(&temp.path().join("stale"), "4.9.0", "stale");
+    let release = fake(&temp.path().join("release"), "77.1.0", "release");
+    let newer = fake(&temp.path().join("newer"), "78.0.0", "newer");
+    let prerelease = fake(&temp.path().join("prerelease"), "78.0.0-rc.1", "prerelease");
+    // A binary inside the checkout never runs, even when it reports the pin.
+    let project = fake(&root.join("bin"), "77.1.0", "project");
+    let home = temp.path().join("home");
+    let cached = fake(&home.join("versions/77.1.0"), "77.1.0", "cache").join("quality");
+
+    let commit = |folders: &[&PathBuf], quality_home: &Path| {
+        let _ = fs::remove_file(root.join("used.txt"));
+        let output = isolated_command("git")
+            .current_dir(&root)
+            .args(["commit", "-q", "--allow-empty", "-m", "try the hook"])
+            .env("PATH", std::env::join_paths(folders).unwrap())
+            .env("QUALITY_HOME", quality_home)
+            .output()
+            .unwrap();
+        let used = fs::read_to_string(root.join("used.txt")).unwrap_or_default();
+        (output, used)
+    };
+    let empty = crate::support::empty_quality_home();
+
+    // The exact pin wins over a later release earlier on PATH.
+    let (output, used) = commit(&[&project, &stale, &newer, &release, &tools], &empty);
+    assert!(output.status.success(), "{output:?}");
+    assert!(used.starts_with("release\n--root\n"), "{used}");
+    assert!(used.ends_with("hooks\nrun\npre-commit\n"), "{used}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    // A later release may run hooks for an older pin; a prerelease is never later.
+    let (output, used) = commit(&[&stale, &prerelease, &newer, &tools], &empty);
+    assert!(output.status.success(), "{output:?}");
+    assert!(used.starts_with("newer\n"), "{used}");
+
+    // The per-user cache supplies the pin when PATH has only a stale release.
+    let (output, used) = commit(&[&stale, &tools], &home);
+    assert!(output.status.success(), "{output:?}");
+    assert!(used.starts_with("cache\n"), "{used}");
+
+    // A cached binary that anyone could replace is not trusted. The stale release then runs,
+    // to report the pin itself, after a note on how to recover.
+    fs::set_permissions(&cached, fs::Permissions::from_mode(0o757)).unwrap();
+    let (output, used) = commit(&[&stale, &tools], &home);
+    assert!(used.starts_with("stale\n"), "{used}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("pins quality 77.1.0, but no installed quality reports it"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("reports 4.9.0"), "{stderr}");
+    assert!(stderr.contains("Install quality 77.1.0"), "{stderr}");
+
+    // Only the checkout's own binary is left, so the hook stops instead of running it.
+    let (output, used) = commit(&[&project, &tools], &empty);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(used.is_empty(), "{used}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no installed quality was found to run the pre-commit hook"),
+        "{stderr}"
+    );
+
+    // Without a pin, the first installed quality runs, as before, and none is probed.
+    fs::remove_file(root.join(".quality-version")).unwrap();
+    let (output, used) = commit(&[&project, &stale, &release, &tools], &empty);
+    assert!(output.status.success(), "{output:?}");
+    assert!(used.starts_with("stale\n"), "{used}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launcher_rejects_a_malformed_pin_before_probing_any_quality() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    initialize_git(&root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+    assert!(quality(&root, &["hooks", "install"]).status.success());
+
+    // Each fake logs every call, including `--version` probes, so a rejection can show none ran.
+    let calls = temp.path().join("calls.txt");
+    let fake = |folder: &Path, reported: &str, label: &str| -> PathBuf {
+        fs::create_dir_all(folder).unwrap();
+        let binary = folder.join("quality");
+        fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\nprintf '%s %s\\n' {label} \"$1\" >> '{}'\nif [ \"$1\" = --version ]; then echo 'quality {reported}'; fi\n",
+                calls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        folder.to_path_buf()
+    };
+    let tools = temp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for tool in ["git", "find", "id"] {
+        std::os::unix::fs::symlink(which::which(tool).unwrap(), tools.join(tool)).unwrap();
+    }
+    let stale = fake(&temp.path().join("stale"), "4.9.0", "stale");
+    let release = fake(&temp.path().join("release"), "77.1.0", "release");
+    let path = std::env::join_paths([&stale, &release, &tools]).unwrap();
+    let commit = |pin: &str| {
+        fs::write(root.join(".quality-version"), pin).unwrap();
+        let _ = fs::remove_file(&calls);
+        let output = isolated_command("git")
+            .current_dir(&root)
+            .args(["commit", "-q", "--allow-empty", "-m", "try the hook"])
+            .env("PATH", &path)
+            .env("QUALITY_HOME", crate::support::empty_quality_home())
+            .output()
+            .unwrap();
+        let ran = fs::read_to_string(&calls).unwrap_or_default();
+        (output, ran)
+    };
+
+    // Text around the version, more than one line, leading zeros, incomplete parts and numbers
+    // beyond u64 used to be cut down to a version; now the hook stops and nothing is probed.
+    for pin in [
+        "",
+        " \n",
+        "v77.1.0\n",
+        "77.1.0 junk\n",
+        "77.1.0\n78.0.0\n",
+        "77.1.0\u{feff}",
+        "077.1.0",
+        "77.1",
+        "77.1.0.0",
+        "77.1.0-",
+        "77.1.0-01",
+        "77.1.0-rc..1",
+        "77.1.0+",
+        "77.1.0+a+b",
+        "18446744073709551616.0.0",
+        "77.1.0\u{200b}",
+    ] {
+        let (output, ran) = commit(pin);
+        assert!(!output.status.success(), "{pin:?}: {output:?}");
+        assert!(ran.is_empty(), "{pin:?}: {ran}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(".quality-version does not hold a valid version"),
+            "{pin:?}: {stderr}"
+        );
+    }
+
+    // A BOM and whitespace around the version are accepted, as Quality accepts them.
+    for pin in [
+        "77.1.0",
+        "\u{feff}77.1.0\r\n",
+        " \t77.1.0\n\n",
+        "\u{a0}\u{3000}77.1.0\u{2028}\u{85}\n",
+    ] {
+        let (output, ran) = commit(pin);
+        assert!(output.status.success(), "{pin:?}: {output:?}");
+        assert!(ran.ends_with("release --root\n"), "{pin:?}: {ran}");
+        assert!(output.stderr.is_empty(), "{pin:?}: {output:?}");
+    }
+
+    // A release still runs hooks for an earlier prerelease pin.
+    let (output, ran) = commit("77.1.0-rc.1\n");
+    assert!(output.status.success(), "{output:?}");
+    assert!(ran.ends_with("release --root\n"), "{ran}");
+
+    // Valid pins that nothing reports, including the largest core number, are not rejected;
+    // the first installed quality runs to report them.
+    for pin in [
+        "18446744073709551615.0.0",
+        "77.1.0+build.001",
+        "78.0.0-0.a-b",
+    ] {
+        let (_, ran) = commit(pin);
+        assert!(ran.ends_with("stale --root\n"), "{pin:?}: {ran}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launcher_runs_only_an_explicit_pin_binary_that_reports_the_pin() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    initialize_git(&root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+    assert!(quality(&root, &["hooks", "install"]).status.success());
+    fs::write(root.join(".quality-version"), "77.1.0\n").unwrap();
+
+    // Each fake records its label and the PATH it was started with.
+    let fake = |folder: &Path, reported: &str, label: &str| {
+        fs::create_dir_all(folder).unwrap();
+        let binary = folder.join("quality");
+        fs::write(
+            &binary,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'quality {reported}'; exit 0; fi\nprintf '%s\\n' {label} \"$PATH\" > used.txt\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        binary
+    };
+    let tools = temp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for tool in ["git", "find", "id"] {
+        std::os::unix::fs::symlink(which::which(tool).unwrap(), tools.join(tool)).unwrap();
+    }
+    let release = fake(&temp.path().join("release"), "77.1.0", "release");
+    let chosen = fake(&temp.path().join("chosen"), "77.1.0", "chosen");
+    let stale = fake(&temp.path().join("stale"), "4.9.0", "stale");
+    let path = std::env::join_paths([release.parent().unwrap(), tools.as_path()]).unwrap();
+    let commit = |variables: &[(&str, &std::ffi::OsStr)]| {
+        let _ = fs::remove_file(root.join("used.txt"));
+        let mut command = isolated_command("git");
+        command
+            .current_dir(&root)
+            .args(["commit", "-q", "--allow-empty", "-m", "try the hook"])
+            .env("PATH", &path)
+            .env("QUALITY_HOME", crate::support::empty_quality_home());
+        for (name, value) in variables {
+            command.env(name, value);
+        }
+        let output = command.output().unwrap();
+        let used = fs::read_to_string(root.join("used.txt")).unwrap_or_default();
+        (output, used)
+    };
+    fn binary(value: &Path) -> [(&'static str, &std::ffi::OsStr); 1] {
+        [("QUALITY_PIN_BINARY", value.as_os_str())]
+    }
+
+    // The explicit binary wins over the pin on PATH, and its folder is not added to PATH.
+    let (output, used) = commit(&binary(&chosen));
+    assert!(output.status.success(), "{output:?}");
+    assert!(used.starts_with("chosen\n"), "{used}");
+    let chosen_folder = chosen.parent().unwrap().display().to_string();
+    assert!(!used.contains(&chosen_folder), "{used}");
+
+    // An explicit binary that cannot be honored stops the hook; nothing else runs.
+    let refused = |variables: &[(&str, &std::ffi::OsStr)], expected: &str| {
+        let (output, used) = commit(variables);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(used.is_empty(), "{used}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+    };
+    refused(
+        &binary(&stale),
+        "reports 4.9.0, not the pinned quality 77.1.0",
+    );
+    refused(
+        &binary(Path::new("chosen/quality")),
+        "must be an absolute path",
+    );
+    refused(
+        &binary(&temp.path().join("missing/quality")),
+        "is not an executable file",
+    );
+    let off = [
+        ("QUALITY_PIN_BINARY", chosen.as_os_str()),
+        ("QUALITY_PIN_RESOLUTION", std::ffi::OsStr::new("off")),
+    ];
+    refused(&off, "QUALITY_PIN_RESOLUTION=off");
+
+    // Without a pin, the variable has nothing to select.
+    fs::remove_file(root.join(".quality-version")).unwrap();
+    let (output, used) = commit(&binary(&stale));
+    assert!(output.status.success(), "{output:?}");
+    assert!(used.starts_with("release\n"), "{used}");
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_install_updates_launchers_from_an_older_release_and_removes_a_stale_pre_pull() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [--version]\n  pre-pull:\n    steps:\n      - command: git\n        args: [--version]\n",
+    )
+    .unwrap();
+    let hooks = root.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let launcher = hooks.join("pre-commit");
+    fs::write(&launcher, LEGACY_LAUNCHER).unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    // Git never runs a pre-pull hook, so a managed one is only a leftover.
+    let pre_pull = hooks.join("pre-pull");
+    fs::write(&pre_pull, LEGACY_LAUNCHER.replace("pre-commit", "pre-pull")).unwrap();
+
+    // The older launcher still runs, so status passes but says how to update it.
+    let status = quality(root, &["hooks", "status"]);
+    assert!(status.status.success(), "{status:?}");
+    let stdout = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        stdout.contains("pre-commit (installed by an older quality; run `quality hooks install`"),
+        "{stdout}"
+    );
+
+    let installed = quality(root, &["hooks", "install"]);
+    assert!(installed.status.success(), "{installed:?}");
+    let stdout = String::from_utf8_lossy(&installed.stdout);
+    assert!(stdout.contains("Updated pre-commit"), "{stdout}");
+    assert!(
+        stdout.contains("Removed the unused pre-pull launcher"),
+        "{stdout}"
+    );
+    assert!(!pre_pull.exists());
+    let text = fs::read_to_string(&launcher).unwrap();
+    assert!(text.contains(".quality-version"), "{text}");
+    // Nothing absolute that could go stale after an upgrade is written into the launcher.
+    assert!(!text.contains(env!("CARGO_BIN_EXE_quality")), "{text}");
+    assert!(!text.contains(&root.display().to_string()), "{text}");
+    let status = quality(root, &["hooks", "status"]);
+    assert!(status.status.success(), "{status:?}");
+    assert!(
+        !String::from_utf8_lossy(&status.stdout).contains("older quality"),
+        "{status:?}"
+    );
+
+    // Another tool's pre-pull is left alone, and an up-to-date launcher is not reported as updated.
+    fs::write(&pre_pull, "#!/bin/sh\necho mine\n").unwrap();
+    let again = quality(root, &["hooks", "install"]);
+    assert!(again.status.success(), "{again:?}");
+    assert!(
+        String::from_utf8_lossy(&again.stdout).contains("Installed pre-commit"),
+        "{again:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&pre_pull).unwrap(),
+        "#!/bin/sh\necho mine\n"
+    );
+}
+
+#[test]
+fn hooks_install_reports_a_binary_hook_as_unmanaged() {
+    let temp = tempfile::tempdir().unwrap();
+    initialize_git(temp.path());
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\nhooks:\n  pre-commit:\n    steps:\n      - command: git\n        args: [status, --short]\n",
+    )
+    .unwrap();
+    let hooks = temp.path().join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let existing = [0x7f, b'E', b'L', b'F', 0xff, 0xfe, 0, b'\n'];
+    fs::write(hooks.join("pre-commit"), existing).unwrap();
+
+    let installed = quality(temp.path(), &["hooks", "install"]);
+
+    assert_eq!(installed.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&installed.stderr);
+    assert!(stderr.contains("not managed by quality"), "{stderr}");
+    assert_eq!(fs::read(hooks.join("pre-commit")).unwrap(), existing);
+}
+
 #[test]
 fn hooks_install_preserves_an_existing_unmanaged_hook() {
     let temp = tempfile::tempdir().unwrap();

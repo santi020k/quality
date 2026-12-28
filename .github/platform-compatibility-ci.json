@@ -1,0 +1,42 @@
+{
+  "workflow": "platform-compatibility.yml",
+  "baseFromRunName": true,
+  "shared": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml"
+  ],
+  "ignore": ["**/*.md", "LICENSE", ".changeset/**", ".github/**", "apps/**", "docs/**", "playground/**", "scripts/**"],
+  "jobs": {
+    "test": {
+      "skippedName": "matrix.os",
+      "lanes": {
+        "linux": { "name": "ubuntu-22.04", "matrix": { "os": "ubuntu-22.04" } },
+        "mac": { "name": "xcode-27", "matrix": { "os": "xcode-27" } },
+        "windows": { "name": "windows-2022", "matrix": { "os": "windows-2022" } }
+      },
+      "paths": ["actions/incremental-ci/**"],
+      "steps": {
+        "cli": {
+          "name": "Test portable CLI behavior",
+          "paths": ["crates/quality-cli/**", "crates/quality-cli-alias/**"]
+        },
+        "action": {
+          "name": "Test GitHub Action logic",
+          "paths": ["packages/action/**", "action.yml", "actions/review/**"]
+        },
+        "launcher": {
+          "name": "Test the npm launcher and the PowerShell installer",
+          "paths": ["install.ps1", "npm/**", "scripts/npm-launcher.test.mjs", "scripts/install-ps1.test.mjs"]
+        },
+        "types": {
+          "name": "Type-check GitHub Action",
+          "paths": ["packages/action/**", "action.yml"]
+        }
+      }
+    }
+  }
+}

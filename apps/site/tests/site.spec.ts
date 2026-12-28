@@ -7,7 +7,22 @@ import { docsItems } from "../src/lib/docs-navigation";
 declare global {
   interface Window {
     qualityNavigationProbe?: string;
+    qualityReplayPending?: boolean;
   }
+}
+
+/** Records whether any example-run mark ever turns pending, so a slow runner cannot miss the 1.2s window. */
+function watchReplay(page: Page) {
+  return page.addInitScript(() => {
+    window.qualityReplayPending = false;
+    new MutationObserver((records) => {
+      for (const { target, oldValue } of records) {
+        if (!(target instanceof Element) || !target.closest("[data-example-run]")) continue;
+        if (oldValue === "pending" || target.getAttribute("data-status") === "pending")
+          window.qualityReplayPending = true;
+      }
+    }).observe(document, { subtree: true, attributeFilter: ["data-status"], attributeOldValue: true });
+  });
 }
 
 /** Collects script errors and console errors, which include resources that the site's security policy blocks. */
@@ -104,13 +119,13 @@ test("wide guide tables have named keyboard scroll regions", async ({ page }) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("the homepage links directly to the Quality 4 upgrade guide", async ({ page }) => {
+test("the homepage links directly to the Quality 5 upgrade guide", async ({ page }) => {
   await page.goto("/");
-  const upgrade = page.getByRole("main").getByRole("link", { name: "Upgrade to Quality 4", exact: true });
+  const upgrade = page.getByRole("main").getByRole("link", { name: "Upgrade to Quality 5", exact: true });
   await expect(upgrade).toBeInViewport({ ratio: 1 });
   await upgrade.click();
-  await expect(page).toHaveURL(/\/upgrading-to-quality-4\/$/);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Upgrade to Quality 4");
+  await expect(page).toHaveURL(/\/upgrading-to-quality-5\/$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Upgrade to Quality 5");
 });
 
 test("the header names the product once and the headline carries the message", async ({ page }) => {
@@ -122,6 +137,56 @@ test("the header names the product once and the headline carries the message", a
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^One command\. Every\stool\.$/);
   await expect(page.locator('main img[src="/logo.svg"]')).toHaveCount(0);
   await expect(page.locator(".hero-preview")).toContainText("7 tools passed.");
+});
+
+test("the example run replays its tools and settles on the finished run", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await watchReplay(page);
+  await page.goto("/");
+  const run = page.locator("[data-example-run]");
+  const marks = run.locator('[data-slot="dot-status"]');
+  await expect(marks).toHaveCount(7);
+  await expect.poll(() => page.evaluate(() => window.qualityReplayPending)).toBe(true);
+  await expect(run).toHaveAttribute("data-phase", "done", { timeout: 5000 });
+  for (const mark of await marks.all()) await expect(mark).toHaveAttribute("data-status", "success");
+  await expect(page.locator(".demo-panel [data-slot='dot-field']")).toHaveCount(1);
+});
+
+test("the example run stays finished and still with reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const run = page.locator("[data-example-run]");
+  await expect(run).toHaveAttribute("data-ready", "true");
+  await expect(run).toHaveAttribute("data-phase", "done");
+  for (const mark of await run.locator('[data-slot="dot-status"]').all()) {
+    await expect(mark).toHaveAttribute("data-status", "success");
+  }
+  await expect(page.locator('.demo-panel [data-slot="motion-toggle"]')).toBeHidden();
+});
+
+test("the motion toggle pauses from the keyboard and the choice survives a reload", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await watchReplay(page);
+  await page.goto("/");
+  const run = page.locator("[data-example-run]");
+  const toggle = page.locator(".demo-panel").getByRole("button", { name: "Pause motion", exact: true });
+  await expect(run).toHaveAttribute("data-phase", "done", { timeout: 5000 });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("html")).toHaveAttribute("data-ui-motion", "reduce");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-ui-motion", "reduce");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(run).toHaveAttribute("data-ready", "true");
+  await page.waitForLoadState("networkidle");
+  await expect(run).toHaveAttribute("data-phase", "done");
+  expect(await page.evaluate(() => window.qualityReplayPending)).toBe(false);
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("html")).not.toHaveAttribute("data-ui-motion", "reduce");
 });
 
 test("theme and interactive controls survive client navigation and history", async ({ page }, testInfo) => {
@@ -293,7 +358,7 @@ test("site search opens from the keyboard and follows a section result", async (
   const field = dialog.getByRole("searchbox", { name: "Search guides" });
   await expect(field).toBeFocused();
   await field.fill("upgrade");
-  await expect(dialog.getByRole("link").first()).toHaveAttribute("href", /\/upgrading-to-quality-4\/$/);
+  await expect(dialog.getByRole("link").first()).toHaveAttribute("href", /\/upgrading-to-quality-5\/$/);
   await field.fill("pawl integration");
   const result = dialog.getByRole("link", { name: /^Pawl integration/ });
   await expect(result).toBeVisible();

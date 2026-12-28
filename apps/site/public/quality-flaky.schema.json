@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-flaky.schema.json",
+  "title": "quality flaky test report",
+  "description": "Versioned JSON output from quality ci flaky --format json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "passed", "counts", "flaky", "failures", "regressions", "infrastructure"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "ok": {
+      "description": "Whether the command succeeded. Always equal to passed; false exactly when the command exits with status 1.",
+      "type": "boolean"
+    },
+    "passed": {
+      "description": "True when no attempt failed, was cancelled, or hit an infrastructure error.",
+      "type": "boolean"
+    },
+    "counts": { "$ref": "#/$defs/counts" },
+    "flaky": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "failures": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "regressions": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "infrastructure": {
+      "description": "Tests at a revision with infrastructure errors and no failed attempt.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    }
+  },
+  "if": { "properties": { "passed": { "const": true } }, "required": ["passed"] },
+  "then": { "properties": { "ok": { "const": true } } },
+  "else": { "properties": { "ok": { "const": false } } },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "revision": { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+    "status": { "enum": ["passed", "failed", "skipped", "cancelled", "infra_error"] },
+    "causes": {
+      "description": "Failed attempts by recorded cause. infra_error results are counted separately.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["assertion", "timeout", "resource_contention", "unclassified"],
+      "properties": {
+        "assertion": { "$ref": "#/$defs/count" },
+        "timeout": { "$ref": "#/$defs/count" },
+        "resource_contention": { "$ref": "#/$defs/count" },
+        "unclassified": { "$ref": "#/$defs/count" }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "samples",
+        "duplicates",
+        "results",
+        "tests",
+        "passed",
+        "failed",
+        "skipped",
+        "cancelled",
+        "infra_error",
+        "flaky",
+        "failures",
+        "regressions",
+        "infrastructure",
+        "causes"
+      ],
+      "properties": {
+        "samples": { "$ref": "#/$defs/count" },
+        "duplicates": { "$ref": "#/$defs/count" },
+        "results": { "$ref": "#/$defs/count" },
+        "tests": { "$ref": "#/$defs/count" },
+        "passed": { "$ref": "#/$defs/count" },
+        "failed": { "$ref": "#/$defs/count" },
+        "skipped": { "$ref": "#/$defs/count" },
+        "cancelled": { "$ref": "#/$defs/count" },
+        "infra_error": { "$ref": "#/$defs/count" },
+        "flaky": { "$ref": "#/$defs/count" },
+        "failures": { "$ref": "#/$defs/count" },
+        "regressions": { "$ref": "#/$defs/count" },
+        "infrastructure": { "$ref": "#/$defs/count" },
+        "causes": { "$ref": "#/$defs/causes" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempt", "status"],
+      "properties": {
+        "attempt": { "type": "string" },
+        "status": { "$ref": "#/$defs/status" },
+        "duration_ms": { "$ref": "#/$defs/count" },
+        "cause": { "enum": ["assertion", "timeout", "resource_contention"] }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "environment",
+        "suite",
+        "test",
+        "passed",
+        "failed",
+        "not_counted",
+        "failure_rate",
+        "classification",
+        "causes",
+        "evidence"
+      ],
+      "properties": {
+        "revision": { "$ref": "#/$defs/revision" },
+        "environment": { "type": "string" },
+        "suite": { "type": "string" },
+        "test": { "type": "string" },
+        "passed": { "$ref": "#/$defs/count" },
+        "failed": { "$ref": "#/$defs/count" },
+        "not_counted": { "$ref": "#/$defs/count" },
+        "failure_rate": {
+          "description": "Failed attempts divided by passed and failed attempts, to four decimals.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "last_passing_revision": { "$ref": "#/$defs/revision" },
+        "classification": { "enum": ["assertion", "infrastructure", "mixed", "unclassified"] },
+        "causes": { "$ref": "#/$defs/causes" },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } }
+      }
+    }
+  }
+}

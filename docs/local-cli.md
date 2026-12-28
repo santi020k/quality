@@ -1,0 +1,154 @@
+# Pinned versions on a local machine
+
+A project pins Quality by writing one exact version to `.quality-version`. Before, a `quality`
+binary of any other version either ran with a warning or refused the command, and a developer
+who works on projects with different pins had to reinstall Quality between them. Quality 5 looks
+for the exact pinned release first and hands the command to it. It never downloads anything, and
+it runs only binaries it can trust.
+
+## What happens when a command starts
+
+Every project command, and every hook that a managed launcher starts, reads `.quality-version`
+first. `quality stack` and `quality migrate` can inspect outdated pins without switching binaries.
+
+1. Without `.quality-version`, nothing changes: the running binary handles the command.
+2. A pin that is empty or not `MAJOR.MINOR.PATCH` (with optional prerelease or build metadata)
+   stops the command, as before. No other binary is looked for.
+3. When the pin equals the running version, the running binary handles the command.
+4. Otherwise Quality looks for a binary of exactly the pinned version, in this order:
+   1. the binary named by `QUALITY_PIN_BINARY`, when it is set;
+   2. the project's npm install of `@santi020k/quality`;
+   3. the per-user cache, `$QUALITY_HOME/versions/<version>/quality`.
+5. When it finds one, Quality replaces its own process with that binary and passes the same
+   arguments, so the exit code, output and signals are the pinned release's own. On Windows,
+   which cannot replace a process, Quality waits for the binary and exits with its status.
+6. When it finds none, the earlier rules apply: a newer release of the same major version runs
+   with a warning, a hook accepts any newer release with a warning, and everything else is
+   refused. The message lists each candidate that was found and refused, and the command that
+   installs the pinned release into the cache.
+
+A newer binary that would have run with a warning now hands the command to the exact pin when
+one is available. The pin is the project's choice, so an exact match wins.
+
+## Trust model
+
+A binary that runs because someone cloned a repository and committed is a supply-chain risk.
+Quality therefore checks every candidate before running it, and a candidate that fails a check
+never runs. Checks fail closed: when Quality cannot confirm something, the candidate is refused.
+
+Every candidate must:
+
+- be a regular file that is executable, after following symbolic links;
+- not be the running binary;
+- answer `--version` within 10 seconds with exactly `quality <pin>`. The answer is read before
+  the binary handles any command, so a mislabelled folder or manifest cannot run another version.
+
+The project's npm install must also satisfy these:
+
+- `node_modules/@santi020k/quality/package.json` is named `@santi020k/quality` and has the
+  pinned version.
+- The platform package, such as `@santi020k/quality-darwin-arm64`, is found beside it (npm),
+  in pnpm's virtual store, or nested below it, and its manifest has the same version.
+- Both package folders are inside a `node_modules` folder and Git tracks no file in them. A
+  package manager writes `node_modules`; a checkout that commits a binary there does not get to
+  run it. Outside a Git repository, Git cannot confirm this, so the npm install is not used.
+- Quality runs the platform binary directly. It does not run the `node_modules/.bin` shim, does
+  not need Node.js, and runs no package scripts.
+
+The per-user cache must also satisfy these:
+
+- The binary, after following symbolic links, is outside the project, so `QUALITY_HOME` cannot
+  point into a checkout.
+- On Unix, the binary and its folder belong to the current user or root, and neither is writable
+  by every user.
+
+`QUALITY_PIN_BINARY` is your explicit choice, so its location is not restricted. It must still
+pass the checks every candidate passes. When it fails one, the command stops with the reason;
+Quality does not fall back to the npm install or the cache.
+
+A handed-over process carries `QUALITY_PIN_DELEGATED`, set to the pin and the project root. A
+process that receives the mark for the same pin and project never hands over again, so a wrapper
+script that claims the pin but runs another version is refused instead of looping. A nested
+`quality` for another project still resolves its own pin.
+
+## Configuration
+
+All configuration is in environment variables, so a checkout cannot change it.
+
+- `QUALITY_PIN_RESOLUTION`: `auto` (the default), `cache` to skip the npm install, or `off` to
+  never hand over. Any other value stops the command.
+- `QUALITY_PIN_BINARY`: the absolute path of the binary to run when the running version is not
+  the pin. It cannot be combined with `off`.
+- `QUALITY_HOME`: the absolute path of the per-user folder. It defaults to
+  `$XDG_DATA_HOME/quality`, then `~/.local/share/quality`, and to `%LOCALAPPDATA%\quality` on
+  Windows.
+
+A relative `QUALITY_HOME` or `QUALITY_PIN_BINARY` stops the command rather than being resolved
+against the current folder.
+
+## Keeping a pinned release
+
+### In the project, with npm or pnpm
+
+For a project still pinned to 4.7.0, install that exact release with optional dependencies
+enabled so the platform package is installed.
+
+```sh
+pnpm add -D --save-exact @santi020k/quality@4.7.0
+```
+
+Keep `.quality-version` and the dependency on the same version; Quality ignores an npm install
+of another version and says so.
+
+### In the per-user cache
+
+Install the checksum-verified release into its version folder. The refusal message prints this
+command with the right folder:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/santi020k/quality/v4.7.0/install.sh \
+  | QUALITY_INSTALL_DIR="$HOME/.local/share/quality/versions/4.7.0" sh -s -- santi020k/quality v4.7.0
+```
+
+On Windows, verify the release archive against its SHA-256 file and extract `quality.exe` into
+`%LOCALAPPDATA%\quality\versions\4.7.0\`.
+
+Keep your usual global install on `PATH` as well. Quality 5 can hand pinned projects to the
+cache, and projects without a pin use it directly.
+
+## Hooks
+
+After updating the pin and migrating the configuration, run `quality hooks install`
+once per clone with the Quality 5 binary. A launcher from Quality 4 can start an
+older global binary that cannot resolve the new pin. Check `quality hooks status`
+with Quality 5 to find those launchers.
+
+The [upgraded launcher](hook-upgrade.md) looks for the pinned version in the project
+install, per-user cache and on `PATH`. An explicit `QUALITY_PIN_BINARY` takes precedence
+for pinned projects. Nested Quality commands use the selected release too.
+
+## Migration
+
+- **Projects without `.quality-version`** need no change, and nothing is looked up.
+- **Projects with a pin** keep working. Developers who already run the pinned version see no
+  difference. Others get the exact pinned release once it is in the project's npm install or the
+  cache; until then the previous warning or refusal applies.
+- **A team that switches between projects** can install each pinned release into the cache once
+  and keep one global Quality on `PATH`, instead of reinstalling Quality for each project.
+- **CI** installs the exact pinned release already, so the running version matches and nothing
+  is looked up. Set `QUALITY_PIN_RESOLUTION=off` to disable automatic handover.
+- **Vendored `node_modules`.** A repository that commits `node_modules` no longer has its Quality
+  binary picked up automatically. Point `QUALITY_PIN_BINARY` at it after reviewing it, or install
+  the release into the cache.
+- **Pinned releases before Quality 5** do not resolve pins themselves, but they can be handed a
+  command: they answer `--version` in the expected form.
+
+## Troubleshooting
+
+- **The command is refused although the release is installed.** The refusal lists each candidate
+  it found and why it was refused, such as a version mismatch, a committed package, a folder that
+  is writable by every user, or a binary inside the project.
+- **The wrong binary seems to run.** Set `QUALITY_PIN_RESOLUTION=off` to see what the running
+  binary reports on its own, and run the candidate with `--version`.
+- **An npm install outside Git.** Quality cannot confirm that the package was not committed, so
+  it uses the cache instead. Initialize the repository or use the cache.

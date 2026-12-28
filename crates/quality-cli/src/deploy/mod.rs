@@ -10,13 +10,15 @@ mod github;
 mod graph;
 mod history;
 mod lockfile;
+pub mod migrate;
 mod plan;
+mod report;
 mod run;
 mod settings;
 mod timing;
 mod turbo;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -88,7 +90,8 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
     match command {
         DeployCommand::CacheKey { .. }
         | DeployCommand::Artifact { .. }
-        | DeployCommand::History { .. } => unreachable!(),
+        | DeployCommand::History { .. }
+        | DeployCommand::Migrate { .. } => unreachable!(),
         DeployCommand::Plan {
             selection,
             head,
@@ -108,11 +111,33 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             }
             Ok(true)
         }
-        DeployCommand::Build { selection } => {
+        DeployCommand::Build { selection, format } => {
             require_commit(root)?;
             let (planner, plan) = make_plan(root, settings, repository, &selection, None)?;
-            print_plan(&plan);
-            run::build(root, settings, &planner, &selected(&plan))
+            let json = matches!(format, CiOutputFormat::Json);
+            if !json {
+                print_plan(&plan);
+            }
+            let selected = selected(&plan);
+            let built = run::build(
+                root,
+                settings,
+                &planner,
+                &selected,
+                run::Log::for_format(format),
+            )?;
+            if json {
+                report::print(&report::BuildReport {
+                    schema_version: plan::SCHEMA_VERSION,
+                    ok: built,
+                    operation: report::Operation::Build,
+                    environment: &plan.environment,
+                    head: &plan.head,
+                    selected: &selected,
+                    plan: &plan,
+                })?;
+            }
+            Ok(built)
         }
         DeployCommand::Run {
             selection,
@@ -120,15 +145,29 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             require_revision_check,
             no_record,
             jobs,
+            format,
         } => {
             // A separate build may have refreshed tracked files, and it checked already.
             if !skip_build {
                 require_commit(root)?;
             }
             let (planner, plan) = make_plan(root, settings, repository, &selection, None)?;
-            print_plan(&plan);
+            let json = matches!(format, CiOutputFormat::Json);
+            let log = run::Log::for_format(format);
+            if !json {
+                print_plan(&plan);
+            }
             let selected = selected(&plan);
+            let finish = |build, outcomes: &BTreeMap<String, run::Outcome>| -> Result<()> {
+                if json {
+                    report::print(&report::RunReport::new(
+                        &plan, &selected, build, !no_record, outcomes,
+                    ))?;
+                }
+                Ok(())
+            };
             if selected.is_empty() {
+                finish(report::BuildState::None, &BTreeMap::new())?;
                 return Ok(true);
             }
             if require_revision_check {
@@ -152,7 +191,8 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                     timing::skipped("build", id, "prebuilt");
                 }
             }
-            if !skip_build && !run::build(root, settings, &planner, &selected)? {
+            if !skip_build && !run::build(root, settings, &planner, &selected, log)? {
+                finish(report::BuildState::Failed, &BTreeMap::new())?;
                 return Ok(false);
             }
             let outcomes = run::Deployment {
@@ -161,15 +201,26 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                 plan: &plan,
                 github,
                 jobs: jobs.map_or_else(default_jobs, usize::from),
+                log,
             }
             .run(&selected);
-            run::print_outcomes(&outcomes);
+            if json {
+                let build = if skip_build {
+                    report::BuildState::Prebuilt
+                } else {
+                    report::BuildState::Passed
+                };
+                finish(build, &outcomes)?;
+            } else {
+                run::print_outcomes(&outcomes);
+            }
             Ok(outcomes.values().all(run::Outcome::deployed))
         }
         DeployCommand::Record {
             target,
             revision,
             environment,
+            format,
         } => {
             validate_environment(&environment)?;
             for id in &target {
@@ -184,9 +235,20 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                 format!("`{revision}` is not a commit in this checkout; fetch it first")
             })?;
             let github = GitHub::new(root, repository, &environment)?;
+            let log = run::Log::for_format(format);
             for id in &target {
                 timing::measure("record", id, || github.record(id, &head))?;
-                println!("Recorded {id} at {head}.");
+                log.line(format_args!("Recorded {id} at {head}."));
+            }
+            if matches!(format, CiOutputFormat::Json) {
+                report::print(&report::RecordReport {
+                    schema_version: plan::SCHEMA_VERSION,
+                    ok: true,
+                    operation: report::Operation::Record,
+                    environment: &environment,
+                    revision: &head,
+                    targets: &target,
+                })?;
             }
             Ok(true)
         }

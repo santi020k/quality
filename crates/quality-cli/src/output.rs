@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::cli::{OutputFormat, Severity};
+use crate::cli::{DoctorFormat, OutputFormat, Severity};
 use crate::runner::{DoctorReport, Operation, RunReport, Status};
 
 mod agent;
@@ -17,6 +17,37 @@ use github::{print_github_doctor, print_github_run, write_github_summary};
 use pretty::{print_pretty_run, print_rich_doctor, print_rich_run};
 use sarif::to_sarif;
 pub use sarif::write_sarif;
+
+/// A JSON report with the outcome every Quality 5 report carries: `ok` is true exactly when the
+/// command exits with success. The report keeps its own fields, including `schema_version`.
+#[derive(serde::Serialize)]
+pub(crate) struct Outcome<'a, T: serde::Serialize> {
+    pub ok: bool,
+    #[serde(flatten)]
+    pub report: &'a T,
+}
+
+impl<'a, T: serde::Serialize> Outcome<'a, T> {
+    pub fn new(ok: bool, report: &'a T) -> Self {
+        Self { ok, report }
+    }
+}
+
+/// The JSON that `quality check`, `format`, and `fix` print with `--format json`.
+pub(crate) fn run_json(report: &RunReport, fail_level: Severity) -> Result<String> {
+    Ok(serde_json::to_string_pretty(&Outcome::new(
+        !report.failed_at(fail_level),
+        report,
+    ))?)
+}
+
+/// The JSON that `quality doctor --format json` prints.
+pub(crate) fn doctor_json(report: &DoctorReport) -> Result<String> {
+    Ok(serde_json::to_string_pretty(&Outcome::new(
+        !report.has_errors(),
+        report,
+    ))?)
+}
 
 pub fn print_run(
     report: &RunReport,
@@ -36,17 +67,17 @@ pub fn print_run(
             // The job summary carries per-task timing for runs that keep readable logs.
             // Nobody asked for it, so a summary that cannot be written does not change
             // the outcome of the checks; `--format github` still treats it as an error.
-            if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
-                if let Err(error) = write_github_summary(report, report_level, fail_level) {
-                    eprintln!("Warning: could not write the GitHub step summary: {error:#}");
-                }
+            if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+                && let Err(error) = write_github_summary(report, report_level, fail_level)
+            {
+                eprintln!("Warning: could not write the GitHub step summary: {error:#}");
             }
         }
         OutputFormat::Agent => print!(
             "{}",
             render_agent_run(report, operation, report_level, fail_level)
         ),
-        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(report)?),
+        OutputFormat::Json => println!("{}", run_json(report, fail_level)?),
         OutputFormat::Sarif => println!(
             "{}",
             serde_json::to_string_pretty(&to_sarif(report, report_level, root))?
@@ -69,13 +100,13 @@ pub fn print_run(
     Ok(())
 }
 
-pub fn print_doctor(report: &DoctorReport, format: OutputFormat) -> Result<()> {
+pub fn print_doctor(report: &DoctorReport, format: DoctorFormat) -> Result<()> {
     match format {
-        OutputFormat::Pretty if crate::term::terminal().rich => {
+        DoctorFormat::Pretty if crate::term::terminal().rich => {
             print_rich_doctor(report, crate::term::terminal());
         }
-        OutputFormat::Editor => print!("{}", render_editor_doctor(report)),
-        OutputFormat::Pretty => {
+        DoctorFormat::Editor => print!("{}", render_editor_doctor(report)),
+        DoctorFormat::Pretty => {
             println!("Project: {}", report.root);
             println!("Config:  {}", report.config);
             println!();
@@ -145,14 +176,14 @@ pub fn print_doctor(report: &DoctorReport, format: OutputFormat) -> Result<()> {
                 }
             }
         }
-        OutputFormat::Agent => print!("{}", render_agent_doctor(report)),
-        OutputFormat::Json | OutputFormat::Sarif => {
-            println!("{}", serde_json::to_string_pretty(report)?)
+        DoctorFormat::Agent => print!("{}", render_agent_doctor(report)),
+        DoctorFormat::Json => {
+            println!("{}", doctor_json(report)?)
         }
-        OutputFormat::Github => print_github_doctor(report),
+        DoctorFormat::Github => print_github_doctor(report),
     }
-    if !matches!(format, OutputFormat::Json | OutputFormat::Sarif) {
-        if matches!(format, OutputFormat::Pretty | OutputFormat::Agent)
+    if !matches!(format, DoctorFormat::Json) {
+        if matches!(format, DoctorFormat::Pretty | DoctorFormat::Agent)
             && !report.config_improvements.is_empty()
         {
             println!("\nConfiguration improvements");
@@ -323,6 +354,19 @@ mod tests {
             (counted.passed, counted.failed, counted.optional),
             (0, 1, 1)
         );
+    }
+
+    #[test]
+    fn run_json_is_version_two_and_carries_ok() {
+        let report = RunReport::new(
+            vec![tool_result(true)],
+            None,
+            crate::runner::ExecutionSettings::default(),
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&run_json(&report, Severity::Error).unwrap()).unwrap();
+        assert_eq!(value["schema_version"], 2);
+        assert_eq!(value["ok"], true);
     }
 
     #[test]

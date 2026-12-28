@@ -160,17 +160,17 @@ fn identity_findings(
             ),
         ));
     }
-    if let Some(event) = &expected.event {
-        if actual.event.as_deref() != Some(event.as_str()) {
-            findings.push(Finding::error(
-                FindingCode::WorkflowMismatch,
-                None,
-                format!(
-                    "the evidence comes from a `{}` run, not `{event}`",
-                    actual.event.as_deref().unwrap_or("unknown")
-                ),
-            ));
-        }
+    if let Some(event) = &expected.event
+        && actual.event.as_deref() != Some(event.as_str())
+    {
+        findings.push(Finding::error(
+            FindingCode::WorkflowMismatch,
+            None,
+            format!(
+                "the evidence comes from a `{}` run, not `{event}`",
+                actual.event.as_deref().unwrap_or("unknown")
+            ),
+        ));
     }
     let created = evidence.created_at_unix();
     let max_age = i64::from(policy.max_evidence_age_hours) * 3600;
@@ -248,30 +248,29 @@ fn tool_findings(
                     name,
                     format!("cannot read a version number from {side} `{version}`"),
                 ));
-            } else if let Some(pin) = &tool.version {
-                if !satisfies(version, pin)
+            } else if let Some(pin) = &tool.version
+                && (!satisfies(version, pin)
                     || (tool.compare == VersionMatch::Exact
-                        && !same_version(version, pin, VersionMatch::Exact))
-                {
-                    findings.push(Finding::error(
-                        FindingCode::ToolMismatch,
-                        name,
-                        format!("{side} version `{version}` does not match the required {pin}"),
-                    ));
-                }
-            }
-        }
-        if let (Some(Some(local)), Some(Some(ci))) = (local_version, ci_version) {
-            if !same_version(local, ci, tool.compare) {
+                        && !same_version(version, pin, VersionMatch::Exact)))
+            {
                 findings.push(Finding::error(
                     FindingCode::ToolMismatch,
                     name,
-                    format!(
-                        "local `{local}` differs from CI `{ci}`; {} versions must match",
-                        tool.compare.as_str()
-                    ),
+                    format!("{side} version `{version}` does not match the required {pin}"),
                 ));
             }
+        }
+        if let (Some(Some(local)), Some(Some(ci))) = (local_version, ci_version)
+            && !same_version(local, ci, tool.compare)
+        {
+            findings.push(Finding::error(
+                FindingCode::ToolMismatch,
+                name,
+                format!(
+                    "local `{local}` differs from CI `{ci}`; {} versions must match",
+                    tool.compare.as_str()
+                ),
+            ));
         }
     }
     findings
@@ -318,14 +317,14 @@ fn environment_findings(
                 }
             }
             None => {
-                if let (Some(Some(local)), Some(Some(ci))) = (local_value, ci_value) {
-                    if local != ci {
-                        findings.push(Finding::error(
-                            FindingCode::EnvironmentMismatch,
-                            name,
-                            format!("local `{local}` differs from CI `{ci}`"),
-                        ));
-                    }
+                if let (Some(Some(local)), Some(Some(ci))) = (local_value, ci_value)
+                    && local != ci
+                {
+                    findings.push(Finding::error(
+                        FindingCode::EnvironmentMismatch,
+                        name,
+                        format!("local `{local}` differs from CI `{ci}`"),
+                    ));
                 }
             }
         }

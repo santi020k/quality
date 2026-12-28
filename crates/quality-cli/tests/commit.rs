@@ -210,6 +210,8 @@ fn checks_every_commit_since_a_revision() {
     .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["ok"], false);
     assert_eq!(report["passed"], false);
     assert_eq!(report["messages"].as_array().unwrap().len(), 2);
     assert_eq!(report["messages"][0]["valid"], true);

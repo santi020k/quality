@@ -1530,20 +1530,165 @@ fn output_contract_rejects_false_success_and_cycles() {
     }
 }
 
+/// Runs Quality with a private worker pool of `machine` slots in `slots`, without
+/// any limit inherited from the process that runs the tests.
+fn budgeted(root: &Path, slots: &Path, machine: &str) -> Command {
+    let mut command = quality_command(root);
+    for variable in [
+        "QUALITY_ACTIVE_INVOCATIONS",
+        "QUALITY_JOB_BUDGET",
+        "CARGO_BUILD_JOBS",
+        "TURBO_CONCURRENCY",
+        "VITEST_MAX_WORKERS",
+    ] {
+        command.env_remove(variable);
+    }
+    command
+        .env("QUALITY_RESOURCE_DIR", slots)
+        .env("QUALITY_MACHINE_JOBS", machine);
+    command
+}
+
+fn parsed(mut command: Command, args: &[&str]) -> (Option<i32>, Value) {
+    let output = command
+        .args(["check", "--format", "json"])
+        .args(args)
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    (output.status.code(), report)
+}
+
+fn budgeted_report(
+    root: &Path,
+    slots: &Path,
+    machine: &str,
+    args: &[&str],
+) -> (Option<i32>, Value) {
+    parsed(budgeted(root, slots, machine), args)
+}
+
+const PRINT_LIMITS: &str =
+    "echo $CARGO_BUILD_JOBS $TURBO_CONCURRENCY $VITEST_MAX_WORKERS $QUALITY_JOB_BUDGET > limits";
+
 #[test]
 fn nested_workers_share_explicit_budget_and_keep_tighter_limits() {
     let dir = repository(json!({"version":1,"tasks":{
-        "one":{"command":"sh","args":["-c","echo $CARGO_BUILD_JOBS $TURBO_CONCURRENCY $VITEST_MAX_WORKERS > limits"],"env":{"VITEST_MAX_WORKERS":"1","CARGO_BUILD_JOBS":"12","TURBO_CONCURRENCY":"3"}},
+        "one":{"command":"sh","args":["-c",PRINT_LIMITS],"env":{"VITEST_MAX_WORKERS":"1","CARGO_BUILD_JOBS":"12","TURBO_CONCURRENCY":"3"}},
         "two":{"command":"true"}
     }}));
+    let slots = tempfile::tempdir().unwrap();
+    let flags = ["--jobs", "2", "--job-budget", "4"];
+    let (code, data) = budgeted_report(dir.path(), slots.path(), "8", &flags);
+    assert_eq!(code, Some(0), "{data}");
     assert_eq!(
-        report(dir.path(), &["--jobs", "2", "--job-budget", "4"]).0,
+        fs::read_to_string(dir.path().join("limits")).unwrap(),
+        "2 2 1 2\n"
+    );
+}
+
+#[test]
+fn checks_share_the_machine_without_an_explicit_budget() {
+    let dir = repository(json!({"version":1,"tasks":{
+        "one":{"command":"sh","args":["-c",PRINT_LIMITS]},
+        "two":{"command":"true"},
+        "three":{"command":"true"}
+    }}));
+    let slots = tempfile::tempdir().unwrap();
+    let (code, data) = budgeted_report(dir.path(), slots.path(), "6", &["--jobs", "3"]);
+    assert_eq!(code, Some(0), "{data}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("limits")).unwrap(),
+        "2 2 2 2\n"
+    );
+    // A stricter budget from the caller wins over the machine and caps --jobs.
+    let mut command = budgeted(dir.path(), slots.path(), "6");
+    command.env("QUALITY_JOB_BUDGET", "1");
+    let (code, data) = parsed(command, &["--jobs", "3"]);
+    assert_eq!(code, Some(0), "{data}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("limits")).unwrap(),
+        "1 1 1 1\n"
+    );
+}
+
+#[test]
+fn concurrent_quality_runs_split_the_machine() {
+    let holder = repository(json!({"version":1,"tasks":{
+        "hold":{"command":"sh","args":["-c","touch held; while test ! -f release; do sleep 0.02; done"],"timeout_seconds":30}
+    }}));
+    let waiter = repository(json!({"version":1,"tasks":{
+        "one":{"command":"sh","args":["-c",PRINT_LIMITS]}
+    }}));
+    let slots = tempfile::tempdir().unwrap();
+    let mut running = budgeted(holder.path(), slots.path(), "4")
+        .args(["check", "--format", "json"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while !holder.path().join("held").exists() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // The holder leased all four workers, so this run starts at once with one.
+    let (code, data) = budgeted_report(waiter.path(), slots.path(), "4", &[]);
+    fs::write(holder.path().join("release"), "").unwrap();
+    assert_eq!(code, Some(0), "{data}");
+    assert_eq!(
+        fs::read_to_string(waiter.path().join("limits")).unwrap(),
+        "1 1 1 1\n"
+    );
+    assert!(running.wait().unwrap().success());
+    // The lease ends with the run that held it.
+    assert_eq!(
+        budgeted_report(waiter.path(), slots.path(), "4", &[]).0,
         Some(0)
     );
     assert_eq!(
-        fs::read_to_string(dir.path().join("limits")).unwrap(),
-        "2 2 1\n"
+        fs::read_to_string(waiter.path().join("limits")).unwrap(),
+        "4 4 4 4\n"
     );
+}
+
+#[test]
+fn a_nested_run_uses_the_lease_of_its_parent() {
+    let inner = repository(json!({"version":1,"tasks":{
+        "one":{"command":"sh","args":["-c",PRINT_LIMITS]}
+    }}));
+    let outer = repository(json!({"version":1,"tasks":{
+        "outer":{
+            "command":"sh",
+            "args":["-c","exec \"$1\" --root \"$2\" check --jobs 8 --format json > /dev/null","wrapper",env!("CARGO_BIN_EXE_quality"),inner.path()]
+        }
+    }}));
+    let slots = tempfile::tempdir().unwrap();
+    // The parent leases both workers of the machine. A nested run that leased again
+    // would find none left and fall back to one worker.
+    let (code, data) = budgeted_report(outer.path(), slots.path(), "2", &[]);
+    assert_eq!(code, Some(0), "{data}");
+    assert_eq!(
+        fs::read_to_string(inner.path().join("limits")).unwrap(),
+        "2 2 2 2\n"
+    );
+}
+
+#[test]
+fn worker_limits_do_not_change_cache_keys() {
+    let dir = repository(json!({"version":1,"tasks":{
+        "lint": counting("lint.log", json!({"inputs": ["src/"]}))
+    }}));
+    let root = dir.path();
+    fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    let slots = tempfile::tempdir().unwrap();
+    let (code, first) = budgeted_report(root, slots.path(), "8", &["--job-budget", "2"]);
+    assert_eq!(code, Some(0), "{first}");
+    let (code, second) = budgeted_report(root, slots.path(), "3", &["--job-budget", "6"]);
+    assert_eq!(code, Some(0), "{second}");
+    assert_eq!(result(&second, "lint")["cached"], true, "{second}");
+    assert_eq!(runs(root, "lint.log"), 1);
 }
 
 #[test]
@@ -1552,7 +1697,7 @@ fn strict_gate_catches_a_warning_from_a_successful_task() {
         "audit":{"command":"echo","args":["::warning file=src/a.ts,line=1::stale icon"],"parser":"github-annotations"},
         "post":counting("post.log",json!({"depends_on":["audit"]}))
     }}));
-    assert_eq!(report(dir.path(), &[]).0, Some(0));
+    assert_eq!(report(dir.path(), &["--fail-level", "error"]).0, Some(0));
     assert_eq!(runs(dir.path(), "post.log"), 1);
     for flags in [
         &["--strict"][..],
@@ -1564,4 +1709,78 @@ fn strict_gate_catches_a_warning_from_a_successful_task() {
         assert_eq!(data["skipped"][0]["tool"], "post");
         assert_eq!(runs(dir.path(), "post.log"), 1);
     }
+}
+
+#[test]
+fn findings_at_the_fail_level_fail_a_successful_task_and_skip_its_dependents() {
+    let dir = repository(json!({"version":1,"tasks":{
+        "audit":{"command":"echo","args":["::warning file=src/a.ts,line=1::stale icon"],"parser":"github-annotations"},
+        "post":counting("post.log",json!({"depends_on":["audit"]}))
+    }}));
+    let root = dir.path();
+    // The default level, warning, fails the warning despite the successful exit.
+    for flags in [
+        &["--fail-level", "warning"][..],
+        &[],
+        &["--fail-fast", "--jobs", "1"],
+    ] {
+        let (status, data) = report(root, flags);
+        assert_eq!(status, Some(1), "{flags:?}: {data}");
+        assert_eq!(result(&data, "audit")["status"], "failed", "{data}");
+        assert_eq!(result(&data, "audit")["failure_kind"], "code", "{data}");
+        assert_eq!(data["skipped"][0]["tool"], "post", "{data}");
+    }
+    assert_eq!(runs(root, "post.log"), 0);
+
+    // Below the level, the warning is reported and the dependent runs.
+    let (status, data) = report(root, &["--fail-level", "error"]);
+    assert_eq!(status, Some(0), "{data}");
+    assert_eq!(result(&data, "audit")["status"], "passed", "{data}");
+    assert_eq!(data["summary"]["warnings"], 1);
+    assert!(data.get("skipped").is_none(), "{data}");
+    assert_eq!(runs(root, "post.log"), 1);
+}
+
+#[test]
+fn a_baseline_settles_findings_at_the_fail_level_from_a_successful_task() {
+    let configure = |root: &Path, annotations: &str| {
+        let config = json!({"version":1,"tasks":{
+            "audit":{"command":"printf","args":[annotations],"parser":"github-annotations"},
+            "post":counting("post.log",json!({"depends_on":["audit"]}))
+        }});
+        fs::write(root.join("quality.yml"), config.to_string()).unwrap();
+    };
+    let directory = repository(json!({"version": 1}));
+    let root = directory.path();
+    configure(root, "::warning file=src/a.ts,line=1::stale icon\n");
+    let created = quality(root, &["baseline", "create"]);
+    assert!(created.status.success(), "{created:?}");
+    assert_eq!(
+        runs(root, "post.log"),
+        1,
+        "baseline creation runs dependents"
+    );
+
+    // The baselined warning no longer holds back the dependent, and a new
+    // finding below the fail level does not fail the run either.
+    configure(
+        root,
+        "::warning file=src/a.ts,line=1::stale icon\n::notice file=src/a.ts,line=2::new note\n",
+    );
+    let (status, data) = report(root, &["--fail-level", "warning"]);
+    assert_eq!(status, Some(0), "{data}");
+    assert!(data.get("skipped").is_none(), "{data}");
+    assert_eq!(data["suppressed"], 1, "{data}");
+    assert_eq!(data["summary"]["info"], 1, "{data}");
+    assert_eq!(runs(root, "post.log"), 2);
+
+    // A new finding at the fail level still fails and holds back the dependent.
+    configure(
+        root,
+        "::warning file=src/a.ts,line=1::stale icon\n::warning file=src/a.ts,line=2::new warning\n",
+    );
+    let (status, data) = report(root, &["--fail-level", "warning"]);
+    assert_eq!(status, Some(1), "{data}");
+    assert_eq!(data["skipped"][0]["tool"], "post", "{data}");
+    assert_eq!(runs(root, "post.log"), 2);
 }

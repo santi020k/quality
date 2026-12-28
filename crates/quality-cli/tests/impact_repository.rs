@@ -128,6 +128,10 @@ fn rust_scope_retains_real_playground_validation() {
         "crates/quality-cli/src/tools.rs",
         "crates/quality-cli/src/commit_rules/rules.rs",
         "crates/quality-cli-alias/src/main.rs",
+        "quality-readiness.json",
+        // deploy_repository.rs embeds these workspace manifests at compile time.
+        "apps/site/package.json",
+        "packages/action/package.json",
     ] {
         let plan = plan_for(path);
         assert_eq!(plan["mode"], "affected", "{path}");

@@ -4,9 +4,10 @@
   "title": "Quality impact verification report",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "plan_id", "head", "passed", "checked_nodes", "failures"],
+  "required": ["schema_version", "ok", "plan_id", "head", "passed", "checked_nodes", "failures"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "const": 2 },
+    "ok": { "description": "Whether the gate passed. Always equal to passed.", "type": "boolean" },
     "plan_id": { "$ref": "quality-impact-plan.schema.json#/$defs/planId" },
     "head": { "$ref": "quality-impact-plan.schema.json#/$defs/commitId" },
     "passed": { "type": "boolean" },
@@ -32,7 +33,15 @@
       }
     }
   },
-  "if": { "properties": { "passed": { "const": true } }, "required": ["passed"] },
-  "then": { "properties": { "failures": { "type": "array", "maxItems": 0 } } },
-  "else": { "properties": { "failures": { "type": "array", "minItems": 1 } } }
+  "allOf": [
+    {
+      "if": { "properties": { "passed": { "const": true } }, "required": ["passed"] },
+      "then": {
+        "properties": { "ok": { "const": true }, "failures": { "type": "array", "maxItems": 0 } }
+      },
+      "else": {
+        "properties": { "ok": { "const": false }, "failures": { "type": "array", "minItems": 1 } }
+      }
+    }
+  ]
 }

@@ -184,8 +184,11 @@ Write a complete versioned report explicitly when another local tool needs the
 captured output:
 
 ```bash
-quality ci local --format json --report reports/local-ci.json
+quality ci local --json reports/local-ci.json
 ```
+
+`--json PATH` writes the report while the console keeps the format you chose.
+Quality 4 named this flag `--report`.
 
 Combined output retention defaults to 1 MiB per step and can be changed with
 `--max-output-bytes`. Explicit reports may contain anything printed by a check;
@@ -205,15 +208,23 @@ version without a leading `v`:
 installed=$(quality --version) && printf '%s\n' "${installed#quality }" > .quality-version
 ```
 
-Every project command checks this optional file before loading configuration.
-On macOS and Linux, an older CLI, or one from another major version, fails with
-the exact checksum-verified installer command; Windows receives the matching
-release and checksum location. A newer release of the same major version runs
-with a warning. Managed hooks use this check when they invoke Quality 2 or
-newer, and since Quality 4.2 they accept any newer release with a warning, so a
-merge or the commit that updates the pin can run its hooks. Older binaries do not
-enforce the pin; install the required release before relying on it. A pin in a
-parent repository does not apply automatically to a different `--root`.
+When the running version differs, Quality 5 tries to run the exact release
+from the project’s installed `@santi020k/quality` package, then from
+`$QUALITY_HOME/versions/<version>`. It checks the candidate before handing
+over the command. No download is required. To choose a binary explicitly,
+set `QUALITY_PIN_BINARY` to its absolute path. An invalid override stops the
+command.
+
+Use `QUALITY_PIN_RESOLUTION=cache` to skip npm or `off` to disable handoff.
+Unset `QUALITY_PIN_BINARY` before using `off`. If no exact release runs,
+a newer CLI in the same major version warns and continues. Hooks accept any
+newer release with a warning so the commit updating the pin can run. Other
+mismatches stop with installation instructions.
+
+`quality stack` and `quality migrate --dry-run` can inspect an outdated pin.
+A parent repository’s pin does not apply automatically to another `--root`.
+See [local CLI resolution](https://github.com/santi020k/quality/blob/main/docs/local-cli.md)
+for cache locations and trust checks.
 
 ## What remains in GitHub
 

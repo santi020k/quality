@@ -11,8 +11,12 @@ on:
         description: Trusted command that replaces command on pull_request events, such as quality check --changed "$QUALITY_BASE_REF". Needs fetch-depth 0.
         default: ""
         type: string
-      quality-version:
-        description: Exact Quality release tag to install before the command, such as v4.2.0 or the prerelease v4.3.0-rc.1. Leave empty when the repository provides quality itself.
+      version:
+        description: Exact Quality CLI release to install before the command, such as 5.0.0, v5.0.0 or the prerelease 5.0.0-rc.1. Empty reads version-file.
+        default: ""
+        type: string
+      version-file:
+        description: File relative to working-directory that names the Quality release when version is empty, such as .quality-version. Leave both empty when the repository provides quality itself.
         default: ""
         type: string
       pnpm-version:
@@ -305,32 +309,85 @@ jobs:
           read -r -a browsers <<< "$PLAYWRIGHT_BROWSERS"
           pnpm exec playwright install-deps "${browsers[@]}"
 
-      - name: Install quality
-        if: inputs.quality-version != '' && runner.os != 'Windows'
+      - name: Resolve the Quality release
+        id: quality-release
+        if: inputs.version != '' || inputs.version-file != ''
+        working-directory: ${{ inputs.working-directory }}
         env:
-          QUALITY_VERSION: ${{ inputs.quality-version }}
+          QUALITY_VERSION: ${{ inputs.version }}
+          QUALITY_VERSION_FILE: ${{ inputs.version-file }}
         shell: bash
         run: |
-          if [[ ! "$QUALITY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "::error::quality-version must be an exact release tag such as v4.2.0 or v4.3.0-rc.1."
+          # Reads the release the way setup-quality and the CLI read .quality-version. One byte
+          # order mark is removed, Rust's whitespace is trimmed, and major, minor and patch fit in 64 bits.
+          node --input-type=commonjs -e '
+            const { appendFileSync, readFileSync } = require("node:fs");
+            const { GITHUB_OUTPUT, QUALITY_VERSION: requested, QUALITY_VERSION_FILE: file } = process.env;
+            const escape = (text) => text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+            const fail = (message) => {
+              console.log("::error::" + escape(message));
+              process.exit(1);
+            };
+            const release = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+            const check = (subject, version, expectation) => {
+              const match = release.exec(version);
+              if (!match) {
+                fail(subject + " must name one release " + expectation + ", such as 5.0.0 or 5.0.0-rc.1, not " + JSON.stringify(version) + ".");
+              }
+              if (match.slice(1, 4).some((number) => BigInt(number) > 18446744073709551615n)) {
+                fail(subject + " must name one release with major, minor and patch numbers no larger than 18446744073709551615.");
+              }
+              return version;
+            };
+            let version;
+            if (requested) {
+              const unprefixed = requested.startsWith("v") ? requested.slice(1) : requested;
+              version = check("version", unprefixed, "without leading zeros");
+            } else {
+              let bytes;
+              try {
+                bytes = readFileSync(file);
+              } catch (error) {
+                fail(error.code === "ENOENT" ? file + " does not exist; create it with the release, such as 5.0.0, or set version." : "Could not read " + file + ".");
+              }
+              let text;
+              try {
+                text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+              } catch {
+                fail(file + " is not UTF-8 text; write only the release, such as 5.0.0.");
+              }
+              text = (text.startsWith("\uFEFF") ? text.slice(1) : text)
+                .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+              if (!text) fail(file + " is empty; write a version such as 5.0.0.");
+              version = check(file, text, "without a v prefix or leading zeros");
+            }
+            appendFileSync(GITHUB_OUTPUT, "version=" + version + "\n");
+          '
+
+      - name: Install quality
+        if: steps.quality-release.outputs.version != '' && runner.os != 'Windows'
+        env:
+          QUALITY_VERSION: ${{ steps.quality-release.outputs.version }}
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://raw.githubusercontent.com/santi020k/quality/v${QUALITY_VERSION}/install.sh" \
+            | sh -s -- santi020k/quality "v${QUALITY_VERSION}"
+          installed="$("$HOME/.local/bin/quality" --version)"
+          if [[ "$installed" != "quality ${QUALITY_VERSION}" ]]; then
+            echo "::error::Expected quality ${QUALITY_VERSION}, installed ${installed}."
             exit 1
           fi
-          curl --proto '=https' --tlsv1.2 -fsSL \
-            "https://raw.githubusercontent.com/santi020k/quality/${QUALITY_VERSION}/install.sh" \
-            | sh -s -- santi020k/quality "$QUALITY_VERSION"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install quality on Windows
-        if: inputs.quality-version != '' && runner.os == 'Windows'
+        if: steps.quality-release.outputs.version != '' && runner.os == 'Windows'
         env:
-          QUALITY_VERSION: ${{ inputs.quality-version }}
+          QUALITY_VERSION: ${{ steps.quality-release.outputs.version }}
         shell: pwsh
         run: |
-          if (-not [Regex]::IsMatch($env:QUALITY_VERSION, '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$')) {
-            throw 'quality-version must be an exact release tag such as v4.2.0 or v4.3.0-rc.1.'
-          }
           $asset = 'quality-x86_64-pc-windows-msvc.zip'
-          $base = "https://github.com/santi020k/quality/releases/download/$env:QUALITY_VERSION"
+          $base = "https://github.com/santi020k/quality/releases/download/v$env:QUALITY_VERSION"
           $temp = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
           New-Item -ItemType Directory -Path $temp | Out-Null
           $archive = Join-Path $temp $asset
@@ -349,6 +406,10 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $install
           if (-not (Test-Path -LiteralPath (Join-Path $install 'quality.exe') -PathType Leaf)) {
             throw 'The release archive does not contain quality.exe.'
+          }
+          $installed = & (Join-Path $install 'quality.exe') --version
+          if ($installed -ne "quality $env:QUALITY_VERSION") {
+            throw "Expected quality $env:QUALITY_VERSION, installed $installed."
           }
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $install -Encoding utf8
 

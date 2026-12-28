@@ -57,6 +57,22 @@ For a planned release:
 While a `release/v<semver>` pull request is open, the Release PR workflow does not
 open a competing one.
 
+## Check the release workflows
+
+Run `quality release doctor --pr <number>` with the candidate CLI to check the
+current PR against `quality-readiness.json`. The CI plan and its required gate
+cover the selected jobs. Both CodeQL languages and the PR title must pass.
+The optional AI review is outside the release gate.
+
+When `release.checks` or the jobs change, preview the policy from the repository
+root and review the job names and dependencies. Add `--write --force` to the
+same command to replace the policy after review.
+
+```sh
+quality ci readiness --workflow .github/workflows/ci.yml \
+  --workflow .github/workflows/codeql.yml --workflow .github/workflows/pr-title.yml
+```
+
 ## Publish through GitHub
 
 1. The merged version change on `main` starts the Release workflow. Manual
@@ -90,10 +106,12 @@ Production documentation waits for a published stable release whose immutable
 tag is an ancestor of the selected main revision, with successful published
 Action smoke and stable promotion jobs. Release completion automatically retries
 the site workflow; docs-only main changes can deploy against that verified
-release. For an exact tag match the site workflow checks the Linux archive checksum,
-release workflow attestation, source SHA and version before using it. A mismatch
-stops deployment. Later revisions build from source. Both paths run `quality
-deploy` with the `site` target in `quality.yml`. Every main push runs the
+release. The site workflow reuses the Linux CLI at the tag and when only
+`apps/site/src`, the root README or the root and site changelogs differ from
+that tag. It verifies the checksum, release workflow attestation, tagged commit
+and version. A mismatch stops deployment. Other changes or an unavailable
+comparison trigger a source build. Both paths deploy the selected main revision
+using `quality deploy` with the `site` target in `quality.yml`. Every main push runs the
 plan, which compares the site with its last recorded `production-site` GitHub
 deployment, so a source-only commit builds nothing and cannot drop an older
 pending documentation update. Only a selected site is built, without secrets, and
@@ -110,12 +128,34 @@ versions with different commits or build identities fail rather than choosing
 between them. Missing metadata or API failures block promotion. A code fix
 requires a new version; do not move the existing version tag.
 
+### Read the release performance report
+
+Open **Actions → Release performance** after the release-triggered site workflow
+finishes. Its read-only job links both runs and reports elapsed times, the five
+slowest jobs and exact Rust and Wrangler cache hits. A restored fallback counts
+as a miss. A skipped build does not count toward the hit rate. The npm interval
+starts when publication finishes and ends when the fresh install succeeds, so
+it also includes runner scheduling, retries and installation.
+
+Bold positive changes show slower stages compared with the median of up to five
+earlier successful first-attempt release deployments. The report excludes
+plan-only runs and looks back through the latest 100 successful runs of each
+workflow. It pairs runs by release ID and attempt, even when documentation
+changes during publication. Older runs without that identifier must match the
+release commit. Reporting runs independently of publication and deployment.
+
+The site workflow prepares Wrangler without production secrets and passes the
+verified archive to the deployment job as an artifact of that run. The cache
+only speeds up preparation. Deployment checks the archive digest before use.
+
 ### Set up npm
 
 npm publishes through trusted publishing, so no npm token is stored. npm runs
 the `npm-publish` job of `release.yml` in the `npm` environment, which deploys
-from `main` only. The job publishes the binary packages first, so
-`@santi020k/quality` never names one that npm lacks. A stable release goes to
+from `main` only. The job publishes the binary packages concurrently. It waits
+for every binary to succeed before publishing `@santi020k/quality`. If a lookup
+fails or the stable tag is invalid, resolve the registry issue and rerun the
+failed jobs. The rerun skips versions that are already published. A stable release goes to
 `latest`, an older line to a tag such as `release-4.0`, and a prerelease to its
 own tag, such as `rc`.
 

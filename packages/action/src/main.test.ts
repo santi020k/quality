@@ -59,6 +59,20 @@ vi.mock("node:fs/promises", () => ({
   rm: mocks.rm,
 }));
 
+const tool = { driver: { name: "lint" } };
+const finding = { message: { text: "example warning" } };
+const sarif = (runs: unknown): string => JSON.stringify({ version: "2.1.0", runs });
+const emptyReport = sarif([]);
+
+/** Serves `files` by absolute path and fails like the file system for any other path. */
+function serveFiles(files: Record<string, string | Buffer>): void {
+  mocks.readFile.mockImplementation((file: string) => {
+    const contents = files[file];
+    if (contents !== undefined) return Promise.resolve(contents);
+    return Promise.reject(Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" }));
+  });
+}
+
 beforeEach(() => {
   vi.resetModules();
   vi.resetAllMocks();
@@ -73,7 +87,7 @@ beforeEach(() => {
   );
   mocks.mkdtemp.mockResolvedValue("/runner-temp/quality-action-unique");
   mocks.rm.mockResolvedValue();
-  mocks.readFile.mockResolvedValue(JSON.stringify({ runs: [] }));
+  mocks.readFile.mockResolvedValue(emptyReport);
   vi.stubEnv("GITHUB_WORKSPACE", "/workspace");
   vi.stubEnv("GITHUB_BASE_REF", "");
   vi.stubEnv("GITHUB_ACTION_REPOSITORY", "acme/quality");
@@ -111,9 +125,10 @@ test.each([2, 127])("preserves an operational CLI failure (exit %i) without read
 test.each([0, 1])("publishes SARIF outputs for a completed check (exit %i)", async (exitCode) => {
   mocks.checkResult = { exitCode, stdout: "", stderr: "" };
   mocks.readFile.mockResolvedValue(
-    JSON.stringify({
-      runs: [{ results: [{ message: { text: "Example diagnostic" } }] }, { results: [] }],
-    }),
+    sarif([
+      { tool, results: [{ message: { text: "Example diagnostic" } }] },
+      { tool, results: [] },
+    ]),
   );
 
   await import("./main.js");
@@ -135,7 +150,7 @@ test.each([0, 1])("publishes SARIF outputs for a completed check (exit %i)", asy
 });
 
 test("never shares a tool-cache namespace between different release repositories or base URLs", async () => {
-  mocks.readFile.mockResolvedValue(JSON.stringify({ runs: [] }));
+  mocks.readFile.mockResolvedValue(emptyReport);
 
   vi.stubEnv("GITHUB_ACTION_REPOSITORY", "acme/repo-a");
   await import("./main.js");
@@ -190,7 +205,7 @@ function prepareDownload(checksumMatches = true): {
     Promise.resolve().then(() => {
       if (file === checksumPath) return `${expectedChecksum}  ${asset}\n`;
       if (file === archivePath) return archiveBytes;
-      if (file === sarifPath) return JSON.stringify({ runs: [] });
+      if (file === sarifPath) return emptyReport;
       throw new Error(`unexpected readFile(${file})`);
     }),
   );
@@ -225,11 +240,14 @@ test("resolves the release repository before the cache lookup, and inserts under
   expect(mocks.setFailed).not.toHaveBeenCalled();
 });
 
-test("defaults to the version bundled with the pinned Action", async () => {
+test("defaults to the version bundled with the pinned Action when .quality-version is absent", async () => {
   mocks.inputs.set("version", "");
+  mocks.inputs.set("version-file", ".quality-version");
+  serveFiles({ [path.resolve("/workspace", "quality.sarif")]: emptyReport });
   mocks.binaryVersion = `quality ${actionPackage.version}\n`;
   await import("./main.js");
   await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+  expect(mocks.readFile).toHaveBeenCalledWith(path.resolve("/workspace", ".quality-version"));
   expect(mocks.find).toHaveBeenCalledWith(
     expect.any(String),
     `v${actionPackage.version}`,
@@ -238,15 +256,58 @@ test("defaults to the version bundled with the pinned Action", async () => {
   expect(mocks.setFailed).not.toHaveBeenCalled();
 });
 
-test("uses the latest endpoint only when requested and avoids a mutable latest cache", async () => {
-  const { asset } = prepareDownload();
-  mocks.inputs.set("version", "latest");
-  mocks.binaryVersion = "quality 2.0.0\n";
+test("installs the release that .quality-version names in the working directory", async () => {
+  mocks.inputs.set("version", "");
+  mocks.inputs.set("version-file", ".quality-version");
+  mocks.inputs.set("working-directory", "packages/app");
+  serveFiles({
+    [path.resolve("/workspace", "packages/app", ".quality-version")]: Buffer.from(
+      `${String.fromCodePoint(0xfeff)}5.0.1\r\n`,
+    ),
+    [path.resolve("/workspace", "packages/app", "quality.sarif")]: emptyReport,
+  });
+  mocks.binaryVersion = "quality 5.0.1\n";
   await import("./main.js");
   await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
-  expect(mocks.downloadTool).toHaveBeenCalledWith(`https://github.com/acme/quality/releases/latest/download/${asset}`);
+  expect(mocks.find).toHaveBeenCalledWith(expect.any(String), "v5.0.1", releaseTarget(process.platform, process.arch));
+  expect(mocks.getExecOutput.mock.calls[1]?.[1]).toContain("--sarif");
+  expect(mocks.setFailed).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["config/quality-pin", undefined, "config/quality-pin does not exist"],
+  [".quality-version", "v5.0.0\n", ".quality-version must name one release without a v prefix"],
+  [".quality-version", "5.0.18446744073709551616\n", "no larger than 18446744073709551615"],
+])("refuses version file %s with %j before installation", async (versionFile, contents, message) => {
+  mocks.inputs.set("version", "");
+  mocks.inputs.set("version-file", versionFile);
+  serveFiles(contents === undefined ? {} : { [path.resolve("/workspace", versionFile)]: Buffer.from(contents) });
+  await import("./main.js");
+  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+  expect(mocks.setFailed).toHaveBeenCalledWith(expect.stringContaining(message));
   expect(mocks.find).not.toHaveBeenCalled();
-  expect(mocks.cacheFile).not.toHaveBeenCalled();
+  expect(mocks.downloadTool).not.toHaveBeenCalled();
+  expect(mocks.getExecOutput).not.toHaveBeenCalled();
+});
+
+test("refuses latest before installation", async () => {
+  mocks.inputs.set("version", "latest");
+  await import("./main.js");
+  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+  expect(mocks.setFailed).toHaveBeenCalledWith(expect.stringContaining("no longer accepts latest"));
+  expect(mocks.find).not.toHaveBeenCalled();
+  expect(mocks.downloadTool).not.toHaveBeenCalled();
+  expect(mocks.getExecOutput).not.toHaveBeenCalled();
+});
+
+test("passes the SARIF option that an explicitly requested release accepts", async () => {
+  mocks.inputs.set("version", "4.7.0");
+  mocks.binaryVersion = "quality 4.7.0\n";
+  await import("./main.js");
+  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+  const args = mocks.getExecOutput.mock.calls[1]?.[1];
+  expect(args).toEqual(expect.arrayContaining(["--report", path.resolve("/workspace", "quality.sarif")]));
+  expect(args).not.toContain("--sarif");
   expect(mocks.setFailed).not.toHaveBeenCalled();
 });
 
@@ -312,35 +373,39 @@ test("rejects option-like base values before running checks", async () => {
 
 test.each([0, 1])("reports accurate counts with public SARIF disabled (exit %i)", async (exitCode) => {
   mocks.inputs.set("sarif", "");
+  mocks.inputs.set("version", "5.0.0");
+  mocks.binaryVersion = "quality 5.0.0\n";
   mocks.checkResult.exitCode = exitCode;
   mocks.readFile.mockResolvedValue(
-    JSON.stringify({
-      runs: [
-        { results: [{}], properties: { qualityExecuted: false } },
-        { results: [{}], properties: { qualityExecuted: true } },
-      ],
-    }),
+    sarif([
+      { tool, results: [finding], properties: { qualityExecuted: false } },
+      { tool, results: [finding], properties: { qualityExecuted: true } },
+    ]),
   );
   await import("./main.js");
   await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
   const temporaryReport = path.join("/runner-temp/quality-action-unique", "quality.sarif");
   expect(mocks.mkdtemp).toHaveBeenCalledWith(path.join("/runner-temp", "quality-action-"));
   expect(mocks.readFile).toHaveBeenCalledWith(temporaryReport, "utf8");
-  expect(mocks.getExecOutput.mock.calls[1]?.[1]).toEqual(expect.arrayContaining(["--report", temporaryReport]));
+  expect(mocks.getExecOutput.mock.calls[1]?.[1]).toEqual(expect.arrayContaining(["--sarif", temporaryReport]));
   expect(mocks.setOutput).toHaveBeenCalledWith("findings", 2);
   expect(mocks.setOutput).toHaveBeenCalledWith("tools", 1);
   expect(mocks.setOutput).not.toHaveBeenCalledWith("sarif", expect.anything());
   expect(mocks.rm).toHaveBeenCalledWith("/runner-temp/quality-action-unique", { recursive: true, force: true });
 });
 
-test("cleans its private report and reports duration after a malformed report", async () => {
-  mocks.inputs.set("sarif", "");
-  mocks.readFile.mockResolvedValue('{"runs":"invalid"}');
-  await import("./main.js");
-  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
-  expect(mocks.setFailed).toHaveBeenCalledWith(expect.stringContaining("SARIF report is malformed"));
-  expect(mocks.rm).toHaveBeenCalledWith("/runner-temp/quality-action-unique", { recursive: true, force: true });
-});
+test.each(['{"version":"2.1.0","runs":"invalid"}', '{"version":"2.1.0"}', "{}", "not json"])(
+  "cleans its private report and reports duration after malformed report %s",
+  async (report) => {
+    mocks.inputs.set("sarif", "");
+    mocks.readFile.mockResolvedValue(report);
+    await import("./main.js");
+    await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
+    expect(mocks.setFailed).toHaveBeenCalledWith(expect.stringContaining("SARIF report is malformed"));
+    expect(mocks.setOutput).not.toHaveBeenCalledWith("findings", expect.anything());
+    expect(mocks.rm).toHaveBeenCalledWith("/runner-temp/quality-action-unique", { recursive: true, force: true });
+  },
+);
 
 test("preserves the original failure if temporary report cleanup also fails", async () => {
   mocks.inputs.set("sarif", "");

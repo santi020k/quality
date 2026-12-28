@@ -38,9 +38,9 @@ __QUALITY_PROJECT_SETUP__
           BASE_REF: ${{ github.base_ref }}
         run: |
           if [[ -n "$BASE_REF" ]]; then
-            quality check --changed "origin/$BASE_REF" --format github --report quality.sarif --fail-fast
+            quality check --changed "origin/$BASE_REF" --format github --sarif quality.sarif --fail-fast
           else
-            quality check --format github --report quality.sarif --fail-fast
+            quality check --format github --sarif quality.sarif --fail-fast
           fi
 
       - name: Upload code-scanning results

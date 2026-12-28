@@ -9,6 +9,7 @@
 mod checks;
 mod diagnose;
 mod evidence;
+mod generate;
 mod policy;
 mod text;
 
@@ -17,6 +18,10 @@ use serde::Serialize;
 pub(crate) use checks::{DoctorInput, LocalSnapshot, ci_parity, release_doctor};
 pub(crate) use diagnose::{Diagnosis, ci_diagnose};
 pub(crate) use evidence::{Evidence, EvidenceJob, EvidenceSource, JobStatus};
+pub(crate) use generate::{
+    Generated, GenerationNote, generate as generate_policy, policy_document, runs_on_pull_request,
+    workflow_path,
+};
 pub(crate) use policy::{Policy, PolicyJob, VersionMatch};
 
 const REPORT_SCHEMA_VERSION: u32 = 1;

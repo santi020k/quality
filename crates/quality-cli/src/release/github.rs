@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::files::Files;
 use super::semver::Version;
-use super::{Package, REPORT_SCHEMA_VERSION, ReleaseConfig, VERSION_PLACEHOLDER};
+use super::{OK_REPORT_SCHEMA_VERSION, Package, ReleaseConfig, VERSION_PLACEHOLDER};
 use crate::cli::CiOutputFormat;
 
 const RELEASE_PAGE: usize = 100;
@@ -1121,7 +1121,7 @@ pub fn publish(root: &Path, config: &ReleaseConfig, options: &PublishOptions) ->
     }
 
     let report = PublishReport {
-        schema_version: REPORT_SCHEMA_VERSION,
+        schema_version: OK_REPORT_SCHEMA_VERSION,
         repository: github.repository.clone(),
         commit: commit.clone(),
         dry_run: options.dry_run,
@@ -1351,17 +1351,14 @@ pub fn promote(root: &Path, config: &ReleaseConfig, only: &[String]) -> Result<(
         if let Some(tag) = target.tag.as_ref().filter(|_| target.can_promote(config)) {
             if only.is_empty() {
                 let tagged = github.tag_commit(tag)?.filter(|tagged| *tagged != commit);
-                if let Some(tagged) = tagged {
-                    if github
+                if let Some(tagged) = tagged
+                    && github
                         .versions_at(config, name, &tagged)?
                         .contains(&version)
-                    {
-                        eprintln!(
-                            "{tag} was released from an earlier commit and is left as it is."
-                        );
-                        earlier.push(tag.clone());
-                        continue;
-                    }
+                {
+                    eprintln!("{tag} was released from an earlier commit and is left as it is.");
+                    earlier.push(tag.clone());
+                    continue;
                 }
             }
             promoted = true;
@@ -1497,7 +1494,11 @@ fn print_report(
     format: CiOutputFormat,
 ) -> Result<()> {
     if matches!(format, CiOutputFormat::Json) {
-        println!("{}", serde_json::to_string_pretty(report)?);
+        // The report is printed only after every step succeeded; failures exit with an error.
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&crate::output::Outcome::new(true, report))?
+        );
         return Ok(());
     }
     for package in &report.packages {

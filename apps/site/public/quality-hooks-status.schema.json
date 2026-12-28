@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-hooks-status.schema.json",
+  "title": "quality hooks status",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "hooks"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": ["managed-by-pull", "missing", "overridden", "installed", "not-executable", "outdated"]
+      }
+    }
+  }
+}
