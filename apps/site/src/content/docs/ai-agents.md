@@ -110,8 +110,12 @@ quality check --format agent
 ```
 
 The agent format groups diagnostics by file, separates code findings from
-environment and toolchain problems, and includes focused rerun commands. It is
-bounded to 50 diagnostics, 50 tool entries, and eight lines of otherwise
+environment and toolchain problems, and includes focused rerun commands.
+When a failed check needed other tasks in the run, its suggested `--only` list
+includes those prerequisites. For example, a failed metadata audit can rerun
+the build that generates the pages it reads.
+
+The report is bounded to 50 diagnostics, 50 tool entries, and eight lines of otherwise
 unstructured failure output per adapter. Individual messages are also bounded
 and normalized to one line. Analyzer messages are explicitly identified as
 untrusted repository or tool output.

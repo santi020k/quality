@@ -4,6 +4,7 @@
 //! The recommended versions are part of this binary, so the same Quality release gives
 //! the same answer everywhere and the check never needs the network.
 
+mod readiness;
 mod update;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -313,6 +314,8 @@ struct Repository {
     config: Option<Value>,
     config_error: Option<String>,
     quality_pin: Option<String>,
+    /// The exact Quality versions that `quality-readiness.json` compares with CI.
+    readiness: readiness::Readiness,
     /// Tilde's configuration file, when there is one.
     tilde_config: Option<&'static str>,
     /// Workflow paths and their text.
@@ -449,6 +452,7 @@ impl Repository {
             config_error,
             quality_pin: read(&root.join(".quality-version"))?
                 .map(|text| text.trim_start_matches('\u{feff}').trim().to_owned()),
+            readiness: readiness::Readiness::parse(read(&root.join(readiness::FILE))?.as_deref()),
             tilde_config: ["tilde.toml", ".tilde.toml"]
                 .into_iter()
                 .find(|name| root.join(name).is_file()),
@@ -603,6 +607,15 @@ impl Repository {
         {
             found.insert(entry(None, pin, ".quality-version"));
         }
+        if tool.id == "quality" {
+            for pin in &self.readiness.pins {
+                // An exact pin such as `5.1` names `5.1.0`, not every 5.1 release.
+                found.insert(Found {
+                    status: classify(tool, &readiness::exact(&pin.version)),
+                    ..entry(None, &pin.version, readiness::FILE)
+                });
+            }
+        }
         for (path, text) in &self.workflows {
             for version in workflow_versions(&tool.repository, text) {
                 found.insert(entry(None, &version, path));
@@ -649,6 +662,9 @@ impl Repository {
                 issues.push(error.clone());
             } else if self.config.is_none() {
                 issues.push("There is no quality.yml. Run `quality init`.".to_owned());
+            }
+            if let Some(problem) = &self.readiness.problem {
+                issues.push(format!("{problem}, so its Quality version is unknown."));
             }
             return issues;
         }
