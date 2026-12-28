@@ -1145,7 +1145,7 @@ fn compact_preview_shortens_only_exact_same_origin_checks() {
             "double",
             &format!("        urls: ['https://example.com//docs']\n{revision}"),
         ),
-        "    nomarker:\n      inputs: [nomarker]\n      steps: [{command: wrangler, args: [deploy]}]\n      check:\n        urls: ['https://example.com/', 'https://example.com/docs/']\n".to_owned(),
+        "    no-marker:\n      inputs: [no-marker]\n      steps: [{command: wrangler, args: [deploy]}]\n      check:\n        urls: ['https://example.com/', 'https://example.com/docs/']\n".to_owned(),
     ]
     .concat();
     write(root, "quality.yml", &original);
@@ -1176,7 +1176,7 @@ fn compact_preview_shortens_only_exact_same_origin_checks() {
     assert_eq!(targets["marker"]["revision_url"], url, "{short}");
     assert!(targets["marker"].get("check").is_none(), "{short}");
     assert_eq!(
-        targets["nomarker"]["check"]["origin"],
+        targets["no-marker"]["check"]["origin"],
         "https://example.com"
     );
     for id in ["other", "sibling", "double"] {
