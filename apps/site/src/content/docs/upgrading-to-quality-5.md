@@ -1,7 +1,7 @@
 ---
 
 title: Upgrade to Quality 5
-description: Move a repository from Quality 4 to 5. Fix the version pin, report flags and severity defaults, custom adapters, Action inputs, JSON consumers, deploy revision checks, Knip and incremental CI, then roll back if needed.
+description: Upgrade from Quality 4 to 5. Preview the migration, update your configuration and CI workflows, check reports, and roll back if needed.
 ---
 
 Run the Quality 5 binary from the repository root before you change the pin.
