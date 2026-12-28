@@ -5,9 +5,7 @@
 //! already names, even a disabled one, keeps its settings, and a command that an
 //! existing task already runs, directly or through package scripts, is not added
 //! again. Scripts that start Quality itself, watch for changes, or only print a
-//! placeholder are skipped. Discovered tasks declare no inputs, extensions or
-//! configuration files, so `--changed` always runs them rather than guess which
-//! files they read.
+//! placeholder are skipped. Only browser tests and audits use change filters.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -30,6 +28,12 @@ const KINDS: [(&str, &str, &[&str]); 4] = [
     ("lint", "Lint", &["lint"]),
     ("test", "Tests", &["test", "test:unit", "tests"]),
     ("build", "Build", &["build"]),
+];
+
+pub(crate) const CONDITIONAL: &[(&str, &[&str])] = &[
+    ("auto-browser", &["test:browser", "test:site", "test:e2e"]),
+    ("auto-audit", &["check:security", "audit:deps"]),
+    ("auto-cargo-audit", &["check:rust-security", "audit:rust"]),
 ];
 
 /// Tools that Quality checks through its own adapters, so a lint script that runs
@@ -173,6 +177,30 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
             let task = script_task(manager, script, kind, name, Some(PathBuf::from(directory)));
             insert(config, member, id, task, added);
         }
+    }
+    for &(id, names) in CONDITIONAL {
+        let Some(script) = usable_script(&scripts, names, id) else {
+            continue;
+        };
+        let browser = id == "auto-browser";
+        let mut task = script_task(
+            manager,
+            script,
+            if browser { "test" } else { "audit" },
+            format!("{manager} run {script}"),
+            None,
+        );
+        if browser {
+            task.depends_on = config
+                .tasks
+                .iter()
+                .filter(|(id, task)| {
+                    task.enabled && (*id == "auto-build" || id.starts_with("auto-build-"))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+        }
+        insert(config, &scripts, id.into(), task, added);
     }
 }
 
@@ -542,6 +570,88 @@ fn workspace_members(project: &Project) -> Vec<(String, Scripts)> {
             Some((directory, scripts_of(&manifest)))
         })
         .collect()
+}
+
+pub(crate) fn affected(id: &str, path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return true;
+    };
+    match id {
+        "auto-cargo-audit" => {
+            matches!(name, "Cargo.lock" | "Cargo.toml")
+                || path.ends_with(".cargo/config.toml")
+                || path.ends_with(".cargo/config")
+        }
+        "auto-audit" => {
+            matches!(
+                name,
+                "package.json"
+                    | "pnpm-lock.yaml"
+                    | "pnpm-workspace.yaml"
+                    | "package-lock.json"
+                    | "npm-shrinkwrap.json"
+                    | "yarn.lock"
+                    | "bun.lock"
+                    | "bun.lockb"
+                    | ".npmrc"
+                    | ".yarnrc.yml"
+            ) || name.ends_with(".patch")
+        }
+        "auto-browser" => {
+            let extension = path.extension().and_then(|ext| ext.to_str());
+            let source = (path.starts_with("src")
+                || path.starts_with("apps") && path.iter().any(|part| part == "src"))
+                && matches!(extension, Some("js" | "ts" | "mjs" | "mts" | "json" | "md"));
+            let directory = path.parent().unwrap_or(Path::new(""));
+            let ui_directory = directory.iter().any(|part| {
+                matches!(
+                    part.to_str(),
+                    Some(
+                        "public"
+                            | "assets"
+                            | "components"
+                            | "pages"
+                            | "layouts"
+                            | "styles"
+                            | "e2e"
+                            | "cypress"
+                    )
+                )
+            });
+            ui_directory
+                || source
+                || (path.starts_with("tests")
+                    || path.starts_with("apps") && path.iter().any(|part| part == "tests"))
+                    && matches!(extension, Some("ts" | "js" | "mjs"))
+                || matches!(
+                    extension,
+                    Some(
+                        "astro"
+                            | "vue"
+                            | "svelte"
+                            | "jsx"
+                            | "tsx"
+                            | "css"
+                            | "scss"
+                            | "sass"
+                            | "less"
+                            | "html"
+                            | "mdx"
+                    )
+                )
+                || [
+                    "playwright.config.",
+                    "cypress.config.",
+                    "astro.config.",
+                    "next.config.",
+                    "vite.config.",
+                    "tailwind.config.",
+                ]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        }
+        _ => true,
+    }
 }
 
 #[cfg(test)]

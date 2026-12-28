@@ -3,7 +3,8 @@
 - Run `pnpm quality check` after implementing a change. The canonical `pnpm check`
   runs the same checks, including the workspace tests, playground, version
   contracts and production builds. Use `pnpm quality check --quick` while editing.
-- Run `pnpm test:site` against that production build after documentation UI changes.
+- The daily check runs `pnpm test:site` after the build for UI changes and audits
+  changed dependency files. Use `pnpm quality check --full` to force all three.
 - Run this checkout’s CLI with `pnpm quality <command>`, including for reruns
   printed as `quality …`. Confirm `pnpm quality --version` before using v5 flags.
   The global executable can be older. See `apps/site/src/content/docs/ai-agents.md`

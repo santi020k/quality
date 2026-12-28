@@ -8,12 +8,16 @@ use crate::config::{self, Config, HookConfig, HookStepConfig};
 use crate::{automatic, git, project::Project, tools};
 
 pub(crate) fn resolve(project: &Project, quick: bool) -> Result<Config> {
+    Ok(resolve_with_ids(project, quick)?.0)
+}
+
+pub(crate) fn resolve_with_ids(project: &Project, quick: bool) -> Result<(Config, Vec<String>)> {
     let mut config = Config::load_or_default(&project.root)?;
     if !project.root.join("quality.yml").exists() {
         config.profile = Some(Recommended);
     }
-    expand(project, &mut config, quick)?;
-    Ok(config)
+    let added = expand(project, &mut config, quick)?;
+    Ok((config, added))
 }
 
 fn expand(project: &Project, config: &mut Config, quick: bool) -> Result<Vec<String>> {
@@ -176,4 +180,27 @@ pub(crate) fn upgrade(root: &Path, profile: Option<PresetProfile>, write: bool) 
         );
     }
     Ok(())
+}
+
+// A strict run still checks the whole repository. Only the additional scripts
+// use this comparison, which includes committed work on a local task branch.
+pub(crate) fn conditional_base(root: &Path) -> Option<String> {
+    if std::env::var_os("CI").is_some() {
+        return None;
+    }
+    let branch = git::output(root, &["symbolic-ref", "--short", "-q", "HEAD"]).ok()?;
+    if !branch.status.success() {
+        return None;
+    }
+    let branch = std::str::from_utf8(&branch.stdout).ok()?.trim();
+    let key = format!("branch.{branch}.taskstart");
+    let start = git::output(root, &["config", "--get", &key]).ok()?;
+    if start.status.success() {
+        return Some(std::str::from_utf8(&start.stdout).ok()?.trim().to_owned());
+    }
+    Some(
+        base(root, Some(Recommended), false)
+            .unwrap_or("HEAD")
+            .into(),
+    )
 }

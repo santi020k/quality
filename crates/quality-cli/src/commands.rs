@@ -249,9 +249,58 @@ fn preset(project: impl Fn() -> Result<Project>, command: PresetCommand) -> Resu
     Ok(true)
 }
 
+fn select_conditional(
+    root: &Path,
+    config: &mut Config,
+    added: &[String],
+    selection: &mut AdapterSelection,
+    full: bool,
+    changes: Option<&changes::ChangeSet>,
+) {
+    let mut ids = crate::automatic::CONDITIONAL
+        .iter()
+        .map(|&(id, _)| id)
+        .filter(|id| added.iter().any(|added| added == id) && selection.includes(id))
+        .peekable();
+    if ids.peek().is_none() {
+        return;
+    }
+    if !selection.only.is_empty() {
+        let builds: Vec<_> = ids
+            .flat_map(|id| config.tasks[id].depends_on.clone())
+            .collect();
+        selection.only.extend(builds);
+        selection.normalize();
+        return;
+    }
+    if full {
+        return;
+    }
+    // Unknown history must never silently drop a check.
+    let inferred;
+    let scope = if let Some(changes) = changes {
+        changes
+    } else {
+        let Some(set) = workflow::conditional_base(root)
+            .and_then(|base| discover_changes(root, Some(&base)).ok().flatten())
+        else {
+            return;
+        };
+        inferred = set;
+        &inferred
+    };
+    for id in ids {
+        if let Some(task) = config.tasks.get_mut(id) {
+            task.enabled = scope
+                .selection_paths()
+                .any(|path| crate::automatic::affected(id, path));
+        }
+    }
+}
+
 fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
     let project = Project::discover(root)?;
-    let config = workflow::resolve(&project, args.quick)?;
+    let (mut config, added) = workflow::resolve_with_ids(&project, args.quick)?;
     if config.profile == Some(cli::PresetProfile::Strict) {
         args.strict = true;
         args.require_checks |= !args.quick;
@@ -260,7 +309,7 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
         args.report_level = cli::Severity::Info;
         args.fail_level = cli::Severity::Info;
     }
-    let adapters = prepare_selection(&config, args.adapters)?;
+    let mut adapters = prepare_selection(&config, args.adapters)?;
     let changes = if args.quick
         && args.changed.is_none()
         && env::var_os(hooks::HOOK_VARIABLE).is_some_and(|event| event == "pre-commit")
@@ -273,6 +322,14 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
             .and_then(|base| discover_changes(root, Some(base)).ok().flatten())
             .filter(|changes| !changes.files.is_empty())
     };
+    select_conditional(
+        root,
+        &mut config,
+        &added,
+        &mut adapters,
+        args.full,
+        changes.as_ref(),
+    );
     if args.github_output || matches!(args.format, Some(cli::OutputFormat::Json)) && args.dry_run {
         runner::write_check_plan(
             &project,
