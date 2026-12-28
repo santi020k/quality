@@ -7,8 +7,13 @@
  * report changes; never edit a number by hand.
  *
  * The bars draw each recorded time on one scale. They are decoration: the times are the text.
+ *
+ * The page renders the finished run, so it reads in full without JavaScript. When the terminal
+ * scrolls into view, the script replays it: every tool starts together, its bar grows, and its mark
+ * settles into a check after its recorded time, slowed by `replayScale` so the order can be seen.
+ * Reduced motion, from the system or the page's pause control, keeps the finished run.
  */
-import { CopyButton, Icon } from "@santi020k/lumen-astro";
+import { CopyButton, DotStatus, Icon } from "@santi020k/lumen-astro";
 
 const command = "quality check --changed origin/main";
 const [program, ...options] = command.split(" --");
@@ -26,9 +31,11 @@ const run = {
   timing: "Ran 7 tools in 0.06s wall, 0.25s of task time.",
 };
 const longest = Math.max(...run.tools.map((tool) => tool.seconds));
+const replayScale = 20;
+const replayMs = (seconds: number) => Math.round(seconds * replayScale * 1000);
 ---
 
-<figure class="hero-preview">
+<figure class="hero-preview" data-example-run data-phase="done">
 	<figcaption>
 		<span class="caption"><Icon name="terminal" decorative /> Example run</span>
 		<div class="copy">
@@ -42,10 +49,10 @@ const longest = Math.max(...run.tools.map((tool) => tool.seconds));
 		<p class="scope">{run.scope}</p>
 		<ul>
 			{run.tools.map((tool) => (
-				<li>
-					<span class="mark" aria-hidden="true">✔</span>
+				<li data-replay-ms={replayMs(tool.seconds)}>
+					<DotStatus class="mark" status="success" tone="inherit" size="sm" />
 					<span>{tool.name}</span>
-					<span class="track" aria-hidden="true"><span class="bar" style={`--share: ${(tool.seconds / longest).toFixed(3)}; --time: ${tool.seconds}s`}></span></span>
+					<span class="track" aria-hidden="true"><span class="bar" style={`--share: ${(tool.seconds / longest).toFixed(3)}`}></span></span>
 					<span class="time">{tool.seconds.toFixed(2)}s</span>
 				</li>
 			))}
@@ -56,6 +63,58 @@ const longest = Math.max(...run.tools.map((tool) => tool.seconds));
 		</div>
 	</div>
 </figure>
+
+<script>
+	const reduced = (root: HTMLElement) =>
+		window.matchMedia('(prefers-reduced-motion: reduce)').matches || root.closest('[data-ui-motion="reduce"]') !== null;
+
+	const play = (root: HTMLElement) => {
+		root.dataset.phase = 'running';
+		const animations: Animation[] = [];
+		for (const tool of root.querySelectorAll<HTMLElement>('[data-replay-ms]')) {
+			const mark = tool.querySelector<HTMLElement>('[data-slot="dot-status"]');
+			const bar = tool.querySelector('.bar');
+			if (!mark || !bar) continue;
+			mark.dataset.status = 'pending';
+			const animation = bar.animate(
+				[{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }],
+				Number(tool.dataset.replayMs),
+			);
+			animations.push(animation);
+			animation.finished.then(() => { mark.dataset.status = 'success'; });
+		}
+
+		// A pause during the short run should reveal the same result as reduced motion on load.
+		const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
+		const finish = () => {
+			if (reduced(root)) for (const animation of animations) animation.finish();
+		};
+		window.addEventListener('ui:motion-change', finish);
+		preference.addEventListener('change', finish);
+		Promise.all(animations.map((animation) => animation.finished)).then(() => {
+			root.dataset.phase = 'done';
+			window.removeEventListener('ui:motion-change', finish);
+			preference.removeEventListener('change', finish);
+		});
+	};
+
+	const start = () => {
+		for (const root of document.querySelectorAll<HTMLElement>('[data-example-run]:not([data-ready])')) {
+			root.dataset.ready = 'true';
+			if (reduced(root) || !('IntersectionObserver' in window)) continue;
+			const observer = new IntersectionObserver((entries) => {
+				if (!entries.some((entry) => entry.isIntersecting)) return;
+				observer.disconnect();
+				if (!reduced(root)) play(root);
+			}, { threshold: 0.35 });
+			observer.observe(root);
+		}
+	};
+
+	// The site swaps pages without a reload, so the replay starts on every page load.
+	document.addEventListener('astro:page-load', start);
+	start();
+</script>
 
 <style>
 	/* The terminal stays plum in both themes, so its colors are its own. */
@@ -87,7 +146,10 @@ const longest = Math.max(...run.tools.map((tool) => tool.seconds));
 	.screen { padding: 1.5rem; }
 	.command { font: inherit; font-size: .9375rem; overflow-wrap: anywhere; }
 	.command b { font-weight: 600; }
-	.prompt, .option, .mark { color: var(--lilac); }
+	.prompt, .option, .screen :global(.mark) { color: var(--lilac); }
+	/* The dotted mark pulses while its tool runs and settles into a check when it passes. */
+	.screen :global(.mark) { --ui-dot-status-size: 1rem; }
+	.screen :global(.mark svg) { width: 100%; height: 100%; }
 	/* A narrow terminal breaks the command before an option, never inside one. */
 	.program, .option { white-space: nowrap; }
 	p { margin: 0; }
@@ -96,12 +158,11 @@ const longest = Math.max(...run.tools.map((tool) => tool.seconds));
 	ul { display: grid; gap: .75rem; margin: 1.5rem 0; padding: 0; list-style: none; }
 	li { display: grid; grid-template-columns: 1rem 7rem minmax(0, 1fr) auto; align-items: center; gap: .75rem; }
 	.track { height: .3rem; overflow: hidden; border-radius: 1rem; background: var(--plum-raised); }
-	.bar { display: block; height: 100%; border-radius: inherit; background: var(--lilac); width: calc(var(--share) * 100%); transform-origin: left; animation: run var(--time) linear backwards; }
+	.bar { display: block; height: 100%; border-radius: inherit; background: var(--lilac); width: calc(var(--share) * 100%); transform-origin: left; }
 	.result { display: grid; gap: .5rem; padding-top: 1.25rem; border-top: 1px solid var(--plum-line); }
 	.badge { display: inline-block; margin-right: .35rem; padding: .1rem .5rem; border-radius: .3rem; background: var(--lilac); color: var(--plum); font-weight: 700; }
 	strong { font-weight: 600; }
 	.timing { font-size: .8125rem; }
-	@keyframes run { from { transform: scaleX(0); } }
 	@container preview (max-width: 24rem) {
 		figcaption { padding-left: 1rem; }
 		.screen { padding: 1.1rem 1rem; }
@@ -111,5 +172,4 @@ const longest = Math.max(...run.tools.map((tool) => tool.seconds));
 		ul { gap: .6rem; }
 		li { grid-template-columns: 1rem minmax(0, 6.25rem) minmax(0, 1fr) auto; gap: .5rem; }
 	}
-	@media (prefers-reduced-motion: reduce) { .bar { animation: none; } }
 </style>

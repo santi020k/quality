@@ -143,6 +143,10 @@ const page = site.page({
 		<ClientRouter />
 		<script is:inline data-astro-rerun>
 			(() => {
+				// Restore the pause before the example run can enter the viewport.
+				try {
+					if (localStorage.getItem('lumen-motion') === 'paused') document.documentElement.dataset.uiMotion = 'reduce';
+				} catch { /* Storage may be unavailable. */ }
 				let theme = document.documentElement.dataset.theme;
 				if (theme !== 'light' && theme !== 'dark') {
 					try { theme = localStorage.getItem('quality-theme'); } catch { /* Storage may be unavailable. */ }
