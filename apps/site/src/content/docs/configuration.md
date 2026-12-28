@@ -129,13 +129,16 @@ deploy:
   Set `name`, `working_directory` or other overrides beside `uses`.
 - A hook may list its steps directly. Keep the `steps` key when the hook
   has other settings, such as `expose_push_range`.
-- A version or sync path means `{file: path}`. Keep the long form for custom
-  pointers, patterns and multiple matches. Consecutive sync entries with the
-  same rule can share `files`, for example `{files: [README.md, guide.md], pattern: "v{version}", every: true}`.
-- `worker` runs `wrangler deploy` in the specified directory. `open_next` runs
+- A version or sync path means `{file: path}`. Consecutive sync entries can
+  share a rule, as in `{files: [README.md, guide.md], replace_all: "v{version}"}`.
+- Group related paths on one line in release package `paths`, deploy `shared`
+  and `ignore`, or target `inputs`. Quality reads each group in order. Use one
+  level of nonempty groups and keep individual paths wherever useful.
+- `worker` runs `wrangler deploy`. `open_next` runs
   `pnpm exec opennextjs-cloudflare build` followed by
-  `pnpm exec opennextjs-cloudflare deploy` there. Choose one shortcut or
-  provide `steps`. Keep revision timing and any separate build settings explicit.
+  `pnpm exec opennextjs-cloudflare deploy`. Set either to `true` for the
+  repository root or give it a directory. Use explicit `steps` for custom
+  commands, arguments or environment variables.
 - `origin` prefixes every check path, including `revision_url`. Use full HTTPS URLs
   without an origin when checks span multiple hosts.
 
@@ -649,26 +652,24 @@ release:
   checks: [ci.yml]
   packages:
     cli:
-      version:
-        file: packages/cli/package.json
+      version: packages/cli/package.json
+      paths:
+        - [packages/cli, crates/cli]
+        - install.sh
       sync:
         - file: Cargo.toml
           pattern: '^version = "{version}"$'
-        - file: README.md
-          pattern: "cli@v{version}"
-          every: true
+        - { files: [README.md, guide.md], replace_all: "cli@v{version}" }
       changelog: CHANGELOG.md
       tag: v{version}
       title: CLI {version}
       major_tag: true
       npm: [packages/cli]
     site:
-      version:
-        file: apps/site/package.json
+      version: apps/site/package.json
       changelog: apps/site/CHANGELOG.md
   after_version:
-    - command: pnpm
-      args: [install, --lockfile-only]
+    - [pnpm, install, --lockfile-only]
 ```
 
 | Setting          | Meaning                                                                                                |
@@ -750,6 +751,10 @@ capture group, where the version is. A pattern must match once unless `every` is
 set, and `^` and `$` match at line boundaries. Only the version's own characters
 change, so formatting is kept.
 
+In `sync`, `replace_all` combines `pattern` and `every: true`. Each file must
+have a match. Use it with either `file` or `files`, and leave out `pointer`,
+`pattern` and `every`.
+
 Quality 3 rejects this section as an unknown key. Update `.quality-version`, CI,
 and local installations before you add it.
 
@@ -760,15 +765,13 @@ The optional `deploy` section configures [`quality deploy`](/deployments/).
 ```yaml
 deploy:
   shared: [brand]
-  ignore: ["**/*.test.ts"]
+  ignore:
+    - ["**/*.test.ts", "**/*.spec.ts"]
+    - docs
   targets:
     api:
       package: "@app/api"
-      steps:
-        - name: Deploy the Worker
-          command: wrangler
-          args: [deploy]
-          working_directory: apps/api
+      worker: apps/api
     web:
       package: "@app/web"
       inputs: [content]

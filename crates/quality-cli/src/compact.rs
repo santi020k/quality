@@ -7,7 +7,9 @@
 //!   the same as a step with only `run`.
 //! - A task may be `off` to set `enabled: false`. A tool may be the scalar `required`, `reported`, or `off`.
 //! - A release package `version` and each `sync` item may be a file path.
-//! - A deploy target may write `worker: <directory>` for a single `wrangler deploy` step.
+//! - A deploy target may write `worker: <directory>` for a single `wrangler deploy` step,
+//!   or `open_next: <directory>` for the OpenNext build and deploy steps. `true` runs
+//!   them at the repository root.
 
 use anyhow::{Result, bail};
 use yaml_serde::{Mapping, Value};
@@ -50,14 +52,15 @@ pub(crate) fn expand(value: &mut Value) -> Result<()> {
     if let Some(release) = root.get_mut(key("release")).and_then(Value::as_mapping_mut) {
         expand_release(release)?;
     }
-    if let Some(targets) = root
-        .get_mut(key("deploy"))
-        .and_then(Value::as_mapping_mut)
-        .and_then(|deploy| deploy.get_mut(key("targets")))
-        .and_then(Value::as_mapping_mut)
-    {
+    let Some(deploy) = root.get_mut("deploy").and_then(Value::as_mapping_mut) else {
+        return Ok(());
+    };
+    expand_paths(deploy, "shared")?;
+    expand_paths(deploy, "ignore")?;
+    if let Some(targets) = deploy.get_mut("targets").and_then(Value::as_mapping_mut) {
         for (id, target) in targets.iter_mut() {
             if let Some(target) = target.as_mapping_mut() {
+                expand_paths(target, "inputs")?;
                 expand_target(target, &format!("deploy target `{}`", name(id)))?;
             }
         }
@@ -122,6 +125,49 @@ fn expand_command(value: &mut Value, label: &str) -> Result<()> {
     Ok(())
 }
 
+/// One level of path groups is only a layout choice. Flatten before merging
+/// presets so matching, precedence and deployment history see the same list.
+fn expand_paths(fields: &mut Mapping, field: &str) -> Result<()> {
+    let Some(paths) = fields.get_mut(field).and_then(Value::as_sequence_mut) else {
+        return Ok(());
+    };
+    if !paths.iter().any(Value::is_sequence) {
+        return Ok(());
+    }
+    for item in std::mem::take(paths) {
+        if let Value::Sequence(group) = item {
+            if group.is_empty() || group.iter().any(|p| p.as_str().is_none_or(str::is_empty)) {
+                bail!("each group in `{field}` must contain one or more non-empty paths");
+            }
+            paths.extend(group);
+        } else {
+            paths.push(item);
+        }
+    }
+    Ok(())
+}
+
+fn expand_replace_all(item: &mut Value) -> Result<()> {
+    let Some(fields) = item.as_mapping_mut() else {
+        return Ok(());
+    };
+    let Some(pattern) = fields.shift_remove("replace_all") else {
+        return Ok(());
+    };
+    if pattern.as_str().is_none_or(str::is_empty) {
+        bail!("sync `replace_all` must be a non-empty pattern");
+    }
+    if ["pattern", "pointer", "every"]
+        .iter()
+        .any(|key| fields.contains_key(*key))
+    {
+        bail!("sync `replace_all` cannot be combined with `pattern`, `pointer` or `every`");
+    }
+    fields.insert(key("pattern"), pattern);
+    fields.insert(key("every"), Value::Bool(true));
+    Ok(())
+}
+
 fn expand_release(release: &mut Mapping) -> Result<()> {
     for field in ["before_publish", "after_version"] {
         if let Some(steps) = release.get_mut(key(field)) {
@@ -138,6 +184,7 @@ fn expand_release(release: &mut Mapping) -> Result<()> {
         let Some(package) = package.as_mapping_mut() else {
             continue;
         };
+        expand_paths(package, "paths")?;
         if let Some(version) = package.get_mut(key("version")) {
             expand_location(version);
         }
@@ -146,6 +193,7 @@ fn expand_release(release: &mut Mapping) -> Result<()> {
             .and_then(Value::as_sequence_mut)
         {
             for mut item in std::mem::take(sync) {
+                expand_replace_all(&mut item)?;
                 let files = item.as_mapping_mut().and_then(|m| m.shift_remove("files"));
                 if let Some(files) = files {
                     let Some(paths) = files.as_sequence().filter(|paths| !paths.is_empty()) else {
@@ -213,6 +261,9 @@ pub(crate) fn expand_target(target: &mut Mapping, label: &str) -> Result<()> {
             prefix(revision)?;
         }
     }
+    if target.contains_key("worker") && target.contains_key("open_next") {
+        bail!("{label} sets both `worker` and `open_next`; use one form");
+    }
     for mode in ["worker", "open_next"] {
         let Some(directory) = target.shift_remove(mode) else {
             continue;
@@ -220,8 +271,11 @@ pub(crate) fn expand_target(target: &mut Mapping, label: &str) -> Result<()> {
         if target.contains_key("steps") {
             bail!("{label} sets both `{mode}` and `steps`; use one form");
         }
-        let Some(directory) = directory.as_str().filter(|s| !s.is_empty()) else {
-            bail!("`{mode}` for {label} must be a directory such as apps/web");
+        // `true` runs the steps at the repository root, without a working directory.
+        let directory = match &directory {
+            Value::Bool(true) => None,
+            Value::String(path) if !path.is_empty() => Some(path.as_str()),
+            _ => bail!("`{mode}` for {label} must be `true` or a directory such as apps/web"),
         };
         let step = |name: &str, command: &str, args: &[&str]| {
             let mut fields = Mapping::new();
@@ -231,7 +285,9 @@ pub(crate) fn expand_target(target: &mut Mapping, label: &str) -> Result<()> {
                 key("args"),
                 Value::Sequence(args.iter().map(|s| string(s)).collect()),
             );
-            fields.insert(key("working_directory"), string(directory));
+            if let Some(directory) = directory {
+                fields.insert(key("working_directory"), string(directory));
+            }
             Value::Mapping(fields)
         };
         let deploy = "Deploy to Cloudflare Workers";
@@ -389,6 +445,64 @@ mod tests {
                 .contains("both `worker` and `steps`")
         );
         assert!(error("deploy:\n  targets:\n    web:\n      worker: ''\n").contains("directory"));
+    }
+
+    #[test]
+    fn true_runs_generated_deploy_steps_at_the_repository_root() {
+        same(
+            "deploy:\n  targets:\n    web:\n      package: web\n      worker: true\n",
+            "deploy:\n  targets:\n    web:\n      package: web\n      steps:\n        - name: Deploy to Cloudflare Workers\n          command: wrangler\n          args: [deploy]\n",
+        );
+        same(
+            "deploy:\n  targets:\n    web:\n      package: web\n      open_next: true\n",
+            "deploy:\n  targets:\n    web:\n      package: web\n      steps:\n        - name: Build the Worker with OpenNext\n          command: pnpm\n          args: [exec, opennextjs-cloudflare, build]\n        - name: Deploy to Cloudflare Workers\n          command: pnpm\n          args: [exec, opennextjs-cloudflare, deploy]\n",
+        );
+        same(
+            "deploy:\n  targets:\n    web:\n      open_next: apps/web\n",
+            "deploy:\n  targets:\n    web:\n      steps:\n        - name: Build the Worker with OpenNext\n          command: pnpm\n          args: [exec, opennextjs-cloudflare, build]\n          working_directory: apps/web\n        - name: Deploy to Cloudflare Workers\n          command: pnpm\n          args: [exec, opennextjs-cloudflare, deploy]\n          working_directory: apps/web\n",
+        );
+        for mode in ["worker", "open_next"] {
+            for invalid in ["false", "''", "1", "[apps/web]", "{dir: apps/web}", "~"] {
+                let message = error(&format!(
+                    "deploy:\n  targets:\n    web:\n      {mode}: {invalid}\n"
+                ));
+                assert!(message.contains("`true` or a directory"), "{message}");
+            }
+            assert!(
+                error(&format!(
+                    "deploy:\n  targets:\n    web:\n      {mode}: true\n      steps: []\n"
+                ))
+                .contains(&format!("both `{mode}` and `steps`"))
+            );
+        }
+        for (worker, open_next) in [("true", "true"), ("apps/web", "true"), ("true", "apps/web")] {
+            assert!(
+                error(&format!(
+                    "deploy:\n  targets:\n    web:\n      worker: {worker}\n      open_next: {open_next}\n"
+                ))
+                .contains("both `worker` and `open_next`")
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_groups_and_conflicting_sync_rules_are_rejected() {
+        for group in ["[]", "[1]", "['']", "[[nested]]"] {
+            let message = error(&format!("deploy: {{ignore: [{group}]}}"));
+            assert!(message.contains("group in `ignore`"), "{message}");
+        }
+        for rule in [
+            "replace_all: ''",
+            "replace_all: true",
+            "replace_all: v, pattern: p",
+            "replace_all: v, pointer: /version",
+            "replace_all: v, every: false",
+        ] {
+            let message = error(&format!(
+                "release:\n  packages:\n    app:\n      sync: [{{file: a.md, {rule}}}]"
+            ));
+            assert!(message.contains("replace_all"), "{message}");
+        }
     }
 
     #[test]

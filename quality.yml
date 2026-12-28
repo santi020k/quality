@@ -34,33 +34,20 @@ release:
           files: [crates/quality-cli/Cargo.toml, crates/quality-cli-alias/Cargo.toml]
         - pattern: "^quality = \\{ path = \"\\.\\./quality-cli\", version = \"={version}\" \\}$"
           file: crates/quality-cli-alias/Cargo.toml
-        - { pattern: "v{version}", every: true, file: README.md }
-        - { pattern: "(?:install\\.sh|sh -s --) v{version}", every: true, file: install.sh }
+        - { replace_all: "v{version}", file: README.md }
+        - { replace_all: "(?:install\\.sh|sh -s --) v{version}", file: install.sh }
         - { pattern: 'QUALITY_VERSION = "v{version}"', file: install.ps1 }
-        - { pattern: "--tag v{version}", every: true, file: apps/site/src/content/docs/commands.md }
-        - pattern: "v{version}"
-          every: true
+        - { replace_all: "--tag v{version}", file: apps/site/src/content/docs/commands.md }
+        - replace_all: "v{version}"
           files: [apps/site/src/content/docs/deployments.md, apps/site/src/content/docs/getting-started.md]
-        - pattern: "(?:quality@|version: |example `|--tag )v{version}"
-          every: true
+        - replace_all: "(?:quality@|version: |example `|--tag )v{version}"
           file: apps/site/src/content/docs/github-actions.md
-        - pattern: "v{version}"
-          every: true
-          file: apps/site/src/content/docs/migrating-to-faster-gates.md
+        - { replace_all: "v{version}", file: apps/site/src/content/docs/migrating-to-faster-gates.md }
       paths:
-        - crates/quality-cli
-        - crates/quality-cli-alias
-        - packages/action
-        - actions
-        - action.yml
-        - install.sh
-        - install.ps1
-        - npm
-        - scripts/npm-packages.mjs
-        - .github/workflows/reusable-pnpm-ci.yml
-        - .github/workflows/reusable-quality-review.yml
-        - .github/workflows/reusable-deploy-plan.yml
-        - .github/workflows/reusable-deploy.yml
+        - [crates/quality-cli, crates/quality-cli-alias, packages/action]
+        - [actions, action.yml, install.sh, install.ps1, npm, scripts/npm-packages.mjs]
+        - [.github/workflows/reusable-pnpm-ci.yml, .github/workflows/reusable-quality-review.yml]
+        - [.github/workflows/reusable-deploy-plan.yml, .github/workflows/reusable-deploy.yml]
       changelog: CHANGELOG.md
       tag: "v{version}"
       title: "Quality {version}"
@@ -75,20 +62,14 @@ deploy:
   # The site build reads none of these. Turbo lists the root files for the Rust CLI. The site
   # serves install.sh and install.ps1, so a change to them deploys it.
   ignore:
-    - Cargo.toml
-    - Cargo.lock
-    - crates/quality-cli-alias
-    - quality-impact.json
-    - apps/site/tests
-    - apps/site/playwright.config.ts
-    - apps/site/scripts/*.test.mjs
+    - [Cargo.toml, Cargo.lock, crates/quality-cli-alias, quality-impact.json]
+    - [apps/site/tests, apps/site/playwright.config.ts, apps/site/scripts/*.test.mjs]
   targets:
     site:
       package: "@quality/site"
       # Written just before the first step, so a restored build cannot serve an older revision.
       revision_file: apps/site/.astro-dist/release.json
-      steps:
-        - { name: Deploy to Cloudflare Workers, run: [wrangler, deploy] }
+      worker: true
       check:
         origin: https://quality.santi020k.com
         urls: [/, /getting-started/, /quality.schema.json, /install.sh, /install.ps1]

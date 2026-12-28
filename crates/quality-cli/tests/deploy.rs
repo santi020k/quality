@@ -1043,6 +1043,79 @@ fn migration_leaves_custom_marker_commands_untouched() {
 }
 
 #[test]
+fn compact_preview_writes_true_only_for_exact_generated_root_steps() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let wrangler = "        - name: Deploy to Cloudflare Workers\n          command: wrangler\n          args: [deploy]\n";
+    let build = "        - name: Build the Worker with OpenNext\n          command: pnpm\n          args: [exec, opennextjs-cloudflare, build]\n";
+    let ship = "        - name: Deploy to Cloudflare Workers\n          command: pnpm\n          args: [exec, opennextjs-cloudflare, deploy]\n";
+    let target = |id: &str, steps: &str| {
+        format!(
+            "    {id}:\n      inputs: [{id}]\n      steps:\n{steps}      revision_file: {id}/release.json\n"
+        )
+    };
+    let original = [
+        "version: 1\ndeploy:\n  targets:\n".to_owned(),
+        target("root", wrangler),
+        target("next", &format!("{build}{ship}")),
+        target(
+            "folder",
+            &format!("{wrangler}          working_directory: apps/web\n"),
+        ),
+        // Near misses keep every step and option.
+        target(
+            "unnamed",
+            "        - command: wrangler\n          args: [deploy]\n",
+        ),
+        target(
+            "renamed",
+            &wrangler.replace("Cloudflare Workers", "Workers"),
+        ),
+        target("extra", &format!("{wrangler}{wrangler}")),
+        target("swapped", &format!("{ship}{build}")),
+        target(
+            "partial",
+            &format!("{build}{ship}          working_directory: apps/web\n"),
+        ),
+    ]
+    .concat();
+    write(root, "quality.yml", &original);
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let short = preview();
+    let preview_yaml: Value = yaml_serde::from_str(&short).unwrap();
+    let targets = &preview_yaml["deploy"]["targets"];
+    assert_eq!(targets["root"]["worker"], true);
+    assert_eq!(targets["next"]["open_next"], true);
+    assert_eq!(targets["folder"]["worker"], "apps/web");
+    for id in ["unnamed", "renamed", "extra", "swapped", "partial"] {
+        assert!(
+            targets[id]["steps"].is_array(),
+            "{id} lost steps in {short}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("quality.yml")).unwrap(),
+        original
+    );
+    write(root, "quality.yml", &short);
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}
+
+#[test]
 fn compact_deploy_syntax_preserves_the_plan_and_detects_changed_arguments() {
     let repository = fixture();
     let root = repository.path();

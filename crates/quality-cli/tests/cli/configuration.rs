@@ -698,3 +698,71 @@ fn compact_commands_replace_inherited_arguments_even_when_empty() {
     assert!(!lint.to_string().contains("pnpm"));
     assert!(lint["args"].is_null() || lint["args"] == serde_json::json!([]));
 }
+
+#[test]
+fn grouped_release_and_deploy_paths_keep_order_and_sync_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quality.yml");
+    let original = r#"version: 1
+release:
+  packages:
+    app:
+      version: package.json
+      paths: [src, [a, b], [c, d], assets]
+      sync:
+        - {file: a.md, pattern: 'v{version}', every: true}
+        - {file: b.md, replace_all: 'v{version}'}
+        - {file: c.md, pattern: 'v{version}'}
+deploy:
+  shared: [[theme, fonts], icons]
+  ignore: [docs, ['**/*.test.ts', '**/*.spec.ts']]
+  targets:
+    app:
+      inputs: [[src, assets], public]
+      steps: [[make, publish]]
+"#;
+    fs::write(&path, original).unwrap();
+    let run = |args: &[&str]| {
+        let result = quality(dir.path(), args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let policy: serde_json::Value = serde_json::from_str(&before).unwrap();
+    let release = &policy["config"]["release"]["packages"]["app"];
+    assert_eq!(
+        release["paths"],
+        serde_json::json!(["src", "a", "b", "c", "d", "assets"])
+    );
+    let deploy = &policy["config"]["deploy"];
+    assert_eq!(
+        deploy["shared"],
+        serde_json::json!(["theme", "fonts", "icons"])
+    );
+    assert_eq!(
+        deploy["ignore"],
+        serde_json::json!(["docs", "**/*.test.ts", "**/*.spec.ts"])
+    );
+    assert_eq!(
+        deploy["targets"]["app"]["inputs"],
+        serde_json::json!(["src", "assets", "public"])
+    );
+    let short = preview();
+    assert!(
+        short.contains("replace_all:") && short.contains("files: [a.md, b.md]"),
+        "{short}"
+    );
+    assert!(
+        short.contains("pattern:") && short.contains("file: c.md"),
+        "{short}"
+    );
+    fs::write(path, &short).unwrap();
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}

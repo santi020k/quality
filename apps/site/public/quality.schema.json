@@ -231,6 +231,15 @@
         "type": "string"
       }
     },
+    "pathList": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "type": "string", "minLength": 1 },
+          { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+        ]
+      }
+    },
     "extensions": {
       "type": "array",
       "items": {
@@ -773,6 +782,17 @@
               { "$ref": "#/$defs/versionLocation" },
               {
                 "type": "object",
+                "additionalProperties": false,
+                "required": ["replace_all"],
+                "oneOf": [{ "required": ["file"] }, { "required": ["files"] }],
+                "properties": {
+                  "replace_all": { "type": "string", "minLength": 1 },
+                  "file": { "$ref": "#/$defs/locationFields/properties/file" },
+                  "files": { "$ref": "#/$defs/locationFields/properties/files" }
+                }
+              },
+              {
+                "type": "object",
                 "$ref": "#/$defs/locationFields",
                 "required": ["files"],
                 "not": { "required": ["file"] }
@@ -782,11 +802,7 @@
           "description": "Other places that must carry the same version."
         },
         "paths": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
+          "$ref": "#/$defs/pathList",
           "description": "Files and directories the package owns. Defaults to the version file's directory."
         },
         "changelog": {
@@ -940,11 +956,11 @@
       "properties": {
         "shared": {
           "description": "Files, directories, or glob patterns that affect every target, beyond the manifests, lockfiles, and Turbo settings that always do.",
-          "$ref": "#/$defs/stringArray"
+          "$ref": "#/$defs/pathList"
         },
         "ignore": {
           "description": "Files, directories, or glob patterns that never cause a deployment, even inside a package.",
-          "$ref": "#/$defs/stringArray"
+          "$ref": "#/$defs/pathList"
         },
         "targets": {
           "type": "object",
@@ -1004,7 +1020,7 @@
         },
         "inputs": {
           "description": "More files, directories, or glob patterns that this target is made from.",
-          "$ref": "#/$defs/stringArray"
+          "$ref": "#/$defs/pathList"
         },
         "after": {
           "description": "Targets that must finish first when they are deployed in the same run.",
@@ -1034,11 +1050,13 @@
           "description": "Write revision_file immediately before this one-based deployment step."
         },
         "open_next": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Directory for pnpm exec opennextjs-cloudflare build and deploy."
+          "oneOf": [{ "type": "string", "minLength": 1 }, { "const": true }],
+          "description": "Directory for pnpm exec opennextjs-cloudflare build and deploy, or true for the repository root."
         },
-        "worker": { "type": "string", "minLength": 1, "description": "Directory for a single wrangler deploy step." },
+        "worker": {
+          "oneOf": [{ "type": "string", "minLength": 1 }, { "const": true }],
+          "description": "Directory for a single wrangler deploy step, or true for the repository root."
+        },
         "steps": {
           "type": "array",
           "items": {

@@ -29,6 +29,11 @@ test("the configuration schema accepts documented deploy sections", () => {
     { targets: { web: { package: "a", check, external_revision: true } } },
     { targets: { web: { package: "a", revision_file: "dist/release.json", steps } } },
     { targets: { web: { package: "a", revision_file: "dist/release.json", revision_before_step: 1, steps } } },
+    { targets: { web: { package: "a", worker: "apps/web" } } },
+    { targets: { web: { package: "a", worker: true } } },
+    { targets: { web: { package: "a", open_next: "apps/web" } } },
+    { targets: { web: { package: "a", open_next: true } } },
+    { targets: { docs: { inputs: ["manual"], worker: true } } },
     {
       shared: ["brand"],
       ignore: ["**/*.test.ts"],
@@ -66,6 +71,15 @@ test("the configuration schema rejects invalid deploy sections", () => {
     { targets: { web: { package: "a", unknown: true } } },
     { targets: { web: { package: "a", revision_file: "dist/release.txt" } } },
     { targets: { web: { package: "a", revision_before_step: 1 } } },
+    ...["worker", "open_next"].flatMap((mode) =>
+      [false, "", 1, null, ["apps/web"], { directory: "apps/web" }].map((value) => ({
+        targets: { web: { package: "a", [mode]: value } },
+      })),
+    ),
+    { targets: { web: { package: "a", worker: true, steps } } },
+    { targets: { web: { package: "a", open_next: true, steps } } },
+    { targets: { web: { package: "a", worker: true, open_next: true } } },
+    { targets: { web: { package: "a", worker: "apps/web", open_next: true } } },
   ]) {
     assert.equal(validateConfig({ version: 1, deploy }), false, JSON.stringify(deploy));
   }

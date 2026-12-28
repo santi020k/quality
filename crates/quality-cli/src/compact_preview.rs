@@ -57,6 +57,13 @@ fn group_locations(items: &mut Vec<Value>) {
     for mut item in std::mem::take(items) {
         location(&mut item);
         if let Some(map) = item.as_mapping_mut()
+            && map.get("every") == Some(&Value::Bool(true))
+            && let Some(pattern) = map.shift_remove("pattern")
+        {
+            map.shift_remove("every");
+            map.insert("replace_all".into(), pattern);
+        }
+        if let Some(map) = item.as_mapping_mut()
             && let Some(file) = map.shift_remove("file")
         {
             if let Some(previous) = groups.last_mut().and_then(Value::as_mapping_mut)
@@ -124,6 +131,34 @@ fn shorten_check(check: &mut Value) {
     *check = Value::Mapping(short);
 }
 
+// Only use a generated workflow when every step and option matches. Put the
+// shortcut last, where expanding it will insert the steps on the next preview.
+fn generated_steps(target: &mut Value) -> Result<()> {
+    let Some(map) = target.as_mapping_mut() else {
+        return Ok(());
+    };
+    let Some(steps) = map.get("steps").and_then(Value::as_sequence) else {
+        return Ok(());
+    };
+    let mode = match steps.len() {
+        1 => "worker",
+        2 => "open_next",
+        _ => return Ok(()),
+    };
+    let directory = match steps[0].get("working_directory") {
+        None => Value::Bool(true),
+        Some(Value::String(path)) if !path.is_empty() => Value::String(path.clone()),
+        _ => return Ok(()),
+    };
+    let mut example = yaml_serde::Mapping::from_iter([(Value::from(mode), directory.clone())]);
+    crate::compact::expand_target(&mut example, "preview")?;
+    if example.get("steps") == map.get("steps") {
+        map.shift_remove("steps");
+        map.insert(mode.into(), directory);
+    }
+    Ok(())
+}
+
 pub(crate) fn render(mut policy: Value, base: &Value) -> Result<String> {
     for (_, tool) in entries(policy.get_mut("tools")) {
         for mode in ["required", "reported", "off"] {
@@ -185,22 +220,7 @@ pub(crate) fn render(mut policy: Value, base: &Value) -> Result<String> {
         if let Some(check) = target.get_mut("check") {
             shorten_check(check);
         }
-        if let Some(directory) = target["steps"][0]["working_directory"].as_str() {
-            let mut example = yaml_serde::Mapping::new();
-            let mode = if target["steps"].as_sequence().is_some_and(|s| s.len() == 2) {
-                "open_next"
-            } else {
-                "worker"
-            };
-            example.insert(mode.into(), directory.into());
-            crate::compact::expand_target(&mut example, "preview")?;
-            if example.get("steps") == target.get("steps") {
-                target[mode] = directory.into();
-                if let Some(map) = target.as_mapping_mut() {
-                    map.shift_remove("steps");
-                }
-            }
-        }
+        generated_steps(target)?;
         steps(target.get_mut("steps"));
     }
     Ok(format!("{}\n", block(&policy, 0)?))
