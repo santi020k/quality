@@ -49,7 +49,7 @@ The check compares each tool's version with the recommended one. It reads:
 - `.quality-version` and the local `@santi020k/quality` dependency, when present.
   Both count, so a current pin cannot hide an older installed CLI.
 - Actions, reusable workflows, and installers in `.github/workflows`. An Action pinned
-  to a commit takes its version from the comment beside it, such as `# v4.0.0`.
+  to a commit takes its version from the comment beside it, such as `# v5.0.0`.
 
 Tilde's version comes from the `@santi020k/tilde` package, or from its Action or installer
 in a workflow. Where only
@@ -123,7 +123,7 @@ Quality release first, then run the command in each repository. It changes:
 - `.quality-version`.
 - Actions, reusable workflows, and their Quality version inputs in `.github/workflows` and
   `.github/actions`. An Action pinned to a commit gets the commit of the new release and a
-  new comment. A moving tag such as `v4` stays a moving tag.
+  new comment. A moving tag such as `v5` stays a moving tag.
 
 It keeps comments and formatting, never lowers a `newer` version, and leaves
 [exceptions](#require-tools-and-preserve-a-frozen-application) alone. It does not install

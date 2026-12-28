@@ -38,6 +38,13 @@ also works with your existing tools.
 
 [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 
+## Upgrading from Quality 4
+
+Before changing `.quality-version`, run `quality migrate --dry-run` with the
+Quality 5 binary from your repository root. The [migration audit](docs/migrate.md)
+reads local files without changing them. Follow the [Quality 5 upgrade guide](apps/site/src/content/docs/upgrading-to-quality-5.md)
+to update your configuration, workflow pins and Git hooks.
+
 ## GitHub Action
 
 ```yaml
