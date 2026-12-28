@@ -901,3 +901,41 @@ fn stack_update_writes_through_a_link_inside_the_repository_only() {
         assert_eq!(fs::read_to_string(&target).unwrap(), manifest("0.1.0"));
     }
 }
+
+#[test]
+fn stack_checks_and_updates_exact_readiness_versions_beside_a_current_pin() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let version = env!("CARGO_PKG_VERSION");
+    fs::write(root.join(".quality-version"), version).unwrap();
+    fs::write(root.join("quality.yml"), "version: 1\n").unwrap();
+    let path = root.join("quality-readiness.json");
+    let original = r#"[
+  {"tools":[{"name":"quality","version":"1.0.0","compare":"exact"}]},
+  {"tools":[{"name":"quality","version":"1.0.0","compare":"major"}]},
+  {"tools":[{"name":"node","version":"1.0.0","compare":"exact"}]}
+]
+"#;
+    fs::write(&path, original).unwrap();
+    let (code, report) = stack_report(root);
+    assert_eq!(code, Some(1));
+    let tool = stack_tool(&report, "quality");
+    assert_eq!(tool["status"], "outdated");
+    assert!(tool["found"].as_array().unwrap().iter().any(|entry| {
+        entry["source"] == "quality-readiness.json" && entry["version"] == "1.0.0"
+    }));
+
+    let (code, preview) = update(root, &["quality", "--dry-run"]);
+    assert_eq!(code, Some(0), "{preview}");
+    assert!(preview.contains("quality-readiness.json"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    let (code, result) = update(root, &["quality"]);
+    assert_eq!(code, Some(0), "{result}");
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        original.replacen("1.0.0", version, 1)
+    );
+    let (_, report) = stack_report(root);
+    assert_eq!(stack_tool(&report, "quality")["status"], "current");
+}

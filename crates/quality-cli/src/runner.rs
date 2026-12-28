@@ -155,7 +155,53 @@ pub struct RunReport {
     #[serde(default)]
     pub duration_ms: u128,
     #[serde(skip)]
-    pub execution: ExecutionSettings,
+    pub execution: RunExecution,
+}
+
+/// How a run executed, kept out of every serialized report.
+#[derive(Clone, Debug, Default)]
+pub struct RunExecution {
+    pub settings: ExecutionSettings,
+    // A focused rerun selects all invocations of an adapter together.
+    prerequisites: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl RunExecution {
+    pub fn rerun_adapters<'a>(&'a self, adapter: &'a str) -> Vec<&'a str> {
+        let mut pending = vec![adapter];
+        let mut adapters = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if adapters.insert(id)
+                && let Some(required) = self.prerequisites.get(id)
+            {
+                pending.extend(required.iter().map(String::as_str));
+            }
+        }
+        adapters.into_iter().collect()
+    }
+}
+
+/// The adapter ID that `--only` and `--exclude` select for an invocation.
+pub(crate) fn adapter_id(invocation: &str) -> &str {
+    invocation.split('@').next().unwrap_or(invocation)
+}
+
+// Only include edges the runner actually scheduled. An explicitly
+// excluded prerequisite stays excluded in the suggested command.
+fn prerequisite_graph(invocations: &[Invocation]) -> BTreeMap<String, BTreeSet<String>> {
+    let present: BTreeSet<&str> = invocations.iter().map(|item| item.id.as_str()).collect();
+    let mut graph = BTreeMap::<String, BTreeSet<String>>::new();
+    for item in invocations {
+        for dependency in &item.depends_on {
+            if present.contains(dependency.as_str()) {
+                graph
+                    .entry(adapter_id(&item.id).to_owned())
+                    .or_default()
+                    .insert(adapter_id(dependency).to_owned());
+            }
+        }
+    }
+    graph
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -203,7 +249,10 @@ impl RunReport {
             skipped: Vec::new(),
             unchanged: Vec::new(),
             duration_ms: 0,
-            execution,
+            execution: RunExecution {
+                settings: execution,
+                prerequisites: BTreeMap::new(),
+            },
         };
         report.refresh_summary();
         report
@@ -654,8 +703,10 @@ pub fn execute(
     let cache = cache_directory
         .filter(|_| matches!(operation, Operation::Check))
         .map(|directory| TaskCache::new(&project.root, directory));
+    let prerequisites = prerequisite_graph(&invocations);
     let execution = run_invocations(&project.root, invocations, failures, settings, cache);
     let mut report = RunReport::new(execution.results, scope, settings);
+    report.execution.prerequisites = prerequisites;
     report.skipped = execution.skipped;
     report.unchanged = unchanged;
     report.duration_ms = started.elapsed().as_millis();
