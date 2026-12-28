@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json
 version: 1
+extends: "@santi020k/way@1"
 profile: strict
 stack:
   required: [quality, pawl, commitprompt, tilde, astro-doctor, og]
@@ -70,8 +71,6 @@ deploy:
       check: [/, /getting-started/, /quality.schema.json, /install.sh, /install.ps1]
 hooks:
   pre-commit: [{ uses: pawl-changed }]
-  commit-msg: [{ uses: commit-check }]
-  pre-pull: [{ uses: whitespace-check }]
   pre-push:
     - name: Check tool versions
       run: [cargo, run, --locked, --quiet, --package, quality, --, stack, check]
