@@ -615,8 +615,15 @@ jobs:
                 echo "::error::Could not read the npm dist-tags of @santi020k/quality, so nothing is published. Run the failed jobs again."
                 exit 1
               fi
+              # npm 12 wraps the dist-tags object in a one-element array; older npm prints it bare.
+              # Anything else, such as several objects, is ambiguous and stops the release.
               if ! latest=$(jq -ser '
-                select(length == 1) | .[0].latest | strings |
+                if length != 1 then error("expected one dist-tags answer") else .[0] end |
+                if type == "array" then
+                  if length == 1 then .[0] else error("expected one dist-tags object") end
+                else . end |
+                if type == "object" then .latest else error("expected a dist-tags object") end |
+                strings |
                 select(test("^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"))
               ' <<< "$tags"); then
                 echo "::error::npm did not name a stable latest version of @santi020k/quality, so nothing is published."
