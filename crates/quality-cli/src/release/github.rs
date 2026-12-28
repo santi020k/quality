@@ -1351,17 +1351,14 @@ pub fn promote(root: &Path, config: &ReleaseConfig, only: &[String]) -> Result<(
         if let Some(tag) = target.tag.as_ref().filter(|_| target.can_promote(config)) {
             if only.is_empty() {
                 let tagged = github.tag_commit(tag)?.filter(|tagged| *tagged != commit);
-                if let Some(tagged) = tagged {
-                    if github
+                if let Some(tagged) = tagged
+                    && github
                         .versions_at(config, name, &tagged)?
                         .contains(&version)
-                    {
-                        eprintln!(
-                            "{tag} was released from an earlier commit and is left as it is."
-                        );
-                        earlier.push(tag.clone());
-                        continue;
-                    }
+                {
+                    eprintln!("{tag} was released from an earlier commit and is left as it is.");
+                    earlier.push(tag.clone());
+                    continue;
                 }
             }
             promoted = true;

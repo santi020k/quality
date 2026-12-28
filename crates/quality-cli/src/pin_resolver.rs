@@ -169,15 +169,15 @@ pub fn resolve(root: &Path, required: &str, settings: &Settings) -> Result<Resol
         return Ok(Resolution::Delegate(candidate));
     }
     let mut notes = Vec::new();
-    if settings.mode == Mode::Auto {
-        if let Some(candidate) = local(root, required, settings, &mut notes) {
-            return Ok(Resolution::Delegate(candidate));
-        }
+    if settings.mode == Mode::Auto
+        && let Some(candidate) = local(root, required, settings, &mut notes)
+    {
+        return Ok(Resolution::Delegate(candidate));
     }
-    if let Some(home) = &settings.home {
-        if let Some(candidate) = cached(home, root, required, settings, &mut notes) {
-            return Ok(Resolution::Delegate(candidate));
-        }
+    if let Some(home) = &settings.home
+        && let Some(candidate) = cached(home, root, required, settings, &mut notes)
+    {
+        return Ok(Resolution::Delegate(candidate));
     }
     Ok(Resolution::Unavailable(notes))
 }

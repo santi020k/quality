@@ -638,14 +638,13 @@ pub fn execute(
     };
     // Adapter caches are written during fixes too, so the directory must ignore
     // itself before any tool creates files in it.
-    if let Some(directory) = &cache_directory {
-        if invocations.iter().any(uses_cache_directory) {
-            if let Err(error) = crate::cache::prepare_directory(directory) {
-                crate::progress::note(&format!(
-                    "Warning: could not prepare the quality cache: {error:#}"
-                ));
-            }
-        }
+    if let Some(directory) = &cache_directory
+        && invocations.iter().any(uses_cache_directory)
+        && let Err(error) = crate::cache::prepare_directory(directory)
+    {
+        crate::progress::note(&format!(
+            "Warning: could not prepare the quality cache: {error:#}"
+        ));
     }
     let cache = cache_directory
         .filter(|_| matches!(operation, Operation::Check))
@@ -1698,12 +1697,12 @@ fn run_one_with_readers(
                 Ok(status) => status,
                 Err(error) => return execution_error(invocation, command_display, started, error),
             };
-            if status.success() {
-                if let Some(file) = invocation.outputs.iter().find(|f| !root.join(f).is_file()) {
-                    let error =
-                        io::Error::other(format!("Build did not produce declared output `{file}`"));
-                    return execution_error(invocation, command_display, started, error);
-                }
+            if status.success()
+                && let Some(file) = invocation.outputs.iter().find(|f| !root.join(f).is_file())
+            {
+                let error =
+                    io::Error::other(format!("Build did not produce declared output `{file}`"));
+                return execution_error(invocation, command_display, started, error);
             }
             let stdout_text = String::from_utf8_lossy(&stdout.bytes);
             let stderr_text = String::from_utf8_lossy(&stderr.bytes);

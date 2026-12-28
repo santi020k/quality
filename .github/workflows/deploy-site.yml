@@ -87,7 +87,7 @@ jobs:
           test "$(target/debug/quality --version)" = "quality ${TAG#v}"
       # Later main revisions may require behavior missing from the last release.
       - id: toolchain
-        uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         if: steps.release.outputs.eligible == 'true' && steps.release.outputs.reuse_cli != 'true'
       # Like release.yml: the key names the toolchain and the lockfile, an older lockfile's
       # dependencies seed a new key, and only dependencies are saved.

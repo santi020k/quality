@@ -616,16 +616,15 @@ pub fn check_recovery(root: &Path, before: &[u8]) {
             );
         }
     }
-    if let Some(stashes) = hook_git(root, &["stash", "list", "--format=%H %s"]) {
-        if let Some((id, _)) = String::from_utf8_lossy(&stashes)
+    if let Some(stashes) = hook_git(root, &["stash", "list", "--format=%H %s"])
+        && let Some((id, _)) = String::from_utf8_lossy(&stashes)
             .lines()
             .filter(|l| l.contains("lint-staged automatic backup"))
             .find_map(|l| l.split_once(' '))
-        {
-            eprintln!(
-                "quality: inspect candidate `git stash show -p {id}`. Only for a matching backup, restore in a clean checkout with `git stash apply --index {id}`."
-            );
-        }
+    {
+        eprintln!(
+            "quality: inspect candidate `git stash show -p {id}`. Only for a matching backup, restore in a clean checkout with `git stash apply --index {id}`."
+        );
     }
 }
 

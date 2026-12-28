@@ -86,15 +86,15 @@ fn validate(value: &Value, schema: &Value, root: &Value, at: &str) -> Result<(),
             return Err(format!("{at}: matches {matched} of the oneOf schemas"));
         }
     }
-    if let Some(expected) = schema.get("const") {
-        if value != expected {
-            return Err(format!("{at}: {value} is not {expected}"));
-        }
+    if let Some(expected) = schema.get("const")
+        && value != expected
+    {
+        return Err(format!("{at}: {value} is not {expected}"));
     }
-    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
-        if !values.contains(value) {
-            return Err(format!("{at}: {value} is not one of {values:?}"));
-        }
+    if let Some(values) = schema.get("enum").and_then(Value::as_array)
+        && !values.contains(value)
+    {
+        return Err(format!("{at}: {value} is not one of {values:?}"));
     }
     if let Some(kind) = schema.get("type") {
         let kinds: Vec<&Value> = kind
@@ -117,18 +117,16 @@ fn validate(value: &Value, schema: &Value, root: &Value, at: &str) -> Result<(),
     if let (Some(text), Some(pattern)) = (
         value.as_str(),
         schema.get("pattern").and_then(Value::as_str),
-    ) {
-        if !regex::Regex::new(pattern).unwrap().is_match(text) {
-            return Err(format!("{at}: `{text}` does not match {pattern}"));
-        }
+    ) && !regex::Regex::new(pattern).unwrap().is_match(text)
+    {
+        return Err(format!("{at}: `{text}` does not match {pattern}"));
     }
     if let (Some(number), Some(minimum)) = (
         value.as_f64(),
         schema.get("minimum").and_then(Value::as_f64),
-    ) {
-        if number < minimum {
-            return Err(format!("{at}: {number} is below {minimum}"));
-        }
+    ) && number < minimum
+    {
+        return Err(format!("{at}: {number} is below {minimum}"));
     }
     if let Some(object) = value.as_object() {
         for key in schema
@@ -154,10 +152,10 @@ fn validate(value: &Value, schema: &Value, root: &Value, at: &str) -> Result<(),
         }
     }
     if let Some(items) = value.as_array() {
-        if let Some(minimum) = schema.get("minItems").and_then(Value::as_u64) {
-            if (items.len() as u64) < minimum {
-                return Err(format!("{at}: fewer than {minimum} items"));
-            }
+        if let Some(minimum) = schema.get("minItems").and_then(Value::as_u64)
+            && (items.len() as u64) < minimum
+        {
+            return Err(format!("{at}: fewer than {minimum} items"));
         }
         if let Some(item) = schema.get("items") {
             for (index, child) in items.iter().enumerate() {

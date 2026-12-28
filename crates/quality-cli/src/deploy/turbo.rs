@@ -170,11 +170,9 @@ fn outside_strings(text: &str, skip: impl Fn(&str) -> Option<usize>) -> String {
     let mut rest = text;
     let mut quoted = false;
     while let Some(next) = rest.chars().next() {
-        if !quoted {
-            if let Some(length) = skip(rest) {
-                rest = &rest[length..];
-                continue;
-            }
+        if !quoted && let Some(length) = skip(rest) {
+            rest = &rest[length..];
+            continue;
         }
         let mut length = next.len_utf8();
         if next == '"' {
