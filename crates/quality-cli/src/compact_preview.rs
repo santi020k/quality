@@ -239,6 +239,45 @@ fn inline(value: &Value) -> Result<Option<String>> {
     }
 }
 
+// Wrap a long list of strings, such as paths, over rows of the flow list instead
+// of writing one entry per line. Continuation rows sit two columns deeper than
+// the key. Entries keep their order and are never split, so a list with an entry
+// that cannot fit on a row, or one that would not save lines, stays a block.
+fn wrapped(key: &str, items: &[Value], indent: usize) -> Result<Option<String>> {
+    if items.len() < 2
+        || !items
+            .iter()
+            .all(|item| item.as_str().is_some_and(|s| !s.contains('\n')))
+    {
+        return Ok(None);
+    }
+    let pad = " ".repeat(indent + 2);
+    // The caller indents the first row; continuation rows carry their padding.
+    let mut rows = Vec::new();
+    let mut row = format!("{key}: [");
+    // `start` is the column of the row's first character. Every row ends with a
+    // comma or the closing bracket, hence the strict comparisons.
+    let mut start = indent;
+    for (index, item) in items.iter().enumerate() {
+        let part = scalar(item)?;
+        if index > 0 && start + row.len() + 2 + part.len() < WIDTH {
+            row.push_str(", ");
+        } else if index > 0 {
+            row.push(',');
+            rows.push(std::mem::replace(&mut row, pad.clone()));
+            start = 0;
+        }
+        if start + row.len() + part.len() >= WIDTH {
+            return Ok(None);
+        }
+        row.push_str(&part);
+    }
+    row.push(']');
+    rows.push(row);
+    // A block list needs one line for the key and one for each entry.
+    Ok((rows.len() <= items.len()).then(|| rows.join("\n")))
+}
+
 fn block(value: &Value, indent: usize) -> Result<String> {
     let pad = " ".repeat(indent);
     let mut lines = Vec::new();
@@ -253,6 +292,10 @@ fn block(value: &Value, indent: usize) -> Result<String> {
                     || child.as_mapping().is_some_and(|m| m.is_empty()))
             {
                 lines.push(format!("{key}: {short}"));
+            } else if let Some(items) = child.as_sequence()
+                && let Some(rows) = wrapped(&key, items, indent)?
+            {
+                lines.push(rows);
             } else {
                 lines.push(format!("{key}:\n{pad}  {}", block(child, indent + 2)?));
             }

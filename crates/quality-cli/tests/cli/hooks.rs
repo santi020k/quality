@@ -1160,3 +1160,51 @@ fn hooks_run_under_a_newer_cli_than_the_pin() {
     let output = quality(temp.path(), &["doctor"]);
     assert!(!output.status.success());
 }
+
+#[test]
+fn compact_hook_presets_preserve_arguments_parsers_and_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("quality.yml");
+    let text = r#"version: 1
+hooks:
+  pre-commit:
+    - name: Check changed files with Pawl
+      parser: pawl-json
+      run: [pnpm, --silent, exec, pawl, check, --changed, --ci, --format, json]
+      working_directory: web
+    - {name: Other parser, run: [pnpm, --silent, exec, pawl, check, --changed, --ci, --format, json]}
+  commit-msg:
+    - {name: Validate commit message, pass_hook_args: true, run: [quality, commit, check]}
+    - {name: No forwarding, run: [quality, commit, check]}
+  pre-pull:
+    steps:
+      - name: Check local edits for whitespace errors
+        command: git
+        args: [diff, --check, HEAD, --]
+"#;
+    fs::write(&path, text).unwrap();
+    let run = |args: &[&str]| {
+        let result = quality(root, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let before = run(&["config", "show"]);
+    let preview = run(&["config", "simplify", "--compact"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    for preset in ["pawl-changed", "commit-check", "whitespace-check"] {
+        assert_eq!(
+            preview.matches(&format!("uses: {preset}")).count(),
+            1,
+            "{preview}"
+        );
+    }
+    assert!(preview.contains("working_directory: web"));
+    fs::write(path, &preview).unwrap();
+    assert_eq!(run(&["config", "show"]), before);
+    assert_eq!(run(&["config", "simplify", "--compact"]), preview);
+}

@@ -81,6 +81,12 @@ tasks:
   verify: [pnpm, run, verify]
   auto-cargo-test: off
 hooks:
+  pre-commit:
+    - uses: pawl-changed
+  commit-msg:
+    - uses: commit-check
+  pre-pull:
+    - uses: whitespace-check
   pre-push:
     - uses: frozen-lockfile
     - [pnpm, run, verify]
@@ -115,6 +121,10 @@ deploy:
   keeps other settings inherited from a preset.
 - `required` enables a tool and requires it. `reported` also sets `check: false`.
   Use it when a task already runs that analyzer. `off` sets `enabled: false`.
+- `pawl-changed` runs Pawl on changed files and reads its JSON diagnostics.
+  `commit-check` passes Git’s message file to `quality commit check`.
+  `whitespace-check` runs `git diff --check HEAD --` before a pull.
+  Set `name`, `working_directory` or other overrides beside `uses`.
 - A hook may list its steps directly. Keep the `steps` key when the hook
   has other settings, such as `expose_push_range`.
 - A version or sync path means `{file: path}`. Keep the long form for custom

@@ -303,7 +303,7 @@
         "uses": {
           "description": "Start from a shared hook step preset. Fields written beside it replace the preset's values.",
           "type": "string",
-          "enum": ["frozen-lockfile", "stack-check", "actionlint"]
+          "enum": ["frozen-lockfile", "stack-check", "actionlint", "pawl-changed", "commit-check", "whitespace-check"]
         },
         "name": {
           "type": ["string", "null"]

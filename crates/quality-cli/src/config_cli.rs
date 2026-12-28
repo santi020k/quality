@@ -79,15 +79,15 @@ fn simplify(root: &Path, requested: Option<&str>, compact: bool) -> Result<()> {
     let path = root.join("quality.yml");
     let text = fs::read_to_string(&path)
         .with_context(|| format!("could not read {}", display_path(&path)))?;
-    let expected = meaning(
-        Config::from_text(&text, &path)
-            .context("quality.yml must load before it can be simplified")?,
-    )?;
+    let original = Config::from_text(&text, &path)
+        .context("quality.yml must load before it can be simplified")?;
     // Reuse the existing comment-aware migration for Pawl, Astro Doctor, OG and hooks.
-    let text = crate::ecosystem_presets::migrate_text(&text, &path)?.text;
+    let migration = crate::ecosystem_presets::migrate_text(&text, &path)?;
+    let text = migration.text;
     let mut local: Value = yaml_serde::from_str(&text).context("invalid YAML in quality.yml")?;
     if compact {
         crate::compact::expand(&mut local)?;
+        crate::ecosystem_presets::shorten_hooks(&mut local, &original, migration.skipped);
     }
     anyhow::ensure!(
         local.is_mapping(),
@@ -137,6 +137,7 @@ fn simplify(root: &Path, requested: Option<&str>, compact: bool) -> Result<()> {
             yaml_serde::to_string(&candidate).context("could not serialize configuration")?
         ))
     };
+    let expected = meaning(original)?;
     let actual = meaning(
         Config::from_text(&candidate, &path)
             .with_context(|| format!("`{reference}` is not compatible with quality.yml"))?,

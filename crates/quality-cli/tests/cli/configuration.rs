@@ -536,6 +536,119 @@ deploy:
 }
 
 #[test]
+fn compact_wraps_long_path_lists_in_order_and_keeps_unbreakable_lists_as_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("quality.yml");
+    let paths = (1..=14)
+        .map(|n| format!("      - packages/library-{n:02}/src/**"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let long = format!("apps/{}/dist/**", "generated-".repeat(10));
+    let original = format!(
+        r#"version: 1
+tasks:
+  verify:
+    command: make
+    args:
+      - verify
+      - 'true'
+      - '1'
+      - ''
+      - 'a,b'
+      - '#comment'
+      - 'key:'
+      - '$HOME'
+    inputs:
+      - src/z/**
+      - src/a/**
+      - docs/**/*.md
+      - scripts/**/*.mjs
+      - package.json
+      - pnpm-lock.yaml
+      - tsconfig.json
+release:
+  repository: example/project
+  packages:
+    web:
+      version: {{file: package.json}}
+      paths:
+{paths}
+deploy:
+  shared: [turbo.json, pnpm-workspace.yaml]
+  ignore:
+    - '**/*.md'
+    - '**/*.test.ts'
+    - '**/*.spec.ts'
+    - '**/__snapshots__/**'
+    - '**/fixtures/**'
+    - docs/**
+    - .github/**
+    - .changeset/**
+  targets:
+    web:
+      inputs:
+        - apps/web/**
+        - {long}
+      steps:
+        - command: make
+          args: [publish]
+"#
+    );
+    fs::write(&path, &original).unwrap();
+    let run = |args: &[&str]| {
+        let result = quality(root, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let short = preview();
+    // Layout: long flow lists wrap onto indented continuation lines, and a list with an
+    // entry that cannot fit stays a block list.
+    for snippet in [
+        "paths: [packages/library-01/src/**, packages/library-02/src/**,",
+        "\n        packages/library-",
+        "library-14/src/**]",
+        "ignore: ['**/*.md',",
+        "shared: [turbo.json, pnpm-workspace.yaml]",
+        "inputs:\n        - apps/web/**\n        - apps/generated-",
+    ] {
+        assert!(short.contains(snippet), "{snippet:?} missing from {short}");
+    }
+    // Quoting and order: compare with whitespace collapsed so the assertion does not depend
+    // on where a flow list wraps.
+    let flat = short.split_whitespace().collect::<Vec<_>>().join(" ");
+    for snippet in [
+        "verify, 'true', '1', '', \"a,b\", \"#comment\", \"key:\"",
+        "src/z/**, src/a/**",
+    ] {
+        assert!(flat.contains(snippet), "{snippet:?} missing from {short}");
+    }
+    // Only the entry that cannot fit may exceed the width.
+    let wide = short
+        .lines()
+        .filter(|line| line.len() > 104)
+        .collect::<Vec<_>>();
+    assert!(
+        wide.iter().all(|line| line.contains(&long)),
+        "{wide:?} are too wide in {short}"
+    );
+    assert!(
+        short.lines().count() + 15 < original.lines().count(),
+        "{short}"
+    );
+    fs::write(&path, &short).unwrap();
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}
+
+#[test]
 fn compact_commands_replace_inherited_arguments_even_when_empty() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

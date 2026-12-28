@@ -19,7 +19,14 @@ test("release and pre-push gates stay full", () => {
   assert.equal(scripts["pre-push"], "pnpm run ci --full");
   assert.equal(scripts.ci, `${scripts.quality} impact run`);
   assert.equal(ciRaw.impact, "quality-impact.json");
-  const steps = parse(read("quality.yml")).hooks["pre-push"].steps;
+  // Check the commands Quality will execute after resolving presets and compact YAML.
+  const policy = spawnSync(
+    process.execPath,
+    [resolve(repository, "crates/quality-cli/quality.mjs"), "config", "show", "--format", "json"],
+    { cwd: repository, encoding: "utf8" },
+  );
+  assert.equal(policy.status, 0, policy.stderr);
+  const steps = JSON.parse(policy.stdout).config.hooks["pre-push"].steps;
   const hookCommands = steps.map(({ command, args }) => [command, ...(args ?? [])].join(" "));
   const browser = hookCommands.indexOf("pnpm --filter @quality/site exec playwright install chromium");
   assert.ok(browser >= 0 && browser < hookCommands.indexOf("env CI=true pnpm run pre-push"));

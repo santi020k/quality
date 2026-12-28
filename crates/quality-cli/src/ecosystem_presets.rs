@@ -29,6 +29,8 @@ pub(crate) struct HookPreset {
     pub name: &'static str,
     pub command: &'static str,
     pub args: &'static [&'static str],
+    parser: DiagnosticParser,
+    pass_hook_args: bool,
 }
 
 /// Task presets. Every preset is required, like a task without `required: false`.
@@ -80,18 +82,57 @@ pub(crate) const HOOK_PRESETS: &[HookPreset] = &[
             "--lockfile-only",
             "--ignore-scripts",
         ],
+        parser: DiagnosticParser::Generic,
+        pass_hook_args: false,
     },
     HookPreset {
         id: "stack-check",
         name: "Check tool versions",
         command: "quality",
         args: &["stack", "check"],
+        parser: DiagnosticParser::Generic,
+        pass_hook_args: false,
     },
     HookPreset {
         id: "actionlint",
         name: "Check GitHub Actions workflows",
         command: "quality",
         args: &["check", "--only", "actionlint", "--require-checks"],
+        parser: DiagnosticParser::Generic,
+        pass_hook_args: false,
+    },
+    HookPreset {
+        id: "pawl-changed",
+        name: "Check changed files with Pawl",
+        command: "pnpm",
+        args: &[
+            "--silent",
+            "exec",
+            "pawl",
+            "check",
+            "--changed",
+            "--ci",
+            "--format",
+            "json",
+        ],
+        parser: DiagnosticParser::PawlJson,
+        pass_hook_args: false,
+    },
+    HookPreset {
+        id: "commit-check",
+        name: "Validate commit message",
+        command: "quality",
+        args: &["commit", "check"],
+        parser: DiagnosticParser::Generic,
+        pass_hook_args: true,
+    },
+    HookPreset {
+        id: "whitespace-check",
+        name: "Check local edits for whitespace errors",
+        command: "git",
+        args: &["diff", "--check", "HEAD", "--"],
+        parser: DiagnosticParser::Generic,
+        pass_hook_args: false,
     },
 ];
 
@@ -120,11 +161,16 @@ impl HookPreset {
             ("name", string(self.name)),
             ("command", string(self.command)),
             ("args", strings(self.args)),
+            ("parser", parser_value(self.parser)),
+            ("pass_hook_args", Value::Bool(self.pass_hook_args)),
         ]
     }
 
     fn matches(&self, step: &HookStepConfig) -> bool {
-        step.command.as_path() == Path::new(self.command) && step.args == self.args
+        step.command.as_path() == Path::new(self.command)
+            && step.args == self.args
+            && (self.parser == DiagnosticParser::Generic || step.parser == self.parser)
+            && (!self.pass_hook_args || step.pass_hook_args)
     }
 }
 
@@ -134,14 +180,6 @@ pub(crate) fn task_preset(id: &str) -> Option<&'static TaskPreset> {
 
 pub(crate) fn hook_preset(id: &str) -> Option<&'static HookPreset> {
     HOOK_PRESETS.iter().find(|preset| preset.id == id)
-}
-
-/// Hook step fields whose default needs no preset, so a preset step can leave them out.
-fn hook_implicit() -> Vec<(&'static str, Value)> {
-    vec![
-        ("pass_hook_args", Value::Bool(false)),
-        ("parser", parser_value(DiagnosticParser::Generic)),
-    ]
 }
 
 fn string(text: &str) -> Value {
@@ -276,12 +314,7 @@ fn fill(entry: &mut Mapping, defaults: Vec<(&'static str, Value)>) {
 }
 
 /// The entry with `uses` first and without the fields that the preset already gives.
-fn with_uses(
-    entry: &Mapping,
-    preset: &str,
-    defaults: &[(&'static str, Value)],
-    implicit: &[(&'static str, Value)],
-) -> Mapping {
+fn with_uses(entry: &Mapping, preset: &str, defaults: &[(&'static str, Value)]) -> Mapping {
     let mut compact = Mapping::new();
     compact.insert(key("uses"), string(preset));
     // Typed serialization omits empty arguments and absent labels. Both can
@@ -295,7 +328,6 @@ fn with_uses(
     for (name, value) in entry {
         let redundant = defaults
             .iter()
-            .chain(implicit)
             .any(|(field, default)| key(field) == *name && default == value);
         if !redundant {
             compact.insert(name.clone(), value.clone());
@@ -316,7 +348,7 @@ pub(crate) fn compact(config: &mut Value, uses: &PresetUses) {
                 continue;
             };
             if let Some(task) = tasks.get_mut(key(id)).and_then(Value::as_mapping_mut) {
-                *task = with_uses(task, preset.id, &preset.defaults(), &[]);
+                *task = with_uses(task, preset.id, &preset.defaults());
             }
         }
     }
@@ -333,7 +365,7 @@ pub(crate) fn compact(config: &mut Value, uses: &PresetUses) {
                 .and_then(|steps| steps.get_mut(*index))
                 .and_then(Value::as_mapping_mut);
             if let Some(step) = step {
-                *step = with_uses(step, preset.id, &preset.defaults(), &hook_implicit());
+                *step = with_uses(step, preset.id, &preset.defaults());
             }
         }
     }
@@ -366,6 +398,21 @@ pub(crate) struct Suggestion {
     pub target: Target,
 }
 
+/// The layout-preserving migration skips flow mappings and short hook lists.
+/// In the reflowed preview we can replace these too. Hook lists are inherited
+/// as a whole, so no individual step can be a partial override of a base step.
+pub(crate) fn shorten_hooks(local: &mut Value, config: &Config, skipped: Vec<Suggestion>) {
+    let mut uses = PresetUses::default();
+    for suggestion in skipped {
+        if let Target::HookStep(event, index) = suggestion.target
+            && config.hooks[&event].steps[index].name.is_some()
+        {
+            uses.hook_steps.insert((event, index), suggestion.preset);
+        }
+    }
+    compact(local, &uses);
+}
+
 /// An entry that already names a preset.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct Adopted {
@@ -390,7 +437,6 @@ fn remaining(
     entry: &impl Serialize,
     preset: &str,
     defaults: &[(&'static str, Value)],
-    implicit: &[(&'static str, Value)],
 ) -> Vec<String> {
     let Ok(value) = yaml_serde::to_value(entry) else {
         return Vec::new();
@@ -398,7 +444,7 @@ fn remaining(
     value
         .as_mapping()
         .map(|mapping| {
-            with_uses(mapping, preset, defaults, implicit)
+            with_uses(mapping, preset, defaults)
                 .iter()
                 .filter_map(|(name, _)| name.as_str())
                 .filter(|name| *name != "uses")
@@ -423,7 +469,7 @@ pub(crate) fn suggestions(config: &Config) -> Vec<Suggestion> {
             kind: PresetKind::Task,
             location: format!("tasks.{id}"),
             preset: preset.id,
-            overrides: remaining(task, preset.id, &preset.defaults(), &[]),
+            overrides: remaining(task, preset.id, &preset.defaults()),
             target: Target::Task(id.clone()),
         });
     }
@@ -443,7 +489,7 @@ pub(crate) fn suggestions(config: &Config) -> Vec<Suggestion> {
                 kind: PresetKind::HookStep,
                 location: step_location(event, index),
                 preset: preset.id,
-                overrides: remaining(step, preset.id, &preset.defaults(), &hook_implicit()),
+                overrides: remaining(step, preset.id, &preset.defaults()),
                 target: Target::HookStep(event.clone(), index),
             });
         }
@@ -561,10 +607,10 @@ fn drop_fields(suggestion: &Suggestion, config: &Config) -> Option<Vec<&'static 
             if step.name.as_deref() == Some(preset.name) {
                 fields.push("name");
             }
-            if !step.pass_hook_args {
+            if step.pass_hook_args == preset.pass_hook_args {
                 fields.push("pass_hook_args");
             }
-            if step.parser == DiagnosticParser::Generic {
+            if step.parser == preset.parser {
                 fields.push("parser");
             }
         }
@@ -845,6 +891,20 @@ mod tests {
             config.presets.hook_steps[&("pre-push".to_owned(), 1)],
             "frozen-lockfile"
         );
+    }
+
+    #[test]
+    fn hook_preset_overrides_survive_serialization() {
+        let config = load(
+            "hooks:\n  pre-commit: [{uses: pawl-changed, parser: generic}]\n  commit-msg: [{uses: commit-check, pass_hook_args: false}]\n",
+        ).unwrap();
+        let updated = load(&config.to_yaml().unwrap()).unwrap();
+        assert_eq!(
+            updated.hooks["pre-commit"].steps[0].parser,
+            DiagnosticParser::Generic
+        );
+        assert!(!updated.hooks["commit-msg"].steps[0].pass_hook_args);
+        assert_eq!(updated.presets, config.presets);
     }
 
     #[test]

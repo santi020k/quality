@@ -15,6 +15,12 @@ tasks:
   og-audit:
     uses: og-audit
 hooks:
+  pre-commit:
+    - uses: pawl-changed
+  commit-msg:
+    - uses: commit-check
+  pre-pull:
+    - uses: whitespace-check
   pre-push:
     steps:
       - uses: stack-check
@@ -35,11 +41,18 @@ projects do. Write `command` and `args` beside `uses` for another package manage
 
 ## Hook step presets
 
-| `uses`            | `name`                         | `command` and `args`                                              |
-| ----------------- | ------------------------------ | ----------------------------------------------------------------- |
-| `frozen-lockfile` | Verify the frozen lockfile     | `pnpm install --frozen-lockfile --lockfile-only --ignore-scripts` |
-| `stack-check`     | Check tool versions            | `quality stack check`                                             |
-| `actionlint`      | Check GitHub Actions workflows | `quality check --only actionlint --require-checks`                |
+| `uses`             | `name`                                  | `command` and `args`                                              |
+| ------------------ | --------------------------------------- | ----------------------------------------------------------------- |
+| `frozen-lockfile`  | Verify the frozen lockfile              | `pnpm install --frozen-lockfile --lockfile-only --ignore-scripts` |
+| `stack-check`      | Check tool versions                     | `quality stack check`                                             |
+| `actionlint`       | Check GitHub Actions workflows          | `quality check --only actionlint --require-checks`                |
+| `pawl-changed`     | Check changed files with Pawl           | `pnpm --silent exec pawl check --changed --ci --format json`      |
+| `commit-check`     | Validate commit message                 | `quality commit check`                                            |
+| `whitespace-check` | Check local edits for whitespace errors | `git diff --check HEAD --`                                        |
+
+`pawl-changed` sets `parser: pawl-json`. `commit-check` sets `pass_hook_args: true`
+so Git supplies the message file. The other hook presets use the generic parser
+and omit Git’s arguments.
 
 ## Overrides
 
@@ -60,7 +73,9 @@ so it goes on following the preset.
 
 `quality doctor` (pretty, agent and JSON formats) lists tasks and hook steps that already run
 exactly what a preset runs. A task matches when its `command`, `args`, and `parser` are the
-same as the preset. A hook step matches on `command` and `args`. Other differences, such as a custom
+same as the preset. A hook step matches on `command` and `args`. Quality also checks for
+`parser: pawl-json` before suggesting `pawl-changed` and `pass_hook_args: true`
+before suggesting `commit-check`. Other differences, such as a custom
 `name`, stay as overrides and do not prevent a match.
 
 ```sh
