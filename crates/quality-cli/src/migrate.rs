@@ -111,7 +111,9 @@ fn audit(root: &Path) -> Vec<Finding> {
     let files = workflow_files(root);
     findings.extend(incremental(root, &files));
     findings.extend(hooks(root));
-    findings.extend(workflows::audit(&files, &target_version()));
+    let target = target_version();
+    findings.extend(workflows::audit(&files, &target));
+    findings.extend(package::audit(root, &target));
     findings
 }
 
@@ -817,6 +819,7 @@ fn bundled_planner(config: &Value, graph: &Value) -> Result<Option<String>, Stri
     }
 }
 
+mod package;
 mod workflows;
 
 #[cfg(test)]
