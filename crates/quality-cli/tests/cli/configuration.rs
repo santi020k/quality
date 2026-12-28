@@ -311,3 +311,133 @@ fn quality_version_pin_is_enforced_before_project_commands() {
     .unwrap();
     assert!(quality(temp.path(), &["ci", "history"]).status.success());
 }
+
+#[test]
+fn shared_preset_preview_preserves_effective_policy_and_hook_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("quality-presets")).unwrap();
+    fs::write(root.join("quality-presets/team.yml"), "version: 1\ntools:\n  actionlint: {enabled: true, required: true}\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [diff, --check, HEAD, --]\n").unwrap();
+    let original = "version: 1\ntools:\n  actionlint: {enabled: true, required: false}\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [status]\n      - command: git\n        args: [diff, --check, HEAD, --]\n";
+    let path = root.join("quality.yml");
+    fs::write(&path, original).unwrap();
+    let show = || {
+        let output = quality(root, &["config", "show"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let before = show();
+    let result = quality(root, &["config", "simplify", "--extends", "team"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("extends: team"));
+    fs::write(&path, result.stdout).unwrap();
+    assert_eq!(before, show());
+    let incompatible = "version: 1\n";
+    fs::write(&path, incompatible).unwrap();
+    assert!(
+        !quality(root, &["config", "simplify", "--extends", "team"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), incompatible);
+}
+
+#[test]
+fn shared_preset_rejects_missing_remote_nested_and_escaping_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    fs::write(temp.path().join("outside.yml"), "version: 1\n").unwrap();
+    fs::write(root.join("nested.yml"), "extends: ./base.yml\n").unwrap();
+    fs::write(root.join("base.yml"), "version: 1\n").unwrap();
+    for source in [
+        "missing",
+        "../outside.yml",
+        "https://example.com/base.yml",
+        "./nested.yml",
+    ] {
+        fs::write(
+            root.join("quality.yml"),
+            format!("version: 1\nextends: {source}\n"),
+        )
+        .unwrap();
+        assert!(
+            !quality(&root, &["config", "show"]).status.success(),
+            "{source}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn editing_a_local_preset_rechecks_filtered_tasks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nextends: ./team.yml\n",
+    )
+    .unwrap();
+    let preset = root.join("team.yml");
+    let policy = "version: 1\ntasks:\n  example:\n    command: sh\n    args: [-c, 'exit 0']\n    inputs: ['src/**']\n";
+    fs::write(&preset, policy).unwrap();
+    git(root, &["add", "quality.yml", "team.yml"]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    let check = || quality(root, &["check", "--only", "example", "--changed"]);
+    assert!(check().status.success());
+    fs::write(preset, policy.replace("exit 0", "exit 1")).unwrap();
+    assert_eq!(check().status.code(), Some(1));
+}
+
+#[test]
+fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    let mut previous = None;
+    for name in ["santi020k", "santi020k@1"] {
+        fs::write(&path, format!("version: 1\nextends: {name}\n")).unwrap();
+        let result = quality(temp.path(), &["config", "show"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let value: yaml_serde::Value = yaml_serde::from_slice(&result.stdout).unwrap();
+        assert_eq!(value["stack"]["required"].as_sequence().unwrap().len(), 7);
+        assert!(value["profile"].is_null());
+        assert_eq!(value["tasks"]["pawl"]["command"], "pnpm");
+        assert_eq!(value["hooks"]["pre-pull"]["steps"][0]["command"], "git");
+        if let Some(before) = previous.replace(value.clone()) {
+            assert_eq!(before, value);
+        }
+    }
+}
+
+#[test]
+fn simplify_without_a_base_keeps_quoted_keys_and_inline_lists() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    let task =
+        "tasks:\n  \"example\":\n    command: git\n    args: [diff, --check] # local policy\n";
+    fs::write(&path, format!("version: 1\noutput: pretty\n{task}")).unwrap();
+    let preview = quality(temp.path(), &["config", "simplify"]);
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(preview.stdout).unwrap(),
+        format!("version: 1\n{task}")
+    );
+}

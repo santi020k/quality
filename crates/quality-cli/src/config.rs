@@ -14,6 +14,10 @@ use crate::release::ReleaseSettings;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub version: u8,
+    /// A shared quality.yml merged under this one: a named preset such as `santi020k`, or
+    /// a repository-relative YAML file. See [`crate::extends`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extends: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::cli::PresetProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +51,9 @@ pub struct Config {
     /// The tasks and hook steps that named a `uses` preset, which is already expanded.
     #[serde(skip)]
     pub(crate) presets: crate::ecosystem_presets::PresetUses,
+    /// The preset that `extends` merged in, so a rewrite keeps inheriting from it.
+    #[serde(skip)]
+    pub(crate) inherited: Option<crate::extends::Inherited>,
 }
 
 /// Changes to the conventional commit message rules, in Commitlint's rule format.
@@ -85,6 +92,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: 1,
+            extends: None,
             profile: None,
             stack: None,
             output: OutputFormat::Pretty,
@@ -99,6 +107,7 @@ impl Default for Config {
             release: None,
             deploy: None,
             presets: crate::ecosystem_presets::PresetUses::default(),
+            inherited: None,
         }
     }
 }
@@ -398,7 +407,11 @@ impl Config {
 
     /// Loads quality.yml text read from `path`, expanding presets and validating the result.
     pub(crate) fn from_text(text: &str, path: &Path) -> Result<Self> {
-        let mut config = Self::parse_yaml(text)
+        let root = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut config = Self::parse_effective(text, root)
             .with_context(|| format!("invalid configuration in {}", path.display()))?;
         if config.version != 1 {
             anyhow::bail!(
@@ -456,6 +469,10 @@ impl Config {
 
     /// Deserializes quality.yml text without validating it. A `uses` preset fills in the
     /// fields that its task or hook step leaves out; text without presets parses as before.
+    ///
+    /// This is the file's own layer: `extends` is kept as written but not merged, so an
+    /// edit made from it and written back with [`Config::to_yaml`] keeps inheriting.
+    /// Readers that decide what runs use [`Config::parse_effective`] instead.
     pub(crate) fn parse_yaml(text: &str) -> Result<Self> {
         if let Some((value, presets)) = crate::ecosystem_presets::expand_text(text)? {
             let mut config: Self = yaml_serde::from_value(value)?;
@@ -465,11 +482,87 @@ impl Config {
         Ok(yaml_serde::from_str(text)?)
     }
 
+    /// Deserializes quality.yml text with its `extends` preset merged underneath, without
+    /// validating it. Text without `extends` parses exactly like [`Config::parse_yaml`].
+    pub(crate) fn parse_effective(text: &str, root: &Path) -> Result<Self> {
+        if !text.contains("extends") {
+            return Self::parse_yaml(text);
+        }
+        // Text that is not valid YAML is reported by the typed parser.
+        let Ok(local) = yaml_serde::from_str::<yaml_serde::Value>(text) else {
+            return Self::parse_yaml(text);
+        };
+        let (merged, inherited) = crate::extends::resolve(root, local)?;
+        let Some(inherited) = inherited else {
+            return Self::parse_yaml(text);
+        };
+        let mut config = Self::from_value(merged).with_context(|| {
+            format!(
+                "quality.yml does not combine with `extends: {}`",
+                inherited.reference
+            )
+        })?;
+        config.inherited = Some(inherited);
+        Ok(config)
+    }
+
+    /// Deserializes a YAML value after expanding its `uses` presets.
+    fn from_value(mut value: yaml_serde::Value) -> Result<Self> {
+        let presets = crate::ecosystem_presets::expand(&mut value)?;
+        let mut config: Self = yaml_serde::from_value(value)?;
+        config.presets = presets;
+        Ok(config)
+    }
+
     /// The configuration as YAML, with each preset entry written as `uses` plus its overrides.
+    /// A configuration that `extends` a preset is written as only what differs from it, and
+    /// an edit that the preset would undo, such as removing an inherited task, is refused.
     pub(crate) fn to_yaml(&self) -> Result<String> {
         let mut value = yaml_serde::to_value(self).context("could not serialize configuration")?;
         crate::ecosystem_presets::compact(&mut value, &self.presets);
+        if let Some(inherited) = &self.inherited {
+            value = self.local_layer(&value, inherited)?;
+        }
         yaml_serde::to_string(&value).context("could not serialize configuration")
+    }
+
+    /// What this configuration sets beyond its preset, checked to load back to the same result.
+    fn local_layer(
+        &self,
+        full: &yaml_serde::Value,
+        inherited: &crate::extends::Inherited,
+    ) -> Result<yaml_serde::Value> {
+        let base = Self::from_value(inherited.base.clone()).with_context(|| {
+            format!(
+                "could not read the settings inherited from `extends: {}`",
+                inherited.reference
+            )
+        })?;
+        let mut base_value =
+            yaml_serde::to_value(&base).context("could not serialize configuration")?;
+        crate::ecosystem_presets::compact(&mut base_value, &base.presets);
+        let version = yaml_serde::to_value(self.version)?;
+        let layer = crate::extends::with_header(
+            crate::extends::subtract(full, &base_value),
+            version,
+            Some(&inherited.reference),
+        );
+        let mut merged = inherited.base.clone();
+        crate::extends::merge(&mut merged, layer.clone());
+        let mut reloaded = Self::from_value(merged)?;
+        reloaded.link_artifacts()?;
+        let expected = serde_json::to_value(self)?;
+        let actual = serde_json::to_value(&reloaded)?;
+        if expected != actual {
+            let mut paths = Vec::new();
+            crate::extends::differences(&expected, &actual, "", &mut paths);
+            anyhow::bail!(
+                "this change would be undone by `extends: {}` at {}; edit quality.yml by hand, and compare with `quality config show`",
+                inherited.reference,
+                paths.join(", ")
+            );
+        }
+        Ok(layer)
     }
 
     fn link_artifacts(&mut self) -> Result<()> {

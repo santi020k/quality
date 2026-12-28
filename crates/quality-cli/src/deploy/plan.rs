@@ -442,14 +442,15 @@ impl Comparison {
                 shared_manifests.insert(PNPM_LOCKFILE.to_owned());
             }
         }
-        let settings = both("quality.yml")?.map(|(before, after)| {
-            let parse = |text: Option<String>| {
-                text.and_then(|text| yaml_serde::from_str::<Value>(&text).ok())
-                    .map(|value| value["deploy"]["targets"].clone())
-                    .unwrap_or_default()
-            };
-            (parse(before), parse(after))
-        });
+        // The root file may be unchanged while its local preset changed.
+        let settings = if paths
+            .iter()
+            .any(|path| path.ends_with(".yml") || path.ends_with(".yaml"))
+        {
+            Some((targets_at(root, base)?, targets_at(root, head)?))
+        } else {
+            None
+        };
         Ok(Self {
             paths,
             shared_manifests,
@@ -473,6 +474,29 @@ fn without(text: Option<String>, fields: &[&str]) -> Option<Value> {
         object.remove(*field);
     }
     Some(value)
+}
+
+/// Compare each revision with its own preset, never with the working copy.
+fn targets_at(root: &Path, revision: &str) -> Result<Value> {
+    let Some(text) = show(root, revision, "quality.yml")? else {
+        return Ok(Value::Null);
+    };
+    let mut policy: yaml_serde::Value = yaml_serde::from_str(&text)?;
+    if let Some(reference) = crate::extends::reference(&policy)? {
+        let mut base = match reference.as_str() {
+            "santi020k" | "santi020k@1" => crate::extends::load(root, &reference)?.base,
+            _ => {
+                let path = crate::extends::locate(&reference)?;
+                let name = path.to_string_lossy().replace('\\', "/");
+                let text = show(root, revision, &name)?
+                    .with_context(|| format!("missing preset {name} at {revision}"))?;
+                yaml_serde::from_str(&text)?
+            }
+        };
+        crate::extends::merge(&mut base, policy);
+        policy = base;
+    }
+    Ok(serde_json::to_value(&policy["deploy"]["targets"])?)
 }
 
 /// A file at a commit, or `None` when that commit does not have it.

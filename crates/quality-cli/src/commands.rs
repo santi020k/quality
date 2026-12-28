@@ -80,6 +80,7 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             passed(init(root, force, dry_run, gate, profile, expanded))
         }
         Command::Preset { command } => preset(project, command),
+        Command::Config { command } => crate::config_cli::run(root, command),
         Command::Doctor { format } => {
             let project = project()?;
             let mut config = workflow::resolve(&project, false)?;

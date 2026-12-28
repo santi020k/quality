@@ -5,11 +5,33 @@
   "description": "Configuration for the quality code-quality orchestrator.",
   "type": "object",
   "additionalProperties": false,
+  "if": { "required": ["extends"] },
+  "else": {
+    "properties": {
+      "tasks": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "anyOf": [
+            { "required": ["command"] },
+            { "required": ["uses"] },
+            { "required": ["enabled"], "properties": { "enabled": { "const": false } } }
+          ]
+        }
+      },
+      "hooks": { "type": "object", "additionalProperties": { "type": "object", "required": ["steps"] } }
+    }
+  },
   "properties": {
     "version": {
       "description": "Configuration format version.",
       "const": 1,
       "default": 1
+    },
+    "extends": {
+      "description": "A shared policy merged under this file: the bundled `santi020k` preset, a name under quality-presets/, or a repository-relative .yml/.yaml path. Mappings merge, lists and other values written here replace the preset's. A preset cannot extend another.",
+      "type": "string",
+      "minLength": 1
     },
     "profile": {
       "description": "Discover repository checks at runtime. Omit to keep existing explicit task selection.",
@@ -244,7 +266,6 @@
     "hook": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["steps"],
       "properties": {
         "expose_push_range": {
           "description": "For pre-push, export QUALITY_PUSH_BASE and QUALITY_PUSH_HEAD for one fast-forward branch update from a clean checkout.",
@@ -538,11 +559,6 @@
     "task": {
       "type": "object",
       "additionalProperties": false,
-      "anyOf": [
-        { "required": ["command"] },
-        { "required": ["uses"] },
-        { "required": ["enabled"], "properties": { "enabled": { "const": false } } }
-      ],
       "properties": {
         "uses": {
           "description": "Start from a shared task preset. Fields written beside it replace the preset's values.",

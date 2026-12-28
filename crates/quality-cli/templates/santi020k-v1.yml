@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json
+# santi020k.yml — shared Quality base for santi020k repositories.
+# Quality bundles this snapshot as santi020k@1. Keep version 1 stable.
+# No profile is set, so repositories keep legacy execution.
+version: 1
+output: pretty
+stack:
+  required: [quality, pawl, commitprompt, tilde, og, lumen, astro-doctor]
+tools:
+  actionlint:
+    enabled: true
+    required: true
+  tilde:
+    enabled: true
+    required: true
+tasks:
+  pawl:
+    uses: pawl
+hooks:
+  commit-msg:
+    steps:
+      - name: Validate commit message
+        command: quality
+        args: [commit, check]
+        pass_hook_args: true
+  pre-pull:
+    steps:
+      - name: Check local changes for whitespace errors
+        command: git
+        args: [diff, --check, HEAD, --]

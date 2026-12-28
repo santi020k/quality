@@ -70,6 +70,11 @@ pub enum Command {
         #[command(subcommand)]
         command: PresetCommand,
     },
+    /// Show the effective quality.yml, or preview one that relies on a shared preset.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Check installed tools and project configuration.
     Doctor {
         /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
@@ -279,6 +284,23 @@ pub enum StackCommand {
         /// Show the changes without writing them.
         #[arg(long)]
         dry_run: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print the configuration Quality uses: `extends` merged, `uses` presets expanded, and
+    /// defaults filled in. Nothing is written.
+    Show {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Preview quality.yml without the settings that a preset already gives. Nothing is
+    /// written, and the preview is printed only when it loads to the same configuration.
+    Simplify {
+        /// The preset to build on, such as `santi020k`. Defaults to `extends` in quality.yml.
+        #[arg(long, value_name = "PRESET")]
+        extends: Option<String>,
     },
 }
 
