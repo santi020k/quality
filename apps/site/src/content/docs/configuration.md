@@ -101,7 +101,8 @@ and the YAML file itself must be a regular file of at most 1 MiB.
 
 Run `quality config show --format json` to inspect `extends.source` and the
 merged settings. Quality includes the installed file in task cache keys and
-reconsiders filtered checks when a root dependency lockfile changes.
+reconsiders filtered checks when root files such as `package.json`, lockfiles or
+toolchain version files change.
 
 ### Preview a migration
 

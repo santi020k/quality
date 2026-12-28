@@ -183,8 +183,7 @@ fn target_version() -> String {
 /// Launchers from Quality 4 start the first `quality` on PATH, which may not be the pin.
 fn hooks(root: &Path) -> Option<Finding> {
     // An unreadable or invalid quality.yml is reported by the configuration check.
-    let config =
-        Config::parse_effective(&fs::read_to_string(root.join("quality.yml")).ok()?, root).ok()?;
+    let config = crate::workflow::hooks(root).ok()?;
     let events = crate::hooks::outdated(root, &config)?;
     (!events.is_empty()).then(|| {
         Finding::action(

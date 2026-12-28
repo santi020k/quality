@@ -725,6 +725,29 @@ fn a_launcher_runs_only_an_explicit_pin_binary_that_reports_the_pin() {
 
 #[cfg(unix)]
 #[test]
+fn migration_reports_old_launchers_for_profile_hooks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nprofile: recommended\n",
+    )
+    .unwrap();
+    let hooks = root.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("pre-commit"), LEGACY_LAUNCHER).unwrap();
+
+    let audit = quality(root, &["migrate", "--dry-run"]);
+    let stdout = String::from_utf8_lossy(&audit.stdout);
+    assert!(
+        stdout.contains("Managed launcher(s) pre-commit"),
+        "{audit:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn hooks_install_updates_launchers_from_an_older_release_and_removes_a_stale_pre_pull() {
     use std::os::unix::fs::PermissionsExt;
 

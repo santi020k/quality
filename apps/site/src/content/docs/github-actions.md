@@ -45,6 +45,12 @@ jobs:
           sarif_file: ${{ steps.quality.outputs.sarif }}
 ```
 
+Starting with Quality 5.1, a checkout without `quality.yml` uses the recommended
+profile. It can run repository scripts for tests, builds and type checks. Install
+dependencies before the Action and run these scripts only in trusted environments.
+Preview the commands locally with `quality check --dry-run`. To disable automatic
+task discovery, set `profile: minimal` in `quality.yml`.
+
 Omitting `version` installs the release that `version-file` names. It defaults
 to `.quality-version` in `working-directory`; when that default file is absent,
 the Action installs its own release, so `santi020k/quality@v5.1.0` installs
