@@ -13,7 +13,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Run browser tests after UI edits and dependency audits after manifest or lockfile edits with `quality check`.
 
-- Use `extends` to share checks from a local file or the built-in `@santi020k/way` preset. Inspect the effective policy with `quality config show` and preview equivalent overrides with `quality config simplify`.
+- Use `extends` to share checks from a local file, the built-in `"@santi020k/way"` preset, or an installed npm package such as `"npm:@team/quality-preset"`. Inspect the effective policy with `quality config show` and preview equivalent overrides with `quality config simplify`.
 
 - Write tasks and steps for hooks, releases and deployments as argument lists such as `[pnpm, test]`. Set a task to `off` to disable it.
 
@@ -22,6 +22,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 - Shorten hooks with `uses: pawl-changed`, `uses: commit-check` and `uses: whitespace-check`. The compact configuration preview recognizes matching hooks and wraps long path lists across fewer lines.
 
 - Group release and deployment paths on one line. Use `replace_all` to sync every version match in one or more files, and `worker: true` or `open_next: true` to deploy from the repository root.
+
+- Group release tag settings under `tag`, sync matching Cargo manifests with `cargo_version`, and list deploy check paths relative to the host of `revision_url`.
 
 ### Patch Changes
 

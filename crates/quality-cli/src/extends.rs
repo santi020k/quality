@@ -1,4 +1,4 @@
-//! Merge one trusted repository policy or a versioned snapshot bundled with Quality.
+//! Merge one trusted policy from Quality, the repository, or an installed package.
 //! Mappings merge recursively. Each local list replaces its inherited list.
 
 use std::fs;
@@ -36,7 +36,7 @@ pub(crate) fn reference(local: &Value) -> Result<Option<String>> {
             Ok(Some(reference.clone()))
         }
         Some(_) => bail!(
-            "`extends` must name one preset, such as `@santi020k/way`, or a repository-relative .yml file"
+            "`extends` must name one preset such as `@santi020k/way`, `npm:@team/preset` or a repository-relative .yml file"
         ),
     }
 }
@@ -61,23 +61,67 @@ pub(crate) fn is_bundled(reference: &str) -> bool {
     )
 }
 
+/// Only package names are accepted. No subpaths, versions, URLs or executable entry points.
+pub(crate) fn package(reference: &str) -> Result<Option<&str>> {
+    let Some(name) = reference.strip_prefix("npm:") else {
+        return Ok(None);
+    };
+    let valid = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['.', '_'])
+            && !part.ends_with('.')
+            && part.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_')
+            })
+    };
+    let valid_name = match name.strip_prefix('@') {
+        Some(scoped) => scoped
+            .split_once('/')
+            .is_some_and(|(scope, id)| valid(scope) && valid(id)),
+        None => valid(name),
+    };
+    ensure!(
+        name.len() <= 214 && valid_name,
+        "expected npm:package or npm:@scope/package, got {reference}"
+    );
+    Ok(Some(name))
+}
+
 /// Reads and checks the preset that `reference` names.
 pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
+    let installed = package(reference)?;
     let (source, text) = match reference {
         name if is_bundled(name) => (
             None,
             include_str!("../templates/santi020k-v1.yml").to_owned(),
         ),
         _ => {
-            let relative = locate(reference)?;
             let root = fs::canonicalize(root)?;
+            let relative = match installed {
+                Some(name) => PathBuf::from("node_modules").join(name).join("quality.yml"),
+                None => locate(reference)?,
+            };
             let path = root.join(&relative);
             let file = fs::canonicalize(&path)
                 .with_context(|| format!("cannot load preset {}", relative.display()))?;
-            ensure!(
-                file == path && file.starts_with(&root),
-                "preset must be an unlinked file within the repository"
-            );
+            if let Some(name) = installed {
+                // pnpm links the package directory into its local virtual store.
+                // Never follow a linked policy file or resolve outside this installation.
+                let modules = root.join("node_modules");
+                let directory = fs::canonicalize(modules.join(name))?;
+                ensure!(
+                    directory.starts_with(&modules)
+                        && directory != modules
+                        && file == directory.join("quality.yml")
+                        && !path.is_symlink(),
+                    "installed preset must be a regular quality.yml inside this repository's node_modules"
+                );
+            } else {
+                ensure!(
+                    file == path && file.starts_with(&root),
+                    "preset must be an unlinked file within the repository"
+                );
+            }
             ensure!(
                 file != root.join("quality.yml"),
                 "quality.yml cannot extend itself"
@@ -103,6 +147,10 @@ pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
     ensure!(
         !mapping.contains_key("custom"),
         "{shown} uses the deprecated `custom` section; a preset defines `tasks` instead"
+    );
+    ensure!(
+        installed.is_none() || !mapping.contains_key("deploy"),
+        "keep deploy settings in the repository so Quality can compare them across Git revisions"
     );
     match mapping.remove("version") {
         None => {}
@@ -303,6 +351,59 @@ mod tests {
             Path::new("quality-presets/team.yml")
         );
         assert_eq!(locate("./team.yml").unwrap(), Path::new("team.yml"));
+    }
+
+    #[test]
+    fn installed_presets_require_local_package_names_and_plain_policies() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in [
+            "",
+            "@scope",
+            "../team",
+            "@../x",
+            "@team/../x",
+            "x/y",
+            "x@1",
+            "x\\y",
+            "https://example.org",
+        ] {
+            assert!(package(&format!("npm:{name}")).is_err(), "{name}");
+        }
+        assert!(load(root, "npm:missing").is_err());
+        let dir = root.join("node_modules/team");
+        fs::create_dir_all(&dir).unwrap();
+        for text in [
+            "extends: other",
+            "deploy: {}",
+            "version: 2",
+            "custom: {}",
+            "[]",
+        ] {
+            fs::write(dir.join("quality.yml"), text).unwrap();
+            assert!(load(root, "npm:team").is_err(), "{text}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_pnpm_links_but_rejects_linked_files_and_packages_outside_the_install() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let modules = root.join("node_modules");
+        let dir = modules.join(".pnpm/team@1/node_modules/team");
+        fs::create_dir_all(&dir).unwrap();
+        symlink(&dir, modules.join("team")).unwrap();
+        let source = dir.join("quality.yml");
+        fs::write(&source, "version: 1").unwrap();
+        assert!(load(root, "npm:team").is_ok());
+        fs::write(root.join("quality.yml"), "version: 1").unwrap();
+        symlink(root, modules.join("outside")).unwrap();
+        assert!(load(root, "npm:outside").is_err());
+        fs::remove_file(&source).unwrap();
+        symlink(root.join("quality.yml"), &source).unwrap();
+        assert!(load(root, "npm:team").is_err());
     }
 
     #[test]

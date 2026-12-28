@@ -14,7 +14,7 @@ use crate::release::ReleaseSettings;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub version: u8,
-    /// A shared quality.yml merged under this one: a named preset such as `santi020k`, or
+    /// A shared quality.yml merged under this one: a bundled preset, an installed npm package, or
     /// a repository-relative YAML file. See [`crate::extends`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extends: Option<String>,

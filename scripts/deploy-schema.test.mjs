@@ -17,6 +17,7 @@ assert.ok(validateConfig);
 assert.ok(validatePlan);
 
 const check = { revision_url: "https://example.com/release.json" };
+const revision_url = check.revision_url;
 const steps = [{ command: "wrangler", args: ["deploy"] }];
 
 test("the configuration schema accepts documented deploy sections", () => {
@@ -34,6 +35,13 @@ test("the configuration schema accepts documented deploy sections", () => {
     { targets: { web: { package: "a", open_next: "apps/web" } } },
     { targets: { web: { package: "a", open_next: true } } },
     { targets: { docs: { inputs: ["manual"], worker: true } } },
+    {
+      targets: { web: { package: "a", revision_url, check: ["/", "/docs/?a=1"], revision_file: "dist/release.json" } },
+    },
+    { targets: { web: { package: "a", revision_url, revision_file: "dist/release.json" } } },
+    { targets: { web: { package: "a", check: { origin: "https://example.com", urls: ["/"] } } } },
+    { targets: { web: { package: "a", revision_url, external_revision: true } } },
+    { targets: { web: { package: "a", revision_url: "https://example.com/", check: ["/"], external_revision: true } } },
     {
       shared: ["brand"],
       ignore: ["**/*.test.ts"],
@@ -80,6 +88,35 @@ test("the configuration schema rejects invalid deploy sections", () => {
     { targets: { web: { package: "a", open_next: true, steps } } },
     { targets: { web: { package: "a", worker: true, open_next: true } } },
     { targets: { web: { package: "a", worker: "apps/web", open_next: true } } },
+    // The target-level revision_url needs the same marker settings as the long form.
+    { targets: { web: { package: "a", revision_url } } },
+    { targets: { web: { package: "a", revision_url, check: ["/"] } } },
+    { targets: { web: { package: "a", revision_url, external_revision: true, revision_file: "dist/release.json" } } },
+    // Mixed and malformed shorthand.
+    { targets: { web: { package: "a", check: ["/"], revision_file: "dist/release.json" } } },
+    { targets: { web: { package: "a", revision_url, check, revision_file: "dist/release.json" } } },
+    {
+      targets: {
+        web: {
+          package: "a",
+          revision_url,
+          check: { urls: ["https://example.com/"] },
+          revision_file: "dist/release.json",
+        },
+      },
+    },
+    { targets: { web: { package: "a", revision_url, check: [], revision_file: "dist/release.json" } } },
+    ...["//other.host", "https://example.com/", "relative", "/\\x", "/a b", 1].map((path) => ({
+      targets: { web: { package: "a", revision_url, check: [path], revision_file: "dist/release.json" } },
+    })),
+    ...[
+      "http://example.com/release.json",
+      "https://example.com",
+      "https://example.com@other.host/release.json",
+      "https://example.com:8443/release.json",
+      "https://example.com//release.json",
+      "/release.json",
+    ].map((url) => ({ targets: { web: { package: "a", revision_url: url, revision_file: "dist/release.json" } } })),
   ]) {
     assert.equal(validateConfig({ version: 1, deploy }), false, JSON.stringify(deploy));
   }

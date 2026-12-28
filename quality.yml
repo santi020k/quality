@@ -27,12 +27,10 @@ release:
     quality:
       version: crates/quality-cli/package.json
       sync:
-        - package.json
-        - packages/action/package.json
-        - pattern: '^version = "{version}"$'
-          # The quality-cli alias on crates.io starts the quality crate of the same version.
-          files: [crates/quality-cli/Cargo.toml, crates/quality-cli-alias/Cargo.toml]
-        - pattern: "^quality = \\{ path = \"\\.\\./quality-cli\", version = \"={version}\" \\}$"
+        - files: [package.json, packages/action/package.json]
+        # The quality-cli alias on crates.io starts the quality crate of the same version.
+        - cargo_version: [crates/quality-cli/Cargo.toml, crates/quality-cli-alias/Cargo.toml]
+        - pattern: '^quality = \{ path = "\.\./quality-cli", version = "={version}" \}$'
           file: crates/quality-cli-alias/Cargo.toml
         - { replace_all: "v{version}", file: README.md }
         - { replace_all: "(?:install\\.sh|sh -s --) v{version}", file: install.sh }
@@ -49,9 +47,7 @@ release:
         - [.github/workflows/reusable-pnpm-ci.yml, .github/workflows/reusable-quality-review.yml]
         - [.github/workflows/reusable-deploy-plan.yml, .github/workflows/reusable-deploy.yml]
       changelog: CHANGELOG.md
-      tag: "v{version}"
-      title: "Quality {version}"
-      major_tag: true
+      tag: { name: "v{version}", title: "Quality {version}", major: true }
     site: { version: apps/site/package.json, changelog: apps/site/CHANGELOG.md }
   after_version:
     - [cargo, update, --workspace, --quiet]
@@ -70,10 +66,8 @@ deploy:
       # Written just before the first step, so a restored build cannot serve an older revision.
       revision_file: apps/site/.astro-dist/release.json
       worker: true
-      check:
-        origin: https://quality.santi020k.com
-        urls: [/, /getting-started/, /quality.schema.json, /install.sh, /install.ps1]
-        revision_url: /release.json
+      revision_url: https://quality.santi020k.com/release.json
+      check: [/, /getting-started/, /quality.schema.json, /install.sh, /install.ps1]
 hooks:
   pre-commit: [{ uses: pawl-changed }]
   commit-msg: [{ uses: commit-check }]

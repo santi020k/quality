@@ -399,10 +399,78 @@ fn editing_a_local_preset_rechecks_filtered_tasks() {
     assert_eq!(check().status.code(), Some(1));
 }
 
+#[cfg(unix)]
+#[test]
+fn installed_presets_recheck_filtered_tasks_when_the_lockfile_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(root.join("quality.yml"), "version: 1\nextends: npm:team\n").unwrap();
+    let package = root.join("node_modules/team");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("quality.yml"), "version: 1\ntasks:\n  example:\n    command: sh\n    args: [-c, 'exit 1']\n    extensions: [ts]\n").unwrap();
+    fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
+    git(root, &["add", "quality.yml", ".gitignore"]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    fs::write(root.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+    let check = quality(root, &["check", "--only", "example", "--changed"]);
+    assert_eq!(check.status.code(), Some(1), "{check:?}");
+}
+
+#[test]
+fn installed_presets_merge_offline_and_report_the_exact_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("quality.yml");
+    for name in ["team-policy", "@team/quality-preset"] {
+        let package = root.join("node_modules").join(name);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("quality.yml"),
+            "version: 1\ntools:\n  eslint: {enabled: true, required: true}\n",
+        )
+        .unwrap();
+        let reference = format!("npm:{name}");
+        fs::write(
+            &path,
+            format!("version: 1\nextends: '{reference}'\ntools:\n  eslint: {{required: false}}\n"),
+        )
+        .unwrap();
+        let result = quality(root, &["config", "show", "--format", "json"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let shown: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(shown["extends"]["preset"], reference);
+        assert_eq!(
+            shown["extends"]["source"],
+            package
+                .join("quality.yml")
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+        );
+        assert_eq!(shown["config"]["tools"]["eslint"]["enabled"], true);
+        assert_eq!(shown["config"]["tools"]["eslint"]["required"], false);
+        let preview = quality(root, &["config", "simplify", "--extends", &reference]);
+        assert!(
+            preview.status.success(),
+            "{}",
+            String::from_utf8_lossy(&preview.stderr)
+        );
+    }
+}
+
 #[test]
 fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("quality.yml");
+    let shadow = temp.path().join("node_modules/@santi020k/way");
+    fs::create_dir_all(&shadow).unwrap();
+    fs::write(shadow.join("quality.yml"), "version: 999").unwrap();
     let mut previous = None;
     for name in [
         "santi020k",
@@ -500,7 +568,16 @@ release:
   packages:
     web:
       version: {file: package.json}
-      sync: [{file: apps/web/package.json}, {file: app.json, pointer: /expo/version}]
+      changelog: CHANGELOG.md
+      tag: "v{version}"
+      title: "App {version}"
+      major_tag: true
+      sync:
+        - apps/web/package.json
+        - packages/lib/package.json
+        - {file: app.json, pointer: /expo/version}
+        - {file: a/Cargo.toml, pattern: '^version = "{version}"$'}
+        - {file: b/Cargo.toml, pattern: '^version = "{version}"$'}
   before_publish: []
   after_version:
     - command: pnpm
@@ -547,7 +624,11 @@ deploy:
         "- run:\n        - make",
         "run: [pnpm",
         "worker: apps/web",
-        "origin: https://example.com",
+        "revision_url: https://example.com/release.json",
+        "check: [/, /docs/]",
+        "major: true",
+        "files: [apps/web/package.json, packages/lib/package.json]",
+        "cargo_version: [a/Cargo.toml, b/Cargo.toml]",
         "version: package.json",
         "required: false",
         "before_publish: []",

@@ -1520,7 +1520,13 @@ fn collect_invocations(
         .as_ref()
         .and_then(|preset| preset.source.as_ref());
     let changes = changes.filter(|set| {
-        !preset_path.is_some_and(|path| set.selection_paths().any(|changed| changed == path))
+        !preset_path.is_some_and(|path| {
+            set.selection_paths().any(|changed| {
+                changed == path
+                    || (path.starts_with("node_modules")
+                        && crate::cache::is_pinned_file(changed, std::path::Path::new("")))
+            })
+        })
     });
     let mut invocations: Vec<_> = tools::catalog()
         .into_iter()
@@ -1543,7 +1549,13 @@ fn collect_invocations(
             .iter_mut()
             .filter_map(|invocation| invocation.cache.as_mut())
         {
-            spec.inputs.push(path.to_string_lossy().replace('\\', "/"));
+            let relative = path.to_string_lossy().replace('\\', "/");
+            if path.starts_with("node_modules") {
+                // Git ignores installed dependencies. Hash this exact file instead.
+                spec.config_files.push(relative);
+            } else {
+                spec.inputs.push(relative);
+            }
         }
     }
     invocations.retain(|invocation| {

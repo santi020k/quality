@@ -37,10 +37,11 @@ extends: "@santi020k/way"
 profile: recommended
 ```
 
-Quality includes the [Way preset](https://github.com/santi020k/santi020k-way/blob/main/packages/way/quality/santi020k.yml)
-for the seven-tool stack. Quote the name because YAML reserves the leading `@`.
-Use `@santi020k/way@1` to pin version 1. The original names `santi020k` and
-`santi020k@1` still work.
+Quality includes the [Way preset](https://github.com/santi020k/quality/blob/main/crates/quality-cli/templates/santi020k-v1.yml)
+for the seven-tool stack. This name always uses the policy compiled into Quality,
+even if the Way agent installer is present in `node_modules`. Quote the name because YAML reserves the leading `@`.
+Use `@santi020k/way@1` to pin version 1. The aliases `santi020k` and
+`santi020k@1` also work.
 It requires Actionlint and Tilde, adds the Pawl task, validates commit messages
 and checks whitespace before a pull. It leaves build order, release gates and
 deployments to each repository. Use `quality stack check` to check required tools.
@@ -51,6 +52,56 @@ file as executable code. Quality loads one base locally and rejects nested
 inheritance. Local keys override matching keys recursively. Lists such as
 `steps`, `args` and `stack.required` replace the entire inherited list.
 An empty mapping keeps inherited keys.
+
+### Share a preset through an npm package
+
+A team can put a `quality.yml` at the root of a package. For example, the
+package manifest can include only the policy in its published files.
+
+```json
+{
+  "name": "@team/quality-preset",
+  "version": "1.0.0",
+  "files": ["quality.yml"]
+}
+```
+
+Start with a standalone policy. Leave `extends` out of the package and keep
+`deploy` in the consuming repository so Git can compare deployment settings
+at each revision.
+
+```yaml
+version: 1
+tools:
+  eslint:
+    enabled: true
+    required: true
+```
+
+Review the package's commands and hooks before adopting it. Replace the example
+name with your own, install it at the repository root and commit the lockfile.
+
+```sh
+pnpm add -D @team/quality-preset
+```
+
+In the consuming repository's `quality.yml`, choose that package as the base.
+
+```yaml
+version: 1
+extends: "npm:@team/quality-preset"
+```
+
+Quality reads `node_modules/@team/quality-preset/quality.yml`. Unscoped packages
+use the same convention, for example `npm:team-preset`. Use the package manager
+to select the version. Quality never downloads a preset or imports JavaScript.
+Install locked dependencies before running Quality in CI. Missing packages fail
+the check. A pnpm package link must resolve inside the root `node_modules`,
+and the YAML file itself must be a regular file of at most 1 MiB.
+
+Run `quality config show --format json` to inspect `extends.source` and the
+merged settings. Quality includes the installed file in task cache keys and
+reconsiders filtered checks when a root dependency lockfile changes.
 
 ### Preview a migration
 
@@ -105,10 +156,8 @@ deploy:
       package: "@example/web"
       worker: apps/web
       revision_file: apps/web/dist/release.json
-      check:
-        origin: https://example.com
-        urls: [/, /docs/]
-        revision_url: /release.json
+      revision_url: https://example.com/release.json
+      check: [/, /docs/]
 ```
 
 - Write a task or a hook, release or deployment step as a list of strings.
@@ -139,7 +188,9 @@ deploy:
   `pnpm exec opennextjs-cloudflare deploy`. Set either to `true` for the
   repository root or give it a directory. Use explicit `steps` for custom
   commands, arguments or environment variables.
-- `origin` prefixes every check path, including `revision_url`. Use full HTTPS URLs
+- A target-level `revision_url` checks the revision marker. Add `check: [/, /docs/]`
+  to check paths on the same host. Use a full HTTPS URL with a path for the marker.
+- In a `check` mapping, `origin` prefixes every check path, including `revision_url`. Use full HTTPS URLs
   without an origin when checks span multiple hosts.
 
 ## Profiles and automatic checks
@@ -657,13 +708,10 @@ release:
         - [packages/cli, crates/cli]
         - install.sh
       sync:
-        - file: Cargo.toml
-          pattern: '^version = "{version}"$'
+        - cargo_version: [Cargo.toml]
         - { files: [README.md, guide.md], replace_all: "cli@v{version}" }
       changelog: CHANGELOG.md
-      tag: v{version}
-      title: CLI {version}
-      major_tag: true
+      tag: { name: "v{version}", title: "CLI {version}", major: true }
       npm: [packages/cli]
     site:
       version: apps/site/package.json
@@ -751,6 +799,14 @@ capture group, where the version is. A pattern must match once unless `every` is
 set, and `^` and `$` match at line boundaries. Only the version's own characters
 change, so formatting is kept.
 
+A package can group its tag settings under `tag`. Use `name` for the tag template
+and optionally include `title` and `major`. With this form, omit the package-level
+`title` and `major_tag`.
+
+In `sync`, `files: [package.json, apps/web/package.json]` updates both JSON versions.
+Use `cargo_version` for files with exactly one line matching `^version = "{version}"$`.
+Keep an explicit pattern for other formats or multiple version lines.
+
 In `sync`, `replace_all` combines `pattern` and `every: true`. Each file must
 have a match. Use it with either `file` or `files`, and leave out `pointer`,
 `pattern` and `every`.
@@ -798,7 +854,7 @@ A target needs a `package`, or `inputs` and `steps`:
 | `revision_before_step` | One-based step that `revision_file` is written before. Defaults to `1`, right after the shared build.                 |
 | `check`                | `urls` that must respond in production, and a `revision_url` that must show the deployed commit. Use either or both.  |
 
-In Quality 5, `check.revision_url` requires either `revision_file` or `external_revision: true`.
+A revision URL in either form requires either `revision_file` or `external_revision: true`.
 Use [the migration guide](/deployments/#migrate-revision-checks-to-quality-5) to convert old shell steps.
 
 Paths are repository-relative files, directories, or glob patterns. A step has a

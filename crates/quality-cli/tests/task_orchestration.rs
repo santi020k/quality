@@ -330,6 +330,26 @@ fn invalid_task_graphs_and_inputs_are_rejected() {
 }
 
 #[test]
+fn installed_presets_are_cached_even_when_git_ignores_dependencies() {
+    let directory = repository(json!({
+        "version": 1,
+        "extends": "npm:team",
+        "tasks": {"lint": counting("lint.log", json!({"inputs": ["src/"]}))}
+    }));
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "*.log\nnode_modules/\n").unwrap();
+    let package = root.join("node_modules/team");
+    fs::create_dir_all(&package).unwrap();
+    let policy = package.join("quality.yml");
+    fs::write(&policy, "version: 1\n").unwrap();
+    assert_eq!(report(root, &[]).0, Some(0));
+    assert_eq!(result(&report(root, &[]).1, "lint")["cached"], true);
+    fs::write(&policy, "version: 1\n# updated\n").unwrap();
+    assert_eq!(report(root, &[]).0, Some(0));
+    assert_eq!(runs(root, "lint.log"), 2);
+}
+
+#[test]
 fn tasks_with_inputs_reuse_a_pass_until_an_input_changes() {
     let directory = repository(json!({
         "version": 1,

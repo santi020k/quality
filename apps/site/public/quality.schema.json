@@ -36,7 +36,7 @@
       "default": 1
     },
     "extends": {
-      "description": "A shared policy merged under this file: the bundled `santi020k` preset, a name under quality-presets/, or a repository-relative .yml/.yaml path. Mappings merge, lists and other values written here replace the preset's. A preset cannot extend another.",
+      "description": "A shared policy merged under this file: the bundled `@santi020k/way` preset, an installed package (`npm:@team/quality-preset` reads its root quality.yml), a name under quality-presets/, or a repository-relative .yml/.yaml path. Mappings merge, lists and other values written here replace the preset's. A preset cannot extend another.",
       "type": "string",
       "minLength": 1
     },
@@ -767,6 +767,10 @@
         }
       }
     },
+    "releaseTagName": {
+      "type": "string",
+      "pattern": "^(?!-)(?!.*\\.\\.)[^\\s~^:?*\\[\\]{}\\\\]*\\{version\\}$"
+    },
     "releasePackage": {
       "type": "object",
       "additionalProperties": false,
@@ -780,6 +784,17 @@
           "items": {
             "oneOf": [
               { "$ref": "#/$defs/versionLocation" },
+              {
+                "type": "object",
+                "required": ["cargo_version"],
+                "additionalProperties": false,
+                "properties": {
+                  "cargo_version": {
+                    "$ref": "#/$defs/locationFields/properties/files",
+                    "description": "Files with one unindented version = \"{version}\" line."
+                  }
+                }
+              },
               {
                 "type": "object",
                 "additionalProperties": false,
@@ -819,9 +834,16 @@
         },
         "tag": {
           "oneOf": [
+            { "$ref": "#/$defs/releaseTagName" },
             {
-              "type": "string",
-              "pattern": "^(?!-)(?!.*\\.\\.)[^\\s~^:?*\\[\\]{}\\\\]*\\{version\\}$"
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name"],
+              "properties": {
+                "name": { "$ref": "#/$defs/releaseTagName" },
+                "title": { "$ref": "#/$defs/releasePackage/properties/title" },
+                "major": { "$ref": "#/$defs/releasePackage/properties/major_tag" }
+              }
             },
             {
               "const": false
@@ -858,6 +880,8 @@
         }
       },
       "description": "One package. Without workspace, version is required.",
+      "if": { "required": ["tag"], "properties": { "tag": { "type": "object" } } },
+      "then": { "not": { "anyOf": [{ "required": ["title"] }, { "required": ["major_tag"] }] } },
       "not": {
         "required": ["tag"],
         "properties": {
@@ -982,26 +1006,45 @@
         "anyOf": [
           { "required": ["worker", "steps"] },
           { "required": ["open_next", "steps"] },
-          { "required": ["worker", "open_next"] }
+          { "required": ["worker", "open_next"] },
+          { "required": ["revision_url", "check"], "properties": { "check": { "not": { "type": "array" } } } }
         ]
       },
       "dependentRequired": { "revision_before_step": ["revision_file"] },
-      "if": {
-        "required": ["external_revision"],
-        "properties": { "external_revision": { "const": true } }
-      },
-      "then": {
-        "required": ["check"],
-        "properties": { "check": { "type": "object", "required": ["revision_url"] } },
-        "not": { "required": ["revision_file"] }
-      },
-      "else": {
-        "if": {
-          "required": ["check"],
-          "properties": { "check": { "type": "object", "required": ["revision_url"] } }
+      "allOf": [
+        {
+          "if": { "required": ["check"], "properties": { "check": { "type": "array" } } },
+          "then": { "required": ["revision_url"] }
         },
-        "then": { "required": ["revision_file"] }
-      },
+        {
+          "if": {
+            "required": ["external_revision"],
+            "properties": { "external_revision": { "const": true } }
+          },
+          "then": {
+            "anyOf": [
+              { "required": ["revision_url"] },
+              {
+                "required": ["check"],
+                "properties": { "check": { "type": "object", "required": ["revision_url"] } }
+              }
+            ],
+            "not": { "required": ["revision_file"] }
+          },
+          "else": {
+            "if": {
+              "anyOf": [
+                { "required": ["revision_url"] },
+                {
+                  "required": ["check"],
+                  "properties": { "check": { "type": "object", "required": ["revision_url"] } }
+                }
+              ]
+            },
+            "then": { "required": ["revision_file"] }
+          }
+        }
+      ],
       "type": "object",
       "additionalProperties": false,
       "anyOf": [
@@ -1064,8 +1107,20 @@
           },
           "description": "Commands to run in order. Defaults to the package's deploy script."
         },
+        "revision_url": {
+          "$ref": "#/$defs/revisionUrl",
+          "description": "Shorthand for check.revision_url. With check as a list of paths, each path is checked on this URL's origin."
+        },
         "check": {
-          "$ref": "#/$defs/deployCheck"
+          "oneOf": [
+            { "$ref": "#/$defs/deployCheck" },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/checkPath" },
+              "description": "Paths on the origin of revision_url that must answer with a success status."
+            }
+          ]
         }
       }
     },
@@ -1107,6 +1162,10 @@
       }
     },
     "checkPath": { "type": "string", "pattern": "^/(?!/)[^\\s\\\\]*$" },
+    "revisionUrl": {
+      "type": "string",
+      "pattern": "^https://[A-Za-z0-9][A-Za-z0-9.-]*/(?!/)[^\\s\\\\]*$"
+    },
     "httpsUrl": {
       "type": "string",
       "pattern": "^https://[A-Za-z0-9]\\S*$"

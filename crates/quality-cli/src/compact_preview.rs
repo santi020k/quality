@@ -1,9 +1,9 @@
 //! An opt-in, reflowed preview. The caller reloads the result and compares the
 //! entire typed configuration before printing it.
 use anyhow::Result;
-use yaml_serde::Value;
+use yaml_serde::{Mapping, Value};
 
-use crate::compact::valid_origin;
+use crate::compact::split_url;
 
 fn entries(value: Option<&mut Value>) -> impl Iterator<Item = (&Value, &mut Value)> {
     value
@@ -55,7 +55,6 @@ fn location(value: &mut Value) {
 fn group_locations(items: &mut Vec<Value>) {
     let mut groups: Vec<Value> = Vec::new();
     for mut item in std::mem::take(items) {
-        location(&mut item);
         if let Some(map) = item.as_mapping_mut()
             && map.get("every") == Some(&Value::Bool(true))
             && let Some(pattern) = map.shift_remove("pattern")
@@ -80,6 +79,21 @@ fn group_locations(items: &mut Vec<Value>) {
     }
     for item in &mut groups {
         if let Some(map) = item.as_mapping_mut()
+            && map.len() == 2
+            && map.get("pattern").and_then(Value::as_str) == Some(crate::compact::CARGO_VERSION)
+            && map["files"].as_sequence().is_some_and(|files| {
+                files.iter().all(|file| {
+                    file.as_str()
+                        .is_some_and(|path| path.rsplit('/').next() == Some("Cargo.toml"))
+                })
+            })
+        {
+            let files = std::mem::take(&mut map["files"]);
+            map.clear();
+            map.insert("cargo_version".into(), files);
+            continue;
+        }
+        if let Some(map) = item.as_mapping_mut()
             && map
                 .get("files")
                 .and_then(Value::as_sequence)
@@ -88,47 +102,60 @@ fn group_locations(items: &mut Vec<Value>) {
             let file = map["files"][0].clone();
             map.shift_remove("files");
             map.insert("file".into(), file);
+            location(item);
         }
     }
     *items = groups;
 }
 
-fn shorten_check(check: &mut Value) {
-    let Some(urls) = check["urls"].as_sequence() else {
+// Write `revision_url` on the target, with `check` as paths, only when every
+// URL shares the revision origin and expanding the result gives the same check.
+fn shorten_check(target: &mut Value) {
+    let Some(map) = target.as_mapping_mut() else {
         return;
     };
-    let Some(first) = urls.first().and_then(Value::as_str) else {
-        return;
-    };
-    let Some((host, _)) = first
-        .strip_prefix("https://")
-        .and_then(|url| url.split_once('/'))
+    let Some(check) = map
+        .get("check")
+        .filter(|_| !map.contains_key("revision_url"))
     else {
         return;
     };
-    let origin = format!("https://{host}");
-    if !valid_origin(&origin) {
-        return;
-    }
-    let relative = |url: &Value| {
-        let path = url.as_str()?.strip_prefix(&origin)?;
-        (path.starts_with('/') && !path.starts_with("//") && !path.contains('\\'))
-            .then(|| Value::String(path.into()))
-    };
-    let Some(paths) = urls.iter().map(relative).collect::<Option<Vec<_>>>() else {
+    let revision = check.get("revision_url");
+    let urls = check.get("urls").and_then(Value::as_sequence);
+    let first = revision.or_else(|| urls?.first());
+    let Some((origin, _)) = first.and_then(Value::as_str).and_then(split_url) else {
         return;
     };
-    let mut short = yaml_serde::Mapping::new();
-    short.insert("origin".into(), origin.clone().into());
-    short.insert("urls".into(), Value::Sequence(paths.clone()));
-    if let Some(url) = check.get("revision_url") {
-        let Some(path) = relative(url) else { return };
-        short.insert("revision_url".into(), path);
-    } else if paths.len() < 2 {
-        return;
+    let mut short = Mapping::new();
+    if let Some(revision) = revision {
+        short.insert("revision_url".into(), revision.clone());
     }
-
-    *check = Value::Mapping(short);
+    if let Some(urls) = urls {
+        let relative = |url: &Value| {
+            let (host, path) = split_url(url.as_str()?)?;
+            (host == origin).then(|| Value::from(path))
+        };
+        let Some(paths) = urls.iter().map(relative).collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        if revision.is_some() {
+            short.insert("check".into(), Value::Sequence(paths));
+        } else if paths.len() > 1 {
+            let mut fields = Mapping::new();
+            fields.insert("origin".into(), origin.into());
+            fields.insert("urls".into(), Value::Sequence(paths));
+            short.insert("check".into(), Value::Mapping(fields));
+        } else {
+            return;
+        }
+    }
+    let mut expanded = short.clone();
+    if crate::compact::expand_target(&mut expanded, "preview").is_ok()
+        && expanded.get("check") == Some(check)
+    {
+        map.shift_remove("check");
+        map.extend(short);
+    }
 }
 
 // Only use a generated workflow when every step and option matches. Put the
@@ -201,6 +228,19 @@ pub(crate) fn render(mut policy: Value, base: &Value) -> Result<String> {
     }
     if let Some(release) = policy.get_mut("release") {
         for (_, package) in entries(release.get_mut("packages")) {
+            if let Some(map) = package.as_mapping_mut()
+                && map.get("tag").is_some_and(Value::is_string)
+                && (map.contains_key("title") || map.contains_key("major_tag"))
+            {
+                let mut tag = yaml_serde::Mapping::new();
+                tag.insert("name".into(), std::mem::take(&mut map["tag"]));
+                for (field, nested) in [("title", "title"), ("major_tag", "major")] {
+                    if let Some(value) = map.shift_remove(field) {
+                        tag.insert(nested.into(), value);
+                    }
+                }
+                map.insert("tag".into(), Value::Mapping(tag));
+            }
             if let Some(version) = package.get_mut("version") {
                 location(version);
             }
@@ -217,9 +257,7 @@ pub(crate) fn render(mut policy: Value, base: &Value) -> Result<String> {
             .get_mut("deploy")
             .and_then(|deploy| deploy.get_mut("targets")),
     ) {
-        if let Some(check) = target.get_mut("check") {
-            shorten_check(check);
-        }
+        shorten_check(target);
         generated_steps(target)?;
         steps(target.get_mut("steps"));
     }
