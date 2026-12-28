@@ -425,7 +425,6 @@ test("CI provisions the pinned Rust toolchain before any graph node runs Cargo",
   const channel = toolchain.match(/^channel = "([^"]+)"$/m)?.[1];
   const components = JSON.parse(toolchain.match(/^components = (\[.*\])$/m)?.[1] ?? "null");
   assert.ok(channel && components, "rust-toolchain.toml must name a channel and components");
-  const fanout = new Set(["./actions/impact-jobs", "./actions/incremental-ci"]);
   const { jobs } = parse(ciWorkflow);
   for (const id of ["plan", "rust", "versions", "analyzers", "release"]) {
     const job = jobs[id];
@@ -435,7 +434,7 @@ test("CI provisions the pinned Rust toolchain before any graph node runs Cargo",
     assert.ok(platformWorkflow.includes(`uses: ${uses} # ${channel}\n`), `${id} must install Rust ${channel}`);
     assert.deepEqual(inputs?.components?.split(/,\s*/u).sort(), [...components].sort(), id);
     const firstCargo = job.steps.findIndex(
-      (step) => fanout.has(step.uses?.split("@")[0]) || /\bcargo\b/u.test(step.run ?? ""),
+      (step) => step.uses === "./actions/impact-jobs" || /\bcargo\b|\bci:plan\b/u.test(step.run ?? ""),
     );
     assert.ok(firstCargo < 0 || index < firstCargo, `${id} must install the toolchain before Cargo runs`);
   }
