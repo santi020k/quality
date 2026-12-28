@@ -449,25 +449,43 @@ fn relative_workflow(root: &Path, path: &Path) -> Result<String> {
     workflow_path(relative)
 }
 
-fn write_policy(path: &Path, text: &str, force: bool) -> Result<()> {
+fn write_policy(root: &Path, path: &Path, text: &str, force: bool) -> Result<()> {
     use std::io::Write as _;
-    let mut options = fs::OpenOptions::new();
-    options.write(true);
-    if force {
-        options.create(true).truncate(true);
-    } else {
-        options.create_new(true);
+    // Reject links in the checkout, including a dangling destination. For an explicitly
+    // chosen absolute path elsewhere, inspect the destination itself.
+    for entry in path
+        .ancestors()
+        .take_while(|entry| *entry == path || entry.starts_with(root) && *entry != root)
+    {
+        ensure!(
+            !entry.is_symlink(),
+            "refusing to write {}: {} is a symbolic link",
+            path.display(),
+            entry.display()
+        );
     }
-    let mut file = options.open(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::AlreadyExists {
-            anyhow::anyhow!(
-                "{} already exists; pass --force to replace it",
-                path.display()
-            )
-        } else {
-            anyhow::Error::new(error).context(format!("cannot write {}", path.display()))
-        }
-    })?;
+    if force {
+        ensure!(
+            !path.try_exists()? || path.is_file(),
+            "refusing to write {}: it is not a regular file",
+            path.display()
+        );
+        return crate::atomic::write(path, text.as_bytes());
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                anyhow::anyhow!(
+                    "{} already exists; pass --force to replace it",
+                    path.display()
+                )
+            } else {
+                anyhow::Error::new(error).context(format!("cannot write {}", path.display()))
+            }
+        })?;
     file.write_all(text.as_bytes())
         .with_context(|| format!("cannot write {}", path.display()))
 }
@@ -531,7 +549,7 @@ pub fn generate(root: &Path, args: ReadinessGenerateArgs) -> Result<bool> {
     let document = policy_document(&generated)?;
     let text = format!("{}\n", serde_json::to_string_pretty(&document)?);
     let written = if args.write {
-        write_policy(&root.join(&args.options.policy), &text, args.force)?;
+        write_policy(root, &root.join(&args.options.policy), &text, args.force)?;
         Some(args.options.policy.display().to_string())
     } else {
         None

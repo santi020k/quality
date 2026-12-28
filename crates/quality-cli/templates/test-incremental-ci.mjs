@@ -2,9 +2,9 @@
 // It feeds the real planner a synthetic GitHub API: no network, no token, no repository commands.
 // Documentation: docs/testing-incremental-ci.md
 import { readFile } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { loadConfig, plan } from "./incremental-ci.mjs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { loadConfig, plan, plannerInputs } from "./incremental-ci.mjs";
 
 const repository = "offline/fixture";
 const branch = "offline-fixture";
@@ -53,8 +53,6 @@ async function readJson(path, label) {
   }
 }
 
-const repositoryPath = (root, path) => relative(root, resolve(root, path)).split(sep).join("/");
-
 /** Loads a configuration (and its impact graph) exactly as the planner does, plus its implicit inputs. */
 export async function readConfig(path, root = process.cwd()) {
   const raw = await readJson(resolve(root, path), "configuration");
@@ -73,10 +71,7 @@ export async function readConfig(path, root = process.cwd()) {
       cause: error,
     });
   }
-  const inputs = [repositoryPath(root, path), `.github/workflows/${config.workflow}`];
-  const script = repositoryPath(root, fileURLToPath(new URL("./incremental-ci.mjs", import.meta.url)));
-  if (!script.startsWith("..")) inputs.push(script);
-  return { config, inputs };
+  return { config, inputs: plannerInputs(root, path, config.workflow) };
 }
 
 function stringList(value, field, jobs) {

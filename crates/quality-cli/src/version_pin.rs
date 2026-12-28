@@ -1,5 +1,6 @@
+use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -51,6 +52,74 @@ pub fn enforce(root: &Path, leniency: Leniency) -> Result<()> {
             anyhow::bail!("{message}{}{guidance}", listed(&notes))
         }
     }
+}
+
+/// Commands that run whatever version is pinned, or that need no project, keep this binary's
+/// parse error rather than being handed over. `instructions` needs a project only with `--write`.
+fn handled_without_the_pin(command: &str, arguments: &[OsString]) -> bool {
+    match command {
+        "stack" | "migrate" | "completions" | "help" => true,
+        "instructions" => !arguments.iter().any(|argument| argument == "--write"),
+        _ => false,
+    }
+}
+
+/// The global `--root` value and the first word that can name a command, read from raw
+/// arguments without knowing which flags take values.
+fn scan(arguments: &[OsString]) -> (Option<PathBuf>, Option<String>) {
+    let mut root = None;
+    let mut command = None;
+    let mut words = arguments.iter().skip(1);
+    while let Some(word) = words.next() {
+        match word.to_str() {
+            Some("--") => break,
+            Some("--root") => root = words.next().map(PathBuf::from),
+            Some(text) if text.starts_with("--root=") => {
+                root = Some(PathBuf::from(&text["--root=".len()..]));
+            }
+            Some(text) if text.starts_with('-') => {}
+            _ => {
+                if command.is_none() {
+                    command = Some(word.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    (root, command)
+}
+
+/// Runs before arguments are parsed, when this binary cannot parse them: if the project pins
+/// another version and [`pin_resolver`] finds that exact trusted release, this process is
+/// replaced by it, since a newer release may know the command or flag. Otherwise it returns and
+/// the parse error stands unchanged; only a release that cannot start is an error here.
+pub fn delegate_unparsed(arguments: &[OsString]) -> Result<()> {
+    let (root, command) = scan(arguments);
+    let Some(command) = command else {
+        return Ok(());
+    };
+    if handled_without_the_pin(&command, arguments) {
+        return Ok(());
+    }
+    let Some(root) = root.or_else(|| std::env::current_dir().ok()) else {
+        return Ok(());
+    };
+    let Ok(root) = root.canonicalize() else {
+        return Ok(());
+    };
+    let Ok(Some((required, _))) = read(&root) else {
+        return Ok(());
+    };
+    if required == env!("CARGO_PKG_VERSION") {
+        return Ok(());
+    }
+    let Ok(settings) = pin_resolver::Settings::from_environment() else {
+        return Ok(());
+    };
+    if let Ok(Resolution::Delegate(candidate)) = pin_resolver::resolve(&root, &required, &settings)
+    {
+        match pin_resolver::delegate(&root, &required, &candidate)? {}
+    }
+    Ok(())
 }
 
 /// What resolution found and refused, one line each.
@@ -302,6 +371,39 @@ mod tests {
         assert!(read(temporary.path()).is_err());
         fs::remove_file(temporary.path().join(VERSION_FILE)).unwrap();
         assert_eq!(read(temporary.path()).unwrap(), None);
+    }
+
+    fn words(text: &[&str]) -> Vec<OsString> {
+        text.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn scans_the_root_and_command_from_raw_arguments() {
+        let scanned = |text: &[&str]| scan(&words(text));
+        assert_eq!(
+            scanned(&["quality", "--root", "/p", "new-command", "--new-flag"]),
+            (Some(PathBuf::from("/p")), Some("new-command".to_owned()))
+        );
+        assert_eq!(
+            scanned(&["quality", "--verbose", "ci", "history", "--root=/q"]),
+            (Some(PathBuf::from("/q")), Some("ci".to_owned()))
+        );
+        assert_eq!(scanned(&["quality", "--new-flag"]), (None, None));
+        assert_eq!(scanned(&["quality", "--", "--root", "/p"]), (None, None));
+    }
+
+    #[test]
+    fn commands_that_ignore_the_pin_are_never_handed_over() {
+        for command in ["stack", "migrate", "completions", "help", "instructions"] {
+            assert!(handled_without_the_pin(
+                command,
+                &words(&["quality", command])
+            ));
+        }
+        let write = words(&["quality", "instructions", "--write", "--new"]);
+        assert!(!handled_without_the_pin("instructions", &write));
+        assert!(!handled_without_the_pin("ci", &words(&["quality", "ci"])));
+        assert!(!handled_without_the_pin("new-command", &[]));
     }
 
     #[test]

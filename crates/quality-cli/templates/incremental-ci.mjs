@@ -1,7 +1,7 @@
 // Incremental CI job selection. Standalone: Node 20+, no dependencies.
 // Documentation: https://github.com/santi020k/quality/blob/main/docs/incremental-ci.md
 import { appendFile, readFile } from "node:fs/promises";
-import { relative, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const commitPattern = /^[0-9a-f]{40}$/u;
@@ -1126,8 +1126,13 @@ export function summaryMarkdown(result) {
   );
 }
 
-function repositoryPath(path) {
-  return path.split(sep).join("/").replace(/^\.\//u, "");
+// GitHub reports repository-relative paths even when --config is absolute.
+export function plannerInputs(root, path, workflow) {
+  const repositoryPath = (file) => relative(root, resolve(root, file)).split(sep).join("/");
+  const inputs = [repositoryPath(path), `.github/workflows/${workflow}`];
+  const script = repositoryPath(fileURLToPath(import.meta.url));
+  if (!script.startsWith("..")) inputs.push(script);
+  return inputs;
 }
 
 async function main(argv, env) {
@@ -1149,9 +1154,7 @@ async function main(argv, env) {
   const config = loadConfig(raw, graph);
   const event = env.GITHUB_EVENT_PATH ? JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const context = pullRequestContext(env, event, { full: options.full });
-  const script = repositoryPath(relative(process.cwd(), fileURLToPath(import.meta.url)));
-  const inputs = [repositoryPath(options.config), `.github/workflows/${config.workflow}`];
-  if (!script.startsWith("..")) inputs.push(script);
+  const inputs = plannerInputs(process.cwd(), options.config, config.workflow);
   const token = env.GITHUB_TOKEN || env.GH_TOKEN;
   const api = (path) => {
     if (!token) throw new Error("no GitHub token");

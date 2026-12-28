@@ -44,8 +44,10 @@ mod tools;
 mod version_pin;
 
 use std::env;
+use std::ffi::OsString;
 
 use anyhow::{Context, Result};
+use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{Cli, Command, InstructionsFormat};
@@ -89,8 +91,24 @@ fn run_command() -> Result<bool> {
     } else {
         clap::ColorChoice::Auto
     };
-    let cli = Cli::from_arg_matches(&Cli::command().color(color).get_matches())
-        .unwrap_or_else(|error| error.exit());
+    let arguments: Vec<OsString> = env::args_os().collect();
+    let matches = match Cli::command().color(color).try_get_matches_from(&arguments) {
+        Ok(matches) => matches,
+        Err(error) => {
+            // The exact pinned release may know a command or flag this one does not. Help and
+            // version requests are answered here, as before.
+            if !matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayVersion
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) {
+                version_pin::delegate_unparsed(&arguments)?;
+            }
+            error.exit()
+        }
+    };
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     match cli.command {
         Command::Completions { shell } => {
             clap_complete::generate(

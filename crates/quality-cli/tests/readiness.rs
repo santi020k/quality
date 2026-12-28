@@ -288,6 +288,113 @@ fn readiness_generation_writes_once_and_feeds_the_existing_commands() {
     assert!(parity["workflows"][".github/workflows/release.yml"].is_object());
 }
 
+#[cfg(unix)]
+#[test]
+fn readiness_generation_never_writes_through_a_symbolic_link() {
+    let dir = workflows();
+    let root = dir.path();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("victim.json");
+    fs::write(&target, "keep me\n").unwrap();
+    std::os::unix::fs::symlink(&target, root.join("quality-readiness.json")).unwrap();
+    for args in [
+        &["ci", "readiness", "--write"][..],
+        &["ci", "readiness", "--write", "--force"],
+    ] {
+        let output = execute(root, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("symbolic link"),
+            "{args:?}: {output:?}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep me\n");
+        assert!(root.join("quality-readiness.json").is_symlink());
+    }
+
+    // A linked folder inside the checkout is refused as well, with or without --force.
+    std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
+    for force in [false, true] {
+        let mut args = vec![
+            "ci",
+            "readiness",
+            "--write",
+            "--policy",
+            "linked/policy.json",
+        ];
+        if force {
+            args.push("--force");
+        }
+        let output = execute(root, &args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("symbolic link"));
+        assert!(!outside.path().join("policy.json").exists());
+    }
+
+    // A dangling link is never created through either.
+    let dangling = outside.path().join("missing.json");
+    std::os::unix::fs::symlink(&dangling, root.join("dangling.json")).unwrap();
+    let output = execute(
+        root,
+        &[
+            "ci",
+            "readiness",
+            "--write",
+            "--force",
+            "--policy",
+            "dangling.json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!dangling.exists());
+}
+
+#[test]
+fn readiness_generation_replaces_atomically_and_keeps_no_clobber() {
+    let dir = workflows();
+    let root = dir.path();
+    let policy = root.join("quality-readiness.json");
+    fs::write(&policy, "existing\n").unwrap();
+    let original = root.join("original.json");
+    fs::hard_link(&policy, &original).unwrap();
+    let again = execute(root, &["ci", "readiness", "--write"]);
+    assert_eq!(again.status.code(), Some(2), "{again:?}");
+    assert!(String::from_utf8_lossy(&again.stderr).contains("--force"));
+    assert_eq!(fs::read_to_string(&policy).unwrap(), "existing\n");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    let written = report(execute(root, &["ci", "readiness", "--write", "--force"]), 0);
+    let saved: Value = serde_json::from_slice(&fs::read(&policy).unwrap()).unwrap();
+    assert_eq!(saved, written["policy"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&policy).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+    }
+    // Atomic replacement must leave other links to the original inode intact.
+    assert_eq!(fs::read_to_string(original).unwrap(), "existing\n");
+
+    // A folder at the policy path is not a file to replace.
+    let output = execute(
+        root,
+        &[
+            "ci",
+            "readiness",
+            "--write",
+            "--force",
+            "--policy",
+            ".github",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not a regular file"));
+    assert!(root.join(".github/workflows/ci.yml").is_file());
+}
+
 #[test]
 fn readiness_generation_rejects_unsafe_input() {
     let dir = workflows();
