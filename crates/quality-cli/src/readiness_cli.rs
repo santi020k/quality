@@ -77,12 +77,21 @@ struct Revision {
 #[derive(Deserialize)]
 struct Run {
     id: u64,
+    workflow_id: u64,
     path: String,
     name: String,
     created_at: String,
     html_url: String,
     head_sha: String,
     pull_requests: Vec<Pull>,
+}
+
+/// The workflow definition behind a run. A run's `name` is its `run-name` when the workflow sets
+/// one, so the workflow's own name comes from here.
+#[derive(Deserialize)]
+struct Workflow {
+    name: String,
+    path: String,
 }
 
 #[derive(Deserialize)]
@@ -106,7 +115,8 @@ struct HostedJob {
     html_url: String,
 }
 
-fn collect(root: &Path, number: u64, workflows: &[&str]) -> Result<(Revision, Vec<Evidence>)> {
+fn collect(root: &Path, number: u64, policies: &[Policy]) -> Result<(Revision, Vec<Evidence>)> {
+    let workflows: Vec<&str> = policies.iter().map(|p| p.workflow.path.as_str()).collect();
     let config = Config::load_or_default(root)?;
     let repository = crate::release::github_repository(
         root,
@@ -136,7 +146,7 @@ fn collect(root: &Path, number: u64, workflows: &[&str]) -> Result<(Revision, Ve
                 "{prefix}/actions/runs?event=pull_request&head_sha={}&per_page=100&page={page}",
                 target.head
             ),
-            "[.workflow_runs[]|{id,path,head_sha,pull_requests,name,created_at,html_url}]",
+            "[.workflow_runs[]|{id,workflow_id,path,head_sha,pull_requests,name,created_at,html_url}]",
         )?;
         let count = runs.len();
         for run in runs {
@@ -161,6 +171,26 @@ fn collect(root: &Path, number: u64, workflows: &[&str]) -> Result<(Revision, Ve
     let mut evidence = Vec::new();
     for (workflow, run) in latest {
         let id = run.id;
+        let expected = policies
+            .iter()
+            .find(|p| p.workflow.path == workflow)
+            .map(|p| p.workflow.name.as_str());
+        // A custom `run-name` replaces the run's name. Read the workflow's own name from the
+        // workflow the run belongs to, and confirm that workflow is the file the policy names.
+        let name = if expected == Some(run.name.as_str()) {
+            run.name
+        } else {
+            let definition: Workflow = query(
+                root,
+                &format!("{prefix}/actions/workflows/{}", run.workflow_id),
+                "{name,path}",
+            )?;
+            ensure!(
+                definition.path == workflow,
+                "workflow run {id} belongs to a different workflow file"
+            );
+            definition.name
+        };
         let mut jobs = Vec::new();
         for page in 1..=10 {
             let batch: Vec<HostedJob> = query(
@@ -186,7 +216,7 @@ fn collect(root: &Path, number: u64, workflows: &[&str]) -> Result<(Revision, Ve
         }
         let normalized = serde_json::json!({
             "schema_version":1,"revision":target.head,"created_at":run.created_at,
-            "workflow":{"name":run.name,"path":workflow,"event":"pull_request","run_id":id.to_string(),"url":run.html_url},
+            "workflow":{"name":name,"path":workflow,"event":"pull_request","run_id":id.to_string(),"url":run.html_url},
             "jobs":jobs, "tools":{}, "environment":{}
         });
         evidence.push(Evidence::parse(&normalized.to_string())?);
@@ -595,8 +625,7 @@ pub fn generate(root: &Path, args: ReadinessGenerateArgs) -> Result<bool> {
 pub fn report(root: &Path, args: ReadinessArgs, doctor: bool) -> Result<bool> {
     let policies = policies(root, &args.options)?;
     let (revision, evidence) = if let Some(number) = args.pr {
-        let files: Vec<_> = policies.iter().map(|p| p.workflow.path.as_str()).collect();
-        let (target, evidence) = collect(root, number.get(), &files)?;
+        let (target, evidence) = collect(root, number.get(), &policies)?;
         (target.head, evidence)
     } else {
         (

@@ -763,9 +763,10 @@ fn readiness_never_follows_called_workflows_out_of_the_checkout() {
     );
 }
 
+/// Runs `quality <command> --pr 12` against a fake `gh` that answers the pull request, its runs
+/// with `RUN_NAME`, the jobs of run 22 and the metadata of workflow 7 with `WORKFLOW`.
 #[cfg(unix)]
-#[test]
-fn hosted_results_are_scoped_to_pr_base_head_and_latest_run() {
+fn hosted(command: &[&str], run_name: &str, workflow: &str) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt;
     let (dir, head) = repo();
     let root = dir.path();
@@ -775,31 +776,82 @@ case "$2" in
     repos/team/repo/pulls/12) echo '{"head":"HEAD_SHA","base":"base"}';;
     repos/team/repo/actions/runs\?*)
         echo '[
-          {"id":22,"head_sha":"HEAD_SHA","path":".github/workflows/ci.yml","name":"CI","html_url":"https://github.com/team/repo/actions/runs/22","created_at":"TIME","pull_requests":[{"number":12,"head":{"sha":"HEAD_SHA"},"base":{"sha":"base"}}]},
-          {"id":23,"head_sha":"HEAD_SHA","path":".github/workflows/ci.yml","name":"CI","html_url":"https://github.com/team/repo/actions/runs/23","created_at":"TIME","pull_requests":[{"number":12,"head":{"sha":"HEAD_SHA"},"base":{"sha":"other"}}]}
+          {"id":22,"workflow_id":7,"head_sha":"HEAD_SHA","path":".github/workflows/ci.yml","name":"RUN_NAME","html_url":"https://github.com/team/repo/actions/runs/22","created_at":"TIME","pull_requests":[{"number":12,"head":{"sha":"HEAD_SHA"},"base":{"sha":"base"}}]},
+          {"id":23,"workflow_id":7,"head_sha":"HEAD_SHA","path":".github/workflows/ci.yml","name":"RUN_NAME","html_url":"https://github.com/team/repo/actions/runs/23","created_at":"TIME","pull_requests":[{"number":12,"head":{"sha":"HEAD_SHA"},"base":{"sha":"other"}}]}
         ]';;
     repos/team/repo/actions/runs/22/jobs\?*)
         echo '[{"name":"Check","head_sha":"HEAD_SHA","conclusion":"failure","step":"Compile","html_url":"https://github.com/team/repo/actions/runs/22/job/1"},{"name":"Gate","head_sha":"HEAD_SHA","conclusion":"skipped","html_url":"https://github.com/team/repo/actions/runs/22/job/2"}]';;
+    repos/team/repo/actions/workflows/7) echo 'WORKFLOW';;
     *) exit 1;;
 esac
 "#;
     fs::write(
         &gh,
-        fake.replace("HEAD_SHA", &head).replace("TIME", &now(root)),
+        fake.replace("HEAD_SHA", &head)
+            .replace("TIME", &now(root))
+            .replace("RUN_NAME", run_name)
+            .replace("WORKFLOW", workflow),
     )
     .unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+    Command::new(env!("CARGO_BIN_EXE_quality"))
         .env("GITHUB_REPOSITORY", "team/repo")
         .env("PATH", root.join(".git"))
         .current_dir(root)
-        .args(["ci", "diagnose", "--pr", "12", "--format", "json"])
+        .args(command)
+        .args(["--pr", "12", "--format", "json"])
         .output()
-        .unwrap();
-    let result = report(output, 1);
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_results_are_scoped_to_pr_base_head_and_latest_run() {
+    // The run carries the workflow's name, so its metadata is not read.
+    let result = report(hosted(&["ci", "diagnose"], "CI", "not json"), 1);
     let ci = &result["workflows"][".github/workflows/ci.yml"];
     assert_eq!(ci["evidence"]["run_id"], "22");
     assert_eq!(ci["diagnosis"]["upstream"][0]["failing_step"], "Compile");
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_runs_with_a_custom_run_name_use_the_workflow_name() {
+    let run_name = "CI · PR 12 · base base";
+    let ci_workflow = r#"{"name":"CI","path":".github/workflows/ci.yml"}"#;
+    let result = report(hosted(&["release", "doctor"], run_name, ci_workflow), 1);
+    let ci = &result["workflows"][".github/workflows/ci.yml"];
+    assert_eq!(ci["evidence"]["workflow"], "CI");
+    let codes: Vec<_> = ci["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["code"].as_str().unwrap())
+        .collect();
+    assert!(!codes.contains(&"workflow-mismatch"), "{codes:?}");
+    assert!(codes.contains(&"job-failed"), "{codes:?}");
+
+    // A workflow with another name is still a mismatch.
+    let renamed = r#"{"name":"Other","path":".github/workflows/ci.yml"}"#;
+    let result = report(hosted(&["release", "doctor"], run_name, renamed), 1);
+    let ci = &result["workflows"][".github/workflows/ci.yml"];
+    assert!(
+        ci["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["code"] == "workflow-mismatch"),
+        "{ci}"
+    );
+
+    // Metadata for a different workflow file is refused.
+    let elsewhere = r#"{"name":"CI","path":".github/workflows/other.yml"}"#;
+    let output = hosted(&["release", "doctor"], run_name, elsewhere);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("different workflow file"),
+        "{output:?}"
+    );
 }
 
 #[test]
