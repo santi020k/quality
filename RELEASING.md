@@ -106,10 +106,12 @@ Production documentation waits for a published stable release whose immutable
 tag is an ancestor of the selected main revision, with successful published
 Action smoke and stable promotion jobs. Release completion automatically retries
 the site workflow; docs-only main changes can deploy against that verified
-release. For an exact tag match the site workflow checks the Linux archive checksum,
-release workflow attestation, source SHA and version before using it. A mismatch
-stops deployment. Later revisions build from source. Both paths run `quality
-deploy` with the `site` target in `quality.yml`. Every main push runs the
+release. The site workflow reuses the Linux CLI at the tag and when only
+`apps/site/src`, the root README or the root and site changelogs differ from
+that tag. It verifies the checksum, release workflow attestation, tagged commit
+and version. A mismatch stops deployment. Other changes or an unavailable
+comparison trigger a source build. Both paths deploy the selected main revision
+using `quality deploy` with the `site` target in `quality.yml`. Every main push runs the
 plan, which compares the site with its last recorded `production-site` GitHub
 deployment, so a source-only commit builds nothing and cannot drop an older
 pending documentation update. Only a selected site is built, without secrets, and

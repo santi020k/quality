@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { appendFile, readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
@@ -54,11 +55,37 @@ export async function deploymentEligibility({ repository, sha, version }, api) {
   }
   return {
     eligible: true,
-    exact: tagged.sha === sha,
+    tagSha: tagged.sha,
     sha,
     tag,
     reason: `Deploying documentation for verified release ${tag}.`,
   };
+}
+
+// Compare complete trees locally. GitHub's compare API can truncate the file list.
+// Only known documentation paths may differ. Unknown inputs or Git errors require a source build.
+export function canReuseReleaseCli(tagSha, sha, cwd = process.cwd()) {
+  if (!commitPattern.test(tagSha) || !commitPattern.test(sha)) return false;
+  if (tagSha === sha) return true;
+  const diff = spawnSync(
+    "git",
+    [
+      "diff",
+      "--quiet",
+      "--no-renames",
+      "--ignore-submodules=none",
+      tagSha,
+      sha,
+      "--",
+      ".",
+      ":(exclude,top)apps/site/src",
+      ":(exclude,top)README.md",
+      ":(exclude,top)CHANGELOG.md",
+      ":(exclude,top)apps/site/CHANGELOG.md",
+    ],
+    { cwd },
+  );
+  return diff.status === 0;
 }
 
 export async function githubApi(path, { token, baseUrl = "https://api.github.com", request = fetch }) {
@@ -88,9 +115,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       },
       (path) => githubApi(path, { token: process.env.GH_TOKEN }),
     );
+    const reuse = result.eligible && canReuseReleaseCli(result.tagSha, result.sha);
     await appendFile(
       process.env.GITHUB_OUTPUT,
-      `eligible=${result.eligible}\nsha=${result.sha ?? ""}\ntag=${result.tag ?? ""}\nexact=${result.exact ?? false}\n`,
+      `eligible=${result.eligible}\nsha=${result.sha ?? ""}\ntag=${result.tag ?? ""}\ntag_sha=${result.tagSha ?? ""}\nreuse_cli=${reuse}\n`,
     );
     process.stdout.write(`${result.reason}\n`);
   } catch (error) {

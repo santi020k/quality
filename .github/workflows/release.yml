@@ -32,7 +32,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      # Only prepare and validate cache Rust output. The jobs that build published binaries
+      # always compile from a clean target directory.
+      - &restore-rust-cache
+        name: Restore Rust dependency cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: &rust-cache-paths |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/debug/
+            target/tests/debug/
+          key: release-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-
       - run: cargo build --locked --package quality
       - id: release
         name: Resolve version
@@ -57,6 +74,23 @@ jobs:
           fi
           jq -r '.packages[0] | "release=\(.publish)", "state=\(.state)", "tag=\(.tag)", "version=\(.version)", "prerelease=\(.prerelease)"' \
             "$plan" >> "$GITHUB_OUTPUT"
+      # Only cache dependencies. Cargo tracks fingerprints and test binaries for each package.
+      - &prune-rust-cache
+        name: Remove workspace output from the Rust cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: |
+          for dir in target target/tests; do
+            if [ -d "$dir/debug" ]; then
+              cargo clean --locked --target-dir "$dir" --package quality --package quality-cli
+            fi
+          done
+      - &save-rust-cache
+        name: Save Rust dependency cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: *rust-cache-paths
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   validate:
     name: Validate release candidate
@@ -73,17 +107,23 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
         with:
           components: clippy, rustfmt
+      - *restore-rust-cache
       - name: Install actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm validate
+      # `pnpm validate` without the release build of the CLI: the Linux native build compiles
+      # that same locked package, and both publishers wait for it.
+      - run: pnpm run validate:release
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
+      - *prune-rust-cache
+      - *save-rust-cache
 
   # Building has no side effects, so the binaries compile while `validate` runs. Every job that
   # publishes needs `validate`, and each check that runs before it, so nothing is published until
@@ -95,9 +135,10 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
+      # Compiling and the archive smoke tests read no Git history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
         with:
           targets: x86_64-apple-darwin
@@ -137,7 +178,7 @@ jobs:
       - &checkout-release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
         with:
           targets: ${{ matrix.target }}
@@ -304,6 +345,8 @@ jobs:
           path: release/quality-*
           if-no-files-found: error
           retention-days: 7
+          # The archives are compressed already, and the checksums are tiny.
+          compression-level: 0
 
   # The cross-compiled Intel binary is packaged and smoke-tested on an Intel Mac, so the archive is
   # checked on the machine that runs it. The one-entry matrix gives the shared steps their values.
@@ -444,6 +487,8 @@ jobs:
           path: packs/
           if-no-files-found: error
           retention-days: 7
+          # npm tarballs are gzipped already.
+          compression-level: 0
 
   npm-test:
     name: Install from npm on ${{ matrix.package }}
@@ -604,15 +649,29 @@ jobs:
           # The registry can take a moment to serve a new version, and until it serves this
           # runner's binary, npm installs the launcher without it, because the binary is an
           # optional dependency. npm exec would then reuse that install, so each attempt starts
-          # from an empty cache.
-          for _ in $(seq 1 30); do
+          # from an empty cache. Retry after 1, 2 and 4 seconds, then every 5 seconds
+          # for at least five minutes while the registry propagates the release.
+          delay=1
+          waited=0
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
             if output=$(npm exec --cache "$(mktemp -d)" --yes --package "@santi020k/quality@$VERSION" -- quality --version); then
-              test "$output" = "quality $VERSION"
-              exit 0
+              if [ "$output" = "quality $VERSION" ]; then
+                echo "npm installed quality $VERSION on attempt $attempt."
+                exit 0
+              fi
+              echo "::error::npm installed @santi020k/quality@$VERSION, but it printed: $output"
+              exit 1
             fi
-            sleep 10
+            if [ "$waited" -ge 300 ]; then break; fi
+            echo "Attempt $attempt did not install quality $VERSION; retrying in ${delay}s."
+            sleep "$delay"
+            waited=$((waited + delay))
+            delay=$((delay * 2))
+            if [ "$delay" -gt 5 ]; then delay=5; fi
           done
-          echo "::error::npm does not install @santi020k/quality@$VERSION."
+          echo "::error::npm does not install @santi020k/quality@$VERSION after $attempt attempts."
           exit 1
 
   # `cargo publish` builds a crate before it uploads it, and running a crate's build scripts with

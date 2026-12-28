@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { deploymentEligibility, githubApi } from "./deployment-eligibility.mjs";
+import { canReuseReleaseCli, deploymentEligibility, githubApi } from "./deployment-eligibility.mjs";
 
 const sha = "a".repeat(40);
 const tagSha = "b".repeat(40);
@@ -46,7 +49,7 @@ test("documentation after a verified release uses its exact main source SHA", as
   const result = await deploymentEligibility(context, fixture());
   assert.equal(result.eligible, true);
   assert.equal(result.sha, sha);
-  assert.equal(result.exact, false);
+  assert.equal(result.tagSha, tagSha);
   assert.equal(result.tag, "v2.0.0");
 });
 
@@ -231,7 +234,33 @@ test("every main push plans a replacement when a newer source commit supersedes 
   );
 });
 
-test("only the verified tag itself uses the attested binary", async () => {
+test("release CLI reuse requires a complete documentation-only diff from the verified tag", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "quality-deploy-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  mkdirSync(join(cwd, "apps/site/src/content/docs"), { recursive: true });
+  mkdirSync(join(cwd, "crates"));
+  writeFileSync(join(cwd, "crates/main.rs"), "fn main() {}");
+  git("add", ".");
+  const base = git("write-tree");
+  assert.equal(canReuseReleaseCli(base, base, cwd), true);
+  writeFileSync(join(cwd, "apps/site/src/content/docs/guide.md"), "Guide");
+  writeFileSync(join(cwd, "README.md"), "Read me");
+  git("add", ".");
+  const docs = git("write-tree");
+  assert.equal(canReuseReleaseCli(base, docs, cwd), true);
+  assert.equal(canReuseReleaseCli(tagSha, docs, cwd), false, "missing tag tree");
+  for (const path of ["Cargo.lock", "crates/main.rs", "quality.yml", "unknown"]) {
+    writeFileSync(join(cwd, path), "changed");
+    git("add", path);
+    const changed = git("write-tree");
+    assert.equal(canReuseReleaseCli(base, changed, cwd), false, path);
+    git("read-tree", docs);
+  }
+});
+
+test("the CLI attestation is bound to the release commit, independent of the site revision", async () => {
   const current = await deploymentEligibility(
     context,
     fixture({
@@ -242,12 +271,12 @@ test("only the verified tag itself uses the attested binary", async () => {
       },
     }),
   );
-  assert.equal(current.exact, true);
+  assert.equal(current.tagSha, sha);
   const { jobs, workflow } = workflowJobs();
-  assert.equal(jobs.plan.match(/outputs\.exact != 'true'/g)?.length, 3);
+  assert.equal(jobs.plan.match(/outputs\.reuse_cli != 'true'/g)?.length, 3);
   assert.match(
     jobs.plan,
-    /outputs\.exact == 'true'[\s\S]*sha256sum[\s\S]*gh attestation verify[\s\S]*--source-digest "\$SOURCE_SHA"[\s\S]*--signer-workflow[\s\S]*tar -xzf/,
+    /outputs\.reuse_cli == 'true'[\s\S]*TAG_SHA: \$\{\{ steps\.release\.outputs\.tag_sha \}\}[\s\S]*sha256sum[\s\S]*gh attestation verify[\s\S]*--source-digest "\$TAG_SHA"[\s\S]*--signer-workflow[\s\S]*tar -xzf/,
   );
   assert.match(jobs.plan, /deploy cache-key --dependency wrangler/);
   assert.equal(workflow.match(/needs\.plan\.outputs\.toolchain/g)?.length, 2);

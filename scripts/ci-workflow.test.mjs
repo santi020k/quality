@@ -16,7 +16,18 @@ const commands = Object.values(impact.nodes).map((node) => [node.command, ...nod
 test("release and pre-push gates stay full", () => {
   assert.equal(scripts["pre-push"], "pnpm run validate");
   assert.doesNotMatch(scripts.validate, /impact/);
-  assert.match(read(".github/workflows/release.yml"), /run: pnpm validate/);
+  assert.match(scripts.validate, / && pnpm run build && /);
+  // Release validation is `pnpm validate` minus the release build of the CLI, which the Linux
+  // native release build compiles instead. Every other step stays, in the same order.
+  const local = scripts.validate.split(" && ");
+  const release = scripts["validate:release"].split(" && ");
+  const cliBuild = local.indexOf("pnpm run build");
+  assert.ok(cliBuild >= 0);
+  assert.deepEqual(release, local.with(cliBuild, `${scripts.build} --filter='!@quality/cli'`));
+  assert.equal(scripts.build, "turbo run build");
+  const workflow = read(".github/workflows/release.yml");
+  assert.match(workflow, /^ {6}- run: pnpm run validate:release\n {8}env:\n {10}QUALITY_CHECK_FAIL_FAST: "true"\n/m);
+  assert.doesNotMatch(workflow, /run: pnpm (?:run )?validate\n/);
 });
 
 test("Quality adopts its own in-development CLI and migration audit", () => {
