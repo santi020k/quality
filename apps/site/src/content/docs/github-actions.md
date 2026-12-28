@@ -525,8 +525,13 @@ doesn't pass. Keep independent security requirements in place.
 A changed base, missing evidence, an unknown path or an unavailable Actions API
 can trigger a full run. The plan summary explains each decision. Set the
 Action's `full` input to `true`, or pass `--full` to `plan`, to request a fresh
-run of every job. The planner no longer reads `INCREMENTAL_CI_FULL` and fails
-with guidance when it is set.
+run of every job. Remove `INCREMENTAL_CI_FULL` from the environment. The planner
+rejects any value except an empty string or `false`.
+
+Successful results stay reusable for four hours after their run was created. For
+slow workflows, set `maxAgeHours` to a whole number from 1 to 168, and use
+`ageHours` in offline scenarios to test the cutoff. The planner reads up to 1000
+jobs per earlier run and runs every job when the pages it reads disagree.
 
 ## Cost-aware CI
 
