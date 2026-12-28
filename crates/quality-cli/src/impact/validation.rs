@@ -83,17 +83,13 @@ fn samples(
                     .iter()
                     .any(|d| d.rule.as_deref() == Some("tool-timeout"))
             });
-        if timed_out
-            || results.is_empty()
-            || (status != Outcome::Passed && !results.iter().any(|r| r.status == Outcome::Failed))
-        {
-            results.push(Measurement {
-                test: "[command]".into(),
-                status,
-                cause: timed_out.then_some(Cause::Timeout),
-                duration_ms: command.map(|r| r.duration_ms as u64),
-            });
-        }
+        // A clean retry needs a matching command sample even when every test passed.
+        results.push(Measurement {
+            test: "[command]".into(),
+            status,
+            cause: timed_out.then_some(Cause::Timeout),
+            duration_ms: command.map(|r| r.duration_ms as u64),
+        });
         for result in results {
             let sample = Sample {
                 revision: plan.source.head.clone().context("no release revision")?,

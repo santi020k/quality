@@ -735,7 +735,8 @@ test "$status" = passed"#;
     );
     let value: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(value["ok"], false);
-    assert_eq!(value["samples"], 2);
+    // Each attempt records the reporter row and the command's own `[command]` row.
+    assert_eq!(value["samples"], 4);
     assert!(!root.join("unexpected.log").exists());
     let flaky = quality(
         root,
@@ -750,11 +751,64 @@ test "$status" = passed"#;
     );
     assert_eq!(flaky.status.code(), Some(1));
     let value: Value = serde_json::from_slice(&flaky.stdout).unwrap();
-    assert_eq!(value["counts"]["flaky"], 1);
-    assert_eq!(value["flaky"][0]["test"], "watch");
+    assert_eq!(value["counts"]["flaky"], 2);
+    assert_eq!(value["flaky"][0]["test"], "[command]");
+    assert_eq!(value["flaky"][1]["test"], "watch");
     let history = fs::read(root.join("history.log")).unwrap();
     assert!(!quality(root, &args).status.success());
     assert_eq!(history, fs::read(root.join("history.log")).unwrap());
+}
+
+#[test]
+fn release_validation_records_a_failed_command_beside_passing_tests() {
+    let script = r#"printf '{"test":"watch","status":"passed"}\n' > "$QUALITY_TEST_RESULTS"
+if test -e first.log; then exit 0; fi
+touch first.log
+exit 1"#;
+    let (repo, base) = repository(json!({
+        "unit":node(shell(script),json!({"inputs":["app/"]}))
+    }));
+    let root = repo.path();
+    let result = quality(
+        root,
+        &[
+            "release",
+            "validate",
+            "--base",
+            &base,
+            "--config",
+            "quality-impact.json",
+            "--repeat",
+            "2",
+            "--history",
+            "history.log",
+            "--environment",
+            "linux",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(value["ok"], false, "{value}");
+    assert_eq!(value["samples"], 4, "{value}");
+    let flaky = quality(
+        root,
+        &[
+            "ci",
+            "flaky",
+            "--history",
+            "history.log",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(flaky.status.code(), Some(1), "{flaky:?}");
+    let value: Value = serde_json::from_slice(&flaky.stdout).unwrap();
+    assert_eq!(value["counts"]["flaky"], 1, "{value}");
+    assert_eq!(value["flaky"].as_array().unwrap().len(), 1, "{value}");
+    assert_eq!(value["flaky"][0]["test"], "[command]", "{value}");
+    assert_eq!(value["flaky"][0]["suite"], "unit", "{value}");
 }
 
 #[test]
