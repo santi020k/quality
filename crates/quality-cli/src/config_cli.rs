@@ -14,7 +14,9 @@ use crate::config::Config;
 pub(crate) fn run(root: &Path, command: ConfigCommand) -> Result<bool> {
     match command {
         ConfigCommand::Show { format } => show(root, format)?,
-        ConfigCommand::Simplify { extends } => simplify(root, extends.as_deref())?,
+        ConfigCommand::Simplify { extends, compact } => {
+            simplify(root, extends.as_deref(), compact)?
+        }
     }
     Ok(true)
 }
@@ -73,7 +75,7 @@ fn meaning(mut config: Config) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(&config)?)
 }
 
-fn simplify(root: &Path, requested: Option<&str>) -> Result<()> {
+fn simplify(root: &Path, requested: Option<&str>, compact: bool) -> Result<()> {
     let path = root.join("quality.yml");
     let text = fs::read_to_string(&path)
         .with_context(|| format!("could not read {}", display_path(&path)))?;
@@ -83,7 +85,10 @@ fn simplify(root: &Path, requested: Option<&str>) -> Result<()> {
     )?;
     // Reuse the existing comment-aware migration for Pawl, Astro Doctor, OG and hooks.
     let text = crate::ecosystem_presets::migrate_text(&text, &path)?.text;
-    let local: Value = yaml_serde::from_str(&text).context("invalid YAML in quality.yml")?;
+    let mut local: Value = yaml_serde::from_str(&text).context("invalid YAML in quality.yml")?;
+    if compact {
+        crate::compact::expand(&mut local)?;
+    }
     anyhow::ensure!(
         local.is_mapping(),
         "quality.yml must be a mapping of settings"
@@ -122,10 +127,16 @@ fn simplify(root: &Path, requested: Option<&str>) -> Result<()> {
         .take_while(|line| line.starts_with('#'))
         .flat_map(|line| [line, "\n"])
         .collect();
-    let candidate = preserve_layout(&text, &candidate)?.unwrap_or(format!(
-        "{header}{}",
-        yaml_serde::to_string(&candidate).context("could not serialize configuration")?
-    ));
+    let candidate = if compact {
+        let preview = crate::compact_preview::render(candidate, &base)?;
+        eprintln!("Compact preview replaces formatting and keeps only the header comments.");
+        format!("{header}{preview}")
+    } else {
+        preserve_layout(&text, &candidate)?.unwrap_or(format!(
+            "{header}{}",
+            yaml_serde::to_string(&candidate).context("could not serialize configuration")?
+        ))
+    };
     let actual = meaning(
         Config::from_text(&candidate, &path)
             .with_context(|| format!("`{reference}` is not compatible with quality.yml"))?,

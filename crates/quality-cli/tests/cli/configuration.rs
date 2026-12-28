@@ -441,3 +441,110 @@ fn simplify_without_a_base_keeps_quoted_keys_and_inline_lists() {
         format!("version: 1\n{task}")
     );
 }
+
+#[test]
+fn compact_workflow_round_trip_preserves_gates_and_literal_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("quality.yml");
+    let original = r#"# Team checks
+version: 1
+tools:
+  actionlint: {enabled: true, required: true}
+tasks:
+  verify:
+    command: pnpm
+    args: [run, verify, '--', 'a,b', 'x:y', 'true', '1', '', '$HOME']
+    required: true
+    parser: generic
+  build:
+    command: pnpm
+    args: [run, build]
+    depends_on: [verify]
+    required: false
+hooks:
+  pre-push:
+    steps:
+      - command: pnpm
+        args: [run, verify]
+        env: {CI: 'true'}
+release:
+  repository: example/project
+  packages:
+    web:
+      version: {file: package.json}
+      sync: [{file: apps/web/package.json}, {file: app.json, pointer: /expo/version}]
+  before_publish: []
+  after_version:
+    - command: pnpm
+      args: [install, --lockfile-only]
+deploy:
+  targets:
+    web:
+      inputs: [apps/web]
+      revision_file: apps/web/dist/release.json
+      steps:
+        - name: Deploy to Cloudflare Workers
+          command: wrangler
+          args: [deploy]
+          working_directory: apps/web
+      check:
+        urls: [https://example.com/, https://example.com/docs/]
+        revision_url: https://example.com/release.json
+"#;
+    fs::write(&path, original).unwrap();
+    let run = |args: &[&str]| {
+        let result = quality(root, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let short = preview();
+    for snippet in [
+        "actionlint: required",
+        "run: [pnpm",
+        "worker: apps/web",
+        "origin: https://example.com",
+        "version: package.json",
+        "required: false",
+        "before_publish: []",
+    ] {
+        assert!(short.contains(snippet), "{snippet} missing from {short}");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    fs::write(path, &short).unwrap();
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}
+
+#[test]
+fn compact_commands_replace_inherited_arguments_even_when_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("base.yml"),
+        "tasks:\n  lint:\n    run: [pnpm, run, lint]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("quality.yml"),
+        "extends: ./base.yml\ntasks:\n  lint:\n    run: [make]\n",
+    )
+    .unwrap();
+    let result = quality(dir.path(), &["config", "show", "--format", "json"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let lint = &value["config"]["tasks"]["lint"];
+    assert_eq!(lint["command"], "make");
+    assert!(!lint.to_string().contains("pnpm"));
+    assert!(lint["args"].is_null() || lint["args"] == serde_json::json!([]));
+}

@@ -1,0 +1,272 @@
+//! An opt-in, reflowed preview. The caller reloads the result and compares the
+//! entire typed configuration before printing it.
+use anyhow::Result;
+use yaml_serde::Value;
+
+use crate::compact::valid_origin;
+
+fn entries(value: Option<&mut Value>) -> impl Iterator<Item = (&Value, &mut Value)> {
+    value
+        .and_then(Value::as_mapping_mut)
+        .into_iter()
+        .flat_map(|map| map.iter_mut())
+}
+
+fn steps(value: Option<&mut Value>) {
+    if let Some(items) = value.and_then(Value::as_sequence_mut) {
+        items.iter_mut().for_each(command);
+    }
+}
+
+fn command(value: &mut Value) {
+    let Some(map) = value.as_mapping_mut() else {
+        return;
+    };
+    if !map.contains_key("command") || !map.contains_key("args") {
+        return;
+    }
+    let Some(args) = map.get("args").and_then(Value::as_sequence) else {
+        return;
+    };
+    if args
+        .iter()
+        .any(|arg| arg.as_str().is_none_or(|s| s.contains('\n')))
+    {
+        return;
+    }
+    let mut run = vec![map["command"].clone()];
+    run.extend_from_slice(args);
+    map.shift_remove("command");
+    map.shift_remove("args");
+    map.insert("run".into(), Value::Sequence(run));
+}
+
+fn location(value: &mut Value) {
+    if value.as_mapping().is_some_and(|m| m.len() == 1) && value["file"].is_string() {
+        *value = value["file"].clone();
+    }
+}
+
+// Only consecutive locations with identical matching rules can share a list.
+// Preserve the order in which a release rewrites the files.
+fn group_locations(items: &mut Vec<Value>) {
+    let mut groups: Vec<Value> = Vec::new();
+    for mut item in std::mem::take(items) {
+        location(&mut item);
+        if let Some(map) = item.as_mapping_mut()
+            && let Some(file) = map.shift_remove("file")
+        {
+            if let Some(previous) = groups.last_mut().and_then(Value::as_mapping_mut)
+                && previous.len() == map.len() + 1
+                && map.iter().all(|(k, v)| previous.get(k) == Some(v))
+                && let Some(files) = previous.get_mut("files").and_then(Value::as_sequence_mut)
+            {
+                files.push(file);
+                continue;
+            }
+            map.insert("files".into(), Value::Sequence(vec![file]));
+        }
+        groups.push(item);
+    }
+    for item in &mut groups {
+        if let Some(map) = item.as_mapping_mut()
+            && map
+                .get("files")
+                .and_then(Value::as_sequence)
+                .is_some_and(|files| files.len() == 1)
+        {
+            let file = map["files"][0].clone();
+            map.shift_remove("files");
+            map.insert("file".into(), file);
+        }
+    }
+    *items = groups;
+}
+
+fn shorten_check(check: &mut Value) {
+    let Some(urls) = check["urls"].as_sequence() else {
+        return;
+    };
+    let Some(first) = urls.first().and_then(Value::as_str) else {
+        return;
+    };
+    let Some((host, _)) = first
+        .strip_prefix("https://")
+        .and_then(|url| url.split_once('/'))
+    else {
+        return;
+    };
+    let origin = format!("https://{host}");
+    if !valid_origin(&origin) {
+        return;
+    }
+    let relative = |url: &Value| {
+        let path = url.as_str()?.strip_prefix(&origin)?;
+        (path.starts_with('/') && !path.starts_with("//") && !path.contains('\\'))
+            .then(|| Value::String(path.into()))
+    };
+    let Some(paths) = urls.iter().map(relative).collect::<Option<Vec<_>>>() else {
+        return;
+    };
+    let mut short = yaml_serde::Mapping::new();
+    short.insert("origin".into(), origin.clone().into());
+    short.insert("urls".into(), Value::Sequence(paths.clone()));
+    if let Some(url) = check.get("revision_url") {
+        let Some(path) = relative(url) else { return };
+        short.insert("revision_url".into(), path);
+    } else if paths.len() < 2 {
+        return;
+    }
+
+    *check = Value::Mapping(short);
+}
+
+pub(crate) fn render(mut policy: Value, base: &Value) -> Result<String> {
+    for (_, tool) in entries(policy.get_mut("tools")) {
+        for mode in ["required", "reported", "off"] {
+            let mut example = Value::String(mode.into());
+            crate::compact::expand_tool("preview", &mut example)?;
+            if *tool == example {
+                *tool = mode.into();
+                break;
+            }
+        }
+    }
+    for (id, task) in entries(policy.get_mut("tasks")) {
+        if let Some(map) = task.as_mapping_mut() {
+            let parent = &base["tasks"][id];
+            if map.get("required") == Some(&Value::Bool(true)) && parent.get("required").is_none() {
+                map.shift_remove("required");
+            }
+            if map.get("parser").and_then(Value::as_str) == Some("generic")
+                && !map.contains_key("uses")
+                && parent.is_null()
+            {
+                map.shift_remove("parser");
+            }
+        }
+        command(task);
+    }
+    for (_, hook) in entries(policy.get_mut("hooks")) {
+        steps(hook.get_mut("steps"));
+        if hook.as_mapping().is_some_and(|m| m.len() == 1) && hook["steps"].is_sequence() {
+            *hook = std::mem::take(&mut hook["steps"]);
+        }
+    }
+    if let Some(release) = policy.get_mut("release") {
+        for (_, package) in entries(release.get_mut("packages")) {
+            if let Some(version) = package.get_mut("version") {
+                location(version);
+            }
+            if let Some(sync) = package.get_mut("sync").and_then(Value::as_sequence_mut) {
+                group_locations(sync);
+            }
+        }
+        for field in ["before_publish", "after_version"] {
+            steps(release.get_mut(field));
+        }
+    }
+    for (_, target) in entries(
+        policy
+            .get_mut("deploy")
+            .and_then(|deploy| deploy.get_mut("targets")),
+    ) {
+        if let Some(check) = target.get_mut("check") {
+            shorten_check(check);
+        }
+        if let Some(directory) = target["steps"][0]["working_directory"].as_str() {
+            let mut example = yaml_serde::Mapping::new();
+            let mode = if target["steps"].as_sequence().is_some_and(|s| s.len() == 2) {
+                "open_next"
+            } else {
+                "worker"
+            };
+            example.insert(mode.into(), directory.into());
+            crate::compact::expand_target(&mut example, "preview")?;
+            if example.get("steps") == target.get("steps") {
+                target[mode] = directory.into();
+                if let Some(map) = target.as_mapping_mut() {
+                    map.shift_remove("steps");
+                }
+            }
+        }
+        steps(target.get_mut("steps"));
+    }
+    Ok(format!("{}\n", block(&policy, 0)?))
+}
+
+// Keep lists of short arguments together. Let the YAML serializer quote scalars,
+// with JSON string escapes for punctuation that is reserved in flow collections.
+fn scalar(value: &Value) -> Result<String> {
+    if let Some(text) = value.as_str()
+        && (text.contains([',', '[', ']', '{', '}', '\n', '#']) || text.ends_with(':'))
+    {
+        return Ok(serde_json::to_string(text)?);
+    }
+    Ok(yaml_serde::to_string(value)?.trim_end().to_owned())
+}
+
+fn inline(value: &Value) -> Result<Option<String>> {
+    match value {
+        Value::Sequence(items) if items.iter().all(Value::is_string) => {
+            let parts = items.iter().map(scalar).collect::<Result<Vec<_>>>()?;
+            Ok(Some(format!("[{}]", parts.join(", "))))
+        }
+        Value::Mapping(map) if map.is_empty() => Ok(Some("{}".into())),
+        Value::Mapping(map) if map.len() <= 3 && map.values().all(|v| !v.is_mapping()) => {
+            let mut fields = Vec::new();
+            for (key, field) in map {
+                let Some(value) = inline(field)? else {
+                    return Ok(None);
+                };
+                fields.push(format!("{}: {value}", scalar(key)?));
+            }
+            Ok(Some(format!("{{{}}}", fields.join(", "))))
+        }
+        Value::Sequence(_) | Value::Mapping(_) => Ok(None),
+        _ => Ok(Some(scalar(value)?)),
+    }
+}
+
+fn block(value: &Value, indent: usize) -> Result<String> {
+    let pad = " ".repeat(indent);
+    let mut lines = Vec::new();
+    if let Some(mapping) = value.as_mapping() {
+        for (key, child) in mapping {
+            let key = scalar(key)?;
+            if let Some(short) = inline(child)?
+                && (!(child.is_mapping() || child.is_sequence())
+                    || indent + key.len() + short.len() <= 104)
+                && (!child.is_mapping()
+                    || indent > 0
+                    || child.as_mapping().is_some_and(|m| m.is_empty()))
+            {
+                lines.push(format!("{key}: {short}"));
+            } else {
+                lines.push(format!("{key}:\n{pad}  {}", block(child, indent + 2)?));
+            }
+        }
+    } else if let Some(items) = value.as_sequence() {
+        for item in items {
+            if item.as_mapping().is_some_and(|m| m.len() > 1)
+                && let Some(short) = inline(item)?
+                && indent + short.len() <= 104
+            {
+                lines.push(format!("- {short}"));
+            } else if item.as_str().is_some_and(|s| s.contains('\n')) {
+                let literal = yaml_serde::to_string(item)?;
+                lines.push(format!(
+                    "- {}",
+                    literal
+                        .trim_end_matches('\n')
+                        .replace('\n', &format!("\n{pad}"))
+                ));
+            } else {
+                lines.push(format!("- {}", block(item, indent + 2)?));
+            }
+        }
+    } else {
+        return scalar(value);
+    }
+    Ok(lines.join(&format!("\n{pad}")))
+}

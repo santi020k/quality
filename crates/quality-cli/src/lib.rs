@@ -13,6 +13,8 @@ mod cli;
 mod commands;
 mod commit;
 mod commit_rules;
+mod compact;
+mod compact_preview;
 mod config;
 mod config_cli;
 mod deploy;

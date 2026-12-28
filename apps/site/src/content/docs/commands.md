@@ -119,12 +119,15 @@ quality config show
 quality config show --format json
 quality config simplify
 quality config simplify --extends santi020k@1
+quality config simplify --compact --extends santi020k@1
 ```
 
 `show` includes automatic checks and hooks. `simplify` removes redundant
 defaults and uses matching task and hook presets. It rejects a
 [shared configuration](/configuration/#shared-configuration) that changes
-the effective policy. Review the preview before replacing your file.
+the effective policy. Add `--compact` for [short workflow forms](/configuration/#compact-workflows).
+This preview rewrites formatting and keeps only header comments. Review the
+preview before replacing your file.
 
 ## `quality doctor`
 

@@ -64,6 +64,63 @@ and `quality check --full --dry-run` before and after applying the preview.
 Run `quality config simplify` again to remove redundant overrides.
 Adding a profile to a legacy repository can add checks, so review that change separately.
 
+## Compact workflows
+
+Run `quality config simplify --compact` to preview shorter YAML. Add
+`--extends santi020k@1` to try the shared policy in the same preview.
+Quality expands the result and compares it with your current policy before
+printing anything to standard output. The command never edits the file.
+Compact output keeps header comments only. Copy over any explanations you need.
+
+```yaml
+version: 1
+tools:
+  actionlint: required
+  astro-check: reported
+tasks:
+  verify:
+    run: [pnpm, run, verify]
+hooks:
+  pre-push:
+    - uses: frozen-lockfile
+    - run: [pnpm, run, verify]
+release:
+  packages:
+    web:
+      version: package.json
+      sync: [apps/web/package.json]
+  after_version:
+    - run: [pnpm, install, --lockfile-only]
+deploy:
+  targets:
+    web:
+      package: "@example/web"
+      worker: apps/web
+      revision_file: apps/web/dist/release.json
+      check:
+        origin: https://example.com
+        urls: [/, /docs/]
+        revision_url: /release.json
+```
+
+- `run` takes an executable followed by literal string arguments. Quote numbers
+  and booleans. No shell interprets the list. Use either `run` or `command`
+  and `args` in an entry. Keep environment variables, parsers, dependencies
+  and working directories alongside it.
+- `required` enables a tool and requires it. `reported` also sets `check: false`.
+  Use it when a task already runs that analyzer. `off` sets `enabled: false`.
+- A hook may list its steps directly. Keep the `steps` key when the hook
+  has other settings, such as `expose_push_range`.
+- A version or sync path means `{file: path}`. Keep the long form for custom
+  pointers, patterns and multiple matches. Consecutive sync entries with the
+  same rule can share `files`, for example `{files: [README.md, guide.md], pattern: "v{version}", every: true}`.
+- `worker` runs `wrangler deploy` in the specified directory. `open_next` runs
+  `pnpm exec opennextjs-cloudflare build` followed by
+  `pnpm exec opennextjs-cloudflare deploy` there. Choose one shortcut or
+  provide `steps`. Keep revision timing and any separate build settings explicit.
+- `origin` prefixes every check path, including `revision_url`. Use full HTTPS URLs
+  without an origin when checks span multiple hosts.
+
 ## Profiles and automatic checks
 
 The root `profile` key turns on defaults that Quality resolves in memory each

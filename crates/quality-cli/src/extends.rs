@@ -42,7 +42,8 @@ pub(crate) fn reference(local: &Value) -> Result<Option<String>> {
 }
 
 /// quality.yml with its preset merged underneath, and the preset, when it names one.
-pub(crate) fn resolve(root: &Path, local: Value) -> Result<(Value, Option<Inherited>)> {
+pub(crate) fn resolve(root: &Path, mut local: Value) -> Result<(Value, Option<Inherited>)> {
+    crate::compact::expand(&mut local)?;
     let Some(reference) = reference(&local)? else {
         return Ok((local, None));
     };
@@ -100,6 +101,7 @@ pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
         Some(version) if version.as_u64() == Some(1) => {}
         Some(_) => bail!("{shown} declares an unsupported version; expected 1"),
     }
+    crate::compact::expand(&mut base)?;
     Ok(Inherited {
         reference: reference.to_owned(),
         source,

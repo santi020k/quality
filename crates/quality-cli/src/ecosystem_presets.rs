@@ -181,14 +181,14 @@ impl PresetUses {
 /// Parses quality.yml text and expands its presets, or returns `None` when it names none.
 /// Text that is not valid YAML also returns `None`, so the typed parser reports the error.
 pub(crate) fn expand_text(text: &str) -> Result<Option<(Value, PresetUses)>> {
-    if !text.contains("uses") {
-        return Ok(None);
-    }
     let Ok(mut value) = yaml_serde::from_str::<Value>(text) else {
         return Ok(None);
     };
+    // Keep the typed YAML parser and its source locations for expanded files.
+    let original = value.clone();
+    crate::compact::expand(&mut value)?;
     let uses = expand(&mut value)?;
-    Ok((!uses.is_empty()).then_some((value, uses)))
+    Ok((!uses.is_empty() || value != original).then_some((value, uses)))
 }
 
 /// Replaces each `uses` with the preset fields that the entry does not write itself.

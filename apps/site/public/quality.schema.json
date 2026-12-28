@@ -14,12 +14,16 @@
           "type": "object",
           "anyOf": [
             { "required": ["command"] },
+            { "required": ["run"] },
             { "required": ["uses"] },
             { "required": ["enabled"], "properties": { "enabled": { "const": false } } }
           ]
         }
       },
-      "hooks": { "type": "object", "additionalProperties": { "type": "object", "required": ["steps"] } }
+      "hooks": {
+        "type": "object",
+        "additionalProperties": { "anyOf": [{ "type": "array" }, { "type": "object", "required": ["steps"] }] }
+      }
     }
   },
   "properties": {
@@ -157,12 +161,8 @@
       },
       "additionalProperties": {
         "$ref": "#/$defs/hook",
-        "type": "object",
-        "properties": {
-          "expose_push_range": {
-            "const": false
-          }
-        }
+        "if": { "type": "object" },
+        "then": { "type": "object", "properties": { "expose_push_range": { "const": false } } }
       },
       "default": {}
     },
@@ -264,6 +264,9 @@
       ]
     },
     "hook": {
+      "oneOf": [{ "$ref": "#/$defs/hookOptions" }, { "$ref": "#/$defs/hookOptions/properties/steps" }]
+    },
+    "hookOptions": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -281,11 +284,19 @@
         }
       }
     },
+    "run": {
+      "description": "Executable followed by literal arguments, without shell parsing.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" }
+    },
     "hookStep": {
       "type": "object",
       "additionalProperties": false,
-      "anyOf": [{ "required": ["command"] }, { "required": ["uses"] }],
+      "anyOf": [{ "required": ["command"] }, { "required": ["run"] }, { "required": ["uses"] }],
+      "not": { "required": ["run"], "anyOf": [{ "required": ["command"] }, { "required": ["args"] }] },
       "properties": {
+        "run": { "$ref": "#/$defs/run" },
         "uses": {
           "description": "Start from a shared hook step preset. Fields written beside it replace the preset's values.",
           "type": "string",
@@ -340,6 +351,9 @@
       "default": "generic"
     },
     "builtInTool": {
+      "oneOf": [{ "enum": ["required", "reported", "off"] }, { "$ref": "#/$defs/toolOptions" }]
+    },
+    "toolOptions": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -523,10 +537,19 @@
       ]
     },
     "versionLocation": {
+      "oneOf": [{ "type": "string", "minLength": 1 }, { "$ref": "#/$defs/versionFields" }]
+    },
+    "versionFields": {
+      "type": "object",
+      "required": ["file"],
+      "not": { "required": ["files"] },
+      "$ref": "#/$defs/locationFields"
+    },
+    "locationFields": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["file"],
       "properties": {
+        "files": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
         "file": {
           "description": "Repository-relative path.",
           "type": "string",
@@ -559,7 +582,9 @@
     "task": {
       "type": "object",
       "additionalProperties": false,
+      "not": { "required": ["run"], "anyOf": [{ "required": ["command"] }, { "required": ["args"] }] },
       "properties": {
+        "run": { "$ref": "#/$defs/run" },
         "uses": {
           "description": "Start from a shared task preset. Fields written beside it replace the preset's values.",
           "type": "string",
@@ -741,7 +766,15 @@
         "sync": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/versionLocation"
+            "oneOf": [
+              { "$ref": "#/$defs/versionLocation" },
+              {
+                "type": "object",
+                "$ref": "#/$defs/locationFields",
+                "required": ["files"],
+                "not": { "required": ["file"] }
+              }
+            ]
           },
           "description": "Other places that must carry the same version."
         },
@@ -831,8 +864,10 @@
     "releaseStep": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["command"],
+      "anyOf": [{ "required": ["command"] }, { "required": ["run"] }],
+      "not": { "required": ["run"], "anyOf": [{ "required": ["command"] }, { "required": ["args"] }] },
       "properties": {
+        "run": { "$ref": "#/$defs/run" },
         "command": {
           "type": "string",
           "minLength": 1
@@ -924,6 +959,13 @@
       }
     },
     "deployTarget": {
+      "not": {
+        "anyOf": [
+          { "required": ["worker", "steps"] },
+          { "required": ["open_next", "steps"] },
+          { "required": ["worker", "open_next"] }
+        ]
+      },
       "dependentRequired": { "revision_before_step": ["revision_file"] },
       "if": {
         "required": ["external_revision"],
@@ -947,9 +989,9 @@
         {
           "required": ["package"]
         },
-        {
-          "required": ["inputs", "steps"]
-        }
+        { "required": ["inputs", "steps"] },
+        { "required": ["inputs", "worker"] },
+        { "required": ["inputs", "open_next"] }
       ],
       "properties": {
         "package": {
@@ -988,6 +1030,12 @@
           "default": 1,
           "description": "Write revision_file immediately before this one-based deployment step."
         },
+        "open_next": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Directory for pnpm exec opennextjs-cloudflare build and deploy."
+        },
+        "worker": { "type": "string", "minLength": 1, "description": "Directory for a single wrangler deploy step." },
         "steps": {
           "type": "array",
           "items": {
@@ -1012,21 +1060,32 @@
           "required": ["revision_url"]
         }
       ],
+      "if": { "required": ["origin"] },
+      "then": {
+        "properties": {
+          "urls": { "type": "array", "items": { "$ref": "#/$defs/checkPath" } },
+          "revision_url": { "$ref": "#/$defs/checkPath" }
+        }
+      },
+      "else": {
+        "properties": {
+          "urls": { "type": "array", "items": { "$ref": "#/$defs/httpsUrl" } },
+          "revision_url": { "$ref": "#/$defs/httpsUrl" }
+        }
+      },
       "properties": {
+        "origin": { "type": "string", "pattern": "^https://[A-Za-z0-9][A-Za-z0-9.-]*$" },
         "urls": {
           "type": "array",
           "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/httpsUrl"
-          },
           "description": "URLs that must answer with a success status. A redirect to another host fails."
         },
         "revision_url": {
-          "$ref": "#/$defs/httpsUrl",
           "description": "JSON file whose revision field must be the deployed commit."
         }
       }
     },
+    "checkPath": { "type": "string", "pattern": "^/(?!/)[^\\s\\\\]*$" },
     "httpsUrl": {
       "type": "string",
       "pattern": "^https://[A-Za-z0-9]\\S*$"
@@ -1034,8 +1093,10 @@
     "deployStep": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["command"],
+      "anyOf": [{ "required": ["command"] }, { "required": ["run"] }],
+      "not": { "required": ["run"], "anyOf": [{ "required": ["command"] }, { "required": ["args"] }] },
       "properties": {
+        "run": { "$ref": "#/$defs/run" },
         "name": {
           "type": "string"
         },

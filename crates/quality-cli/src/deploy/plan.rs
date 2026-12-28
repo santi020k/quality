@@ -482,6 +482,7 @@ fn targets_at(root: &Path, revision: &str) -> Result<Value> {
         return Ok(Value::Null);
     };
     let mut policy: yaml_serde::Value = yaml_serde::from_str(&text)?;
+    crate::compact::expand(&mut policy)?;
     if let Some(reference) = crate::extends::reference(&policy)? {
         let mut base = match reference.as_str() {
             "santi020k" | "santi020k@1" => crate::extends::load(root, &reference)?.base,
@@ -493,6 +494,7 @@ fn targets_at(root: &Path, revision: &str) -> Result<Value> {
                 yaml_serde::from_str(&text)?
             }
         };
+        crate::compact::expand(&mut base)?;
         crate::extends::merge(&mut base, policy);
         policy = base;
     }

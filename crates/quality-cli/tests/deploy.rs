@@ -1041,3 +1041,24 @@ fn migration_leaves_custom_marker_commands_untouched() {
         );
     }
 }
+
+#[test]
+fn compact_deploy_syntax_preserves_the_plan_and_detects_changed_arguments() {
+    let repository = fixture();
+    let root = repository.path();
+    let short = CONFIG.replace(
+        "command: sh\n          args: [steps.sh, api]",
+        "run: [sh, steps.sh, api]",
+    );
+    assert_ne!(CONFIG, short);
+    write(root, "quality.yml", &short);
+    commit(root, "Shorten the deploy step");
+    assert!(ids(root).is_empty());
+    write(
+        root,
+        "quality.yml",
+        &short.replace("steps.sh, api", "other.sh, api"),
+    );
+    commit(root, "Replace the deploy script");
+    assert!(ids(root).contains(&"api".to_owned()));
+}
