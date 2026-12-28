@@ -9,6 +9,7 @@ import test from "node:test";
 const actionPath = "actions/setup-pnpm/action.yml";
 const documentationPath = "apps/site/src/content/docs/github-actions.md";
 const reusableWorkflowPath = ".github/workflows/reusable-pnpm-ci.yml";
+const deployWorkflowPath = ".github/workflows/reusable-deploy.yml";
 
 test("the shared pnpm action forwards its registry URL through every Node setup path", async () => {
   const action = await readFile(actionPath, "utf8");
@@ -39,9 +40,15 @@ test("shared pnpm automation offers an opt-in, revision-safe task cache", async 
 });
 
 test("the registry documentation keeps credentials in the consuming workflow", async () => {
-  const documentation = await readFile(documentationPath, "utf8");
+  const [documentation, deployWorkflow] = await Promise.all([
+    readFile(documentationPath, "utf8"),
+    readFile(deployWorkflowPath, "utf8"),
+  ]);
+  const pin = deployWorkflow.match(/santi020k\/quality\/actions\/setup-pnpm@[0-9a-f]{40} # .+$/m)?.[0];
 
-  assert.match(documentation, /santi020k\/quality\/actions\/setup-pnpm@eec1701b98bcc0b76d36af288ee78a0369cd84cc/);
+  assert.ok(pin, `${deployWorkflowPath} must pin setup-pnpm to a full commit SHA`);
+  const examples = documentation.match(/^- uses: santi020k\/quality\/actions\/setup-pnpm@[0-9a-f]{40}\b.*$/gm) ?? [];
+  assert.deepEqual(examples, [`- uses: ${pin}`, `- uses: ${pin}`]);
   assert.match(documentation, /registry-url: https:\/\/registry\.npmjs\.org/);
   assert.match(documentation, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
   assert.match(documentation, /dependency installation also requires a\nprivate registry/);
