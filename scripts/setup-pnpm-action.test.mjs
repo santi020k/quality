@@ -104,9 +104,10 @@ test("ordinary PRs use their actual base while release and manual CI stay full",
   const workflow = await readFile(".github/workflows/ci.yml", "utf8");
   assert.match(workflow, /branches: \[main, "release\/v\*"\]/);
   assert.match(workflow, /QUALITY_CI_BASE: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
+  assert.match(workflow, /QUALITY_CI_FULL: \$\{\{ github\.event_name == 'workflow_dispatch' \}\}\n/);
   assert.match(
     workflow,
-    /QUALITY_CI_FULL:.*github\.event_name == 'workflow_dispatch'.*startsWith\(github\.head_ref, 'release\/'\)/,
+    /QUALITY_CI_FULL_GRAPH:.*github\.event_name == 'workflow_dispatch'.*startsWith\(github\.head_ref, 'release\/'\)/,
   );
   assert.match(workflow, /"\$HEAD_BRANCH" == release\/\* \]\]; then\n\s+cargo run .* -- release check\n/);
   assert.match(workflow, /release status --since "\$QUALITY_CI_BASE" --format markdown >> "\$GITHUB_STEP_SUMMARY"/);

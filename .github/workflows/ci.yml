@@ -15,13 +15,18 @@ concurrency:
 
 env:
   QUALITY_CI_BASE: ${{ github.event.pull_request.base.sha }}
-  QUALITY_CI_FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') }}
+  # A manual run (including the final release validation that `quality release pr` starts) reruns
+  # every job. A release pull request always plans the full graph, but later pushes still reuse
+  # jobs that passed with that full graph when nothing they read changed.
+  QUALITY_CI_FULL: ${{ github.event_name == 'workflow_dispatch' }}
+  QUALITY_CI_FULL_GRAPH: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release/') }}
   QUALITY_REVIEW_ENABLED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.QUALITY_REVIEW_ANTHROPIC_MODEL != '' || vars.QUALITY_REVIEW_OPENAI_MODEL != '') }}
 
 # Each job maps to quality-impact.json through .github/incremental-ci.json. `plan` reuses a job
 # that already passed for an earlier commit of this PR when nothing it reads changed, and drops a
-# job whose graph nodes the PR does not affect. A full run plans from the graph and `release`
-# confirms it with the CLI beside the checks. The `Affected checks` gate is the required check.
+# job whose graph nodes the PR does not affect. A full graph (manual runs and release PRs) is
+# planned from the graph and `release` confirms it with the CLI beside the checks. The
+# `Affected checks` gate is the required check.
 jobs:
   plan:
     name: Plan
@@ -43,21 +48,21 @@ jobs:
         with:
           node-version: 24
           install: "false"
-      # Only job conclusions from the Actions API are trusted. A first run, a manual run, a release
-      # pull request, or an unreadable API runs every job.
+      # Only job conclusions from the Actions API are trusted. A first run, a manual run, the
+      # `ci:full` label or an unreadable API runs every job. A failed job always runs again.
       - name: Find reusable jobs
         id: reuse
         uses: ./actions/incremental-ci
         with:
           full: ${{ env.QUALITY_CI_FULL }}
-      # A full run selects every graph node, so it plans from the graph without compiling the CLI
+      # A full graph selects every node, so it plans from the graph without compiling the CLI
       # and the jobs start at once. `release` checks the CLI's full plan beside them.
       - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
-        if: env.QUALITY_CI_FULL != 'true' && steps.reuse.outputs.full != 'true'
+        if: env.QUALITY_CI_FULL_GRAPH != 'true' && steps.reuse.outputs.full != 'true'
         with:
           components: clippy, rustfmt
       - name: Restore Rust build cache
-        if: env.QUALITY_CI_FULL != 'true' && steps.reuse.outputs.full != 'true'
+        if: env.QUALITY_CI_FULL_GRAPH != 'true' && steps.reuse.outputs.full != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -71,7 +76,7 @@ jobs:
         env:
           FORCE_FULL: ${{ steps.reuse.outputs.full }}
         run: |
-          if [[ "$QUALITY_CI_FULL" == true || "$FORCE_FULL" == true ]]; then
+          if [[ "$QUALITY_CI_FULL_GRAPH" == true || "$FORCE_FULL" == true ]]; then
             echo "full=true" >> "$GITHUB_OUTPUT"
             node scripts/full-impact-plan.mjs > "$RUNNER_TEMP/quality-impact-plan.json"
           else

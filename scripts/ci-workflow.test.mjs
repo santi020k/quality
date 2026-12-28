@@ -151,7 +151,7 @@ const runnerActions = new Set([
 ]);
 const workflowScripts = {
   plan: [
-    'if [[ "$QUALITY_CI_FULL" == true || "$FORCE_FULL" == true ]]; then',
+    'if [[ "$QUALITY_CI_FULL_GRAPH" == true || "$FORCE_FULL" == true ]]; then',
     'echo "full=true" >> "$GITHUB_OUTPUT"',
     'node scripts/full-impact-plan.mjs > "$RUNNER_TEMP/quality-impact-plan.json"',
     "else",
@@ -372,7 +372,7 @@ test("CI runs graph commands instead of copies of them", () => {
   assert.match(ciJobs.analyzers, /go install github\.com\/rhysd\/actionlint\/cmd\/actionlint@v1\.7\.12/);
   // The graph decides the scope once; release and manual runs keep planning the full graph. A full
   // run plans from the graph at once and `release` confirms it with the CLI beside the checks.
-  const scope = /if \[\[ "\$QUALITY_CI_FULL" == true \|\| "\$FORCE_FULL" == true \]\]; then\n/g;
+  const scope = /if \[\[ "\$QUALITY_CI_FULL_GRAPH" == true \|\| "\$FORCE_FULL" == true \]\]; then\n/g;
   assert.equal(ciJobs.plan.match(scope)?.length, 1);
   assert.match(ciJobs.plan, /pnpm --silent run ci:plan --base "\$QUALITY_CI_BASE" --format json/);
   assert.doesNotMatch(ciJobs.plan, /ci:plan --full/);
@@ -494,7 +494,7 @@ test("the plan step combines job reuse with the selected graph nodes", async (t)
         GITHUB_OUTPUT: paths.output,
         GITHUB_STEP_SUMMARY: paths.summary,
         QUALITY_CI_BASE: "b".repeat(40),
-        QUALITY_CI_FULL: fullScope,
+        QUALITY_CI_FULL_GRAPH: fullScope,
         FORCE_FULL: force,
         JOBS: JSON.stringify(reuse),
         GITHUB_ACTION_PATH: resolve(repository, "actions/impact-jobs"),
@@ -536,6 +536,25 @@ test("the plan step combines job reuse with the selected graph nodes", async (t)
   const forced = await runPlan({ selected: [], force: "true" });
   assert.deepEqual(forced.args, []);
   assert.deepEqual(forced.outputs, full.outputs);
+
+  // A release PR follow-up: the full graph without the CLI, minus jobs that already passed with it.
+  // Each rerun job still receives every node it owns.
+  const releaseFollowUp = await runPlan({
+    selected: [],
+    full: "true",
+    reuse: { ...everyJob, site: false, rust: false },
+  });
+  assert.equal(releaseFollowUp.status, 0, releaseFollowUp.stderr);
+  assert.deepEqual(releaseFollowUp.args, []);
+  assert.equal(releaseFollowUp.outputs.full, true);
+  assert.deepEqual(releaseFollowUp.outputs.jobs, { ...everyJob, site: false, rust: false });
+  assert.deepEqual(releaseFollowUp.outputs.nodes, full.outputs.nodes);
+  const cliFollowUp = await runPlan({
+    selected: Object.keys(impact.nodes),
+    reuse: { ...everyJob, site: false, rust: false },
+  });
+  assert.deepEqual(cliFollowUp.outputs.jobs, releaseFollowUp.outputs.jobs);
+  assert.deepEqual(cliFollowUp.outputs.nodes, releaseFollowUp.outputs.nodes);
 
   const always = ["security", "release-contracts", "analyzers"];
   const site = await runPlan({ selected: ["site-build", "site-browser", ...always] });
@@ -584,7 +603,7 @@ test("a full run plans from the graph and the CLI confirms it beside the checks"
   assert.throws(() => fullPlan({ nodes: {} }), /no nodes/);
 
   // Only the incremental path compiles the CLI in `plan`.
-  const incrementalOnly = "env.QUALITY_CI_FULL != 'true' && steps.reuse.outputs.full != 'true'";
+  const incrementalOnly = "env.QUALITY_CI_FULL_GRAPH != 'true' && steps.reuse.outputs.full != 'true'";
   const { steps: planning } = parse(ciWorkflow).jobs.plan;
   assert.equal(planning.find((step) => step.uses?.startsWith("dtolnay/rust-toolchain@"))?.if, incrementalOnly);
   assert.equal(planning.find((step) => step.name === "Restore Rust build cache")?.if, incrementalOnly);
@@ -700,23 +719,24 @@ function prContext(overrides = {}) {
   };
 }
 
-function priorRun(workflow, id, sha) {
+function priorRun(workflow, id, sha, branch) {
   return {
     id,
     head_sha: sha,
     event: "pull_request",
     path: `.github/workflows/${workflow}`,
-    head_branch: "feature",
+    head_branch: branch,
     head_repository: { full_name: owner },
     created_at: new Date().toISOString(),
     pull_requests: [{ number: 7, head: { sha }, base: { sha: base } }],
   };
 }
 
-function mockApi(config, runs) {
+function mockApi(config, runs, branch) {
+  const query = `event=pull_request&branch=${encodeURIComponent(branch)}&per_page=30`;
   const responses = {
-    [`${prefix}/actions/workflows/${config.workflow}/runs?event=pull_request&branch=feature&per_page=30`]: {
-      workflow_runs: runs.map(({ id, sha }) => priorRun(config.workflow, id, sha)),
+    [`${prefix}/actions/workflows/${config.workflow}/runs?${query}`]: {
+      workflow_runs: runs.map(({ id, sha }) => priorRun(config.workflow, id, sha, branch)),
     },
   };
   for (const { id, sha, conclusions, changed } of runs) {
@@ -754,7 +774,7 @@ function planFor(config, { changed, conclusions = conclusionsFor(config), runs, 
     `.github/workflows/${config.workflow}`,
     "crates/quality-cli/templates/incremental-ci.mjs",
   ];
-  const api = mockApi(config, runs ?? [{ id: 800, sha: previous, conclusions, changed }]);
+  const api = mockApi(config, runs ?? [{ id: 800, sha: previous, conclusions, changed }], context.headRef);
   return plan({ config, context, api, inputs });
 }
 
@@ -847,13 +867,17 @@ test("CI runs every job on manual runs, full labels, first runs and unreadable h
   assert.ok(unreadable.full && everything(unreadable));
 });
 
-test("release pull requests and manual runs pass the full scope to job reuse", async (t) => {
-  // QUALITY_CI_FULL is the one switch for release branches and manual runs. The reuse step must
-  // receive it, or earlier successes on the release branch skip jobs the full graph selected.
+test("manual runs force every job while release pull requests reuse jobs that passed the full graph", async (t) => {
+  // QUALITY_CI_FULL disables reuse and is set only for manual runs, which include the final release
+  // validation that `quality release pr` dispatches. QUALITY_CI_FULL_GRAPH also covers release
+  // pull requests: they always plan every graph node, so a reused job passed with all of its nodes.
+  assert.match(ciWorkflow, /^ {2}QUALITY_CI_FULL: \$\{\{ github\.event_name == 'workflow_dispatch' \}\}\n/m);
   assert.match(
     ciWorkflow,
-    /^ {2}QUALITY_CI_FULL: \$\{\{ github\.event_name == 'workflow_dispatch' \|\| startsWith\(github\.head_ref, 'release\/'\) \}\}\n/m,
+    /^ {2}QUALITY_CI_FULL_GRAPH: \$\{\{ github\.event_name == 'workflow_dispatch' \|\| startsWith\(github\.head_ref, 'release\/'\) \}\}\n/m,
   );
+  assert.doesNotMatch(ciWorkflow, /QUALITY_CI_FULL:.*head_ref/);
+  assert.match(ciWorkflow, /^ {2}workflow_dispatch: \{\}\n/m);
   assert.match(
     ciJobs.plan,
     / {6}- name: Find reusable jobs\n {8}id: reuse\n {8}uses: \.\/actions\/incremental-ci\n {8}with:\n {10}full: \$\{\{ env\.QUALITY_CI_FULL \}\}\n/,
@@ -892,8 +916,23 @@ test("release pull requests and manual runs pass the full scope to job reuse", a
   assert.deepEqual(await argsFor("false"), ["plan", "--config", ".github/incremental-ci.json"]);
   assert.equal(pullRequestContext({}, {}, { full: true }).force, true);
 
-  // Only the forwarded input tells the plan about a release branch. Without it, an earlier commit
-  // that passed every job is reused; with it, every job runs again.
+  // The release/v5.0.0 pull request into main: the first run has no history and runs every job.
+  const release = prContext({ headRef: "release/v5.0.0" });
+  const releasePlan = (options) => planFor(ciConfig, { context: release, ...options });
+  const first = await releasePlan({ runs: [] });
+  assert.ok(Object.values(first.jobs).every(Boolean));
+
+  const changed = ["docs/quality-ci.md", "CHANGELOG.md"];
+  assert.deepEqual((await releasePlan({ changed })).jobs, heavyReused);
+  const conclusions = conclusionsFor(ciConfig, { "Rust and playground": "failure" });
+  assert.deepEqual((await releasePlan({ changed, conclusions })).jobs, { ...heavyReused, rust: true });
+  const site = await releasePlan({ changed: ["apps/site/astro.config.mjs"] });
+  assert.deepEqual(site.jobs, { ...heavyReused, site: true });
+  const bump = await releasePlan({ changed: ["Cargo.toml"] });
+  assert.ok(Object.values(bump.jobs).every(Boolean));
+
+  // Without the forwarded input an earlier commit that passed every job is reused; with it (a
+  // manual run), every job runs again.
   const reused = await planFor(ciConfig, { changed: ["docs/quality-ci.md"] });
   assert.deepEqual(reused.jobs, heavyReused);
   const forced = await planFor(ciConfig, {
