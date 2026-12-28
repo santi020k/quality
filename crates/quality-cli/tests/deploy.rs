@@ -321,6 +321,28 @@ fn compares_root_manifests_by_what_they_change() {
 }
 
 #[test]
+fn installed_presets_leave_deployment_history_in_git() {
+    let repository = fixture();
+    let root = repository.path();
+    write(root, ".gitignore", "node_modules/\n");
+    write(root, "node_modules/team/quality.yml", "version: 1\n");
+    let policy = format!("extends: npm:team\n{CONFIG}");
+    write(root, "quality.yml", &policy);
+    commit(root, "Adopt an installed policy");
+    assert!(ids(root).is_empty());
+    write(
+        root,
+        "quality.yml",
+        &policy.replace("name: Upload", "name: Publish"),
+    );
+    commit(root, "Change how web is deployed");
+    assert_eq!(
+        selected(root),
+        [("web".to_owned(), vec!["settings".to_owned()])]
+    );
+}
+
+#[test]
 fn compares_inherited_target_settings_at_each_commit() {
     let repository = fixture();
     let root = repository.path();

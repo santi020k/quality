@@ -485,6 +485,9 @@ fn targets_at(root: &Path, revision: &str) -> Result<Value> {
     crate::compact::expand(&mut policy)?;
     if let Some(reference) = crate::extends::reference(&policy)? {
         let mut base = match reference.as_str() {
+            // Installed presets cannot define deploy settings. Never consult today's
+            // node_modules when reading a historical revision.
+            name if crate::extends::package(name)?.is_some() => yaml_serde::Value::Null,
             name if crate::extends::is_bundled(name) => {
                 crate::extends::load(root, &reference)?.base
             }

@@ -37,8 +37,9 @@ extends: "@santi020k/way"
 profile: recommended
 ```
 
-Quality includes the [Way preset](https://github.com/santi020k/santi020k-way/blob/main/packages/way/quality/santi020k.yml)
-for the seven-tool stack. Quote the name because YAML reserves the leading `@`.
+Quality includes the [Way preset](https://github.com/santi020k/quality/blob/main/crates/quality-cli/templates/santi020k-v1.yml)
+for the seven-tool stack. This name always uses the policy compiled into Quality,
+even if the Way agent installer is present in `node_modules`. Quote the name because YAML reserves the leading `@`.
 Use `@santi020k/way@1` to pin version 1. The original names `santi020k` and
 `santi020k@1` still work.
 It requires Actionlint and Tilde, adds the Pawl task, validates commit messages
@@ -51,6 +52,56 @@ file as executable code. Quality loads one base locally and rejects nested
 inheritance. Local keys override matching keys recursively. Lists such as
 `steps`, `args` and `stack.required` replace the entire inherited list.
 An empty mapping keeps inherited keys.
+
+### Share a preset through an npm package
+
+A team can put a `quality.yml` at the root of a package. For example, the
+package manifest can include only the policy in its published files.
+
+```json
+{
+  "name": "@team/quality-preset",
+  "version": "1.0.0",
+  "files": ["quality.yml"]
+}
+```
+
+Start with a standalone policy. Leave `extends` out of the package and keep
+`deploy` in the consuming repository so Git can compare deployment settings
+at each revision.
+
+```yaml
+version: 1
+tools:
+  eslint:
+    enabled: true
+    required: true
+```
+
+Review the package's commands and hooks before adopting it. Replace the example
+name with your own, install it at the repository root and commit the lockfile.
+
+```sh
+pnpm add -D @team/quality-preset
+```
+
+In the consuming repository's `quality.yml`, choose that package as the base.
+
+```yaml
+version: 1
+extends: "npm:@team/quality-preset"
+```
+
+Quality reads `node_modules/@team/quality-preset/quality.yml`. Unscoped packages
+use the same convention, for example `npm:team-preset`. Use the package manager
+to select the version. Quality never downloads a preset or imports JavaScript.
+Install locked dependencies before running Quality in CI. Missing packages fail
+the check. A pnpm package link must resolve inside the root `node_modules`,
+and the YAML file itself must be a regular file of at most 1 MiB.
+
+Run `quality config show --format json` to inspect `extends.source` and the
+merged settings. Quality includes the installed file in task cache keys and
+reconsiders filtered checks when a root dependency lockfile changes.
 
 ### Preview a migration
 

@@ -122,6 +122,10 @@ quality config simplify --extends @santi020k/way@1
 quality config simplify --compact --extends @santi020k/way@1
 ```
 
+For a [team preset](/configuration/#share-a-preset-through-an-npm-package)
+already installed in the project, preview adoption with
+`quality config simplify --extends npm:@team/quality-preset`.
+
 `show` includes automatic checks and hooks. `simplify` removes redundant
 defaults and uses matching task and hook presets. It rejects a
 [shared configuration](/configuration/#shared-configuration) that changes

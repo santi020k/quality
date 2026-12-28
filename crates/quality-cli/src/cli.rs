@@ -298,7 +298,7 @@ pub enum ConfigCommand {
     /// Preview quality.yml without the settings that a preset already gives. Nothing is
     /// written, and the preview is printed only when it loads to the same configuration.
     Simplify {
-        /// The preset to build on, such as `santi020k`. Defaults to `extends` in quality.yml.
+        /// The preset to build on, such as `@santi020k/way` or `npm:@team/quality-preset`. Defaults to `extends` in quality.yml.
         #[arg(long, value_name = "PRESET")]
         extends: Option<String>,
         /// Rewrite the preview using short workflow forms. Only header comments are retained.
