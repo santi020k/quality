@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "quality"
-version = "5.0.1"
+version = "5.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "quality-cli"
-version = "5.0.1"
+version = "5.0.0"
 dependencies = [
  "quality",
 ]
