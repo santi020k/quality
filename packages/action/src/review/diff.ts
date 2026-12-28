@@ -50,19 +50,23 @@ export const generatedFiles: readonly string[] = [
 
 interface Rule {
   exclude: boolean;
-  basename: boolean;
   pattern: RegExp;
 }
 
-// Patterns follow .gitignore: one without a slash matches a file name in any folder, one with a
-// slash matches the path from the repository root, `**` spans folders, a trailing slash names a
-// folder, and a leading `!` reviews a file that an earlier pattern left out.
+// Patterns follow .gitignore: one without a slash, apart from a trailing one, matches a file or
+// folder name at any depth, one with a leading or inner slash matches the path from the
+// repository root, `**` spans folders, a trailing slash matches only folders, a matched folder
+// covers every file in it, and a leading `!` reviews a file that an earlier pattern left out.
 function rule(line: string): Rule | undefined {
   const exclude = !line.startsWith("!");
-  let glob = (exclude ? line : line.slice(1)).trim().replace(/^\.?\//u, "");
+  let glob = (exclude ? line : line.slice(1)).trim();
   if (!glob || glob.startsWith("#")) return undefined;
-  if (glob.endsWith("/")) glob = glob.slice(0, -1).includes("/") ? `${glob}**` : `**/${glob}**`;
-  let source = "";
+  const directory = glob.endsWith("/");
+  glob = glob.replace(/\/+$/u, "");
+  const anchored = glob.includes("/");
+  glob = glob.replace(/^\.?\/+/u, "");
+  if (!glob) return undefined;
+  let source = anchored ? "" : "(?:.*/)?";
   for (let index = 0; index < glob.length; index += 1) {
     const char = glob.charAt(index);
     if (glob.startsWith("**/", index)) {
@@ -75,7 +79,9 @@ function rule(line: string): Rule | undefined {
     else if (char === "?") source += "[^/]";
     else source += char.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
   }
-  return { exclude, basename: !glob.includes("/"), pattern: new RegExp(`^${source}$`, "u") };
+  // A slash after a match means the rule selected a parent directory.
+  const boundary = directory ? "/" : "(?:/|$)";
+  return { exclude, pattern: new RegExp(`^${source}${boundary}`, "su") };
 }
 
 const escapes: Record<string, string> = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
@@ -102,8 +108,13 @@ function withoutPrefix(path: string, prefix: string): string {
 function changedPath(section: string): string | undefined {
   const hunk = section.indexOf("\n@@");
   const lines = (hunk === -1 ? section : section.slice(0, hunk)).split("\n");
+  // Git ends the ---/+++ line with a tab when the path contains a space. A path never ends with a
+  // literal tab of its own, because Git quotes one and writes it as the escape `\t`.
   const header = (prefix: string) => {
-    const value = lines.find((line) => line.startsWith(prefix))?.slice(prefix.length);
+    const value = lines
+      .find((line) => line.startsWith(prefix))
+      ?.slice(prefix.length)
+      .replace(/\t$/u, "");
     return value === undefined || value === "/dev/null" ? undefined : unquote(value);
   };
   const added = header("+++ ");
@@ -133,12 +144,9 @@ export function filterDiff(
   const reviewed: string[] = [];
   for (const section of diff.split(/^(?=diff --git )/mu)) {
     const path = section.startsWith("diff --git ") ? changedPath(section) : undefined;
-    const name = path?.slice(path.lastIndexOf("/") + 1);
     let leave = false;
     for (const item of rules) {
-      if (path !== undefined && name !== undefined && item.pattern.test(item.basename ? name : path)) {
-        leave = item.exclude;
-      }
+      if (path !== undefined && item.pattern.test(path)) leave = item.exclude;
     }
     if (leave && path !== undefined) excluded.push(path);
     else {

@@ -66,6 +66,61 @@ test("adds repository patterns and reviews files a later ! pattern names", () =>
   expect(result.excluded).toEqual(["apps/site/public/og/a.json", "fixtures/big.json"]);
 });
 
+test("drops the tab Git writes after a path with spaces and keeps quoted escapes", () => {
+  const spaced = "my file.log";
+  const diff = [
+    `diff --git a/${spaced} b/${spaced}\nindex 1..2 100644\n--- a/${spaced}\t\n+++ b/${spaced}\t\n@@ -1 +1 @@\n+x\n`,
+    'diff --git "a/src/tab\\there.ts" "b/src/tab\\there.ts"\nindex 1..2 100644\n--- "a/src/tab\\there.ts"\n+++ "b/src/tab\\there.ts"\n@@ -1 +1 @@\n+x\n',
+    'diff --git "a/src/caf\\303\\251 x.ts" "b/src/caf\\303\\251 x.ts"\nindex 1..2 100644\n--- "a/src/caf\\303\\251 x.ts"\t\n+++ "b/src/caf\\303\\251 x.ts"\t\n@@ -1 +1 @@\n+x\n',
+    `diff --git a/old name.ts b/new name.ts\nsimilarity index 90%\nrename from old name.ts\nrename to new name.ts\n`,
+  ].join("");
+  const result = filterDiff(diff, generatedFiles);
+  expect(result.excluded).toEqual([spaced]);
+  expect(result.reviewed).toEqual(["src/tab\there.ts", "src/café x.ts", "new name.ts"]);
+  expect(fitDiff(diff, 0).omitted).toEqual([spaced, "src/tab\there.ts", "src/café x.ts", "new name.ts"]);
+});
+
+test("anchors patterns with a leading or inner slash to the repository root", () => {
+  const files = [
+    "fixtures/a.json",
+    "src/fixtures/a.json",
+    "docs/api/x.md",
+    "site/docs/api/y.md",
+    "out.txt",
+    "src/out.txt",
+  ];
+  const result = filterDiff(files.map((file) => change(file)).join(""), ["/fixtures/", "docs/api", "/out.txt"]);
+  expect(result.excluded).toEqual(["fixtures/a.json", "docs/api/x.md", "out.txt"]);
+  expect(result.reviewed).toEqual(["src/fixtures/a.json", "site/docs/api/y.md", "src/out.txt"]);
+});
+
+test("matches patterns without a slash as files or folders at any depth, with negations", () => {
+  const files = [
+    "vendor/lib.js",
+    "packages/a/vendor/lib.js",
+    "packages/a/vendor/keep/lib.js",
+    "snapshots",
+    "src/snapshots",
+    "src/__snapshots__/a.snap",
+    "src/__snapshots__/keep.snap",
+  ];
+  const result = filterDiff(files.map((file) => change(file)).join(""), [
+    "vendor",
+    "!keep",
+    "snapshots/",
+    "__snapshots__/",
+    "!keep.snap",
+  ]);
+  expect(result.excluded).toEqual(["vendor/lib.js", "packages/a/vendor/lib.js", "src/__snapshots__/a.snap"]);
+  // A trailing slash matches only folders, so files named `snapshots` stay.
+  expect(result.reviewed).toEqual([
+    "packages/a/vendor/keep/lib.js",
+    "snapshots",
+    "src/snapshots",
+    "src/__snapshots__/keep.snap",
+  ]);
+});
+
 test("keeps diff lines that look like headers inside a change", () => {
   const diff = change("src/a.ts", "+--- a/dist/x.js\n+++++ b/dist/x.js") + change("dist/b.js");
   const result = filterDiff(diff, generatedFiles);

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, matchesGlob, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import { gate, loadConfig, plan, pullRequestContext } from "../crates/quality-cli/templates/incremental-ci.mjs";
 
@@ -34,6 +34,34 @@ test("the complete impact graph covers every part of the validation gate", () =>
   assert.equal(scripts.test, "turbo run test && pnpm playground:verify");
   assert.ok(commands.includes("pnpm run playground:verify"));
   assert.ok(commands.includes("pnpm test:site"));
+});
+
+// Turbo hashes only the package folder by default, so a file that the Rust
+// sources embed from elsewhere in the repository must be a declared input, or a
+// cached test result survives a change to it.
+test("the Rust tests declare every embedded file outside the crate as a Turbo input", () => {
+  const turbo = JSON.parse(read("turbo.json"));
+  const patterns = [
+    ...turbo.globalDependencies,
+    ...turbo.tasks["@quality/cli#test"].inputs
+      .filter((input) => input.startsWith("$TURBO_ROOT$/"))
+      .map((input) => input.slice("$TURBO_ROOT$/".length)),
+  ];
+  const crate = resolve(repository, "crates/quality-cli");
+  const files = globSync(["src/**/*.rs", "tests/**/*.rs"], { cwd: crate });
+  assert.ok(files.length > 0);
+  for (const file of files) {
+    const source = readFileSync(join(crate, file), "utf8");
+    for (const [, path] of source.matchAll(/include_(?:str|bytes)!\(\s*"([^"]+)"/gu)) {
+      const target = resolve(crate, dirname(file), path);
+      if (!relative(crate, target).startsWith(`..${sep}`)) continue;
+      const input = relative(repository, target);
+      assert.ok(
+        patterns.some((pattern) => matchesGlob(input, pattern)),
+        `${input} must be a @quality/cli#test input`,
+      );
+    }
+  }
 });
 
 // Every Cargo command deletes and links `target/debug/quality` again, even when

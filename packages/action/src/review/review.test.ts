@@ -384,6 +384,25 @@ test("leaves generated files out of the review and names them for the model", as
   expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
 });
 
+test("names left-out files with spaces and anchors repository patterns to the root", async () => {
+  core.inputs.set("exclude", "/fixtures/");
+  const spaced =
+    "diff --git a/fixtures/big file.json b/fixtures/big file.json\n--- a/fixtures/big file.json\t\n+++ b/fixtures/big file.json\t\n@@ -1 +1 @@\n+recorded\n";
+  const nested =
+    "diff --git a/src/fixtures/case.ts b/src/fixtures/case.ts\n--- a/src/fixtures/case.ts\n+++ b/src/fixtures/case.ts\n@@ -1 +1 @@\n+case()\n";
+  http
+    .mockResolvedValueOnce(new Response(`${spaced}${nested}`))
+    .mockResolvedValueOnce(tree("fixtures/big file.json", "src/fixtures/case.ts"))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 20 }))
+    .mockResolvedValueOnce(completed(21));
+  await runReview(env);
+
+  const input = JSON.parse(JSON.parse(String(http.mock.calls[2]?.[1]?.body)).input);
+  expect(input.diff).toBe(nested);
+  expect(input.excludedFiles).toEqual(["fixtures/big file.json"]);
+  expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
+});
+
 test("skips a pull request that changes only generated files", async () => {
   http.mockResolvedValueOnce(
     new Response(

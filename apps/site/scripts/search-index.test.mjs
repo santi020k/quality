@@ -42,6 +42,25 @@ test("plain text keeps identifiers and drops Markdown syntax", () => {
   assert.equal(plainText("**Use** [`quality.yml`](/configuration/) | `fail_level` |"), "Use quality.yml fail_level");
 });
 
+test("plain text keeps placeholders in inline code and drops real HTML", () => {
+  assert.equal(
+    plainText("Runs are named `run-<timestamp>-<sequence>` under <code>.quality</code>."),
+    "Runs are named run-<timestamp>-<sequence> under .quality .",
+  );
+  assert.equal(
+    plainText("Jobs: `<caller job> / <called job>` <details><summary>More</summary>hidden</details>"),
+    "Jobs: <caller job> / <called job> More hidden",
+  );
+  assert.equal(plainText("See [`<run id>`](/runs/) for **details**."), "See <run id> for details .");
+});
+
+test("sections keep inline code placeholders without indexing tags", () => {
+  const body = '## Runs\nUse `run-<timestamp>-<sequence>`.<br/>\n<div class="note">Kept</div>';
+  const records = searchRecordsFor(guide(body), [{ depth: 2, slug: "runs", text: "Runs" }]);
+  assert.equal(records[1].text, "Use run-<timestamp>-<sequence>. Kept");
+  assert.doesNotMatch(records[1].text, /<br|<div|class=/);
+});
+
 test("plain text keeps a diagram's caption and its content, without the directive", () => {
   assert.equal(
     plainText(":::flow[From a change file to a release]\n1. **Change file** in a pull request\n:::"),

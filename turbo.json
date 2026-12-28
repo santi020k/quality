@@ -28,7 +28,14 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/quality-readiness.json",
         "$TURBO_ROOT$/quality.yml",
-        "$TURBO_ROOT$/.github/workflows/*.yml"
+        "$TURBO_ROOT$/.github/workflows/*.yml",
+        "$TURBO_ROOT$/turbo.json",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/pnpm-workspace.yaml",
+        "$TURBO_ROOT$/wrangler.jsonc",
+        "$TURBO_ROOT$/apps/site/package.json",
+        "$TURBO_ROOT$/packages/action/package.json",
+        "$TURBO_ROOT$/scripts/fixtures/workspace-impact.json"
       ],
       "outputs": []
     },

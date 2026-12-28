@@ -90,6 +90,35 @@ fn task_presets_report_then_rewrite_exact_matches() {
     assert_eq!(json["suggestions"].as_array().map(Vec::len), Some(0));
 }
 
+#[cfg(unix)]
+#[test]
+fn task_presets_write_refuses_a_linked_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let target = shared.path().join("quality.yml");
+    let original = "version: 1\ntasks:\n  pawl:\n    command: pnpm\n    args: [--silent, exec, pawl, check, --ci, --format, json]\n    parser: pawl-json\n";
+    fs::write(&target, original).unwrap();
+    let link = temp.path().join("quality.yml");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let report = quality(temp.path(), &["tasks", "presets", "--format", "json"]);
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+
+    let write = quality(temp.path(), &["tasks", "presets", "--write"]);
+    assert!(!write.status.success());
+    assert!(
+        String::from_utf8_lossy(&write.stderr).contains("refusing to replace linked quality.yml"),
+        "{}",
+        String::from_utf8_lossy(&write.stderr)
+    );
+    assert!(link.is_symlink());
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+}
+
 #[test]
 fn unknown_presets_stop_the_configuration_from_loading() {
     let temp = tempfile::tempdir().unwrap();

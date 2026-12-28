@@ -501,9 +501,14 @@ fn import_tasks(root: &Path, command: TasksCommand) -> Result<()> {
 /// Lists the `uses` presets that quality.yml entries match exactly, and with `write`
 /// rewrites those entries in place. Nothing changes without `write`.
 fn task_presets(root: &Path, write: bool, format: cli::AdoptionFormat) -> Result<()> {
+    let path = root.join("quality.yml");
+    // The atomic write would replace the link with a file and leave its target unchanged.
+    anyhow::ensure!(
+        !write || !path.is_symlink(),
+        "refusing to replace linked quality.yml. Run `quality tasks presets` without --write and apply the suggestions to the shared file."
+    );
     let report = ecosystem_presets::report(root)?;
     let migration = if write && !report.suggestions.is_empty() {
-        let path = root.join("quality.yml");
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("could not read {}", display_path(&path)))?;
         let migration = ecosystem_presets::migrate_text(&text, &path)?;
