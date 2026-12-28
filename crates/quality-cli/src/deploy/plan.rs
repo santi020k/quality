@@ -485,7 +485,9 @@ fn targets_at(root: &Path, revision: &str) -> Result<Value> {
     crate::compact::expand(&mut policy)?;
     if let Some(reference) = crate::extends::reference(&policy)? {
         let mut base = match reference.as_str() {
-            "santi020k" | "santi020k@1" => crate::extends::load(root, &reference)?.base,
+            name if crate::extends::is_bundled(name) => {
+                crate::extends::load(root, &reference)?.base
+            }
             _ => {
                 let path = crate::extends::locate(&reference)?;
                 let name = path.to_string_lossy().replace('\\', "/");

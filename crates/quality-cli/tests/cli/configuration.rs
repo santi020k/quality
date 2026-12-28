@@ -404,8 +404,13 @@ fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("quality.yml");
     let mut previous = None;
-    for name in ["santi020k", "santi020k@1"] {
-        fs::write(&path, format!("version: 1\nextends: {name}\n")).unwrap();
+    for name in [
+        "santi020k",
+        "santi020k@1",
+        "@santi020k/way",
+        "@santi020k/way@1",
+    ] {
+        fs::write(&path, format!("version: 1\nextends: '{name}'\n")).unwrap();
         let result = quality(temp.path(), &["config", "show"]);
         assert!(
             result.status.success(),

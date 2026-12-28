@@ -33,12 +33,14 @@ A profile controls automatic discovery independently.
 
 ```yaml
 version: 1
-extends: santi020k@1
+extends: "@santi020k/way"
 profile: recommended
 ```
 
 Quality includes the [Way preset](https://github.com/santi020k/santi020k-way/blob/main/packages/way/quality/santi020k.yml)
-for the seven-tool stack. Both `santi020k` and `santi020k@1` select version 1.
+for the seven-tool stack. Quote the name because YAML reserves the leading `@`.
+Use `@santi020k/way@1` to pin version 1. The original names `santi020k` and
+`santi020k@1` still work.
 It requires Actionlint and Tilde, adds the Pawl task, validates commit messages
 and checks whitespace before a pull. It leaves build order, release gates and
 deployments to each repository. Use `quality stack check` to check required tools.
@@ -54,7 +56,7 @@ An empty mapping keeps inherited keys.
 
 ```sh
 quality config show
-quality config simplify --extends santi020k@1
+quality config simplify --extends @santi020k/way@1
 ```
 
 Run these commands against the original file. The second prints a proposed
@@ -67,7 +69,7 @@ Adding a profile to a legacy repository can add checks, so review that change se
 ## Compact workflows
 
 Run `quality config simplify --compact` to preview shorter YAML. Add
-`--extends santi020k@1` to try the shared policy in the same preview.
+`--extends @santi020k/way@1` to try the shared policy in the same preview.
 Quality expands the result and compares it with your current policy before
 printing anything to standard output. The command never edits the file.
 Compact output keeps header comments only. Copy over any explanations you need.

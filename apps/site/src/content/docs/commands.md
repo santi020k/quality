@@ -118,8 +118,8 @@ Inspect the full policy or preview a shorter file. Neither command writes files.
 quality config show
 quality config show --format json
 quality config simplify
-quality config simplify --extends santi020k@1
-quality config simplify --compact --extends santi020k@1
+quality config simplify --extends @santi020k/way@1
+quality config simplify --compact --extends @santi020k/way@1
 ```
 
 `show` includes automatic checks and hooks. `simplify` removes redundant

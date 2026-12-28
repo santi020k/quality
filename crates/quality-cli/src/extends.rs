@@ -13,7 +13,7 @@ const MAX_BYTES: u64 = 1024 * 1024;
 /// The preset that a loaded quality.yml builds on.
 #[derive(Clone, Debug)]
 pub(crate) struct Inherited {
-    /// What `extends` says, such as `santi020k`.
+    /// What `extends` says, such as `@santi020k/way`.
     pub reference: String,
     /// The preset file, relative to the repository.
     pub source: Option<PathBuf>,
@@ -36,7 +36,7 @@ pub(crate) fn reference(local: &Value) -> Result<Option<String>> {
             Ok(Some(reference.clone()))
         }
         Some(_) => bail!(
-            "`extends` must name one preset, such as `santi020k`, or a repository-relative .yml file"
+            "`extends` must name one preset, such as `@santi020k/way`, or a repository-relative .yml file"
         ),
     }
 }
@@ -53,10 +53,18 @@ pub(crate) fn resolve(root: &Path, mut local: Value) -> Result<(Value, Option<In
     Ok((merged, Some(inherited)))
 }
 
+/// Names for the bundled Way v1 policy, including the original aliases.
+pub(crate) fn is_bundled(reference: &str) -> bool {
+    matches!(
+        reference,
+        "@santi020k/way" | "@santi020k/way@1" | "santi020k" | "santi020k@1"
+    )
+}
+
 /// Reads and checks the preset that `reference` names.
 pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
     let (source, text) = match reference {
-        "santi020k" | "santi020k@1" => (
+        name if is_bundled(name) => (
             None,
             include_str!("../templates/santi020k-v1.yml").to_owned(),
         ),
@@ -279,6 +287,7 @@ mod tests {
             "../preset.yml",
             "/etc/preset.yml",
             "santi020k@2",
+            "@santi020k/way@2",
             "presets/../x.yml",
             "https://example.com/x.yml",
             "presets\\x.yml",
