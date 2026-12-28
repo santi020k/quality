@@ -31,9 +31,11 @@ to exactly one job. If the plan selects a node that no job owns, the plan fails.
    The graph supplies what each job reads. A change to a global input of `quality-impact.json`
    (lockfiles, `.github/`, `scripts/` and so on), to the graph itself, or to an unclassified path
    reruns every job.
-2. `quality impact plan` picks the affected graph nodes, using the same scope as before. An
-   ordinary pull request compares with its base. A release branch and a manual run plan the full
-   graph.
+2. For ordinary pull requests, `quality impact plan` compares the change with the base branch.
+   On full runs, including release branches and manual runs, `plan` reads every node from the
+   graph in dependency order so checks can start before the CLI compiles. The required
+   `release` job runs `quality impact plan --full` in parallel with the other checks and fails
+   if the jobs or ordered node lists differ.
 3. A job runs only when step 1 does not reuse it and step 2 selects at least one of its nodes.
    The step summary shows the nodes for each job. The impact plan is uploaded as the
    `quality-impact` artifact.

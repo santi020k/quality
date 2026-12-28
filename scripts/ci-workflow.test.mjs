@@ -7,6 +7,7 @@ import { delimiter, dirname, join, matchesGlob, relative, resolve, sep } from "n
 import test from "node:test";
 import { parse } from "yaml";
 import { gate, loadConfig, plan, pullRequestContext } from "../crates/quality-cli/templates/incremental-ci.mjs";
+import { fullPlan } from "./full-impact-plan.mjs";
 
 const repository = resolve(import.meta.dirname, "..");
 const read = (path) => readFileSync(resolve(repository, path), "utf8");
@@ -150,13 +151,22 @@ const runnerActions = new Set([
 ]);
 const workflowScripts = {
   plan: [
-    'scope=(--base "$QUALITY_CI_BASE")',
-    'if [[ "$QUALITY_CI_FULL" == true || "$FORCE_FULL" == true ]]; then scope=(--full); fi',
-    `pnpm --silent run ci:plan "\${scope[@]}" --format json > "$RUNNER_TEMP/quality-impact-plan.json"`,
+    'if [[ "$QUALITY_CI_FULL" == true || "$FORCE_FULL" == true ]]; then',
+    'echo "full=true" >> "$GITHUB_OUTPUT"',
+    'node scripts/full-impact-plan.mjs > "$RUNNER_TEMP/quality-impact-plan.json"',
+    "else",
+    'echo "full=false" >> "$GITHUB_OUTPUT"',
+    'pnpm --silent run ci:plan --base "$QUALITY_CI_BASE" --format json > "$RUNNER_TEMP/quality-impact-plan.json"',
+    "fi",
   ],
   site: ["pnpm --filter @quality/site exec playwright install --with-deps chromium"],
   analyzers: ['echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"'],
   release: [
+    'pnpm --silent run ci:plan --full --format json > "$RUNNER_TEMP/quality-impact-plan.json"',
+    'if [[ -z "$CLI_NODES" || "$CLI_JOBS" != "$PLANNED_JOBS" || "$CLI_NODES" != "$PLANNED_NODES" ]]; then',
+    `echo "::error::The full CLI plan disagrees with the scheduled jobs or nodes."`,
+    "exit 1",
+    "fi",
     'if [[ "$HEAD_BRANCH" == release/* ]]; then',
     `${scripts.quality} release check`,
     "fi",
@@ -183,14 +193,13 @@ function checkWorkflowCoverage({ jobs }) {
         lines.push(...step.run.split("\n").map((line) => line.trim()));
       } else if (action === "./actions/impact-jobs" && graphJob) {
         runners.push(step.with);
-      } else if (action === "./actions/incremental-ci" && ["plan", "ci"].includes(id)) {
-        continue;
-      } else if (action === "./actions/impact-jobs" && id === "plan" && step.with.command === "select") {
-        continue;
-      } else if (action === "./actions/review" && id === "review") {
-        continue;
       } else {
-        assert.ok(runnerActions.has(action), `${id}: ${action}. ${guidance}`);
+        const allowed =
+          runnerActions.has(action) ||
+          (action === "./actions/incremental-ci" && ["plan", "ci"].includes(id)) ||
+          (action === "./actions/impact-jobs" && ["plan", "release"].includes(id) && step.with.command === "select") ||
+          (action === "./actions/review" && id === "review");
+        assert.ok(allowed, `${id}: ${action}. ${guidance}`);
       }
     }
     const shellLines = lines.filter((line) => line && !line.startsWith("#"));
@@ -361,11 +370,13 @@ test("CI runs graph commands instead of copies of them", () => {
   assert.match(ciJobs.site, /if: contains\(fromJSON\(needs\.plan\.outputs\.nodes\)\.site, 'site-browser'\)\n/);
   assert.match(ciJobs.site, /playwright install --with-deps chromium/);
   assert.match(ciJobs.analyzers, /go install github\.com\/rhysd\/actionlint\/cmd\/actionlint@v1\.7\.12/);
-  // The graph decides the scope once; release and manual runs keep planning the full graph.
-  const scope =
-    /scope=\(--base "\$QUALITY_CI_BASE"\)\n +if \[\[ "\$QUALITY_CI_FULL" == true \|\| "\$FORCE_FULL" == true \]\]; then scope=\(--full\); fi\n/g;
+  // The graph decides the scope once; release and manual runs keep planning the full graph. A full
+  // run plans from the graph at once and `release` confirms it with the CLI beside the checks.
+  const scope = /if \[\[ "\$QUALITY_CI_FULL" == true \|\| "\$FORCE_FULL" == true \]\]; then\n/g;
   assert.equal(ciJobs.plan.match(scope)?.length, 1);
-  assert.match(ciJobs.plan, /pnpm --silent run ci:plan "\$\{scope\[@\]\}" --format json/);
+  assert.match(ciJobs.plan, /pnpm --silent run ci:plan --base "\$QUALITY_CI_BASE" --format json/);
+  assert.doesNotMatch(ciJobs.plan, /ci:plan --full/);
+  assert.match(ciJobs.release, /pnpm --silent run ci:plan --full --format json/);
   assert.match(ciJobs.plan, /uses: \.\/actions\/incremental-ci\n/);
   assert.match(ciJobs.release, /-- stack check\n/);
   assert.equal(scripts.ci, "cargo run --locked --quiet --package quality -- impact run");
@@ -449,7 +460,7 @@ test("the plan step combines job reuse with the selected graph nodes", async (t)
       paths["plan.json"],
       JSON.stringify({ selected: selected.map((id) => ({ id })), batches: batches(selected) }),
     );
-    await Promise.all([writeFile(paths.output, ""), writeFile(paths.summary, "")]);
+    await Promise.all([writeFile(paths.output, ""), writeFile(paths.summary, ""), rm(paths.args, { force: true })]);
     const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], {
       cwd: repository,
       env: {
@@ -472,15 +483,17 @@ test("the plan step combines job reuse with the selected graph nodes", async (t)
     });
     return {
       ...result,
-      args: result.status === 0 ? (await readFile(paths.args, "utf8")).trim().split("\n") : [],
+      args: existsSync(paths.args) ? (await readFile(paths.args, "utf8")).trim().split("\n") : [],
       outputs: result.status === 0 ? readOutputs(await readFile(paths.output, "utf8")) : {},
       summary: await readFile(paths.summary, "utf8"),
     };
   };
 
-  const full = await runPlan({ selected: Object.keys(impact.nodes), full: "true" });
+  // A full run plans from the graph without the CLI, which the fake pnpm would have recorded.
+  const full = await runPlan({ selected: [], full: "true" });
   assert.equal(full.status, 0, full.stderr);
-  assert.deepEqual(full.args, ["--silent", "run", "ci:plan", "--full", "--format", "json"]);
+  assert.deepEqual(full.args, []);
+  assert.equal(full.outputs.full, true);
   assert.deepEqual(full.outputs.jobs, everyJob);
   assert.deepEqual(full.outputs.nodes, {
     site: ["site-build", "site-browser"],
@@ -492,13 +505,19 @@ test("the plan step combines job reuse with the selected graph nodes", async (t)
   });
   assert.match(full.summary, /\| site \| true \| site-build, site-browser \|/);
 
-  const forced = await runPlan({ selected: Object.keys(impact.nodes), force: "true" });
-  assert.deepEqual(forced.args, full.args);
+  // The CLI's full plan, as `release` assigns it, matches what the jobs received.
+  const cli = await runPlan({ selected: Object.keys(impact.nodes) });
+  assert.deepEqual(cli.outputs.jobs, full.outputs.jobs);
+  assert.deepEqual(cli.outputs.nodes, full.outputs.nodes);
+
+  const forced = await runPlan({ selected: [], force: "true" });
+  assert.deepEqual(forced.args, []);
   assert.deepEqual(forced.outputs, full.outputs);
 
   const always = ["security", "release-contracts", "analyzers"];
   const site = await runPlan({ selected: ["site-build", "site-browser", ...always] });
   assert.equal(site.status, 0, site.stderr);
+  assert.equal(site.outputs.full, false);
   assert.deepEqual(site.args, ["--silent", "run", "ci:plan", "--base", "b".repeat(40), "--format", "json"]);
   assert.deepEqual(site.outputs.jobs, { ...everyJob, action: false, rust: false });
   assert.deepEqual(site.outputs.nodes.action, []);
@@ -520,6 +539,66 @@ test("the plan step combines job reuse with the selected graph nodes", async (t)
   const drift = await runPlan({ selected: ["ghost", ...always] });
   assert.notEqual(drift.status, 0);
   assert.match(drift.stderr, /Each selected graph node needs exactly one CI job: ghost/);
+});
+
+test("a full run plans from the graph and the CLI confirms it beside the checks", () => {
+  // The same layers as `quality impact plan --full`: every node, sorted by id within a layer.
+  const sorted = Object.keys(impact.nodes).sort();
+  const graphPlan = fullPlan(impact);
+  assert.deepEqual(
+    graphPlan.selected.map(({ id }) => id),
+    sorted,
+  );
+  const cli = spawnSync(
+    "cargo",
+    ["run", "--locked", "--quiet", "--package", "quality", "--", "impact", "plan", "--full", "--format", "json"],
+    { cwd: repository, encoding: "utf8" },
+  );
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.deepEqual(graphPlan.batches, JSON.parse(cli.stdout).batches);
+  assert.throws(() => fullPlan({ nodes: { a: { depends_on: ["b"] }, b: { depends_on: ["a"] } } }), /cycle/);
+  assert.throws(() => fullPlan({ nodes: { a: { depends_on: ["ghost"] } } }), /Unknown prerequisite ghost/);
+  assert.throws(() => fullPlan({ nodes: {} }), /no nodes/);
+
+  // Only the incremental path compiles the CLI in `plan`.
+  const incrementalOnly = "env.QUALITY_CI_FULL != 'true' && steps.reuse.outputs.full != 'true'";
+  const { steps: planning } = parse(ciWorkflow).jobs.plan;
+  assert.equal(planning.find((step) => step.uses?.startsWith("dtolnay/rust-toolchain@"))?.if, incrementalOnly);
+  assert.equal(planning.find((step) => step.name === "Restore Rust build cache")?.if, incrementalOnly);
+  assert.match(ciJobs.plan, /full: \$\{\{ steps\.scope\.outputs\.full \}\}\n/);
+  assert.match(ciJobs.plan, /name: Save the plan\n {8}if: always\(\) && steps\.scope\.outputs\.full != 'true'\n/);
+
+  // The release job is required even if other jobs can reuse previous results.
+  assert.equal(ciRaw.jobs.release.fresh, true);
+  const verify = ciJobs.release;
+  const steps = verify
+    .slice(verify.indexOf("      - name: Plan the full"), verify.indexOf("      - name: Check release notes"))
+    .split(/(?=^ {6}- )/m);
+  assert.equal(steps.length, 4);
+  for (const step of steps)
+    assert.match(step, /^ {8}if: (?:always\(\) && )?needs\.plan\.outputs\.full == 'true'\n/m, step);
+  assert.match(verify, /jobs: \$\{\{ needs\.plan\.outputs\.jobs \}\}\n/);
+  assert.match(verify, /name: quality-impact\n/);
+
+  const script = stepScript(verify, "Require the planned jobs and graph nodes");
+  const jobs = JSON.stringify({ site: true });
+  const nodes = JSON.stringify({ site: ["site-build", "site-browser"] });
+  const compare = (env) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", script], {
+      env: {
+        PATH: process.env.PATH,
+        PLANNED_JOBS: jobs,
+        PLANNED_NODES: nodes,
+        CLI_JOBS: jobs,
+        CLI_NODES: nodes,
+        ...env,
+      },
+      encoding: "utf8",
+    });
+  assert.equal(compare({}).status, 0);
+  assert.notEqual(compare({ CLI_NODES: JSON.stringify({ site: ["site-build"] }) }).status, 0);
+  assert.notEqual(compare({ CLI_JOBS: JSON.stringify({ site: false }) }).status, 0);
+  assert.notEqual(compare({ CLI_NODES: "", PLANNED_NODES: "" }).status, 0);
 });
 
 test("the graph runner executes a job's nodes in order and stops on the first failure", async (t) => {
