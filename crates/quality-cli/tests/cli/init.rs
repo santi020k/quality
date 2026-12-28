@@ -13,7 +13,7 @@ fn init_detects_a_mixed_mobile_project() {
     fs::write(temp.path().join("detekt.yml"), "build: {}\n").unwrap();
     fs::write(temp.path().join(".editorconfig"), "root = true\n").unwrap();
 
-    let output = quality(temp.path(), &["init"]);
+    let output = quality(temp.path(), &["init", "--expanded"]);
     assert!(
         output.status.success(),
         "{}",
@@ -398,7 +398,7 @@ fn init_dry_run_previews_without_writing_or_replacing_configuration() {
     .unwrap();
     fs::write(temp.path().join("quality.yml"), "existing: true\n").unwrap();
 
-    let output = quality(temp.path(), &["init", "--dry-run"]);
+    let output = quality(temp.path(), &["init", "--dry-run", "--expanded"]);
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -447,4 +447,101 @@ fn first_run_init_doctor_and_check_work_without_global_tools() {
         String::from_utf8_lossy(&checked.stderr)
     );
     assert!(String::from_utf8_lossy(&checked.stdout).contains("Quality checks passed"));
+}
+
+#[test]
+fn automatic_policy_is_small_and_upgrades_preserve_local_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("quality.yml");
+    let preview = quality(root, &["init", "--dry-run"]);
+    assert!(preview.status.success(), "{preview:?}");
+    assert_eq!(preview.stdout, b"version: 1\nprofile: recommended\n");
+    assert!(!path.exists());
+    let original = "# project choices\nversion: 1\ntools:\n  eslint: {enabled: false}\n";
+    fs::write(&path, original).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"test":"node tests.js","build":"node build.js"}}"#,
+    )
+    .unwrap();
+    let plan = |args: &[&str]| {
+        let result = quality(root, args);
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let check = ["check", "--dry-run"];
+    assert!(!plan(&check).contains("run test"));
+    assert!(plan(&["doctor", "--format", "json"]).contains("init --upgrade"));
+    let preview = plan(&["init", "--upgrade"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(preview, format!("{original}profile: recommended\n"));
+    for _ in 0..2 {
+        plan(&["init", "--upgrade", "--write"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), preview);
+    }
+    let checks = plan(&check);
+    assert!(
+        checks.contains("run test") && checks.contains("run build"),
+        "{checks}"
+    );
+    assert!(!plan(&["check", "--quick", "--dry-run"]).contains("run build"));
+    assert!(plan(&["ci", "plan"]).contains("check --full"));
+}
+
+#[cfg(unix)]
+#[test]
+fn no_config_check_runs_scripts_and_propagates_test_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"test":"node tests.js","build":"node build.js"}}"#,
+    )
+    .unwrap();
+    let npm = root.join("npm");
+    fs::write(
+        &npm,
+        "#!/bin/sh\necho \"$*\" >> calls\n[ \"$2\" != test ]\n",
+    )
+    .unwrap();
+    fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |opts: &[&str]| crate::support::quality_with_path(root, opts, root);
+    let preview = run(&["check", "--dry-run"]);
+    assert!(preview.status.success(), "{preview:?}");
+    assert!(!root.join("calls").exists());
+    let result = run(&["check", "--format", "json"]);
+    assert!(!result.status.success(), "{result:?}");
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(
+        fs::read_to_string(root.join("calls"))
+            .unwrap()
+            .contains("run test")
+    );
+    assert!(!root.join("quality.yml").exists());
+}
+
+#[test]
+fn profiles_control_task_discovery_and_explicit_opt_outs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"test":"exit 1","build":"node build.js"}}"#,
+    )
+    .unwrap();
+    for profile in ["minimal", "strict", "recommended"] {
+        fs::write(
+            root.join("quality.yml"),
+            format!("version: 1\nprofile: {profile}\ntasks:\n  auto-build: {{enabled: false}}\n"),
+        )
+        .unwrap();
+        let out = quality(root, &["check", "--dry-run"]);
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains("run build"), "{text}");
+        assert_eq!(text.contains("run test"), profile != "minimal", "{text}");
+    }
 }

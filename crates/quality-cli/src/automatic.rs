@@ -1,0 +1,730 @@
+//! Automatic task discovery: canonical test, build, type-check, and lint commands
+//! that a repository already declares, added as ordinary tasks.
+//!
+//! A discovered task never replaces configuration. A task ID that `quality.yml`
+//! already names, even a disabled one, keeps its settings, and a command that an
+//! existing task already runs, directly or through package scripts, is not added
+//! again. Scripts that start Quality itself, watch for changes, or only print a
+//! placeholder are skipped. Discovered tasks declare no inputs, extensions or
+//! configuration files, so `--changed` always runs them rather than guess which
+//! files they read.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+use crate::config::{self, Config, TaskConfig};
+use crate::project::Project;
+
+type Scripts = Map<String, Value>;
+
+/// The kind of package script a task runs, with the script names that provide it.
+const KINDS: [(&str, &str, &[&str]); 4] = [
+    (
+        "typecheck",
+        "Type check",
+        &["typecheck", "type-check", "check:types", "types:check"],
+    ),
+    ("lint", "Lint", &["lint"]),
+    ("test", "Tests", &["test", "test:unit", "tests"]),
+    ("build", "Build", &["build"]),
+];
+
+/// Tools that Quality checks through its own adapters, so a lint script that runs
+/// one of them would repeat that work.
+const ADAPTED: &[&str] = &[
+    "actionlint",
+    "astro",
+    "biome",
+    "clippy",
+    "codespell",
+    "cspell",
+    "detekt",
+    "eslint",
+    "knip",
+    "ktlint",
+    "oxlint",
+    "pawl",
+    "prettier",
+    "swiftformat",
+    "swiftlint",
+    "tilde",
+    "typos",
+];
+
+/// Adds the tasks found in `root` to `config` and returns their IDs in order.
+pub(crate) fn discover(project: &Project, config: &mut Config) -> Vec<String> {
+    let mut added = Vec::new();
+    javascript(project, config, &mut added);
+    native(&project.root, config, &mut added);
+    added
+}
+
+fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
+    let Some(manifest) = read_manifest(&project.root.join("package.json")) else {
+        return;
+    };
+    let manager = config::package_manager(project, &manifest);
+    let scripts = scripts_of(&manifest);
+    let members = workspace_members(project);
+    if config.tasks.is_empty()
+        && let Some(script) = usable_script(
+            &scripts,
+            &["verify:quality", "verify", "validate", "check"],
+            "check",
+        )
+    {
+        let task = script_task(
+            manager,
+            script,
+            "check",
+            format!("Repository check ({script})"),
+            None,
+        );
+        insert(config, &scripts, "auto-check".into(), task, added);
+    }
+    if config::declares_dependency(&manifest, "typescript")
+        && project.root.join("tsconfig.json").is_file()
+        && !config::declares_dependency(&manifest, "astro")
+        && !config.tasks.contains_key("typecheck")
+        && usable_script(&scripts, KINDS[0].2, "typecheck").is_none()
+        && !config
+            .tasks
+            .values()
+            .any(|task| command_line(task).contains("tsc"))
+    {
+        let args = config::local_binary_prefix(manager)
+            .iter()
+            .chain(&["tsc", "--noEmit"])
+            .map(|arg| arg.to_string())
+            .collect();
+        insert(
+            config,
+            &scripts,
+            "auto-typecheck".into(),
+            TaskConfig {
+                command: manager.into(),
+                args,
+                name: Some("TypeScript".into()),
+                ..Default::default()
+            },
+            added,
+        );
+    }
+    if config::declares_dependency(&manifest, "@santi020k/astro-doctor")
+        && let Some(preset) = crate::ecosystem_presets::task_preset("astro-doctor")
+    {
+        let args = config::local_binary_prefix(manager)
+            .iter()
+            .chain(&preset.args[2..])
+            .map(|arg| arg.to_string())
+            .collect();
+        insert(
+            config,
+            &scripts,
+            preset.id.into(),
+            TaskConfig {
+                command: manager.into(),
+                args,
+                parser: preset.parser,
+                name: Some(preset.name.into()),
+                ..Default::default()
+            },
+            added,
+        );
+    }
+    for (kind, label, names) in KINDS {
+        if let Some(script) = usable_script(&scripts, names, kind) {
+            let workspace_wide = reached_commands(&scripts, &run(script))
+                .iter()
+                .any(|command| fans_out(command));
+            // A workspace command runs each member's script of the same name.
+            if workspace_wide
+                && members.iter().any(|(_, member)| {
+                    member.contains_key(script) && usable_script(member, &[script], kind).is_none()
+                })
+            {
+                continue;
+            }
+            let task = script_task(
+                manager,
+                script,
+                kind,
+                format!("{label} ({manager} run {script})"),
+                None,
+            );
+            insert(config, &scripts, format!("auto-{kind}"), task, added);
+            continue;
+        }
+        for (directory, member) in &members {
+            let Some(script) = usable_script(member, names, kind) else {
+                continue;
+            };
+            let base = format!("auto-{kind}-{}", slug(directory));
+            let mut id = base.clone();
+            let mut ordinal = 1;
+            while added.contains(&id) {
+                ordinal += 1;
+                id = format!("{base}-{ordinal}");
+            }
+            let name = format!("{label} in {directory} ({manager} run {script})");
+            let task = script_task(manager, script, kind, name, Some(PathBuf::from(directory)));
+            insert(config, member, id, task, added);
+        }
+    }
+}
+
+/// Rust, Go, and Swift packages at the repository root.
+fn native(root: &Path, config: &mut Config, added: &mut Vec<String>) {
+    let mut candidates: Vec<(&str, &str, &str, &[&str])> = Vec::new();
+    if root.join("Cargo.toml").is_file() {
+        candidates.push((
+            "auto-cargo-test",
+            "Rust tests",
+            "cargo",
+            &["test", "--workspace"],
+        ));
+        candidates.push((
+            "auto-cargo-build",
+            "Rust build",
+            "cargo",
+            &["build", "--workspace"],
+        ));
+    }
+    if root.join("pytest.ini").is_file()
+        || fs::read_to_string(root.join("pyproject.toml")).is_ok_and(|t| t.contains("[tool.pytest"))
+    {
+        candidates.push((
+            "auto-pytest",
+            "Python tests",
+            if cfg!(windows) { "python" } else { "python3" },
+            &["-m", "pytest"],
+        ));
+    }
+    if root.join("go.mod").is_file() {
+        candidates.push(("auto-go-vet", "Go vet", "go", &["vet", "./..."]));
+        candidates.push(("auto-go-test", "Go tests", "go", &["test", "./..."]));
+        candidates.push(("auto-go-build", "Go build", "go", &["build", "./..."]));
+    }
+    if root.join("Package.swift").is_file() {
+        candidates.push(("auto-swift-build", "Swift build", "swift", &["build"]));
+        // `swift test` fails when the package has no test target.
+        if root.join("Tests").is_dir() {
+            candidates.push(("auto-swift-test", "Swift tests", "swift", &["test"]));
+        }
+    }
+    let scripts = read_manifest(&root.join("package.json"))
+        .map(|manifest| scripts_of(&manifest))
+        .unwrap_or_default();
+    for (id, name, command, args) in candidates {
+        let task = TaskConfig {
+            name: Some(name.to_owned()),
+            command: PathBuf::from(command),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            install_hint: Some(format!("Install `{command}` or disable the `{id}` task.")),
+            ..TaskConfig::default()
+        };
+        insert(config, &scripts, id.to_owned(), task, added);
+    }
+}
+
+/// Adds the task unless its ID is configured or another root-level task already runs it.
+fn insert(
+    config: &mut Config,
+    scripts: &Scripts,
+    id: String,
+    task: TaskConfig,
+    added: &mut Vec<String>,
+) {
+    if config.tasks.contains_key(&id) || covered(config, scripts, &task) {
+        return;
+    }
+    config.tasks.insert(id.clone(), task);
+    added.push(id);
+}
+
+fn covered(config: &Config, scripts: &Scripts, task: &TaskConfig) -> bool {
+    let directory = |task: &TaskConfig| {
+        task.working_directory
+            .as_deref()
+            .filter(|path| !matches!(path.to_str(), Some("" | ".")))
+            .map(Path::to_path_buf)
+    };
+    let target = command_line(task);
+    let target_words = words(&target);
+    let script = task
+        .args
+        .first()
+        .filter(|arg| *arg == "run")
+        .and(task.args.get(1));
+    config
+        .tasks
+        .values()
+        .filter(|existing| existing.enabled && directory(existing) == directory(task))
+        .any(|existing| {
+            let line = command_line(existing);
+            if same_command(&words(&line), &target_words) {
+                return true;
+            }
+            // Only the root manifest's scripts are known for comparison.
+            let reached = reached_scripts(scripts, &line);
+            match script {
+                Some(script) => reached.contains(script),
+                None => std::iter::once(line.as_str())
+                    .chain(
+                        reached
+                            .iter()
+                            .filter_map(|name| scripts.get(name)?.as_str()),
+                    )
+                    .any(|command| {
+                        contains_sequence(
+                            &words(command),
+                            if matches!(
+                                target_words.first().map(String::as_str),
+                                Some("go" | "cargo" | "swift")
+                            ) {
+                                &target_words[..2]
+                            } else {
+                                &target_words
+                            },
+                        )
+                    }),
+            }
+        })
+}
+
+/// Whether two commands match, ignoring the directory of the executable.
+fn same_command(left: &[String], right: &[String]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .enumerate()
+            .all(|(index, (left, right))| {
+                if index == 0 {
+                    file_name(left) == file_name(right)
+                } else {
+                    left == right
+                }
+            })
+}
+
+fn contains_sequence(words: &[String], sequence: &[String]) -> bool {
+    !sequence.is_empty()
+        && words
+            .windows(sequence.len())
+            .any(|window| same_command(window, sequence))
+}
+
+fn script_task(
+    manager: &str,
+    script: &str,
+    kind: &str,
+    name: String,
+    directory: Option<PathBuf>,
+) -> TaskConfig {
+    let mut task = TaskConfig {
+        name: Some(name),
+        command: PathBuf::from(manager),
+        args: vec!["run".to_owned(), script.to_owned()],
+        working_directory: directory,
+        ..TaskConfig::default()
+    };
+    // Test runners such as Vitest and Jest watch for changes outside CI.
+    if matches!(kind, "test" | "check") {
+        task.env.insert("CI".to_owned(), "true".to_owned());
+    }
+    task
+}
+
+/// The first script of `names` that is safe to run as a one-shot check.
+fn usable_script<'a>(scripts: &Scripts, names: &[&'a str], kind: &str) -> Option<&'a str> {
+    names.iter().copied().find(|name| {
+        let Some(command) = scripts.get(*name).and_then(Value::as_str) else {
+            return false;
+        };
+        let reached = reached_commands(scripts, &run(name));
+        !placeholder(command)
+            && !runs_quality_through(scripts, name)
+            && !reached.iter().any(|command| unsuitable(command))
+            && (kind != "lint"
+                || !reached.iter().any(|command| {
+                    ADAPTED
+                        .iter()
+                        .any(|tool| crate::tools::command_mentions(command, tool))
+                }))
+    })
+}
+
+/// Whether running the script starts Quality, which would check the repository again.
+fn runs_quality_through(scripts: &Scripts, script: &str) -> bool {
+    crate::config::script_invokes_quality(scripts, script)
+        || reached_commands(scripts, &run(script))
+            .iter()
+            .any(|command| runs_quality(command))
+}
+
+fn runs_quality(command: &str) -> bool {
+    let mut previous = "";
+    tokens(command).any(|token| {
+        let package_name = matches!(previous, "--package" | "-p");
+        previous = token;
+        !package_name
+            && (token.contains("@santi020k/quality")
+                || matches!(
+                    file_name(token.trim_end_matches(".cmd").trim_end_matches(".exe")),
+                    "quality" | "quality-cli"
+                ))
+    })
+}
+
+fn placeholder(command: &str) -> bool {
+    command.contains("no test specified")
+        || command
+            .split(['&', '|', ';'])
+            .map(str::trim)
+            .filter(|step| !step.is_empty())
+            .all(|step| {
+                let first = step.split_whitespace().next().unwrap_or_default();
+                matches!(first, "echo" | "true" | ":" | "printf") || step == "exit 0"
+            })
+}
+
+fn unsuitable(command: &str) -> bool {
+    tokens(command).any(|token| {
+        matches!(
+            token,
+            "--fix"
+                | "--write"
+                | "publish"
+                | "deploy"
+                | "--watch"
+                | "--watchAll"
+                | "-w"
+                | "watch"
+                | "dev"
+                | "serve"
+                | "start"
+                | "nodemon"
+                | "chokidar"
+        ) || token.starts_with("--watch=")
+    })
+}
+
+/// Whether the command runs a script in every workspace package.
+fn fans_out(command: &str) -> bool {
+    tokens(command).any(|token| {
+        matches!(
+            token,
+            "turbo"
+                | "nx"
+                | "lerna"
+                | "-r"
+                | "--recursive"
+                | "--filter"
+                | "--workspaces"
+                | "-ws"
+                | "foreach"
+        ) || token.starts_with("--filter=")
+    })
+}
+
+/// The scripts that `command` runs, directly or through other scripts and their
+/// lifecycle hooks.
+fn reached_scripts(scripts: &Scripts, command: &str) -> BTreeSet<String> {
+    let mut reached = BTreeSet::new();
+    let mut pending = vec![command.to_owned()];
+    while let Some(command) = pending.pop() {
+        for name in scripts
+            .keys()
+            .filter(|name| config::command_invokes_script(&command, name))
+        {
+            for name in [format!("pre{name}"), name.clone(), format!("post{name}")] {
+                if let Some(next) = scripts.get(&name).and_then(Value::as_str)
+                    && reached.insert(name)
+                {
+                    pending.push(next.to_owned());
+                }
+            }
+        }
+    }
+    reached
+}
+
+fn reached_commands(scripts: &Scripts, command: &str) -> Vec<String> {
+    reached_scripts(scripts, command)
+        .iter()
+        .filter_map(|name| scripts.get(name)?.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn tokens(command: &str) -> impl Iterator<Item = &str> {
+    command
+        .split(|character: char| {
+            character.is_ascii_whitespace()
+                || matches!(character, ';' | '&' | '|' | '(' | ')' | '"' | '\'')
+        })
+        .filter(|token| !token.is_empty())
+}
+
+fn words(command: &str) -> Vec<String> {
+    tokens(command).map(str::to_owned).collect()
+}
+
+fn file_name(word: &str) -> &str {
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
+fn command_line(task: &TaskConfig) -> String {
+    std::iter::once(task.command.to_string_lossy().into_owned())
+        .chain(task.args.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn run(script: &str) -> String {
+    format!("run {script}")
+}
+
+fn slug(directory: &str) -> String {
+    directory
+        .chars()
+        .map(|character| match character.to_ascii_lowercase() {
+            lower @ ('a'..='z' | '0'..='9' | '_') => lower,
+            _ => '-',
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned()
+}
+
+fn read_manifest(path: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+fn scripts_of(manifest: &Value) -> Scripts {
+    manifest
+        .get("scripts")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
+
+// Match only files already discovered inside the checkout, using the same
+// workspace globs and exclusions as release planning.
+fn workspace_members(project: &Project) -> Vec<(String, Scripts)> {
+    let Ok(patterns) = crate::release::workspace::member_patterns(&project.root) else {
+        return Vec::new();
+    };
+    project
+        .paths_named("package.json")
+        .filter_map(|path| {
+            let directory = path.parent()?.to_str()?.replace('\\', "/");
+            if directory.is_empty() {
+                return None;
+            }
+            let name = format!("{directory}/package.json");
+            let mut included = false;
+            for (include, pattern) in &patterns {
+                if pattern.is_match(&name) {
+                    if !include {
+                        return None;
+                    }
+                    included = true;
+                }
+            }
+            if !included {
+                return None;
+            }
+            let manifest = read_manifest(&project.root.join(path))?;
+            Some((directory, scripts_of(&manifest)))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repository(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        for (path, contents) in files {
+            let path = directory.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        directory
+    }
+
+    fn discovered(files: &[(&str, &str)]) -> (Vec<String>, Config) {
+        let directory = repository(files);
+        let mut config = Config::default();
+        let added = discover(&Project::discover(directory.path()).unwrap(), &mut config);
+        (added, config)
+    }
+
+    #[test]
+    fn finds_package_scripts_with_the_package_manager() {
+        let (added, config) = discovered(&[
+            (
+                "package.json",
+                r#"{"scripts": {"test": "vitest", "build": "tsc -p .", "typecheck": "tsc --noEmit"}}"#,
+            ),
+            ("pnpm-lock.yaml", ""),
+        ]);
+        assert_eq!(added, ["auto-typecheck", "auto-test", "auto-build"]);
+        let test = &config.tasks["auto-test"];
+        assert_eq!(test.command, PathBuf::from("pnpm"));
+        assert_eq!(test.args, ["run", "test"]);
+        assert_eq!(test.env.get("CI").map(String::as_str), Some("true"));
+        assert!(test.inputs.is_empty() && test.extensions.is_empty());
+    }
+
+    #[test]
+    fn skips_placeholders_watchers_quality_and_adapted_linters() {
+        let (added, _) = discovered(&[(
+            "package.json",
+            r#"{"scripts": {
+                "test": "echo \"Error: no test specified\" && exit 1",
+                "build": "vite build --watch",
+                "typecheck": "run-s check:*",
+                "check:all": "pnpm verify",
+                "verify": "cargo run -q -p quality -- check",
+                "lint": "eslint ."
+            }}"#,
+        )]);
+        assert!(added.is_empty(), "{added:?}");
+    }
+
+    #[test]
+    fn respects_configured_ids_and_existing_commands() {
+        let directory = repository(&[
+            (
+                "package.json",
+                r#"{"scripts": {"verify": "npm test && npm run build", "test": "jest", "build": "tsc"}}"#,
+            ),
+            ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ]);
+        let mut config = Config::default();
+        config.tasks.insert(
+            "repository-check".to_owned(),
+            TaskConfig {
+                command: PathBuf::from("npm"),
+                args: vec!["run".to_owned(), "verify".to_owned()],
+                ..TaskConfig::default()
+            },
+        );
+        config.tasks.insert(
+            "auto-cargo-build".to_owned(),
+            TaskConfig {
+                command: PathBuf::from("cargo"),
+                enabled: false,
+                ..TaskConfig::default()
+            },
+        );
+        let added = discover(&Project::discover(directory.path()).unwrap(), &mut config);
+        assert_eq!(added, ["auto-cargo-test"]);
+        assert!(!config.tasks["auto-cargo-build"].enabled);
+    }
+
+    #[test]
+    fn a_script_that_runs_cargo_test_covers_the_rust_task() {
+        let (added, _) = discovered(&[
+            (
+                "package.json",
+                r#"{"scripts": {"test": "cargo test --workspace"}}"#,
+            ),
+            ("Cargo.toml", "[workspace]\n"),
+        ]);
+        assert_eq!(added, ["auto-test", "auto-cargo-build"]);
+    }
+
+    #[test]
+    fn workspace_members_run_in_their_directory_when_the_root_has_no_script() {
+        let (added, config) = discovered(&[
+            (
+                "package.json",
+                r#"{"workspaces": ["packages/*", "!packages/skip"]}"#,
+            ),
+            (
+                "packages/app/package.json",
+                r#"{"scripts": {"test": "node --test"}}"#,
+            ),
+            (
+                "packages/skip/package.json",
+                r#"{"scripts": {"test": "node --test"}}"#,
+            ),
+            (
+                "packages/tool/package.json",
+                r#"{"scripts": {"test": "quality check"}}"#,
+            ),
+        ]);
+        assert_eq!(added, ["auto-test-packages-app"]);
+        let task = &config.tasks["auto-test-packages-app"];
+        assert_eq!(
+            task.working_directory.as_deref(),
+            Some(Path::new("packages/app"))
+        );
+        assert_eq!(task.command, PathBuf::from("npm"));
+    }
+
+    #[test]
+    fn a_workspace_command_reaching_quality_in_a_member_is_skipped() {
+        let (added, _) = discovered(&[
+            ("package.json", r#"{"scripts": {"test": "pnpm -r test"}}"#),
+            ("pnpm-workspace.yaml", "packages:\n  - apps/*\n"),
+            ("pnpm-lock.yaml", ""),
+            (
+                "apps/site/package.json",
+                r#"{"scripts": {"test": "pnpm quality", "quality": "quality check"}}"#,
+            ),
+        ]);
+        assert!(added.is_empty(), "{added:?}");
+    }
+
+    #[test]
+    fn honors_nested_workspace_globs_and_rejects_writing_scripts() {
+        let (added, _) = discovered(&[
+            (
+                "package.json",
+                r#"{"workspaces":["apps/**"],"scripts":{"test":"exit 1","build":"npm publish","lint":"lint-custom --fix"}}"#,
+            ),
+            (
+                "apps/mobile/client/package.json",
+                r#"{"scripts":{"build":"node bundle.js"}}"#,
+            ),
+            ("pytest.ini", "[pytest]"),
+        ]);
+        assert_eq!(
+            added,
+            ["auto-test", "auto-build-apps-mobile-client", "auto-pytest"]
+        );
+    }
+
+    #[test]
+    fn cargo_package_name_is_not_a_quality_invocation() {
+        assert!(!runs_quality("cargo test --package quality"));
+        assert!(runs_quality("pnpm exec quality check"));
+    }
+
+    #[test]
+    fn finds_go_and_swift_packages() {
+        let (added, _) = discovered(&[
+            ("go.mod", "module demo\n"),
+            ("Package.swift", ""),
+            ("Tests/a.swift", ""),
+        ]);
+        assert_eq!(
+            added,
+            [
+                "auto-go-vet",
+                "auto-go-test",
+                "auto-go-build",
+                "auto-swift-build",
+                "auto-swift-test"
+            ]
+        );
+    }
+}

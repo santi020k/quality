@@ -6,7 +6,7 @@ description: Configure built-in and external quality analyzers.
 
 Configuration lives in `quality.yml` at the repository root.
 
-`quality init` adds a YAML language-server comment that points compatible
+`quality init --expanded` adds a YAML language-server comment that points compatible
 editors to the published [`quality.yml` JSON Schema](/quality.schema.json).
 
 ```yaml
@@ -25,6 +25,111 @@ tools:
 `output` accepts `pretty`, `agent`, `editor`, `json`, `sarif`, or `github`.
 Use `agent` for compact Markdown, `editor` for one diagnostic per line, and
 `json` or `sarif` for complete machine-readable reports.
+
+## Profiles and automatic checks
+
+The root `profile` key turns on defaults that Quality resolves in memory each
+run. It accepts `minimal`, `recommended`, or `strict`.
+
+```yaml
+version: 1
+profile: recommended
+```
+
+- Without a `quality.yml`, Quality uses `recommended`.
+- A `quality.yml` without `profile` keeps its existing behavior. Run
+  `quality init --upgrade` to preview the opt-in and add `--write` to save it.
+  `quality doctor` suggests this when it finds checks to add.
+- `recommended` and `strict` add automatic checks. `minimal` adds none.
+- When Pawl manages the JavaScript, every profile adds a `pawl` task unless a
+  configured task already runs Pawl.
+
+Automatic checks run code from the repository. Enable them only in
+repositories you trust, and preview them first with `quality check --dry-run`.
+
+### What Quality discovers
+
+| Source                                                                                   | Task IDs                                                               | Command                                              |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------- |
+| Root `package.json` scripts                                                              | `auto-check`, `auto-typecheck`, `auto-lint`, `auto-test`, `auto-build` | `<manager> run <script>`                             |
+| Workspace package scripts, when the root lacks that script                               | `auto-test-packages-app` and similar                                   | the same command in the package directory            |
+| `Cargo.toml`                                                                             | `auto-cargo-test`, `auto-cargo-build`                                  | `cargo test --workspace`, `cargo build --workspace`  |
+| TypeScript and a root `tsconfig.json` without a type-check script in a non-Astro project | `auto-typecheck`                                                       | local `tsc --noEmit`                                 |
+| `@santi020k/astro-doctor` dependency                                                     | `astro-doctor`                                                         | local Astro Doctor                                   |
+| `pytest.ini` or pytest configuration in `pyproject.toml`                                 | `auto-pytest`                                                          | `python3 -m pytest` (`python` on Windows)            |
+| `go.mod`                                                                                 | `auto-go-vet`, `auto-go-test`, `auto-go-build`                         | `go vet ./...`, `go test ./...`, `go build ./...`    |
+| `Package.swift`                                                                          | `auto-swift-build`, `auto-swift-test`                                  | `swift build`, and `swift test` when `Tests/` exists |
+
+With no configured tasks, Quality looks for `verify:quality`, `verify`, `validate`, or `check` first.
+Script names are `typecheck`, `type-check`, `check:types`, or `types:check` for
+type checks, `lint` for linting, `test`, `test:unit`, or `tests` for tests, and
+`build` for builds. The package manager comes from `packageManager` or the
+lockfile, with npm as the fallback. Test tasks run with `CI=true` so runners
+such as Vitest and Jest exit after one run.
+
+Quality skips a script if it meets one of these conditions.
+
+- It only prints a placeholder, such as npm's `no test specified`
+- It watches for changes, starts a server, or uses a recognized fix, publish, or deploy command.
+- It runs Quality itself, directly or through other scripts
+- It lints with a tool that Quality already checks through an adapter, such as
+  ESLint, Biome, or Prettier
+- It repeats a command that an enabled task already runs
+
+A task ID that `quality.yml` already names keeps its settings. Override a
+discovered check by declaring its ID, or turn it off as shown below.
+
+```yaml
+tasks:
+  auto-build:
+    enabled: false
+```
+
+### Scope
+
+Discovered tasks declare no `inputs`, so changed-file runs always include them.
+With the `recommended` profile, `quality check` uses the following scope rules.
+
+- On a feature branch, it compares with the local `origin/HEAD` ref. Quality
+  never fetches or guesses a branch name.
+- It checks the full project in CI, on `release/*` branches, on the default
+  branch, without an `origin/HEAD` ref, or when the comparison finds no changed
+  files.
+- `--quick` checks uncommitted changes against `HEAD` and skips discovered
+  tasks.
+- `--full` checks the entire project.
+
+`strict` checks the full project unless `--quick` or `--changed` is given.
+
+### Default hooks
+
+When `quality.yml` sets `profile`, `quality hooks install` adds two hooks
+unless `hooks` already configures those events.
+
+```yaml
+hooks:
+  pre-commit:
+    steps:
+      - command: quality
+        args: [check, --quick]
+  pre-push:
+    steps:
+      - command: quality
+        args: [check, --full]
+```
+
+The default pre-commit hook selects staged paths and reads their working-tree contents. On the first commit, it falls back to the full quick check.
+
+Quality also adds the hooks it detects, such as a `commit-msg` check for
+commitlint or Commitprompt and a Pawl `pre-commit` step. A detected hook takes
+the place of the default for its event. A repository without `quality.yml` gets
+no default hooks.
+
+### Limits
+
+- Rust, Go, and Swift packages are found only at the repository root.
+- Workspace discovery reads pnpm or package.json patterns. Root scripts take precedence over member scripts of the same kind.
+- Script detection is heuristic. Review wrappers and lifecycle scripts before running them.
 
 ## Tool settings
 

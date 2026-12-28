@@ -148,7 +148,7 @@ pub fn discover(root: &Path) -> Result<Discovery> {
 }
 
 /// Workspace globs from pnpm or package.json, in order, with their inclusion.
-fn member_patterns(root: &Path) -> Result<Vec<(bool, Regex)>> {
+pub(crate) fn member_patterns(root: &Path) -> Result<Vec<(bool, Regex)>> {
     #[derive(Default, Deserialize)]
     #[serde(default)]
     struct Workspace {

@@ -38,8 +38,23 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Create a friendly starter configuration.
+    /// Prepare automatic checks or preview an upgrade to an existing configuration.
     Init {
+        /// Add automatic checks to an existing policy. Preview unless --write is set.
+        #[arg(long, conflicts_with_all = ["force", "install", "expanded", "gate"])]
+        upgrade: bool,
+        /// Save the reviewed upgrade.
+        #[arg(long, requires = "upgrade", conflicts_with = "dry_run")]
+        write: bool,
+        /// Write the detected tool settings explicitly.
+        #[arg(long, conflicts_with = "install")]
+        expanded: bool,
+        /// Apply the matching ecosystem preset and install its dependencies.
+        #[arg(long, conflicts_with = "upgrade")]
+        install: bool,
+        /// Select how much verification to run.
+        #[arg(long, value_enum)]
+        profile: Option<PresetProfile>,
         /// Replace an existing quality.yml.
         #[arg(long)]
         force: bool,
@@ -156,6 +171,12 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
+    /// Check the entire project even when a local branch comparison is available.
+    #[arg(long, conflicts_with_all = ["changed", "quick"])]
+    pub full: bool,
+    /// Run the editing loop without inferred tests and builds.
+    #[arg(long)]
+    pub quick: bool,
     /// Preview the check commands without executing analyzers. Text, or `--format json`.
     #[arg(long, conflicts_with = "report")]
     pub dry_run: bool,

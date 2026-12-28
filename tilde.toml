@@ -1,6 +1,8 @@
 languages = ["en"]
 min-word-length = 4
 words = [
+    "nodemon",
+    "pytest",
     "aaronmgz",
     "astrojs",
     "asynckit",
@@ -14,6 +16,7 @@ words = [
     "cacheinfo",
     "cachekey",
     "Cartera",
+    "chokidar",
     "CLAUDECODE",
     "CLICOLOR",
     "codespell",

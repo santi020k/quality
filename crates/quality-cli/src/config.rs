@@ -15,6 +15,8 @@ use crate::release::ReleaseSettings;
 pub struct Config {
     pub version: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::cli::PresetProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stack: Option<crate::stack::StackPolicy>,
     pub output: OutputFormat,
     pub baseline: PathBuf,
@@ -83,6 +85,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: 1,
+            profile: None,
             stack: None,
             output: OutputFormat::Pretty,
             baseline: PathBuf::from(".quality-baseline.json"),
@@ -240,6 +243,7 @@ pub struct TaskConfig {
     pub requires_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "empty_command")]
     pub command: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
@@ -293,6 +297,10 @@ pub struct TaskConfig {
     /// Shown by `quality doctor` when the command is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_hint: Option<String>,
+}
+
+fn empty_command(path: &Path) -> bool {
+    path.as_os_str().is_empty()
 }
 
 impl Default for TaskConfig {
@@ -578,7 +586,7 @@ impl Config {
                 );
             }
             validate_custom_id(id, "task")?;
-            if task.command.as_os_str().is_empty() {
+            if task.enabled && task.command.as_os_str().is_empty() {
                 anyhow::bail!("task `{id}` must define a non-empty command");
             }
             if let Some(directory) = &task.working_directory {
@@ -870,12 +878,21 @@ pub fn initial_text(project: &Project) -> Result<String> {
 }
 
 pub fn initial_text_with_gate(project: &Project, gate: GateProfile) -> Result<String> {
+    starter(project, gate, crate::cli::PresetProfile::Recommended, true)
+}
+
+pub(crate) fn starter(
+    project: &Project,
+    gate: GateProfile,
+    profile: crate::cli::PresetProfile,
+    expanded: bool,
+) -> Result<String> {
     let detected = crate::tools::catalog()
         .into_iter()
         .filter(|tool| tool.detect(project))
         .map(|tool| tool.id.to_owned())
         .collect::<BTreeSet<_>>();
-    policy_text_with_tools(project, gate, &detected, None)
+    policy_text_with_tools(project, gate, &detected, profile, expanded)
 }
 
 /// What a preset wants to run.
@@ -897,6 +914,9 @@ pub fn merge_preset_text_with_gate(
     profile: crate::cli::PresetProfile,
 ) -> Result<String> {
     let mut config = Config::load_or_default(&project.root)?;
+    if !project.root.join("quality.yml").exists() {
+        config.profile = Some(profile);
+    }
     let gate_tasks = detect_gate_tasks(project, gate, &config);
     let canonical_script_detected = gate_tasks.is_some();
     for id in selected.retired {
@@ -969,7 +989,8 @@ fn policy_text_with_tools(
     project: &Project,
     gate: GateProfile,
     selected_tools: &BTreeSet<String>,
-    preset: Option<crate::cli::PresetProfile>,
+    profile: crate::cli::PresetProfile,
+    expanded: bool,
 ) -> Result<String> {
     let gate_tasks = detect_gate_tasks(project, gate, &Config::default());
     let canonical_script_detected = gate_tasks.is_some();
@@ -997,7 +1018,11 @@ fn policy_text_with_tools(
         tasks.insert("typecheck".to_owned(), task);
     }
     let hooks = detect_repository_hooks(project);
+    if !expanded && tasks.is_empty() && hooks.is_empty() {
+        return Ok(format!("version: 1\nprofile: {profile}\n"));
+    }
     let config = Config {
+        profile: Some(profile),
         tools,
         tasks,
         hooks,
@@ -1011,11 +1036,6 @@ fn policy_text_with_tools(
          # A canonical repository script replaces analyzer checks when one is detected,\n\
          # while the analyzers remain available to `quality format` and `quality fix`.\n",
     );
-    if let Some(profile) = preset {
-        text.push_str(&format!(
-            "# Generated from the `{profile}` preset; rerun `quality preset apply {profile}` to refresh it.\n"
-        ));
-    }
     if let Some(script) = &split {
         text.push_str(&split_gate_comment(script));
     }
@@ -1172,7 +1192,7 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
 }
 
 /// Whether a required task runs Pawl, directly or through the root package scripts.
-fn tasks_run_pawl(project: &Project, tasks: &BTreeMap<String, TaskConfig>) -> bool {
+pub(crate) fn tasks_run_pawl(project: &Project, tasks: &BTreeMap<String, TaskConfig>) -> bool {
     let scripts = fs::read_to_string(project.root.join("package.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -1198,7 +1218,7 @@ fn tasks_run_pawl(project: &Project, tasks: &BTreeMap<String, TaskConfig>) -> bo
         })
 }
 
-fn pawl_task(manager: &str) -> TaskConfig {
+pub(crate) fn pawl_task(manager: &str) -> TaskConfig {
     let quiet: &[&str] = if manager == "pnpm" {
         &["--silent"]
     } else {
@@ -1290,7 +1310,7 @@ fn commit_check_hook() -> HookConfig {
     }
 }
 
-fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
+pub(crate) fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
     let mut hooks = BTreeMap::new();
     if crate::commit::reads_commitlint_file(&project.root) {
         hooks.insert("commit-msg".to_owned(), commit_check_hook());
@@ -1596,7 +1616,7 @@ fn shell_words(command: &str) -> Vec<String> {
     words
 }
 
-fn command_invokes_script(command: &str, script: &str) -> bool {
+pub(crate) fn command_invokes_script(command: &str, script: &str) -> bool {
     // Keep argument searches within one command. In `npm run lint && biome check`,
     // "check" names the Biome operation, even if a package script has that name.
     command.split([';', '&', '|', '(', ')', '\n']).any(|step| {
@@ -1612,7 +1632,12 @@ fn command_invokes_script(command: &str, script: &str) -> bool {
                 "run" | "run-script" => {
                     args.iter().find(|arg| !arg.starts_with('-')) == Some(&script)
                 }
-                "run-s" | "run-p" | "npm-run-all" | "npm-run-all2" => args.contains(&script),
+                "run-s" | "run-p" | "npm-run-all" | "npm-run-all2" => args.iter().any(|arg| {
+                    *arg == script
+                        || arg.strip_suffix('*').is_some_and(|prefix| {
+                            !arg.starts_with('-') && script.starts_with(prefix)
+                        })
+                }),
                 "yarn" | "pnpm" | "bun" => {
                     args.first() == Some(&script)
                         && !crate::task_import::manager_builtin(token, script)

@@ -491,6 +491,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         environment: crate::environment::inspect(project, config),
         config_improvements: crate::ecosystem_presets::doctor_hints(config)
             .into_iter()
+            .chain(crate::workflow::recommendations(project, config))
             .chain(crate::repositories::workflow_improvements(
                 &project.root,
                 config,
