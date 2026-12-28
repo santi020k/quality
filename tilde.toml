@@ -167,6 +167,11 @@ words = ["libc", "notcontains", "notmatch", "USERPROFILE"]
 files = ["crates/quality-cli/src/pin_resolver.rs", "crates/quality-cli/src/runner/resources.rs"]
 words = ["geteuid", "getuid"]
 
+# Git task records the starting commit in branch.<name>.taskstart.
+[[overrides]]
+files = ["crates/quality-cli/src/workflow.rs"]
+words = ["taskstart"]
+
 [files]
 exclude = [
     ".quality-baseline.json",
