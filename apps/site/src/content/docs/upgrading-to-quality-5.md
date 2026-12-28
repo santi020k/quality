@@ -35,6 +35,16 @@ Quality 4. Move tags to `v5.0.0`, or pin the release commit with a `# v5.0.0`
 comment. The report can't resolve commits offline, so it asks you to confirm a commit
 whose comment names Quality 4.
 
+If you install Quality through npm, update `@santi020k/quality` in the root
+`package.json` to match the pin and refresh the lockfile. The audit flags
+simple ranges such as `^4.7.0` and names npm scripts that run the copied
+incremental CI planner, gate or tests.
+
+The root Action accepts an exact release or `latest`. Values such as `v5`, `5.0`
+or `05.0.0` fail in `setup-quality` and `check-pr-title`, and the reusable pnpm
+workflow needs the tag form, such as `v5.0.0`. The report lists each input that
+Quality 5 refuses.
+
 When the running CLI differs from the pin, Quality 5 looks for the exact release
 in the project's installed `@santi020k/quality` package and a per-version cache.
 Set `QUALITY_PIN_RESOLUTION=cache` to skip the package lookup or `off` to disable
@@ -133,7 +143,8 @@ the workflow gate. A successful job alone cannot prove that a step ran. Use
 `fresh: true` while migrating those jobs and test a skipped step before enabling reuse.
 
 Replace `INCREMENTAL_CI_FULL=true` with `quality ci incremental plan --full`
-or set the Action’s `full` input to `true`. The plan summary reports reuse,
+or set the Action’s `full` input to `true`. The Action now accepts only `true`
+or `false` for `full`, and the migration report flags other values. The plan summary reports reuse,
 reasons for rerunning checks and estimated runner time saved. Parallel jobs
 can save more runner time than the elapsed time of the workflow.
 

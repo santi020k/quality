@@ -525,19 +525,113 @@ jobs:
           version: ${{ inputs.quality }}
       - uses: santi020k/quality/actions/setup-quality@92057e0741feb659d2e6b7fc7adea1a91fbea2fb # v5.0.0
         with:
-          version: latest
+          version: 5.0.0-rc.1
       - uses: santi020k/quality/actions/setup-quality@0123456789abcdef0123456789abcdef01234567
       - uses: santi020k/quality/actions/check-pr-title@main
         with:
           quality-version: ""
+      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+        with:
+          command: plan
+          full: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+        with:
+          command: plan
+          full: true
+      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+        with:
+          command: gate
+          needs: ${{ toJSON(needs) }}
+          full: "unused"
+  latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: santi020k/quality@v5.0.0
+        with:
+          version: latest
   shared:
     uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v5
+    with:
+      quality-version: v5.0.0
 "#,
     );
     let findings = audit(root);
     let pins = area(&findings, "workflows");
     assert_eq!(pins.len(), 1);
     assert_eq!(pins[0].status, Status::Ready, "{pins:?}");
+}
+
+#[test]
+fn flags_inputs_that_quality_5_actions_refuse() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(
+        root,
+        ".github/workflows/ci.yml",
+        r#"jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: santi020k/quality@v5.0.0
+        with:
+          version: v5
+      - uses: santi020k/quality/actions/setup-quality@v5.0.0
+        with:
+          version: latest
+      - uses: santi020k/quality/actions/check-pr-title@v5.0.0
+        with:
+          quality-version: 05.0.0
+      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+        with:
+          command: plan
+          full: "yes"
+      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+        with:
+          command: plan
+          full: 1
+  shared:
+    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v5.0.0
+    with:
+      quality-version: 5.0.0
+"#,
+    );
+    let findings = audit(root);
+    let pins = area(&findings, "workflows");
+    assert_eq!(pins.len(), 2, "{pins:?}");
+    let refused = pins[0];
+    assert_eq!(refused.status, Status::Action);
+    for expected in [
+        "`version: v5` for `santi020k/quality@v5.0.0` (expects an exact release or `latest`)",
+        "`version: latest` for `santi020k/quality/actions/setup-quality@v5.0.0` (expects an exact release)",
+        "`quality-version: 05.0.0` for",
+        "`quality-version: 5.0.0` for `santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v5.0.0` (expects an exact `v` release tag)",
+    ] {
+        assert!(
+            refused.message.contains(expected),
+            "{expected}: {}",
+            refused.message
+        );
+    }
+    assert_eq!(refused.message.lines().count(), 5, "{}", refused.message);
+    assert!(
+        refused
+            .fix
+            .as_deref()
+            .unwrap()
+            .contains("reusable pnpm workflow")
+    );
+    let full = pins[1];
+    assert_eq!(full.status, Status::Action);
+    for expected in ["`full: yes`", "`full: 1`"] {
+        assert!(full.message.contains(expected), "{}", full.message);
+    }
+    assert_eq!(full.message.lines().count(), 3, "{}", full.message);
+
+    let (tag, release) = (workflows::VersionRule::Tag, workflows::VersionRule::Release);
+    assert!(tag.accepts("v5.0.0-rc.1+build.01"));
+    assert!(!tag.accepts("V5.0.0"));
+    assert!(!release.accepts("5.0"));
+    assert!(release.accepts("${{ inputs.quality }}"));
 }
 
 #[test]

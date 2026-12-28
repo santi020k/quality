@@ -31,7 +31,8 @@ Each finding has one status:
 | `knip`           | When the default Knip adapter is in use, the installed Knip, or the range in `package.json`, is 5.64.0 or later. Custom `check_args` skip this check.                   |
 | `incremental-ci` | `.github/incremental-ci.json` passes the bundled planner's validation, and no workflow runs a copied planner script.                                                    |
 | `hooks`          | No managed Git hook launcher configured in `quality.yml` was written by an older Quality. Reported only when one needs updating.                                        |
-| `workflows`      | No `santi020k/quality` Action or reusable workflow is pinned to a Quality 4 tag, and no `version` or `quality-version` input names Quality 4.                           |
+| `package`        | The root `package.json` has no direct Quality 4 dependency or npm script that runs a copied planner, gate or test script.                                               |
+| `workflows`      | Quality Actions and reusable workflows use current tags and valid version inputs. The incremental CI plan accepts only `true` or `false` for `full`.                    |
 
 The incremental CI check runs the planner that ships with Quality under Node.js
 20 or later, from a temporary folder outside the checkout. The checkout supplies
@@ -55,6 +56,16 @@ data only. Without Node.js, this check reports `review`.
 | Outdated managed hook launcher             | Run `quality hooks install` with the Quality 5 binary, then `quality hooks status`.                                       |
 | Workflow pins a Quality 4 tag or version   | Move the `uses` ref to the Quality 5 tag or its commit, and match `version` inputs to `.quality-version` or remove them.  |
 | Commit commented with a Quality 4 release  | `review`: the audit cannot resolve commits offline. Confirm the commit, then pin the Quality 5 commit and comment.        |
+| Version input Quality 5 refuses            | Write one exact release, such as `5.0.0`. The reusable pnpm workflow needs the tag form, such as `v5.0.0`.                |
+| `full` input other than `true` or `false`  | Set the incremental CI Action's `full` input to `true`, `false` or an expression that evaluates to one of them.           |
+
+For npm projects, update `@santi020k/quality` in `dependencies` or
+`devDependencies` to match the pin and regenerate the lockfile. The audit
+recognizes simple versions and ranges such as `4`, `4.x`, `~4.7.0` and `^4.7.0`.
+Check workspace catalogs, complex ranges and shell install commands by hand.
+Replace `node scripts/incremental-ci.mjs plan` and `gate` in npm scripts with
+`quality ci incremental plan` and `quality ci incremental gate`. Move tests to
+`quality ci incremental test --fixtures <file>`.
 
 The workflow check reads only `uses` entries for `santi020k/quality` itself. It
 ignores other repositories, commented-out lines, branches such as `main`, and
@@ -63,6 +74,13 @@ its trailing comment, such as `# v4.5.1`, names an older release. The `version`
 input is checked on the root Action and `actions/setup-quality`, and
 `quality-version` on every `santi020k/quality` reference. The fix names the
 release of the running binary, or `v5.0.0` when it is older.
+
+Quality 5 Actions also refuse version inputs that are not one exact release.
+The root Action accepts a release with an optional `v`, or `latest`.
+`actions/setup-quality` and `actions/check-pr-title` accept a release with an
+optional `v`, so `v5`, `5.0` and `05.0.0` fail. The reusable pnpm workflow
+requires the tag form, such as `v5.0.0`. Empty values and expressions are not
+reported.
 
 Reinstall outdated hook launchers with the Quality 5 binary after resolving
 configuration issues. The Knip check also reads ranges from pnpm catalogs, and
