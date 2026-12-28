@@ -198,7 +198,8 @@ quality format --check  # Check formatting without modifying files
 quality fix             # Apply fixes supported by the configured tools
 quality baseline create # Record existing findings and block new regressions
 quality completions zsh # Generate native shell completions
-quality instructions --format agents # Print sections for a repository AGENTS.md
+quality instructions --format agents # Preview the recommended Markdown
+quality instructions --write         # Create or update the managed section of AGENTS.md
 quality ci github --install '…' # Generate a runnable GitHub Actions workflow
 quality ci plan        # Compare PR workflow steps with the local pre-push gate
 quality ci local       # Run and time the local pre-push gate
@@ -728,6 +729,11 @@ The stable core is deliberately small:
 Future adapters can implement a documented plugin protocol. AI integrations
 can consume the same normalized diagnostics through `--format agent` to explain
 or propose fixes, without putting AI inside the deterministic checking path.
+
+See [AI coding agents](apps/site/src/content/docs/ai-agents.md) for agent
+detection and managed instructions. Tools can read the
+[documentation index](https://quality.santi020k.com/llms.txt) or the
+[complete Markdown guide](https://quality.santi020k.com/llms-full.txt).
 
 For pull requests, the opt-in `actions/review` Action sends the diff, the names
 of the repository's files at the PR head, and optional Quality SARIF findings to

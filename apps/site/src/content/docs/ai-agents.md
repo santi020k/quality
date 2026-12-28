@@ -24,14 +24,25 @@ singular filename. New integrations should prefer the standard `/llms.txt`.
 
 ## Add repository instructions
 
-Print ready-to-paste `AGENTS.md` sections:
+Preview the recommended Markdown from the root of the repository you want
+to configure. The first command only prints the text. Run the second to
+create or update `AGENTS.md`.
 
 ```bash
 quality instructions --format agents
+quality instructions --write
 ```
 
-Add the output to the consumer repository's `AGENTS.md`. The command only
-prints Markdown: it never creates or modifies the instruction file.
+Quality preserves text outside its managed section. After an upgrade, repeat
+the preview and write steps, then review the diff. Keep project-specific
+instructions outside the markers because Quality replaces everything between
+them.
+
+If you already have an unmanaged `## Code quality` heading, Quality stops.
+Either maintain the guidance by hand or put `<!-- quality-instructions:start -->`
+and `<!-- quality-instructions:end -->` around the text you want Quality to
+manage. Fix incomplete, reversed or duplicate markers before retrying.
+Quality refuses to replace a symbolic link.
 
 The output has two sections. "Code quality" says which checks to run while
 editing and before handoff. "Pull requests" says how to fill in the repository's
@@ -40,20 +51,21 @@ pull request template: write the summary from the branch, use
 configured, and report a check as passed only after running it on the final
 commit.
 
-Keeping the instructions in the consuming repository makes its quality policy
-visible to developers and compatible agents. Run the command again after a
-`quality` upgrade to review the current recommendation.
-
 ## Use structured output
 
 An agent gets this format without asking: when Quality recognizes the coding
-agent running it, `quality check` and `quality doctor` print the agent report
-unless `--format` says otherwise. For `quality check`, a machine-readable
+agent running it, `quality check`, `quality format`, `quality fix` and
+`quality doctor` print the agent report unless `--format` says otherwise, and
+`--help` has no colors. For `check`, `format` and `fix`, a machine-readable
 `output` in `quality.yml`, such as `json` or `sarif`, is kept, because a program
-reads it; `quality doctor` does not read that setting. `QUALITY_AGENT=0` turns
-that off. Pass the
-format explicitly in instructions so agents Quality does not recognize get it
-too:
+reads it; `quality doctor` does not read that setting.
+
+Quality recognizes Claude Code, Cursor, Codex, Gemini CLI, Amp, Qwen Code,
+Augment, Cline, OpenCode and Antigravity by the variables they set, and the
+shared `AGENT` and `AI_AGENT` variables. `QUALITY_AGENT=0` says a person is
+running Quality whatever else is set, and `QUALITY_AGENT=1` says an agent is.
+Pass the format explicitly in instructions so agents Quality does not recognize
+get it too:
 
 ```bash
 quality doctor --format agent
@@ -129,21 +141,25 @@ jobs:
           max-output-tokens: 16000
 ```
 
+For a summary-only review without writing this job yourself, call the
+[shared read-only review workflow](/github-actions/#share-a-read-only-review).
+
 Choose a text model available to your provider account. The Action passes the
 model ID to the provider on each request.
 
-| Provider input | Example model IDs                      | Model catalog                                                        |
-| -------------- | -------------------------------------- | -------------------------------------------------------------------- |
-| `openai`       | `gpt-6.2-sol`, `gpt-6.3-astra`         | [OpenAI models](https://developers.openai.com/api/docs/models)       |
-| `anthropic`    | `claude-sonnet-5-5`, `claude-opus-5-5` | [Claude models](https://platform.claude.com/docs/en/models/overview) |
-| `gemini`       | `gemini-3.8-flash`, `gemini-4-carbon`  | [Gemini models](https://ai.google.dev/gemini-api/docs/models)        |
+| Provider input | Example model IDs                      | Model catalog                                                                     |
+| -------------- | -------------------------------------- | --------------------------------------------------------------------------------- |
+| `openai`       | `gpt-6.2-sol`, `gpt-6.3-astra`         | [OpenAI models](https://developers.openai.com/api/docs/models)                    |
+| `anthropic`    | `claude-sonnet-5-6`, `claude-opus-5-6` | [Claude models](https://platform.claude.com/docs/en/about-claude/models/overview) |
+| `gemini`       | `gemini-4-neon`, `gemini-4-carbon`     | [Gemini models](https://ai.google.dev/gemini-api/docs/models)                     |
 
 The selected provider receives the review instructions, PR diff, and any
 supplied Quality findings for token counting. The diff leaves out generated
-files, which a code review cannot judge: build output such as `dist/`, `build/`
-and `target/`, lockfiles, source maps, minified files, logs, images, fonts and
-archives. The model gets only their names, and the summary says how many were
-left out. List more files in `exclude`, one pattern per line in `.gitignore`
+files, which a code review cannot judge: build output such as `dist/`, `build/`,
+`out/`, `target/` and `coverage/`, `node_modules/`, lockfiles, source maps,
+minified files, logs, images, PDFs, fonts, archives and WebAssembly. The file list
+can still include their names. The summary counts the omitted files.
+List more files in `exclude`, one pattern per line in `.gitignore`
 style, and start a pattern with `!` to review a file the list leaves out:
 
 ```yaml
@@ -166,15 +182,14 @@ of `max-input-tokens`, and at most 32 KiB, so a large repository is listed in
 part. A file that a change refers to but doesn't touch, such as a README named in
 a manifest, is then not reported as missing.
 
-Generation runs once, with `max-output-tokens` passed to the model, after the
-provider counts no more than `max-input-tokens`. A larger diff isn't skipped: the
-review leaves out whole files, the largest first, and counts again, so a large
-pull request still gets most of its files reviewed. The model gets the names of
-the files left out, and the review lists up to ten of them above its text. Only
-when no changed file fits next to the Quality findings and the file list is the
-review skipped.
-The defaults are 12,000 and 16,000 respectively. Current models reason before
-they answer, and those tokens count toward `max-output-tokens`. When a model
+The Action defaults to 12,000 input tokens and 16,000 output tokens. If the
+provider counts more than `max-input-tokens`, the Action removes whole files,
+largest first, and counts again. The summary lists up to ten omitted files.
+Quality skips generation if no changed file fits alongside the findings and
+file list, or if the fourth count still exceeds the input limit.
+
+The Action requests one review with `max-output-tokens` as the output limit.
+Reasoning tokens count toward this budget. When a model
 reaches the limit, the review is skipped and the summary names the stop reason,
 such as `max_tokens` for Claude, `max_output_tokens` for OpenAI, or `MAX_TOKENS`
 for Gemini. Raise the limit if that happens. The summary and the
@@ -184,7 +199,8 @@ rerun has its own limits. [OpenAI token counting](https://developers.openai.com/
 
 The review is shown as plain text, wrapped at 100 characters, with the
 provider, model, and token usage in small print below it. Links, HTML, and
-mentions in the model's answer stay literal.
+mentions in the model's answer stay literal. A review too long for a GitHub
+comment shows its first 9,000 characters and says it was truncated.
 
 By default the review appears in the workflow job summary. To also post a PR
 review, set `publish-review: true` and grant the review job
@@ -194,21 +210,21 @@ reviewed head commit.
 With `anthropic`, the Action turns on Claude's server-side fallback. If a
 safety classifier declines the review, for example on security-related code,
 Claude reruns it in the same request on the model Anthropic recommends for that
-refusal category. The usage line then names both models, such as
-`claude-opus-5-5 → claude-opus-4-8`, and the token counts include every attempt.
+refusal category. The usage line names the requested model and the model that answered.
+The token counts include every attempt.
 A refusal that has no fallback is skipped, and the summary names its category.
 [Refusals and fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)
 
 ### Review a large release
 
-A release PR can carry weeks of changes. Without its generated files, the
-Quality 4.0.0 release is about 225 files and 2 MB of diff, roughly 600,000 to
-700,000 tokens. With the usual limit, the review covers the files that fit and
-names the rest. To review all of it, raise `max-input-tokens` for that PR only,
-up to the model's context window less `max-output-tokens`. Claude Opus 5.5 has a 1,000,000-token
-window, and at its price of $4 per million input tokens such a review costs about
-$3 for each push. Generation can take several minutes, so allow the review job
-at least 25 minutes.
+Check the job summary for omitted files before raising `max-input-tokens`.
+Leave room in the model’s context window for `max-output-tokens`. Estimate
+cost using both input and output rates from the provider’s catalog. Each push
+can trigger another review.
+
+The shared workflow has a ten-minute timeout. If a large review needs more
+time, use the [review Action directly](#review-pull-requests) in your own job
+and set `timeout-minutes` there.
 
 ### Run more than one reviewer
 
@@ -223,7 +239,7 @@ steps:
   - uses: santi020k/quality/actions/review@<reviewed-release-commit-sha>
     with:
       provider: anthropic
-      model: claude-opus-5-5
+      model: claude-opus-5-6
       api-key: ${{ secrets.ANTHROPIC_API_KEY }}
   - uses: santi020k/quality/actions/review@<reviewed-release-commit-sha>
     with:
@@ -283,19 +299,15 @@ tool names, completion flags and reported diagnostics alongside the diff.
 
 The `status` output is `reviewed`, `skipped`, or `error`. The summary explains
 skips such as fork PRs, a missing key, an empty diff, an exceeded input budget,
-or an incomplete answer. Diffs over 32 MiB, or over 16 MiB without their
-generated files, and reports over 4 MiB are skipped.
+or an incomplete answer. Diffs over 32 MiB, file trees over 32 MiB and SARIF
+reports over 4 MiB are skipped. A diff over 16 MiB without its generated files
+is not skipped: its largest files are left out first, as above.
 Provider and publishing errors are advisory. Continue to require the
 deterministic Quality job for merge decisions.
 
 ## Set up a repository without a package manager
 
-Run `quality instructions --write` to maintain a marked section in `AGENTS.md`.
-Quality preserves surrounding text and stops on orphaned or duplicate markers.
-If you already maintain a code quality section, review `quality instructions`
-before adding the markers `<!-- quality-instructions:start -->` and
-`<!-- quality-instructions:end -->` around the text you want Quality to own.
-
+Use the standalone CLI to [add repository instructions](#add-repository-instructions).
 `quality doctor` reports relevant Rust, Xcode and Android toolchains, explicit
 task overrides and nested worktrees. Android platform detection reads literal
 Gradle declarations. A license file alone cannot guarantee acceptance of every
