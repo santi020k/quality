@@ -169,6 +169,8 @@ struct Summary {
 #[derive(Debug, Serialize)]
 struct StackReport {
     schema_version: u8,
+    /// Whether the command succeeded; the same value as `passed`, which stays for existing readers.
+    ok: bool,
     quality_version: &'static str,
     root: String,
     passed: bool,
@@ -188,7 +190,11 @@ pub fn run(root: &Path, command: StackCommand) -> Result<bool> {
             print_report(&report, format)?;
             Ok(report.passed)
         }
-        StackCommand::Update { tools, dry_run } => update::run(root, &tools, dry_run),
+        StackCommand::Update {
+            tools,
+            dry_run,
+            format,
+        } => update::run(root, &tools, dry_run, format),
     }
 }
 
@@ -262,6 +268,7 @@ fn inspect(root: &Path, catalog: &[Tool]) -> Result<StackReport> {
     let (missing, unknown) = (quiet(Status::Missing), quiet(Status::Unknown));
     Ok(StackReport {
         schema_version: REPORT_SCHEMA_VERSION,
+        ok: needs_attention == 0,
         quality_version: env!("CARGO_PKG_VERSION"),
         root: root.display().to_string(),
         passed: needs_attention == 0,

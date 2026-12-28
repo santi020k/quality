@@ -1,14 +1,17 @@
-//! `quality migrate --dry-run`: a read-only audit of what moving a repository from Quality 4 to
-//! Quality 5 needs. It reads repository files and runs only the bundled incremental CI planner,
-//! which receives the checkout's configuration as data. It never writes to the repository and
-//! never uses the network.
+//! `quality migrate`: an audit of what moving a repository from Quality 4 to Quality 5 needs.
+//! It reads repository files and runs only the bundled incremental CI planner, which receives
+//! the checkout's configuration as data. It never uses the network.
+//!
+//! The audit is a preview by default. `--write` first applies the conversions that are safe to
+//! make automatically, which today is moving a `custom` section into `tasks`, and then audits
+//! the result. Nothing else in the repository is written.
 
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -83,8 +86,20 @@ impl Finding {
     }
 }
 
-/// Prints the audit. Passes when nothing blocks the upgrade.
-pub fn run(root: &Path, format: AdoptionFormat) -> Result<bool> {
+/// The version of the JSON report.
+const REPORT_SCHEMA_VERSION: u8 = 1;
+
+/// A change `--write` made to the repository.
+#[derive(Debug, Serialize)]
+struct Written {
+    file: &'static str,
+    message: String,
+}
+
+/// Prints the audit, after applying the safe conversions when `write` is set. Passes when
+/// nothing blocks the upgrade.
+pub fn run(root: &Path, format: AdoptionFormat, write: bool) -> Result<bool> {
+    let written = if write { apply(root)? } else { Vec::new() };
     let findings = audit(root);
     let ready = !findings
         .iter()
@@ -93,15 +108,48 @@ pub fn run(root: &Path, format: AdoptionFormat) -> Result<bool> {
         AdoptionFormat::Json => println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "dry_run": true,
+                "schema_version": REPORT_SCHEMA_VERSION,
+                "ok": ready,
+                "dry_run": !write,
                 "target_major": TARGET_MAJOR,
                 "ready": ready,
+                "written": written,
                 "findings": findings,
             }))?
         ),
-        AdoptionFormat::Pretty => print!("{}", render(&findings)),
+        AdoptionFormat::Pretty => print!("{}", render(&findings, write.then_some(&written[..]))),
     }
     Ok(ready)
+}
+
+/// Applies the conversions that keep the configuration exactly as Quality 5 already loads it.
+fn apply(root: &Path) -> Result<Vec<Written>> {
+    let path = root.join("quality.yml");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not read {}", path.display()));
+        }
+    };
+    // A file that does not load, or a layout left for a person, is reported by the audit.
+    let Ok(custom::Outcome::Converted {
+        text: converted,
+        ids,
+    }) = custom::convert(&text)
+    else {
+        return Ok(Vec::new());
+    };
+    anyhow::ensure!(
+        !path.is_symlink(),
+        "refusing to replace a symbolic link to quality.yml; run `quality migrate --write` where the file lives"
+    );
+    crate::atomic::write(&path, converted.as_bytes())
+        .with_context(|| format!("could not write {}", path.display()))?;
+    Ok(vec![Written {
+        file: "quality.yml",
+        message: format!("Moved `custom` ({}) into `tasks`.", ids.join(", ")),
+    }])
 }
 
 fn audit(root: &Path) -> Vec<Finding> {
@@ -114,6 +162,7 @@ fn audit(root: &Path) -> Vec<Finding> {
     let target = target_version();
     findings.extend(workflows::audit(&files, &target));
     findings.extend(package::audit(root, &target));
+    findings.extend(flags::audit(root, &files));
     findings
 }
 
@@ -143,8 +192,22 @@ fn hooks(root: &Path) -> Option<Finding> {
     })
 }
 
-fn render(findings: &[Finding]) -> String {
-    let mut out = String::from("Quality 5 migration audit (dry run: nothing is written)\n\n");
+/// The audit as text. `written` is `None` for a preview, and the changes made by `--write`.
+fn render(findings: &[Finding], written: Option<&[Written]>) -> String {
+    let mut out = match written {
+        None => String::from(
+            "Quality 5 migration audit (preview: nothing is written; `--write` applies safe conversions)\n\n",
+        ),
+        Some([]) => String::from("Quality 5 migration audit (nothing needed writing)\n\n"),
+        Some(written) => {
+            let mut out = String::from("Quality 5 migration audit\n\n");
+            for change in written {
+                out.push_str(&format!("Updated {}: {}\n", change.file, change.message));
+            }
+            out.push_str("Review `git diff -- quality.yml` before committing.\n\n");
+            out
+        }
+    };
     for finding in findings {
         let label = match finding.status {
             Status::Ready => "[ready]",
@@ -173,7 +236,7 @@ fn render(findings: &[Finding]) -> String {
             "Nothing blocks the upgrade. Confirm {reviews} review item(s), then run `quality doctor` and `quality check`.\n"
         ),
         _ => format!(
-            "{actions} action(s) and {reviews} review item(s) left. Resolve them, then run `quality migrate --dry-run` again.\n"
+            "{actions} action(s) and {reviews} review item(s) left. Resolve them, then run `quality migrate` again.\n"
         ),
     });
     out
@@ -258,9 +321,10 @@ fn configuration(root: &Path) -> Vec<Finding> {
         findings.push(Finding::review(
             "config",
             "The rest of quality.yml is validated after the manual deploy steps below.",
-            "Resolve them, then run `quality migrate --dry-run` again.",
+            "Resolve them, then run `quality migrate` again.",
         ));
     }
+    findings.extend(legacy_custom(&text));
     if preview.targets.is_empty() && preview.manual.is_empty() {
         findings.push(Finding::ready(
             "deploy",
@@ -290,6 +354,31 @@ fn configuration(root: &Path) -> Vec<Finding> {
         ));
     }
     findings
+}
+
+/// Quality 4 `custom` adapters, which Quality 5 runs as tasks until quality.yml says so.
+fn legacy_custom(text: &str) -> Option<Finding> {
+    const AREA: &str = "custom";
+    // A file that does not load is reported by the configuration check.
+    match custom::convert(text).ok()? {
+        custom::Outcome::Absent => None,
+        custom::Outcome::Converted { ids, .. } => Some(Finding::review(
+            AREA,
+            format!(
+                "`custom` adapter(s) {} run as tasks with `file_mode` in Quality 5.",
+                ids.join(", ")
+            ),
+            "Run `quality migrate --write` to move them into `tasks`, then review `git diff -- quality.yml`.",
+        )),
+        custom::Outcome::Manual { ids, reason } => Some(Finding::review(
+            AREA,
+            format!(
+                "`custom` adapter(s) {} run as tasks with `file_mode` in Quality 5, but {reason}.",
+                ids.join(", ")
+            ),
+            custom::MANUAL_STEPS,
+        )),
+    }
 }
 
 fn knip(root: &Path) -> Finding {
@@ -819,6 +908,8 @@ fn bundled_planner(config: &Value, graph: &Value) -> Result<Option<String>, Stri
     }
 }
 
+mod custom;
+mod flags;
 mod package;
 mod workflows;
 

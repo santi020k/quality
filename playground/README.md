@@ -53,7 +53,7 @@ Try the other output formats and write a SARIF report:
 
 ```bash
 pnpm playground -- check --format json
-pnpm playground -- check --report reports/quality.sarif
+pnpm playground -- check --sarif reports/quality.sarif
 ```
 
 The initial issue is a warning. It can remain visible without failing the run

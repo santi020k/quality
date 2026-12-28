@@ -25,7 +25,109 @@ fn an_empty_repository_is_ready() {
         findings.iter().all(|f| f.status == Status::Ready),
         "{findings:?}"
     );
-    assert!(render(&findings).contains("Ready for Quality 5"));
+    assert!(render(&findings, None).contains("Ready for Quality 5"));
+}
+
+const LEGACY_CUSTOM: &str = "\
+version: 1
+# Company analyzers
+custom:
+  acme-lint:
+    command: ./acme-lint
+    extensions: [acme]
+    check_args: [scan]
+";
+
+#[test]
+fn previews_custom_adapters_and_moves_them_on_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "quality.yml", LEGACY_CUSTOM);
+
+    let findings = configuration(root);
+    let custom = area(&findings, "custom");
+    assert_eq!(custom.len(), 1, "{findings:?}");
+    assert_eq!(custom[0].status, Status::Review);
+    assert!(custom[0].message.contains("acme-lint"));
+    assert!(
+        custom[0]
+            .fix
+            .as_deref()
+            .unwrap()
+            .contains("quality migrate --write")
+    );
+    assert_eq!(area(&findings, "config")[0].status, Status::Ready);
+
+    assert!(run(root, AdoptionFormat::Json, false).unwrap());
+    assert_eq!(
+        fs::read_to_string(root.join("quality.yml")).unwrap(),
+        LEGACY_CUSTOM
+    );
+
+    let written = apply(root).unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(written[0].message.contains("acme-lint"));
+    let migrated = fs::read_to_string(root.join("quality.yml")).unwrap();
+    assert_eq!(
+        migrated,
+        "version: 1\n# Company analyzers\ntasks:\n  acme-lint:\n    file_mode: append\n    command: ./acme-lint\n    extensions: [acme]\n    args: [scan]\n"
+    );
+    assert!(area(&configuration(root), "custom").is_empty());
+    assert!(render(&audit(root), Some(written.as_slice())).contains("Updated quality.yml"));
+    // A converted file has nothing left to write.
+    assert!(apply(root).unwrap().is_empty());
+    assert!(run(root, AdoptionFormat::Json, true).unwrap());
+    assert_eq!(
+        fs::read_to_string(root.join("quality.yml")).unwrap(),
+        migrated
+    );
+}
+
+#[test]
+fn leaves_unsafe_custom_layouts_and_invalid_files_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let flow = "version: 1\ncustom:\n  acme-lint: {command: ./acme-lint, check_args: [scan]}\n";
+    write(root, "quality.yml", flow);
+    let custom = area(&configuration(root), "custom")
+        .into_iter()
+        .map(|finding| (finding.status, finding.fix.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(custom.len(), 1);
+    assert_eq!(custom[0].0, Status::Review);
+    assert!(
+        custom[0]
+            .1
+            .as_deref()
+            .unwrap()
+            .contains("rename `check_args` to `args`")
+    );
+    assert!(apply(root).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(root.join("quality.yml")).unwrap(), flow);
+
+    let shadowing = "version: 1\ncustom:\n  swiftlint:\n    command: custom-lint\n";
+    write(root, "quality.yml", shadowing);
+    assert!(apply(root).unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(root.join("quality.yml")).unwrap(),
+        shadowing
+    );
+    assert_eq!(
+        area(&configuration(root), "config")[0].status,
+        Status::Action
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn write_refuses_a_linked_configuration() {
+    let directory = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let target = shared.path().join("quality.yml");
+    fs::write(&target, LEGACY_CUSTOM).unwrap();
+    std::os::unix::fs::symlink(&target, directory.path().join("quality.yml")).unwrap();
+    assert!(apply(directory.path()).is_err());
+    assert_eq!(fs::read_to_string(target).unwrap(), LEGACY_CUSTOM);
 }
 
 #[test]
@@ -278,7 +380,7 @@ fn the_audit_never_writes() {
     let legacy = "version: 1\ndeploy:\n  targets:\n    api:\n      package: api\n      check: {revision_url: https://example.org/current}\n";
     write(root, "quality.yml", legacy);
     write(root, ".quality-version", "v4.0.0\n");
-    assert!(!run(root, AdoptionFormat::Json).unwrap());
+    assert!(!run(root, AdoptionFormat::Json, false).unwrap());
     assert_eq!(
         fs::read_to_string(root.join("quality.yml")).unwrap(),
         legacy
@@ -468,7 +570,7 @@ jobs:
   shared:
     uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v4
     with:
-      quality-version: 4.7.0
+      version: 4.7.0
 "#,
     );
     let findings = audit(root);
@@ -481,7 +583,7 @@ jobs:
         "ci.yml: `santi020k/quality@v4.7.0`",
         "`version: v4.7.0` for `santi020k/quality@v4.7.0`",
         "ci.yml: `santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v4`",
-        "`quality-version: 4.7.0` for",
+        "`version: 4.7.0` for",
     ] {
         assert!(
             stale.message.contains(expected),
@@ -529,7 +631,7 @@ jobs:
       - uses: santi020k/quality/actions/setup-quality@0123456789abcdef0123456789abcdef01234567
       - uses: santi020k/quality/actions/check-pr-title@main
         with:
-          quality-version: ""
+          version: ""
       - uses: santi020k/quality/actions/incremental-ci@v5.0.0
         with:
           command: plan
@@ -548,11 +650,11 @@ jobs:
     steps:
       - uses: santi020k/quality@v5.0.0
         with:
-          version: latest
+          version: 5.0.0
   shared:
     uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v5
     with:
-      quality-version: v5.0.0
+      version: v5.0.0
 "#,
     );
     let findings = audit(root);
@@ -597,14 +699,13 @@ fn flags_inputs_that_quality_5_actions_refuse() {
     );
     let findings = audit(root);
     let pins = area(&findings, "workflows");
-    assert_eq!(pins.len(), 2, "{pins:?}");
+    assert_eq!(pins.len(), 3, "{pins:?}");
     let refused = pins[0];
     assert_eq!(refused.status, Status::Action);
     for expected in [
-        "`version: v5` for `santi020k/quality@v5.0.0` (expects an exact release or `latest`)",
-        "`version: latest` for `santi020k/quality/actions/setup-quality@v5.0.0` (expects an exact release)",
+        "`version: v5` for `santi020k/quality@v5.0.0` (expects an exact release)",
+        "`version: latest` for `santi020k/quality/actions/setup-quality@v5.0.0` (Quality 5 removed `latest`)",
         "`quality-version: 05.0.0` for",
-        "`quality-version: 5.0.0` for `santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v5.0.0` (expects an exact `v` release tag)",
     ] {
         assert!(
             refused.message.contains(expected),
@@ -612,26 +713,21 @@ fn flags_inputs_that_quality_5_actions_refuse() {
             refused.message
         );
     }
-    assert_eq!(refused.message.lines().count(), 5, "{}", refused.message);
-    assert!(
-        refused
-            .fix
-            .as_deref()
-            .unwrap()
-            .contains("reusable pnpm workflow")
-    );
-    let full = pins[1];
+    assert_eq!(refused.message.lines().count(), 4, "{}", refused.message);
+    assert!(refused.fix.as_deref().unwrap().contains("exact release"));
+    assert_eq!(pins[1].status, Status::Action);
+    assert!(pins[1].message.contains("renamed `version`"));
+    let full = pins[2];
     assert_eq!(full.status, Status::Action);
     for expected in ["`full: yes`", "`full: 1`"] {
         assert!(full.message.contains(expected), "{}", full.message);
     }
     assert_eq!(full.message.lines().count(), 3, "{}", full.message);
 
-    let (tag, release) = (workflows::VersionRule::Tag, workflows::VersionRule::Release);
-    assert!(tag.accepts("v5.0.0-rc.1+build.01"));
-    assert!(!tag.accepts("V5.0.0"));
-    assert!(!release.accepts("5.0"));
-    assert!(release.accepts("${{ inputs.quality }}"));
+    assert!(workflows::accepts_release("v5.0.0-rc.1+build.01"));
+    assert!(!workflows::accepts_release("V5.0.0"));
+    assert!(!workflows::accepts_release("5.0"));
+    assert!(workflows::accepts_release("${{ inputs.quality }}"));
 }
 
 #[test]

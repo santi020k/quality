@@ -140,9 +140,16 @@ test("the PR title check builds Quality from the trusted base revision only", as
 
 test("the reusable PR title check reads the base branch rules and can check out private repositories", async () => {
   const workflow = await readFile(".github/workflows/reusable-pr-title.yml", "utf8");
-  assert.match(workflow, /sparse-checkout: \|\n {12}\/package\.json\n {12}\/\.commitlintrc\*\n/);
+  assert.match(
+    workflow,
+    /sparse-checkout: \|\n {12}\/package\.json\n {12}\/\.commitlintrc\*\n {12}\/\$\{\{ inputs\.version-file \}\}\n/,
+  );
   assert.match(workflow, /permissions:\n {6}contents: read\n {6}pull-requests: read\n/);
   assert.match(workflow, /quality commit check --message="\$PR_TITLE"/);
+  // One exact release, or the base revision's pin; ranges are gone.
+  assert.match(workflow, /^ {6}version:\n/m);
+  assert.match(workflow, /^ {6}version-file:\n {8}description: .+\n {8}default: \.quality-version\n/m);
+  assert.doesNotMatch(workflow, /quality-range|QUALITY_RANGE|quality-version:/);
 });
 
 test("CodeQL refreshes the default branch baseline after merges", async () => {
@@ -195,7 +202,9 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   ]);
 
   assert.match(reusableWorkflow, /^ {6}pull-request-command:$/m);
-  assert.match(reusableWorkflow, /^ {6}quality-version:$/m);
+  assert.match(reusableWorkflow, /^ {6}version:$/m);
+  assert.match(reusableWorkflow, /^ {6}version-file:$/m);
+  assert.doesNotMatch(reusableWorkflow, /quality-version:|inputs\.quality-version/);
   assert.match(
     reusableWorkflow,
     /QUALITY_CI_COMMAND: \$\{\{ github\.event_name == 'pull_request' && inputs\.pull-request-command != '' && inputs\.pull-request-command \|\| inputs\.command \}\}/,
@@ -209,12 +218,14 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
     /QUALITY_PR_BASE_SHA: \$\{\{ github\.event_name == 'pull_request' && inputs\.pull-request-command != '' && github\.event\.pull_request\.base\.sha \|\| '' \}\}/,
   );
   assert.ok(reusableWorkflow.includes('export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"'));
-  // An exact release, prereleases included; setup-quality-action.test.mjs checks the full pattern.
-  assert.ok(reusableWorkflow.includes('if [[ ! "$QUALITY_VERSION" =~ ^v'));
-  assert.match(reusableWorkflow, /if: inputs\.quality-version != '' && runner\.os != 'Windows'/);
+  // setup-quality-action.test.mjs runs the resolver against the shared one.
+  assert.match(reusableWorkflow, /if: inputs\.version != '' \|\| inputs\.version-file != ''\n/);
+  assert.match(reusableWorkflow, /if: steps\.quality-release\.outputs\.version != '' && runner\.os != 'Windows'/);
+  assert.match(reusableWorkflow, /installed="\$\("\$HOME\/\.local\/bin\/quality" --version\)"/);
   const windowsInstall = reusableWorkflow.split("- name: Install quality on Windows\n")[1]?.split("- name:")[0];
   assert.ok(windowsInstall);
-  assert.match(windowsInstall, /if: inputs\.quality-version != '' && runner\.os == 'Windows'/);
+  assert.match(windowsInstall, /if: steps\.quality-release\.outputs\.version != '' && runner\.os == 'Windows'/);
+  assert.match(windowsInstall, /\$installed -ne "quality \$env:QUALITY_VERSION"/);
   assert.match(windowsInstall, /shell: pwsh/);
   assert.match(windowsInstall, /quality-x86_64-pc-windows-msvc\.zip/);
   const checksum = windowsInstall.indexOf("Get-FileHash -LiteralPath $archive -Algorithm SHA256");

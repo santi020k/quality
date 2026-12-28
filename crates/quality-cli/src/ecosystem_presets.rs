@@ -478,16 +478,23 @@ pub(crate) fn report(root: &Path) -> Result<PresetReport> {
     Ok(report_config(&Config::load_or_default(root)?))
 }
 
-/// One line for each suggestion, for `quality doctor`.
+/// One line for each suggestion, for `quality doctor`, after the upgrade step for a
+/// Quality 4 `custom` section.
 pub(crate) fn doctor_hints(config: &Config) -> Vec<String> {
-    suggestions(config)
-        .iter()
-        .map(|suggestion| {
+    let legacy = (!config.migrated_custom.is_empty()).then(|| {
+        format!(
+            "Run `quality migrate --write` to move {} entries from `custom` into `tasks` with `file_mode`.",
+            config.migrated_custom.len()
+        )
+    });
+    legacy
+        .into_iter()
+        .chain(suggestions(config).iter().map(|suggestion| {
             format!(
                 "Review {} for `uses: {}` with `quality tasks presets`.",
                 suggestion.location, suggestion.preset
             )
-        })
+        }))
         .collect()
 }
 

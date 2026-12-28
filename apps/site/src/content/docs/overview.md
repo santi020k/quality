@@ -159,4 +159,5 @@ contract.
 - `sarif` for code-scanning platforms
 - `github` for native workflow annotations
 
-Use `--report quality.sarif` to write a SARIF artifact while retaining readable terminal output.
+Use `--sarif quality.sarif` to write a SARIF artifact while retaining readable terminal output.
+`quality doctor` reports setup, not findings, so it offers JSON but not SARIF.

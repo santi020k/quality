@@ -406,6 +406,8 @@ recorded by its commit. They exit `1` when a build or a target fails, and `2` wh
 configuration or the history cannot be read.
 
 See the [plan schema](/quality-deploy.schema.json) for `quality deploy plan --format json`.
+`build`, `run`, and `record` also accept `--format json`. Each result includes
+`schema_version: 1` and `ok`.
 
 ## Share planning and verify a static site
 

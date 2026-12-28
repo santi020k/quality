@@ -59,7 +59,7 @@ pub enum Command {
     Doctor {
         /// Defaults to `pretty`, or `agent` when a coding agent runs Quality.
         #[arg(long, value_enum)]
-        format: Option<OutputFormat>,
+        format: Option<DoctorFormat>,
     },
     /// Run every applicable analyzer.
     Check(CheckArgs),
@@ -100,11 +100,14 @@ pub enum Command {
         #[command(subcommand)]
         command: StackCommand,
     },
-    /// Audit what moving this repository from Quality 4 to 5 needs, without changing files.
+    /// Preview the upgrade to Quality 5, or apply safe configuration changes.
     Migrate {
-        /// Report the required changes. Nothing is written; this is currently the only mode.
-        #[arg(long, required = true)]
+        /// Preview only (the default).
+        #[arg(long, conflicts_with = "write")]
         dry_run: bool,
+        /// Apply automatic conversions to quality.yml.
+        #[arg(long)]
+        write: bool,
         #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
         format: AdoptionFormat,
     },
@@ -170,7 +173,7 @@ pub struct CheckArgs {
     #[arg(long, value_enum)]
     pub format: Option<OutputFormat>,
     /// Also write a SARIF report without changing console output.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long = "sarif", value_name = "PATH")]
     pub report: Option<PathBuf>,
     /// Stop scheduling on failure and finish active checks. With a baseline, evaluate the complete run.
     #[arg(long)]
@@ -179,10 +182,10 @@ pub struct CheckArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
     pub changed: Option<String>,
     /// Lowest severity shown in human, GitHub, and SARIF reports.
-    #[arg(long, value_enum, default_value_t = Severity::Info)]
+    #[arg(long, value_enum, default_value_t = Severity::Warning)]
     pub report_level: Severity,
     /// Lowest diagnostic severity that makes the command fail.
-    #[arg(long, value_enum, default_value_t = Severity::Info)]
+    #[arg(long, value_enum, default_value_t = Severity::Warning)]
     pub fail_level: Severity,
     /// Fail on every visible diagnostic, missing analyzer or truncated result.
     #[arg(long, conflicts_with_all = ["fail_level", "report_level"])]
@@ -208,7 +211,7 @@ pub struct FormatArgs {
     #[arg(long, value_enum)]
     pub format: Option<OutputFormat>,
     /// Also write a SARIF report without changing console output.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long = "sarif", value_name = "PATH")]
     pub report: Option<PathBuf>,
     /// Format files changed since BASE. With no BASE, include local changes since HEAD.
     #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
@@ -225,7 +228,7 @@ pub struct FixArgs {
     #[arg(long, value_enum)]
     pub format: Option<OutputFormat>,
     /// Also write a SARIF report without changing console output.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long = "sarif", value_name = "PATH")]
     pub report: Option<PathBuf>,
     /// Fix files changed since BASE. With no BASE, include local changes since HEAD.
     #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
@@ -247,6 +250,8 @@ pub enum StackCommand {
     /// Raise outdated tool versions to the recommended ones. Exits with 1 when something
     /// is left to change by hand.
     Update {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         /// Update only these tools, such as `pawl` or `lumen`. Defaults to every tool in use.
         #[arg(value_name = "TOOL")]
         tools: Vec<String>,
@@ -310,6 +315,8 @@ pub enum ReleaseCommand {
     Doctor(ReadinessArgs),
     /// Add a `release` section to quality.yml, converting Changesets when present.
     Init {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         /// Print the section without writing it.
         #[arg(long)]
         dry_run: bool,
@@ -339,6 +346,8 @@ pub enum ReleaseCommand {
     },
     /// Apply the pending changes: versions, changelogs, and generated files.
     Version {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         /// Prepare `-<NAME>.N` and keep the change files for the stable version.
         #[arg(long, value_name = "NAME")]
         prerelease: Option<String>,
@@ -361,12 +370,16 @@ pub enum ReleaseCommand {
     },
     /// Copy each package's version into the files that repeat it.
     Sync {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         /// Fail when a file is out of date instead of updating it.
         #[arg(long)]
         check: bool,
     },
     /// Print the changelog section of the current version.
     Notes {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         /// Package to read; optional with one package.
         #[arg(short, long, value_name = "NAME")]
         package: Option<String>,
@@ -496,11 +509,15 @@ pub enum DeployCommand {
     },
     /// Build the targets that need a deployment in one Turbo run.
     Build {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         #[command(flatten)]
         selection: DeploySelection,
     },
     /// Build and deploy the targets that need it, then record each one.
     Run {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         #[command(flatten)]
         selection: DeploySelection,
         /// Use the files that `quality deploy build` already built.
@@ -525,6 +542,8 @@ pub enum DeployCommand {
     },
     /// Record that the current commit was deployed by other means.
     Record {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         /// Deployed target. Repeat it for several.
         #[arg(short, long, value_name = "ID", required = true)]
         target: Vec<String>,
@@ -541,6 +560,8 @@ pub enum DeployCommand {
 pub enum TasksCommand {
     /// Split a serial package script (`a && b`, `run-s a b`) into ordered tasks.
     Import {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         /// Package script to split. Defaults to the detected repository gate.
         script: Option<String>,
         /// Print the plan and the resulting tasks without writing quality.yml.
@@ -719,7 +740,7 @@ pub enum CiCommand {
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
         format: CiOutputFormat,
         /// Also write the versioned JSON report to this path.
-        #[arg(long, value_name = "PATH")]
+        #[arg(long = "json", value_name = "PATH")]
         report: Option<PathBuf>,
         /// Do not retain this run under the repository's Git directory.
         #[arg(long)]
@@ -769,9 +790,14 @@ pub enum CiCommand {
 #[derive(Debug, Subcommand)]
 pub enum PresetCommand {
     /// List the built-in preset profiles.
-    List,
+    List {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
     /// Explain a preset and preview its language policy.
     Show {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
         #[arg(value_enum)]
         profile: PresetProfile,
     },
@@ -796,7 +822,10 @@ pub enum PresetCommand {
         gate: GateProfile,
     },
     /// Compare the applied preset with the current built-in catalog.
-    Diff,
+    Diff {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
     /// Refresh an applied preset while preserving user-owned changes.
     Update {
         /// Preview changes without writing files or installing dependencies.
@@ -881,7 +910,10 @@ pub enum HooksCommand {
     /// Install small managed hook launchers for the events in quality.yml.
     Install,
     /// Report whether every configured hook is installed.
-    Status,
+    Status {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
     /// Remove only hook launchers managed by quality.
     Uninstall,
     /// Run the configured steps for one Git hook event.
@@ -946,12 +978,7 @@ pub enum AuditFailureCondition {
     MissingToolchain,
 }
 
-#[derive(Clone, Copy, Debug, Default, ValueEnum)]
-pub enum AdoptionFormat {
-    #[default]
-    Pretty,
-    Json,
-}
+pub type AdoptionFormat = CiOutputFormat;
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct AdapterSelection {
@@ -1125,4 +1152,13 @@ pub struct ValidationArgs {
     pub execution: ExecutionOptions,
     #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
     pub format: CiOutputFormat,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum DoctorFormat {
+    Pretty,
+    Agent,
+    Editor,
+    Json,
+    Github,
 }

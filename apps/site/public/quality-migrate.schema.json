@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-migrate.schema.json",
+  "title": "quality migration audit",
+  "description": "Versioned JSON output from quality migrate --format json, an audit of what moving a repository to the target Quality major needs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "dry_run", "target_major", "ready", "written", "findings"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "ok": {
+      "description": "Whether the command succeeded. Always equal to ready; false exactly when the command exits with status 1.",
+      "type": "boolean"
+    },
+    "dry_run": {
+      "description": "True for the default preview. False when --write was requested.",
+      "type": "boolean"
+    },
+    "written": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "message"],
+        "properties": { "file": { "type": "string" }, "message": { "type": "string" } }
+      }
+    },
+    "target_major": { "type": "integer", "minimum": 5 },
+    "ready": {
+      "description": "True when no finding has status action.",
+      "type": "boolean"
+    },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "ready": { "const": true } }, "required": ["ready"] },
+      "then": {
+        "properties": {
+          "ok": { "const": true },
+          "findings": { "type": "array", "not": { "type": "array", "contains": { "$ref": "#/$defs/action" } } }
+        }
+      },
+      "else": {
+        "properties": {
+          "ok": { "const": false },
+          "findings": { "type": "array", "contains": { "$ref": "#/$defs/action" } }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "action": {
+      "type": "object",
+      "required": ["status"],
+      "properties": { "status": { "const": "action" } }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["area", "status", "message"],
+      "properties": {
+        "area": { "type": "string", "minLength": 1 },
+        "status": {
+          "description": "ready needs nothing, review deserves a look, and action blocks the upgrade.",
+          "enum": ["ready", "review", "action"]
+        },
+        "message": { "type": "string" },
+        "fix": { "type": "string" }
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve as absolute, join } from "node:path";
@@ -154,7 +154,7 @@ test("check-pr-title refuses the pins that Quality 5 refuses before installing",
   const directory = await mkdtemp(join(tmpdir(), "check-pr-title-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
 
-  const run = (requested, pin) => {
+  const run = (requested, pin, versionFile = "") => {
     writeFileSync(join(directory, ".quality-version"), pin);
     return spawnSync("bash", ["--noprofile", "--norc", "-c", script], {
       cwd: directory,
@@ -164,10 +164,24 @@ test("check-pr-title refuses the pins that Quality 5 refuses before installing",
         GITHUB_EVENT_NAME: "pull_request",
         PR_TITLE: "fix: title",
         VERSION: requested,
+        VERSION_FILE: versionFile,
       },
       encoding: "utf8",
     });
   };
+
+  // version-file names another pin; the action adds it to the base revision's sparse checkout.
+  writeFileSync(join(directory, "quality-pin"), "5.0.2\n");
+  assert.equal(run("", "bad", "quality-pin").stdout, "5.0.2");
+  const absent = run("", "5.0.0\n", "absent-pin");
+  assert.equal(absent.status, 1);
+  assert.match(absent.stderr, /::error::absent-pin does not exist/u);
+  const action = await readFile("actions/check-pr-title/action.yml", "utf8");
+  assert.match(
+    action,
+    /sparse-checkout: \|\n {10}\$\{\{ inputs\.rules \}\}\n {10}\/\$\{\{ inputs\.version-file \}\}\n/u,
+  );
+  assert.doesNotMatch(action, /quality-version:/u);
 
   assert.equal(run("", "\ufeff5.0.0-rc.1\r\n").stdout, "5.0.0-rc.1");
   assert.equal(run("", "\u00a05.0.0\u3000\n").stdout, "5.0.0");
@@ -189,28 +203,129 @@ test("setup-quality verifies the installed version on every runner", async () =>
   assert.doesNotMatch(action, /uses: /);
 });
 
-test("the reusable pnpm workflow accepts the releases that setup-quality accepts", async () => {
-  const resolver = await readFile(resolverPath, "utf8");
-  const workflow = await readFile(".github/workflows/reusable-pnpm-ci.yml", "utf8");
-  const pattern = resolver.match(/^quality_version_pattern='\^([^']+)'$/mu)?.[1];
-  assert.ok(pattern, "Missing the shared version pattern");
-  const step = workflow.split("      - name: Validate the Quality release tag")[1]?.split("      - name:")[0];
-  assert.ok(step?.includes(`=~ ^v${pattern} ]]`));
-  assert.match(step, /if: inputs\.quality-version != ''\n/u);
-  assert.ok(workflow.indexOf(step) < workflow.indexOf("      - name: Install quality"));
-  const script = step.split("        run: |\n")[1];
-  for (const tag of [
-    "v4.3.0-rc.1",
-    "v5.0.0+build.01",
-    "v18446744073709551615.0.0",
-    "4.3",
-    "5.0.0",
-    "v05.0.0",
-    "v5.0.0-rc.01",
-    "v5.0.18446744073709551616",
-  ]) {
-    const result = spawnSync("bash", ["-ec", script], { env: { ...process.env, QUALITY_VERSION: tag } });
-    const expected = tag.startsWith("v") && spawnSync("bash", [resolverPath, tag]).status === 0;
-    assert.equal(result.status, expected ? 0 : 1, tag);
-  }
+const workflowStep = async (path, name) => {
+  const workflow = await readFile(path, "utf8");
+  const step = workflow.split(`      - name: ${name}\n`)[1]?.split("      - name:")[0];
+  const script = step?.split("        run: |\n")[1];
+  assert.ok(script, `Missing the ${name} step in ${path}`);
+  return { workflow, step, script: script.replaceAll(/^ {10}/gm, "") };
+};
+
+// Pins as bytes, so invisible characters stay reviewable in this file.
+const pinCases = [
+  "5.0.0\n",
+  `${String.fromCodePoint(0xfeff)}5.0.0-rc.1+build.01\r\n`,
+  `${String.fromCodePoint(0x85, 0xa0)}5.0.0${String.fromCodePoint(0x2028, 0x3000)}\n`,
+  `${String.fromCodePoint(0xfeff, 0xfeff)}5.0.0`,
+  `5.0.0${String.fromCodePoint(0x200b)}`,
+  `5.0.0${String.fromCodePoint(0xfeff)}`,
+  "18446744073709551615.0.0",
+  "4.18446744073709551616.0",
+  "v5.0.0",
+  "05.0.0",
+  "5.0.0-rc.01",
+  "5.0.0\0",
+  "5.0.0\n::warning::injected\n",
+  " \n",
+  "",
+];
+const versionCases = [
+  "v4.3.0-rc.1",
+  "5.0.0+build.01",
+  "v18446744073709551615.0.0",
+  "4.3",
+  "latest",
+  "^5",
+  "vv5.0.0",
+  "v05.0.0",
+  "v5.0.0-rc.01",
+  "v5.0.18446744073709551616",
+];
+
+for (const path of [".github/workflows/reusable-pnpm-ci.yml", ".github/workflows/reusable-pr-title.yml"]) {
+  test(`${path} resolves the releases that the shared resolver resolves`, async (t) => {
+    const { workflow, step, script } = await workflowStep(path, "Resolve the Quality release");
+    assert.match(step, /QUALITY_VERSION: \$\{\{ inputs\.version \}\}\n/u);
+    assert.match(step, /QUALITY_VERSION_FILE: \$\{\{ inputs\.version-file \}\}\n/u);
+    const consumer = path.includes("pnpm") ? "- name: Install quality" : "- name: Validate";
+    assert.ok(workflow.indexOf(step) < workflow.indexOf(consumer));
+    const directory = await mkdtemp(join(tmpdir(), "quality-release-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const output = join(directory, "output");
+
+    const resolve = (requested, pin) => {
+      writeFileSync(join(directory, ".quality-version"), pin);
+      writeFileSync(output, "");
+      const result = spawnSync("bash", ["--noprofile", "--norc", "-ec", script], {
+        cwd: directory,
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_OUTPUT: output,
+          QUALITY_VERSION: requested,
+          QUALITY_VERSION_FILE: ".quality-version",
+        },
+        encoding: "utf8",
+      });
+      const version = readFileSync(output, "utf8").match(/^version=(.*)$/mu)?.[1];
+      return { status: result.status, stdout: result.stdout, version };
+    };
+    const shared = (requested, pin) => {
+      writeFileSync(join(directory, ".quality-version"), pin);
+      return spawnSync("bash", ["--noprofile", "--norc", resolverPath, requested, ".quality-version"], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+    };
+
+    for (const [requested, pin] of [
+      ...pinCases.map((value) => ["", value]),
+      ...versionCases.map((version) => [version, "5.0.0\n"]),
+    ]) {
+      const label = JSON.stringify([requested, pin]);
+      const expected = shared(requested, pin);
+      const actual = resolve(requested, pin);
+      assert.equal(actual.status, expected.status, label);
+      if (expected.status === 0) {
+        assert.equal(`${actual.version}\n`, expected.stdout, label);
+      } else {
+        // One escaped annotation, so file contents cannot start another workflow command.
+        assert.equal(actual.stdout.split("\n").filter(Boolean).length, 1, label);
+        assert.match(actual.stdout, /^::error::/u, label);
+      }
+    }
+    const injected = resolve("", "5.0.0\n::warning::injected 100%\n").stdout;
+    assert.equal(injected.split("\n").filter(Boolean).length, 1);
+    assert.match(injected, /::warning::injected 100%25/u);
+
+    // A named file must exist.
+    rmSync(join(directory, ".quality-version"));
+    writeFileSync(output, "");
+    const missing = spawnSync("bash", ["--noprofile", "--norc", "-ec", script], {
+      cwd: directory,
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, QUALITY_VERSION: "", QUALITY_VERSION_FILE: "config/pin" },
+      encoding: "utf8",
+    });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stdout, /::error::config\/pin does not exist/u);
+  });
+}
+
+test("the reusable PR title workflow keeps to Quality 5 only when the default pin is absent", async (t) => {
+  const { script } = await workflowStep(".github/workflows/reusable-pr-title.yml", "Resolve the Quality release");
+  const directory = await mkdtemp(join(tmpdir(), "quality-title-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const output = join(directory, "output");
+  const run = (requested) => {
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["--noprofile", "--norc", "-ec", script], {
+      cwd: directory,
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, QUALITY_VERSION: requested, QUALITY_VERSION_FILE: "" },
+      encoding: "utf8",
+    });
+    return { status: result.status, written: readFileSync(output, "utf8") };
+  };
+  assert.deepEqual(run(""), { status: 0, written: "package=@santi020k/quality@5\nversion=\n" });
+  assert.deepEqual(run("v5.0.1"), { status: 0, written: "package=@santi020k/quality@5.0.1\nversion=5.0.1\n" });
+  const workflow = await readFile(".github/workflows/reusable-pr-title.yml", "utf8");
+  assert.match(workflow, /if \[\[ "\$installed" != "quality \$QUALITY_VERSION" \]\]; then/u);
 });

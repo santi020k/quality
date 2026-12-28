@@ -9,7 +9,7 @@ it runs only binaries it can trust.
 ## What happens when a command starts
 
 Every project command, and every hook that a managed launcher starts, reads `.quality-version`
-first. `quality stack` and `quality migrate --dry-run` can inspect outdated pins without switching binaries.
+first. `quality stack` and `quality migrate` can inspect outdated pins without switching binaries.
 
 1. Without `.quality-version`, nothing changes: the running binary handles the command.
 2. A pin that is empty or not `MAJOR.MINOR.PATCH` (with optional prerelease or build metadata)

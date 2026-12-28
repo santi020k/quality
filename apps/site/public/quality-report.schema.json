@@ -5,9 +5,13 @@
   "description": "Versioned JSON output from quality check, format, and fix commands.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "results", "summary", "suppressed"],
+  "required": ["schema_version", "ok", "results", "summary", "suppressed"],
   "properties": {
     "schema_version": { "const": 1 },
+    "ok": {
+      "description": "Whether the command succeeded at the selected fail level. False exactly when the command exits with status 1.",
+      "type": "boolean"
+    },
     "results": {
       "type": "array",
       "items": { "$ref": "#/$defs/toolResult" }

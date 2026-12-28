@@ -33,10 +33,7 @@ jobs:
       - uses: santi020k/quality@v5.0.0
         id: quality
         with:
-          version: v5.0.0
           changed-only: true
-          report-level: warning
-          fail-level: warning
           require-checks: true
           jobs: 4
           timeout-seconds: 120
@@ -48,15 +45,19 @@ jobs:
           sarif_file: ${{ steps.quality.outputs.sarif }}
 ```
 
-Omitting `version` installs the same CLI version as the pinned
-Action. An explicit version must be an exact release, with or without the `v` prefix
-(for example `v5.0.0`);
-prerelease and build identifiers are supported. Use `version: latest` explicitly
-to follow the latest release. Downloaded and cached exact-version binaries are
-checked with `quality --version` before checks run.
+Omitting `version` installs the release that `version-file` names. It defaults
+to `.quality-version` in `working-directory`; when that default file is absent,
+the Action installs its own release, so `santi020k/quality@v5.0.0` installs
+5.0.0. A `version-file` you set must exist. An explicit `version` must be one
+exact release, with or without the `v` prefix (for example `v5.0.0`); prerelease
+and build identifiers are supported. Quality 5 no longer accepts `latest`.
+Downloaded and cached exact-version binaries are checked with `quality --version`
+before checks run.
 
-Warnings fail by default; set `fail-level: error` only for an intentional,
-documented migration period.
+`report-level` and `fail-level` default to `warning`, so warnings appear and fail
+the job, including those from an analyzer that exits successfully. Set
+`fail-level: error` only for an intentional, documented migration period, or
+`strict: true` to include information diagnostics.
 
 The Action exposes `sarif`, `findings`, `tools`, and `duration-ms` outputs. Set
 `sarif: ""` to disable the public report; counts still come from a private report
@@ -151,7 +152,7 @@ quality ci github \
   --turbo-cache
 ```
 
-The generated caller fetches full Git history and passes `quality-version`, read
+The generated caller fetches full Git history and passes `version`, read
 from `.quality-version` or else the running Quality release, so CI installs the
 same Quality that hooks and contributors run. A commit `--shared-ref` gets the
 release as a comment beside it, such as `@<sha> # v5.0.0`, which
@@ -313,7 +314,7 @@ jobs:
     with:
       fetch-depth: 0
       node-version-file: .node-version
-      quality-version: v5.0.0
+      version-file: .quality-version
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       cache-save: default-branch
@@ -364,9 +365,11 @@ jobs:
 - **Changed-file checks**: `pull-request-command` replaces `command` on
   `pull_request` events. `QUALITY_BASE_REF` is `origin/<base branch>`;
   `fetch-depth: 0` makes that history available.
-- **`quality-version`** installs that exact release on Linux, macOS, or Windows
-  after verifying the archive checksum. Leave it empty when the repository
-  installs Quality itself.
+- **`version`** or **`version-file`** installs that exact release on Linux,
+  macOS, or Windows after verifying the archive checksum. `version` takes one
+  exact release, such as `5.0.0`, and wins over the file. Leave both empty when
+  the repository installs Quality itself. They replace the Quality 4
+  `quality-version` input.
 
 Jobs that keep their own steps get the same caches from the composite action:
 
@@ -406,10 +409,12 @@ fails unless `quality --version` reports that release. A prerelease pin, such as
 `5.0.0-rc.1`, installs that prerelease. Set `version: 5.0.0` to install another release, or `version-file` to read another file. It runs on Linux,
 macOS, and Windows runners, and its `version` output names the release.
 
-The action and `check-pr-title` read the pin as Quality 5 does. A `v` prefix or
-leading zeros in the file, such as `v5.0.0` or `05.0.0-rc.01`, fail the job before
-Quality is installed. You can keep the `v` prefix when setting `version` on
-`setup-quality` or `quality-version` on `check-pr-title` explicitly.
+Every Action and reusable workflow that installs Quality, including the root
+Action, `setup-quality`, `check-pr-title` and the reusable workflows, takes the
+same `version` and `version-file` inputs and reads the pin as Quality 5 does. A
+`v` prefix or leading zeros in the file, such as `v5.0.0` or `05.0.0-rc.01`, fail
+the job before Quality is installed. You can keep the `v` prefix when setting
+`version` explicitly.
 
 ## Inspect production metadata
 
@@ -556,13 +561,18 @@ early feedback; keep the protected GitHub check for the exact pushed commit.
 
 ## Reporting and failure levels
 
-Reporting and build policy are independent:
+Reporting and build policy are independent. Both default to `warning`:
 
 ```bash
-quality check --report-level warning --fail-level error
+quality check --fail-level error
+quality check --strict
 ```
 
-Warnings appear as annotations and in SARIF, while only errors fail the job. Required tools that are missing always fail regardless of severity settings.
+With `--fail-level error`, warnings appear as annotations and in SARIF, while
+only errors fail the job. A diagnostic at or above the fail level fails the job
+even when its analyzer exits successfully. `--strict` also shows and fails on
+information diagnostics. Required tools that are missing always fail regardless
+of severity settings.
 
 ## Share a read-only review
 
@@ -592,7 +602,7 @@ duplicates and suggested replacements. Suggestions identify files for review
 without printing their contents. Pin actions to a reviewed release commit.
 
 - `santi020k/quality/actions/check-pr-title` reads the base branch rules and
-  `.quality-version`. Use `installation: npm` and `quality-version` for an
+  `.quality-version`. Use `installation: npm` and `version` for an
   explicit npm release. Set `rules` to the original sparse checkout patterns.
   The action supports pull requests and manual branch checks. Keep label
   conditions on the caller step. Grant contents read access and, for manual runs,

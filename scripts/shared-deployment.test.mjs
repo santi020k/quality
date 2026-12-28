@@ -34,10 +34,9 @@ test("review is opt-in, read-only, and never runs a pull request checkout", () =
 test("the reusable title check defaults to the package's npm major", () => {
   const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const major = version.split(".")[0];
-  assert.match(
-    workflow("pr-title"),
-    new RegExp(String.raw`quality-range:\n {8}description: .+\n {8}default: "${major}"\n`, "u"),
-  );
+  const title = workflow("pr-title");
+  assert.ok(title.includes(`"package=@santi020k/quality@" + (version ?? "${major}")`));
+  assert.match(title, /if \(file !== "\.quality-version"\)/u);
 });
 
 test("planning, building and publishing use the reviewed Quality 5 pin resolver", () => {
@@ -96,7 +95,7 @@ test("shared checks preserve base policy, development scope and dependency sever
   // The base revision's pin is read by the resolver that setup-quality shares.
   assert.match(
     title,
-    /VERSION=\$\(bash "\$GITHUB_ACTION_PATH\/\.\.\/quality-version\.sh" "\$VERSION" \.quality-version\)/,
+    /VERSION=\$\(bash "\$GITHUB_ACTION_PATH\/\.\.\/quality-version\.sh" "\$VERSION" "\$\{VERSION_FILE:-\.quality-version\}"\)/,
   );
   assert.doesNotMatch(title, /cat \.quality-version|tr -d/);
   assert.doesNotMatch(title, /pull_request_target|pull_request\.head/);

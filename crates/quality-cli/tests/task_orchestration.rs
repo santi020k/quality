@@ -1697,7 +1697,7 @@ fn strict_gate_catches_a_warning_from_a_successful_task() {
         "audit":{"command":"echo","args":["::warning file=src/a.ts,line=1::stale icon"],"parser":"github-annotations"},
         "post":counting("post.log",json!({"depends_on":["audit"]}))
     }}));
-    assert_eq!(report(dir.path(), &[]).0, Some(0));
+    assert_eq!(report(dir.path(), &["--fail-level", "error"]).0, Some(0));
     assert_eq!(runs(dir.path(), "post.log"), 1);
     for flags in [
         &["--strict"][..],
@@ -1709,4 +1709,78 @@ fn strict_gate_catches_a_warning_from_a_successful_task() {
         assert_eq!(data["skipped"][0]["tool"], "post");
         assert_eq!(runs(dir.path(), "post.log"), 1);
     }
+}
+
+#[test]
+fn findings_at_the_fail_level_fail_a_successful_task_and_skip_its_dependents() {
+    let dir = repository(json!({"version":1,"tasks":{
+        "audit":{"command":"echo","args":["::warning file=src/a.ts,line=1::stale icon"],"parser":"github-annotations"},
+        "post":counting("post.log",json!({"depends_on":["audit"]}))
+    }}));
+    let root = dir.path();
+    // The default level, warning, fails the warning despite the successful exit.
+    for flags in [
+        &["--fail-level", "warning"][..],
+        &[],
+        &["--fail-fast", "--jobs", "1"],
+    ] {
+        let (status, data) = report(root, flags);
+        assert_eq!(status, Some(1), "{flags:?}: {data}");
+        assert_eq!(result(&data, "audit")["status"], "failed", "{data}");
+        assert_eq!(result(&data, "audit")["failure_kind"], "code", "{data}");
+        assert_eq!(data["skipped"][0]["tool"], "post", "{data}");
+    }
+    assert_eq!(runs(root, "post.log"), 0);
+
+    // Below the level, the warning is reported and the dependent runs.
+    let (status, data) = report(root, &["--fail-level", "error"]);
+    assert_eq!(status, Some(0), "{data}");
+    assert_eq!(result(&data, "audit")["status"], "passed", "{data}");
+    assert_eq!(data["summary"]["warnings"], 1);
+    assert!(data.get("skipped").is_none(), "{data}");
+    assert_eq!(runs(root, "post.log"), 1);
+}
+
+#[test]
+fn a_baseline_settles_findings_at_the_fail_level_from_a_successful_task() {
+    let configure = |root: &Path, annotations: &str| {
+        let config = json!({"version":1,"tasks":{
+            "audit":{"command":"printf","args":[annotations],"parser":"github-annotations"},
+            "post":counting("post.log",json!({"depends_on":["audit"]}))
+        }});
+        fs::write(root.join("quality.yml"), config.to_string()).unwrap();
+    };
+    let directory = repository(json!({"version": 1}));
+    let root = directory.path();
+    configure(root, "::warning file=src/a.ts,line=1::stale icon\n");
+    let created = quality(root, &["baseline", "create"]);
+    assert!(created.status.success(), "{created:?}");
+    assert_eq!(
+        runs(root, "post.log"),
+        1,
+        "baseline creation runs dependents"
+    );
+
+    // The baselined warning no longer holds back the dependent, and a new
+    // finding below the fail level does not fail the run either.
+    configure(
+        root,
+        "::warning file=src/a.ts,line=1::stale icon\n::notice file=src/a.ts,line=2::new note\n",
+    );
+    let (status, data) = report(root, &["--fail-level", "warning"]);
+    assert_eq!(status, Some(0), "{data}");
+    assert!(data.get("skipped").is_none(), "{data}");
+    assert_eq!(data["suppressed"], 1, "{data}");
+    assert_eq!(data["summary"]["info"], 1, "{data}");
+    assert_eq!(runs(root, "post.log"), 2);
+
+    // A new finding at the fail level still fails and holds back the dependent.
+    configure(
+        root,
+        "::warning file=src/a.ts,line=1::stale icon\n::warning file=src/a.ts,line=2::new warning\n",
+    );
+    let (status, data) = report(root, &["--fail-level", "warning"]);
+    assert_eq!(status, Some(1), "{data}");
+    assert_eq!(data["skipped"][0]["tool"], "post", "{data}");
+    assert_eq!(runs(root, "post.log"), 2);
 }

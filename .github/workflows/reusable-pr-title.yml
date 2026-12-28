@@ -7,9 +7,13 @@ name: Reusable PR title
 on:
   workflow_call:
     inputs:
-      quality-range:
-        description: npm version range of @santi020k/quality that checks the title. Defaults to the published major for this workflow.
-        default: "5"
+      version:
+        description: Exact Quality CLI release that checks the title, such as 5.0.0, v5.0.0 or 5.0.0-rc.1. Empty reads version-file.
+        default: ""
+        type: string
+      version-file:
+        description: Repository-relative file in the base revision that names the release when version is empty. Only when the default .quality-version is absent does the newest Quality 5 release check the title.
+        default: .quality-version
         type: string
       skip-label:
         description: Pull requests with this label skip the check, such as the label a release bot adds.
@@ -59,22 +63,91 @@ jobs:
           sparse-checkout: |
             /package.json
             /.commitlintrc*
+            /${{ inputs.version-file }}
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
+      # The base revision's pin is read the way setup-quality and the CLI read it. One byte order
+      # mark is removed, Unicode whitespace is trimmed, and major, minor and patch fit in 64 bits.
+      - name: Resolve the Quality release
+        id: quality-release
+        shell: bash
+        env:
+          QUALITY_VERSION: ${{ inputs.version }}
+          QUALITY_VERSION_FILE: ${{ inputs.version-file }}
+        run: |
+          node --input-type=commonjs -e '
+            const { appendFileSync, readFileSync } = require("node:fs");
+            const { GITHUB_OUTPUT, QUALITY_VERSION: requested, QUALITY_VERSION_FILE: configured } = process.env;
+            const file = configured || ".quality-version";
+            const escape = (text) => text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+            const fail = (message) => {
+              console.log("::error::" + escape(message));
+              process.exit(1);
+            };
+            const release = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+            const check = (subject, version, expectation) => {
+              const match = release.exec(version);
+              if (!match) {
+                fail(subject + " must name one release " + expectation + ", such as 5.0.0 or 5.0.0-rc.1, not " + JSON.stringify(version) + ".");
+              }
+              if (match.slice(1, 4).some((number) => BigInt(number) > 18446744073709551615n)) {
+                fail(subject + " must name one release with major, minor and patch numbers no larger than 18446744073709551615.");
+              }
+              return version;
+            };
+            let version;
+            if (requested) {
+              const unprefixed = requested.startsWith("v") ? requested.slice(1) : requested;
+              version = check("version", unprefixed, "without leading zeros");
+            } else {
+              let bytes;
+              try {
+                bytes = readFileSync(file);
+              } catch (error) {
+                if (error.code !== "ENOENT") fail("Could not read " + file + ".");
+                if (file !== ".quality-version") {
+                  fail(file + " does not exist in the base revision; create it with the release, such as 5.0.0, or set version.");
+                }
+              }
+              if (bytes) {
+                let text;
+                try {
+                  text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+                } catch {
+                  fail(file + " is not UTF-8 text; write only the release, such as 5.0.0.");
+                }
+                text = (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
+                  .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+                if (!text) fail(file + " is empty; write a version such as 5.0.0.");
+                version = check(file, text, "without a v prefix or leading zeros");
+              }
+            }
+            // Without a pin, this workflow keeps to the Quality major it belongs to.
+            appendFileSync(GITHUB_OUTPUT, "package=@santi020k/quality@" + (version ?? "5") + "\n");
+            appendFileSync(GITHUB_OUTPUT, "version=" + (version ?? "") + "\n");
+          '
       - name: Validate pull request title
         shell: bash
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-          QUALITY_RANGE: ${{ inputs.quality-range }}
+          QUALITY_PACKAGE: ${{ steps.quality-release.outputs.package }}
+          QUALITY_VERSION: ${{ steps.quality-release.outputs.version }}
           ENCODED_TITLE: ${{ steps.policy.outputs.title }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             PR_TITLE=$(printf '%s' "$ENCODED_TITLE" | base64 --decode)
           fi
+          if [[ -n "$QUALITY_VERSION" ]]; then
+            installed=$(npm exec --yes --package "$QUALITY_PACKAGE" -- quality --version)
+            if [[ "$installed" != "quality $QUALITY_VERSION" ]]; then
+              echo "::error::Expected quality $QUALITY_VERSION, installed $installed."
+              exit 1
+            fi
+          fi
           # `--message=` keeps a title that starts with "-" from being read as an option.
-          if ! npm exec --yes --package "@santi020k/quality@${QUALITY_RANGE}" -- quality commit check --message="$PR_TITLE"; then
+          if ! npm exec --yes --package "$QUALITY_PACKAGE" -- quality commit check --message="$PR_TITLE"; then
             echo "::error::Use a Conventional Commit title, for example: feat: add repository-aware checks"
             exit 1
           fi

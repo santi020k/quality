@@ -23,8 +23,13 @@ pub struct Config {
     pub tasks: BTreeMap<String, TaskConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hooks: BTreeMap<String, HookConfig>,
+    /// Quality 4 `custom` adapters. Loading quality.yml turns each one into a task with
+    /// `file_mode`, and `quality migrate --write` rewrites the file the same way.
     #[serde(rename = "custom", skip_serializing_if = "BTreeMap::is_empty")]
-    pub custom_tools: BTreeMap<String, ExternalToolConfig>,
+    pub(crate) legacy_custom: BTreeMap<String, LegacyCustomTool>,
+    /// The tasks that came from a Quality 4 `custom` section, for upgrade guidance.
+    #[serde(skip)]
+    pub(crate) migrated_custom: Vec<String>,
     /// Result-cache policy for tasks that declare `inputs`.
     #[serde(skip_serializing_if = "CacheConfig::is_default")]
     pub cache: CacheConfig,
@@ -84,7 +89,8 @@ impl Default for Config {
             tools: BTreeMap::new(),
             tasks: BTreeMap::new(),
             hooks: BTreeMap::new(),
-            custom_tools: BTreeMap::new(),
+            legacy_custom: BTreeMap::new(),
+            migrated_custom: Vec::new(),
             cache: CacheConfig::default(),
             commit: None,
             release: None,
@@ -145,17 +151,21 @@ pub enum DiagnosticParser {
     GithubAnnotations,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+/// How a file-scoped task receives the files that `--changed` selects.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ExternalFileMode {
+pub enum FileMode {
+    /// Append the changed files that match `extensions` to the arguments.
     #[default]
     Append,
+    /// Run on the whole project when a matching file changed.
     Project,
 }
 
+/// A Quality 4 `custom` adapter, read only so that it can become a task.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ExternalToolConfig {
+pub struct LegacyCustomTool {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub command: PathBuf,
@@ -170,7 +180,7 @@ pub struct ExternalToolConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_files: Vec<String>,
     #[serde(default)]
-    pub file_mode: ExternalFileMode,
+    pub file_mode: FileMode,
     #[serde(default)]
     pub parser: DiagnosticParser,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -185,13 +195,42 @@ pub struct ExternalToolConfig {
     pub install_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
-    /// Most bytes of output to keep, when more than `--max-output-bytes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_bytes: Option<usize>,
 }
 
-/// A repository-defined quality gate. Tasks run for `quality check` only and
-/// let projects preserve their canonical lint, type-check, test, or build command.
+impl LegacyCustomTool {
+    /// The task that runs exactly what this adapter ran. `file_mode` is always set, so the
+    /// task keeps the adapter's extension detection and changed-file arguments.
+    pub(crate) fn into_task(self) -> TaskConfig {
+        TaskConfig {
+            name: self.name,
+            command: self.command,
+            args: self.check_args,
+            working_directory: self.working_directory,
+            enabled: self.enabled,
+            required: self.required,
+            extensions: self.extensions,
+            config_files: self.config_files,
+            file_mode: Some(self.file_mode),
+            parser: self.parser,
+            format_check_args: self.format_check_args,
+            format_args: self.format_args,
+            fix_args: self.fix_args,
+            install_hint: self.install_hint,
+            timeout_seconds: self.timeout_seconds,
+            max_output_bytes: self.max_output_bytes,
+            ..TaskConfig::default()
+        }
+    }
+}
+
+/// A repository-defined quality gate: a canonical lint, type-check, test, or build
+/// command, or a custom analyzer. Every task runs for `quality check`; a task with
+/// `format_args`, `format_check_args`, or `fix_args` also runs for `quality format`
+/// and `quality fix`. Setting `file_mode` makes the task file-scoped: it runs only
+/// where the repository has a file with one of its `extensions`, and `--changed`
+/// selects it by those files.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskConfig {
@@ -235,6 +274,54 @@ pub struct TaskConfig {
     /// Set to false to disable result reuse without changing task selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<bool>,
+    /// Set to false to keep the task in quality.yml without running it.
+    #[serde(default = "enabled_by_default", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    /// Makes the task file-scoped. `append` passes the changed files to the command,
+    /// `project` runs it on the whole project when one of them changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_mode: Option<FileMode>,
+    /// Arguments for `quality format --check`, which verifies formatting without writing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_check_args: Option<Vec<String>>,
+    /// Arguments for `quality format`, and for `quality fix` without `fix_args`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_args: Option<Vec<String>>,
+    /// Arguments for `quality fix`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_args: Option<Vec<String>>,
+    /// Shown by `quality doctor` when the command is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_hint: Option<String>,
+}
+
+impl Default for TaskConfig {
+    fn default() -> Self {
+        Self {
+            outputs: Vec::new(),
+            requires_files: Vec::new(),
+            name: None,
+            command: PathBuf::new(),
+            args: Vec::new(),
+            working_directory: None,
+            env: BTreeMap::new(),
+            required: true,
+            extensions: Vec::new(),
+            config_files: Vec::new(),
+            parser: DiagnosticParser::Generic,
+            timeout_seconds: None,
+            max_output_bytes: None,
+            depends_on: Vec::new(),
+            inputs: Vec::new(),
+            cache: None,
+            enabled: true,
+            file_mode: None,
+            format_check_args: None,
+            format_args: None,
+            fix_args: None,
+            install_hint: None,
+        }
+    }
 }
 
 impl TaskConfig {
@@ -242,6 +329,15 @@ impl TaskConfig {
     pub fn cacheable(&self) -> bool {
         !self.inputs.is_empty() && self.cache != Some(false)
     }
+
+    /// Whether `quality format` or `quality fix` can run this task.
+    pub fn supports_format_or_fix(&self) -> bool {
+        self.format_args.is_some() || self.fix_args.is_some()
+    }
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Version-controlled behavior for one Git hook event.
@@ -302,9 +398,52 @@ impl Config {
                 config.version
             );
         }
+        config.absorb_legacy_custom()?;
         config.link_artifacts()?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// Loads each Quality 4 `custom` adapter as the task that runs the same command, so a
+    /// repository keeps working until `quality migrate --write` rewrites quality.yml.
+    pub(crate) fn absorb_legacy_custom(&mut self) -> Result<()> {
+        self.validate_legacy_custom()?;
+        for (id, tool) in std::mem::take(&mut self.legacy_custom) {
+            self.tasks.insert(id.clone(), tool.into_task());
+            self.migrated_custom.push(id);
+        }
+        Ok(())
+    }
+
+    /// The Quality 4 rules for `custom`, with their original messages.
+    fn validate_legacy_custom(&self) -> Result<()> {
+        let supported: Vec<_> = crate::tools::catalog()
+            .into_iter()
+            .map(|tool| tool.id)
+            .collect();
+        for (id, tool) in &self.legacy_custom {
+            if supported.contains(&id.as_str()) {
+                anyhow::bail!(
+                    "custom tool `{id}` conflicts with a built-in tool; configure the built-in under `tools` instead"
+                );
+            }
+            if self.tasks.contains_key(id) {
+                anyhow::bail!(
+                    "task `{id}` has the same ID as the custom tool `custom.{id}`; rename one of them, then run `quality migrate --write` to move `custom` into `tasks`"
+                );
+            }
+            validate_custom_id(id, "custom tool")?;
+            if tool.command.as_os_str().is_empty() {
+                anyhow::bail!("custom tool `{id}` must define a non-empty command");
+            }
+            if let Some(directory) = &tool.working_directory {
+                validate_working_directory(id, directory)?;
+            }
+            validate_extensions(id, "custom tool", &tool.extensions)?;
+            validate_timeout(id, tool.timeout_seconds)?;
+            validate_max_output_bytes(id, tool.max_output_bytes)?;
+        }
+        Ok(())
     }
 
     /// Deserializes quality.yml text without validating it. A `uses` preset fills in the
@@ -375,7 +514,7 @@ impl Config {
             .into_iter()
             .map(|tool| tool.id.to_owned())
             .chain(self.tasks.keys().cloned())
-            .chain(self.custom_tools.keys().cloned())
+            .chain(self.legacy_custom.keys().cloned())
             .collect();
         for id in ids {
             if supported.contains(id) {
@@ -428,12 +567,8 @@ impl Config {
             }
             validate_timeout(id, tool.timeout_seconds)?;
         }
+        self.validate_legacy_custom()?;
         for (id, task) in &self.tasks {
-            if self.custom_tools.contains_key(id) {
-                anyhow::bail!(
-                    "task `{id}` has the same ID as the custom tool `custom.{id}`; rename one of them"
-                );
-            }
             // A disabled built-in never runs, so its ID is free for a task that replaces it.
             if supported.contains(&id.as_str())
                 && self.tools.get(id).and_then(|tool| tool.enabled) != Some(false)
@@ -486,23 +621,6 @@ impl Config {
         }
         if let Some(deploy) = &self.deploy {
             deploy.validate()?;
-        }
-        for (id, tool) in &self.custom_tools {
-            if supported.contains(&id.as_str()) {
-                anyhow::bail!(
-                    "custom tool `{id}` conflicts with a built-in tool; configure the built-in under `tools` instead"
-                );
-            }
-            validate_custom_id(id, "custom tool")?;
-            if tool.command.as_os_str().is_empty() {
-                anyhow::bail!("custom tool `{id}` must define a non-empty command");
-            }
-            if let Some(directory) = &tool.working_directory {
-                validate_working_directory(id, directory)?;
-            }
-            validate_extensions(id, "custom tool", &tool.extensions)?;
-            validate_timeout(id, tool.timeout_seconds)?;
-            validate_max_output_bytes(id, tool.max_output_bytes)?;
         }
         for (event, hook) in &self.hooks {
             validate_hook_event(event)?;
@@ -835,7 +953,7 @@ pub fn merge_preset_text_with_gate(
         "# yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json\n\
          # cspell:ignore actionlint clippy detekt knip ktlint swiftformat swiftlint\n\
          # quality.yml — one code-quality workflow for this repository\n\
-         # Preset-managed tools are merged with repository-owned tasks, hooks, and custom adapters.\n",
+         # Preset-managed tools are merged with repository-owned tasks and hooks.\n",
     );
     text.push_str(&format!(
         "# Generated from the `{profile}` preset; rerun `quality preset update` to refresh it.\n"
@@ -970,6 +1088,7 @@ fn detect_repository_check(project: &Project, gate: GateProfile) -> Option<TaskC
         depends_on: Vec::new(),
         inputs: Vec::new(),
         cache: None,
+        ..TaskConfig::default()
     })
 }
 
@@ -1048,6 +1167,7 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
         depends_on: Vec::new(),
         inputs: Vec::new(),
         cache: None,
+        ..TaskConfig::default()
     })
 }
 
@@ -1059,12 +1179,15 @@ fn tasks_run_pawl(project: &Project, tasks: &BTreeMap<String, TaskConfig>) -> bo
         .and_then(|manifest| manifest.get("scripts")?.as_object().cloned())
         .unwrap_or_default();
     let runs_pawl = |command: &str| crate::tools::command_mentions(command, "pawl");
-    tasks.values().filter(|task| task.required).any(|task| {
-        let command = std::iter::once(task.command.to_string_lossy().into_owned())
-            .chain(task.args.iter().cloned())
-            .collect::<Vec<_>>()
-            .join(" ");
-        task.parser == DiagnosticParser::PawlJson
+    tasks
+        .values()
+        .filter(|task| task.required && task.enabled)
+        .any(|task| {
+            let command = std::iter::once(task.command.to_string_lossy().into_owned())
+                .chain(task.args.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            task.parser == DiagnosticParser::PawlJson
             || runs_pawl(&command)
             // Another directory has its own scripts.
             || task.working_directory.is_none()
@@ -1072,7 +1195,7 @@ fn tasks_run_pawl(project: &Project, tasks: &BTreeMap<String, TaskConfig>) -> bo
                     command_invokes_script(&command, script)
                         && script_reaches(&scripts, script, runs_pawl)
                 })
-    })
+        })
 }
 
 fn pawl_task(manager: &str) -> TaskConfig {
@@ -1103,6 +1226,7 @@ fn pawl_task(manager: &str) -> TaskConfig {
         depends_on: Vec::new(),
         inputs: Vec::new(),
         cache: None,
+        ..TaskConfig::default()
     }
 }
 
@@ -1633,6 +1757,110 @@ hooks:
                 "{error:#}"
             );
         }
+    }
+
+    #[test]
+    fn legacy_custom_adapters_load_as_file_scoped_tasks() {
+        let text = "version: 1\ncustom:\n  acme:\n    name: ACME\n    command: ./acme\n    enabled: false\n    required: false\n    extensions: [acme]\n    config_files: [acme.toml]\n    parser: github-annotations\n    check_args: [scan]\n    format_check_args: [verify]\n    format_args: [format]\n    fix_args: [fix]\n    install_hint: Install ACME.\n    timeout_seconds: 30\n    max_output_bytes: 100\n";
+        let config = Config::from_text(text, Path::new("quality.yml")).unwrap();
+        assert!(config.legacy_custom.is_empty());
+        assert_eq!(config.migrated_custom, ["acme"]);
+        let expected: TaskConfig = yaml_serde::from_str(
+            "name: ACME\ncommand: ./acme\nenabled: false\nrequired: false\nextensions: [acme]\nconfig_files: [acme.toml]\nparser: github-annotations\nargs: [scan]\nfile_mode: append\nformat_check_args: [verify]\nformat_args: [format]\nfix_args: [fix]\ninstall_hint: Install ACME.\ntimeout_seconds: 30\nmax_output_bytes: 100\n",
+        )
+        .unwrap();
+        assert_eq!(config.tasks["acme"], expected);
+        // The loaded configuration writes the Quality 5 form.
+        let yaml = config.to_yaml().unwrap();
+        assert!(
+            !yaml.contains("custom") && yaml.contains("file_mode: append"),
+            "{yaml}"
+        );
+
+        let project = "version: 1\ncustom:\n  scan:\n    command: scan\n    file_mode: project\n";
+        let config = Config::from_text(project, Path::new("quality.yml")).unwrap();
+        assert_eq!(config.tasks["scan"].file_mode, Some(FileMode::Project));
+        assert!(config.tasks["scan"].enabled);
+
+        for (text, message) in [
+            (
+                "version: 1\ncustom:\n  swiftlint:\n    command: x\n",
+                "conflicts with a built-in",
+            ),
+            (
+                "version: 1\ntasks:\n  scan:\n    command: x\ncustom:\n  scan:\n    command: y\n",
+                "quality migrate --write",
+            ),
+            (
+                "version: 1\ncustom:\n  scan:\n    command: ''\n",
+                "custom tool `scan` must define a non-empty command",
+            ),
+        ] {
+            let error = Config::from_text(text, Path::new("quality.yml")).unwrap_err();
+            assert!(format!("{error:#}").contains(message), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn task_defaults_serialize_as_before() {
+        let task: TaskConfig = yaml_serde::from_str("command: make\n").unwrap();
+        assert_eq!(
+            task,
+            TaskConfig {
+                command: PathBuf::from("make"),
+                ..TaskConfig::default()
+            }
+        );
+        assert_eq!(
+            yaml_serde::to_string(&task).unwrap(),
+            "command: make\nrequired: true\nparser: generic\n"
+        );
+        let disabled: TaskConfig = yaml_serde::from_str("command: make\nenabled: false\n").unwrap();
+        assert!(
+            yaml_serde::to_string(&disabled)
+                .unwrap()
+                .contains("enabled: false")
+        );
+        assert!(!task.supports_format_or_fix());
+    }
+
+    #[test]
+    fn published_schema_describes_every_task_field() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../apps/site/public/quality.schema.json"
+        ))
+        .unwrap();
+        let properties = schema["$defs"]["task"]["properties"].as_object().unwrap();
+        let task = TaskConfig {
+            name: Some(String::new()),
+            working_directory: Some(PathBuf::new()),
+            env: BTreeMap::from([(String::new(), String::new())]),
+            outputs: vec![String::new()],
+            requires_files: vec![String::new()],
+            args: vec![String::new()],
+            extensions: vec![String::new()],
+            config_files: vec![String::new()],
+            depends_on: vec![String::new()],
+            inputs: vec![String::new()],
+            timeout_seconds: Some(1),
+            max_output_bytes: Some(1),
+            cache: Some(true),
+            enabled: false,
+            file_mode: Some(FileMode::Append),
+            format_check_args: Some(Vec::new()),
+            format_args: Some(Vec::new()),
+            fix_args: Some(Vec::new()),
+            install_hint: Some(String::new()),
+            ..TaskConfig::default()
+        };
+        let value = serde_json::to_value(task).unwrap();
+        for field in value.as_object().unwrap().keys() {
+            assert!(
+                properties.contains_key(field),
+                "schema lacks tasks.*.{field}"
+            );
+        }
+        assert_eq!(schema["properties"]["custom"]["deprecated"], true);
     }
 
     #[test]

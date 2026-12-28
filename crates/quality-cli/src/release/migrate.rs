@@ -13,6 +13,7 @@ use super::{
     DEFAULT_CHANGES, Package, ReleaseConfig, ReleaseSettings, VERSION_PLACEHOLDER, VersionLocation,
     semver,
 };
+use crate::cli::CiOutputFormat;
 use crate::project::Project;
 
 const CARGO_VERSION: &str = r#"^version *= *"{version}"$"#;
@@ -32,7 +33,7 @@ struct Section {
     release: ReleaseSettings,
 }
 
-pub fn run(root: &Path, configured: bool, dry_run: bool) -> Result<()> {
+pub fn run(root: &Path, configured: bool, dry_run: bool, format: CiOutputFormat) -> Result<()> {
     if configured {
         anyhow::bail!("quality.yml already has a `release` section");
     }
@@ -40,13 +41,16 @@ pub fn run(root: &Path, configured: bool, dry_run: bool) -> Result<()> {
     if !dry_run && !config_path.is_file() {
         anyhow::bail!("create quality.yml first with `quality init`");
     }
+    let pretty = matches!(format, CiOutputFormat::Pretty);
     let changesets = read_changesets(root)?;
-    let (settings, notes) = propose(root, changesets.as_ref())?;
+    let (settings, mut notes) = propose(root, changesets.as_ref())?;
     settings.validate()?;
     let config = settings.resolve(root)?;
     let section = yaml_serde::to_string(&Section { release: settings })?;
     if dry_run {
-        print!("{section}");
+        if pretty {
+            print!("{section}");
+        }
     } else {
         let current =
             std::fs::read_to_string(&config_path).context("could not read quality.yml")?;
@@ -55,16 +59,25 @@ pub fn run(root: &Path, configured: bool, dry_run: bool) -> Result<()> {
         crate::config::Config::parse_yaml(&updated)
             .context("quality.yml cannot take a `release` section at its end")?;
         crate::atomic::write(&config_path, updated.as_bytes())?;
-        println!("Added `release` to quality.yml. Review it, then run `quality release status`.");
+        if pretty {
+            println!(
+                "Added `release` to quality.yml. Review it, then run `quality release status`."
+            );
+        }
+    }
+    if changesets.is_some() {
+        notes.push(format!(
+            "pending change files keep working. Remove {DEFAULT_CHANGES}/config.json, @changesets/cli, and its scripts and workflow once `quality release` replaces them."
+        ));
+    }
+    if !pretty {
+        return super::output::print(&super::output::InitReport::new(
+            &config, section, dry_run, notes,
+        ));
     }
     describe(&config);
     for note in notes {
         eprintln!("note: {note}");
-    }
-    if changesets.is_some() {
-        eprintln!(
-            "note: pending change files keep working. Remove {DEFAULT_CHANGES}/config.json, @changesets/cli, and its scripts and workflow once `quality release` replaces them."
-        );
     }
     Ok(())
 }

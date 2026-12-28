@@ -1497,7 +1497,11 @@ fn print_report(
     format: CiOutputFormat,
 ) -> Result<()> {
     if matches!(format, CiOutputFormat::Json) {
-        println!("{}", serde_json::to_string_pretty(report)?);
+        // The report is printed only after every step succeeded; failures exit with an error.
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&crate::output::Outcome::new(true, report))?
+        );
         return Ok(());
     }
     for package in &report.packages {

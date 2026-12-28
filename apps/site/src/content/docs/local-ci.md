@@ -184,8 +184,11 @@ Write a complete versioned report explicitly when another local tool needs the
 captured output:
 
 ```bash
-quality ci local --format json --report reports/local-ci.json
+quality ci local --json reports/local-ci.json
 ```
+
+`--json PATH` writes the report while the console keeps the format you chose.
+Quality 4 named this flag `--report`.
 
 Combined output retention defaults to 1 MiB per step and can be changed with
 `--max-output-bytes`. Explicit reports may contain anything printed by a check;

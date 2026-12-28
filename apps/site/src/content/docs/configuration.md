@@ -73,12 +73,42 @@ tasks:
     config_files: [package.json, tsconfig.json, pnpm-lock.yaml]
 ```
 
-Tasks run concurrently with built-in and custom adapters. Set
+Tasks run concurrently with built-in adapters. Set
 `working_directory` for a workspace-specific command. In changed-file mode,
 `extensions`, `config_files`, and `inputs` each give Quality a reason to select
 the task. A task with none of these filters stays selected on every run.
 
-Tasks and custom adapters also accept `timeout_seconds`. In noninteractive Unix
+Tasks also replace the Quality 4 `custom` section for external analyzers. Run
+`quality migrate --write` to convert existing entries. Besides `args` for
+`quality check`, a task accepts:
+
+- `enabled`: set to `false` to keep the task in `quality.yml` without running it.
+- `file_mode`: `project` runs the command as configured. `append`
+  adds the selected source paths to the arguments, so a changed-file run passes
+  only the files that changed. Both modes require a matching source extension when
+  `extensions` is set. Omit `file_mode` for a project task that also runs when
+  there are no matching files on a full check.
+- `format_args`: arguments for `quality format`. Without them, the task does not
+  format.
+- `format_check_args` supplies the arguments for `quality format --check`.
+- `fix_args` supplies the arguments for `quality fix`. When omitted, the task uses
+  `format_args` if available.
+
+```yaml
+tasks:
+  acme-lint:
+    name: ACME Lint
+    command: ./tools/acme-lint
+    args: [scan]
+    extensions: [swift, kt]
+    config_files: [.acme-lint.yml]
+    file_mode: append
+    format_args: [format]
+    fix_args: [fix]
+    parser: generic
+```
+
+Tasks also accept `timeout_seconds`. In noninteractive Unix
 runs, a timeout stops the analyzer and descendants in its isolated process group.
 On Windows, timeout cleanup stops the process tree. Deliberately detached
 processes are outside these boundaries. Unix analyzers that inherit terminal
@@ -88,7 +118,7 @@ an inherited pipe open. If tree cleanup fails, the report includes recovery
 guidance and the check remains failed.
 
 Each analyzer keeps at most `--max-output-bytes` of output, 1 MiB by default. A
-structured report cut short cannot be parsed, so a task or custom adapter whose
+structured report cut short cannot be parsed, so a task whose
 report grows with the repository can set `max_output_bytes` to the bytes it
 needs. Quality keeps the larger of that and `--max-output-bytes`. The setting
 needs Quality 4.1 or later. As a guide, `santi-og audit --json` prints about 1 to
@@ -262,6 +292,7 @@ split or relax the order of a gate that `init` already split:
 
 ```sh
 quality tasks import --dry-run          # print the plan and the resulting tasks
+quality tasks import --dry-run --format json # the same plan as JSON
 quality tasks import verify             # write quality.yml
 quality tasks import verify --independent-known
 quality tasks import verify --independent docs,spell
@@ -570,10 +601,15 @@ prepare its outputs first. Formatting and fixes do not start build tasks.
 
 ## Control diagnostics and worker counts
 
-`quality check --strict --require-checks` fails for visible warnings, hints,
-missing analyzers, skipped checks and truncated output, including findings from
-a successful process. The summary separates baselined findings from unchanged
-tasks. Use a structured parser for tools that otherwise print prose.
+`check`, `format` and `fix` show and fail on warnings and errors by default:
+`--report-level` and `--fail-level` both default to `warning`. A diagnostic at or
+above `--fail-level` fails the run even when its analyzer exits successfully.
+Set `--fail-level error` to show warnings without failing on them.
+
+`quality check --strict --require-checks` also includes information
+diagnostics, and fails for visible warnings, hints, missing analyzers, skipped
+checks and truncated output. The summary separates baselined findings from
+unchanged tasks. Use a structured parser for tools that otherwise print prose.
 
 Quality 5 shares worker slots between concurrent checks and other Quality
 runs on the same machine. The default budget comes from available processors.

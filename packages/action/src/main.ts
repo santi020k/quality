@@ -10,15 +10,28 @@ import {
   cacheToolName,
   checkArguments,
   checksumFromFile,
+  parseSarifReport,
   releaseBaseUrl,
   releaseRepository,
   releaseTarget,
-  releaseVersion,
   resolveProjectPath,
+  resolveReleaseVersion,
+  sarifOption,
   sha256,
   summarizeSarifReport,
   verifyBinaryVersion,
 } from "./lib.js";
+
+/** The version file's bytes, or `undefined` when it does not exist. */
+async function readVersionFile(file: string): Promise<Uint8Array | undefined> {
+  try {
+    return await readFile(file);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    const detail = error instanceof Error ? `: ${error.message}` : "";
+    throw new Error(`could not read the Quality version file ${file}${detail}`, { cause: error });
+  }
+}
 
 async function verifyInstalledVersion(binary: string, requested: string): Promise<void> {
   const result = await exec.getExecOutput(binary, ["--version"], {
@@ -37,7 +50,7 @@ async function installQuality(version: string): Promise<string> {
   const binaryName = windows ? "quality.exe" : "quality";
   // tool-cache normalizes away SemVer build metadata, which can alias distinct
   // immutable release tags. Install these exact versions without that cache.
-  const cacheVersion = version === "latest" || version.includes("+") ? "" : version;
+  const cacheVersion = version.includes("+") ? "" : version;
 
   const repository = releaseRepository(process.env.GITHUB_ACTION_REPOSITORY, process.env.QUALITY_ACTION_REPOSITORY);
   const resolvedBaseUrl = releaseBaseUrl(repository, process.env.QUALITY_RELEASE_BASE_URL);
@@ -50,9 +63,8 @@ async function installQuality(version: string): Promise<string> {
     return binary;
   }
 
-  const release = version === "latest" ? "releases/latest/download" : `releases/download/${version}`;
   const asset = `quality-${target}.${windows ? "zip" : "tar.gz"}`;
-  const base = `${resolvedBaseUrl}/${release}`;
+  const base = `${resolvedBaseUrl}/releases/download/${version}`;
 
   core.info(`Installing quality ${version} for ${target}`);
   const archive = await cache.downloadTool(`${base}/${asset}`);
@@ -74,9 +86,17 @@ async function run(): Promise<void> {
   const started = Date.now();
   let temporaryReportDirectory: string | undefined;
   try {
-    const version = releaseVersion(core.getInput("version"), actionPackage.version);
     const workspace = process.env.GITHUB_WORKSPACE ?? process.cwd();
     const workingDirectory = resolveProjectPath(workspace, core.getInput("working-directory", { required: true }));
+    const version = await resolveReleaseVersion(
+      {
+        version: core.getInput("version"),
+        versionFile: core.getInput("version-file"),
+        workingDirectory,
+        actionVersion: actionPackage.version,
+      },
+      readVersionFile,
+    );
     const explicitBase = core.getInput("base");
     const pullRequestBase = process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "";
     const base = explicitBase || pullRequestBase;
@@ -118,6 +138,7 @@ async function run(): Promise<void> {
       timeoutSeconds: core.getInput("timeout-seconds"),
       maxOutputBytes: core.getInput("max-output-bytes"),
       noCache: core.getBooleanInput("no-cache"),
+      sarifFlag: sarifOption(version),
     });
     const binary = await installQuality(version);
     const result = await exec.getExecOutput(binary, args, {
@@ -142,8 +163,7 @@ async function run(): Promise<void> {
       return;
     }
 
-    const report: unknown = JSON.parse(await readFile(sarif, "utf8"));
-    const summary = summarizeSarifReport(report);
+    const summary = summarizeSarifReport(parseSarifReport(await readFile(sarif, "utf8")));
     if (sarifInput) core.setOutput("sarif", sarif);
     core.setOutput("findings", summary.findings);
     core.setOutput("tools", summary.tools);

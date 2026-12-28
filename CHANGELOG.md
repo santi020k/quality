@@ -7,6 +7,22 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 ### Major Changes
 
+- Checks now fail on parsed diagnostics at or above the failure threshold even if the
+  analyzer exits successfully. Both thresholds default to `warning`. Set
+  `--fail-level error` to allow warnings or use `--strict` to include informational findings.
+
+- Replace `--report` with `--sarif` for check, format and fix, or `--json` for local CI.
+  Use `quality doctor --format json` for environment reports. The Action rejects malformed
+  SARIF. Versioned JSON reports expose an `ok` outcome alongside command-specific fields.
+
+- Run `quality migrate` to preview the upgrade and `quality migrate --write` to move
+  `custom` analyzers into `tasks`. Review the resulting `quality.yml` before committing.
+  See [the migration guide](docs/migrate.md) for workflow and script updates.
+
+- Use `version` and `version-file` for Quality in workflows. The root Action reads the
+  project's `.quality-version` unless you supply an exact release. Without a project pin,
+  it uses the Action's release. Replace `latest` with a pin.
+
 - Deploy targets with check.revision_url must declare revision_file or explicitly set external_revision: true when the platform supplies the marker. Run quality deploy migrate to preview shell marker conversions and add --write to apply them.
 
 - Incremental CI no longer reads `INCREMENTAL_CI_FULL`. Pass `--full` to `plan` or set the Action's
@@ -37,8 +53,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
   `05.0.0-rc.01` to `5.0.0-rc.1`. Oversized major, minor, or patch numbers now produce
   an error instead of being skipped during comparison. The `setup-quality` and `check-pr-title`
   Actions enforce these limits and reject a `v` prefix in the file. Their explicit `version`
-  and `quality-version` inputs still accept tags such as `v5.0.0`. The reusable pnpm workflow
-  requires a valid tag with the `v` prefix when you set `quality-version`.
+  inputs accept tags such as `v5.0.0`.
 
 - Incremental CI rejects job, lane, step and matrix keys that differ from a sibling only by case,
   such as `Lint` and `lint`. GitHub Actions treats them as the same output or expression key. `plan`

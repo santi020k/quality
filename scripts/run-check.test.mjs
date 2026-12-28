@@ -25,9 +25,9 @@ process.exitCode = 7;
     { report: "", extra: [], expected: [] },
     { report: "", extra: [], expected: ["--fail-fast"], failFast: "true" },
     { report: "", extra: ["--fail-fast"], expected: ["--fail-fast"], failFast: "true" },
-    { report: destination, extra: [], expected: ["--report", destination] },
-    { report: destination, extra: ["--report", "explicit.sarif"], expected: ["--report", "explicit.sarif"] },
-    { report: destination, extra: ["--report=explicit.sarif"], expected: ["--report=explicit.sarif"] },
+    { report: destination, extra: [], expected: ["--sarif", destination] },
+    { report: destination, extra: ["--sarif", "explicit.sarif"], expected: ["--sarif", "explicit.sarif"] },
+    { report: destination, extra: ["--sarif=explicit.sarif"], expected: ["--sarif=explicit.sarif"] },
   ]) {
     const args = ["--only", "pawl", "--format", "json"];
     const result = spawnSync(process.execPath, [script, ...args, ...extra], {

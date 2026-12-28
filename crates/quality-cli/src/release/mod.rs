@@ -11,6 +11,7 @@ mod fragments;
 mod github;
 mod location;
 mod migrate;
+mod output;
 mod plan;
 mod prompt;
 mod semver;
@@ -610,7 +611,11 @@ fn check(
 
 fn print_check(report: &CheckReport, format: CiOutputFormat) -> Result<()> {
     match format {
-        CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(report)?),
+        // `ok` repeats `passed`, which stays for existing readers.
+        CiOutputFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&crate::output::Outcome::new(report.passed, report))?
+        ),
         CiOutputFormat::Pretty => {
             for package in &report.packages {
                 println!(
@@ -637,13 +642,34 @@ fn print_check(report: &CheckReport, format: CiOutputFormat) -> Result<()> {
 }
 
 /// Copies each package's version into its `sync` entries.
-fn sync(root: &Path, config: &ReleaseConfig, check_only: bool) -> Result<bool> {
+fn sync(
+    root: &Path,
+    config: &ReleaseConfig,
+    check_only: bool,
+    format: CiOutputFormat,
+) -> Result<bool> {
     let mut files = Files::new(root);
     for (name, package) in &config.packages {
         let version = package.version(&mut files)?;
         Version::parse(&version)
             .with_context(|| format!("package `{name}` in {}", package.version.file.display()))?;
         sync_package(&mut files, package, &version)?;
+    }
+    if matches!(format, CiOutputFormat::Json) {
+        let changed: Vec<String> = files.changed().into_iter().map(output::portable).collect();
+        let ok = !check_only || changed.is_empty();
+        let updated = !check_only && !changed.is_empty();
+        if updated {
+            files.save()?;
+        }
+        output::print(&output::SyncReport {
+            schema_version: REPORT_SCHEMA_VERSION,
+            ok,
+            check: check_only,
+            files: changed,
+            updated,
+        })?;
+        return Ok(ok);
     }
     let changed = files.changed();
     if changed.is_empty() {
@@ -693,6 +719,8 @@ fn pending(
 #[derive(Serialize)]
 struct StatusReport<'a> {
     schema_version: u8,
+    /// False when work since `--since` has no change file; the command then exits with status 1.
+    ok: bool,
     changes: Vec<&'a Path>,
     releases: Vec<PlannedRelease<'a>>,
     /// Versions that the work since `--since` already prepared.
@@ -743,6 +771,7 @@ fn print_status(
         StatusFormat::Json => {
             let report = StatusReport {
                 schema_version: REPORT_SCHEMA_VERSION,
+                ok: since.missing.is_empty(),
                 changes: changes.iter().map(|change| change.file.as_path()).collect(),
                 releases: releases
                     .iter()
@@ -1145,13 +1174,35 @@ fn render_notes(release: &Release, changes: &[Change], links: &[Option<String>])
     sections.join("\n\n")
 }
 
-/// Applies the pending changes and returns what was released.
+/// What `quality release version` did, or would do in a dry run.
+struct Versioned {
+    changes: Vec<Change>,
+    releases: Vec<Release>,
+    /// Files that were updated, or would be.
+    files: Vec<PathBuf>,
+    /// Change files that were removed, or would be.
+    removed: Vec<PathBuf>,
+}
+
+/// Applies the pending changes, prints the result, and returns what was released.
 fn version(
     root: &Path,
     config: &ReleaseConfig,
     prerelease: Option<&str>,
     dry_run: bool,
 ) -> Result<Vec<Release>> {
+    apply_version(root, config, prerelease, dry_run, true).map(|versioned| versioned.releases)
+}
+
+/// Applies the pending changes. `pretty` prints the progress for a person; without it,
+/// nothing but the steps' own output, which goes to standard error, is printed.
+fn apply_version(
+    root: &Path,
+    config: &ReleaseConfig,
+    prerelease: Option<&str>,
+    dry_run: bool,
+    pretty: bool,
+) -> Result<Versioned> {
     if let Some(channel) = prerelease {
         Version::parse(&format!("0.0.0-{channel}.0"))
             .ok()
@@ -1210,38 +1261,67 @@ fn version(
         }
     }
 
-    print_status(
-        config,
-        &changes,
-        &releases,
-        &Since::default(),
-        StatusFormat::Pretty,
-    )?;
+    if pretty {
+        print_status(
+            config,
+            &changes,
+            &releases,
+            &Since::default(),
+            StatusFormat::Pretty,
+        )?;
+    }
+    let changed: Vec<PathBuf> = files.changed().into_iter().map(Path::to_path_buf).collect();
+    // A prerelease keeps its change files for the stable version.
+    let removed: Vec<PathBuf> = if prerelease.is_none() {
+        changes.iter().map(|change| change.file.clone()).collect()
+    } else {
+        Vec::new()
+    };
     if dry_run {
-        for path in files.changed() {
-            println!("Would update {}", path.display());
+        if pretty {
+            for path in &changed {
+                println!("Would update {}", path.display());
+            }
         }
-        return Ok(releases);
+        return Ok(Versioned {
+            changes,
+            releases,
+            files: changed,
+            removed,
+        });
     }
     files.save()?;
-    for path in files.changed() {
-        println!("Updated {}", path.display());
-    }
-    if prerelease.is_none() {
-        for change in &changes {
-            std::fs::remove_file(root.join(&change.file))
-                .with_context(|| format!("could not remove {}", change.file.display()))?;
+    if pretty {
+        for path in &changed {
+            println!("Updated {}", path.display());
         }
+    }
+    for file in &removed {
+        std::fs::remove_file(root.join(file))
+            .with_context(|| format!("could not remove {}", file.display()))?;
     }
     if !releases.is_empty() {
         for step in &config.after_version {
             step.run(root)?;
         }
     }
-    Ok(releases)
+    Ok(Versioned {
+        changes,
+        releases,
+        files: changed,
+        removed,
+    })
 }
 
-fn notes(root: &Path, config: &ReleaseConfig, package: Option<&str>) -> Result<String> {
+/// The release notes of the current version, and what they describe.
+struct Notes {
+    /// The packages that the notes describe, in name order.
+    packages: Vec<String>,
+    version: String,
+    text: String,
+}
+
+fn notes(root: &Path, config: &ReleaseConfig, package: Option<&str>) -> Result<Notes> {
     let mut files = Files::new(root);
     if package.is_none() {
         // One tag for every package is one release, with one text.
@@ -1253,12 +1333,22 @@ fn notes(root: &Path, config: &ReleaseConfig, package: Option<&str>) -> Result<S
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect();
-            return config.release_notes(&mut files, &names, &version);
+            let text = config.release_notes(&mut files, &names, &version)?;
+            return Ok(Notes {
+                packages: names.into_iter().map(str::to_owned).collect(),
+                version,
+                text,
+            });
         }
     }
-    let (_, package) = config.select(package)?;
+    let (name, package) = config.select(package)?;
     let version = package.version(&mut files)?;
-    package.notes(&mut files, &version)
+    let text = package.notes(&mut files, &version)?;
+    Ok(Notes {
+        packages: vec![name.to_owned()],
+        version,
+        text,
+    })
 }
 
 /// Returns whether the command succeeded; a failed check is not an error.
@@ -1273,8 +1363,8 @@ pub fn run(
     if let ReleaseCommand::Doctor(args) = command {
         return crate::readiness_cli::report(root, args, true);
     }
-    if let ReleaseCommand::Init { dry_run } = command {
-        migrate::run(root, settings.is_some(), dry_run)?;
+    if let ReleaseCommand::Init { dry_run, format } = command {
+        migrate::run(root, settings.is_some(), dry_run, format)?;
         return Ok(true);
     }
     let config = &settings
@@ -1315,8 +1405,29 @@ pub fn run(
         ReleaseCommand::Version {
             prerelease,
             dry_run,
+            format,
         } => {
-            version(root, config, prerelease.as_deref(), dry_run)?;
+            let pretty = matches!(format, CiOutputFormat::Pretty);
+            let versioned = apply_version(root, config, prerelease.as_deref(), dry_run, pretty)?;
+            if !pretty {
+                output::print(&output::VersionReport {
+                    schema_version: REPORT_SCHEMA_VERSION,
+                    ok: true,
+                    dry_run,
+                    prerelease: prerelease.as_deref(),
+                    releases: output::planned(config, &versioned.changes, &versioned.releases),
+                    files: versioned
+                        .files
+                        .iter()
+                        .map(|path| output::portable(path))
+                        .collect(),
+                    removed_changes: versioned
+                        .removed
+                        .iter()
+                        .map(|path| output::portable(path))
+                        .collect(),
+                })?;
+            }
             Ok(true)
         }
         ReleaseCommand::Check {
@@ -1329,12 +1440,27 @@ pub fn run(
             print_check(&report, format)?;
             Ok(report.passed)
         }
-        ReleaseCommand::Sync { check } => sync(root, config, check),
-        ReleaseCommand::Notes { package, output } => {
+        ReleaseCommand::Sync { check, format } => sync(root, config, check, format),
+        ReleaseCommand::Notes {
+            package,
+            output: path,
+            format,
+        } => {
             let notes = notes(root, config, package.as_deref())?;
-            match output {
-                Some(path) => crate::atomic::write(&root.join(path), notes.as_bytes())?,
-                None => print!("{notes}"),
+            if let Some(path) = &path {
+                crate::atomic::write(&root.join(path), notes.text.as_bytes())?;
+            }
+            match format {
+                CiOutputFormat::Json => output::print(&output::NotesReport {
+                    schema_version: REPORT_SCHEMA_VERSION,
+                    ok: true,
+                    packages: &notes.packages,
+                    version: &notes.version,
+                    notes: &notes.text,
+                    output: path.as_deref().map(output::portable),
+                })?,
+                CiOutputFormat::Pretty if path.is_none() => print!("{}", notes.text),
+                CiOutputFormat::Pretty => {}
             }
             Ok(true)
         }

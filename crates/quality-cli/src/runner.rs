@@ -438,30 +438,11 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
                 .collect()
         })
         .collect();
-    entries.extend(config.tasks.iter().map(|(id, task_config)| {
-        let invocation = tools::task_invocation(id, task_config, project, Operation::Check, None)
-            .expect("check tasks always create an invocation");
-        let available = command_available(&invocation.working_directory, Some(&invocation.command));
-        DoctorEntry {
-            tool: invocation.id,
-            name: invocation.name,
-            detected: true,
-            enabled: true,
-            check_enabled: true,
-            format_or_fix_available: false,
-            available,
-            required: task_config.required,
-            command: invocation.command.display().to_string(),
-            working_directory: invocation.working_directory.display().to_string(),
-            guidance: (!available && task_config.required).then_some(invocation.install_hint),
-        }
-    }));
-    entries.extend(config.custom_tools.iter().map(|(id, tool_config)| {
-        let detected = tools::external_detects(project, tool_config);
+    entries.extend(config.tasks.iter().map(|(id, tool_config)| {
+        let detected = tools::task_detects(project, tool_config);
         let enabled = tool_config.enabled && detected;
         let required = tool_config.required;
-        let invocation =
-            tools::external_invocation(id, tool_config, project, Operation::Check, None);
+        let invocation = tools::task_invocation(id, tool_config, project, Operation::Check, None);
         let command = invocation
             .as_ref()
             .map(|value| value.command.display().to_string())
@@ -480,7 +461,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
             detected,
             enabled,
             check_enabled: enabled,
-            format_or_fix_available: false,
+            format_or_fix_available: enabled && tool_config.supports_format_or_fix(),
             available,
             required,
             command,
@@ -524,21 +505,38 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
 }
 
 fn enforce_strict_result(result: &mut ToolResult) {
+    enforce_complete_result(result);
+    enforce_fail_level(result, Severity::Info);
+}
+
+/// `--strict` also fails a missing analyzer and a pass whose output was cut short.
+/// Neither can be settled by a baseline, so this applies before or after one.
+fn enforce_complete_result(result: &mut ToolResult) {
     if matches!(result.status, Status::Missing) {
         result
             .guidance
             .get_or_insert_with(|| "Install this analyzer for a strict check.".to_owned());
-    } else if matches!(result.status, Status::Passed)
-        && (result.output_truncated || !result.diagnostics.is_empty())
-    {
+    } else if matches!(result.status, Status::Passed) && result.output_truncated {
         result.status = Status::Failed;
-        result.failure_kind = Some(if result.output_truncated {
-            FailureKind::Toolchain
-        } else {
-            FailureKind::Code
-        });
+        result.failure_kind = Some(FailureKind::Toolchain);
         result.baseline_safe = false;
     }
+}
+
+/// Fails a pass that reported diagnostics at or above `level`, whatever its exit
+/// status. The findings stay baseline-safe, so a baseline can still suppress them.
+/// Returns whether the result was promoted.
+fn enforce_fail_level(result: &mut ToolResult, level: Severity) -> bool {
+    let promote = matches!(result.status, Status::Passed)
+        && result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| level.includes(&diagnostic.severity));
+    if promote {
+        result.status = Status::Failed;
+        result.failure_kind = Some(FailureKind::Code);
+    }
+    promote
 }
 
 /// How a failure affects the rest of a run.
@@ -546,8 +544,12 @@ fn enforce_strict_result(result: &mut ToolResult) {
 pub struct FailurePolicy<'a> {
     /// Stop starting tasks after a failure at this level (`--fail-fast`).
     pub stop_at: Option<Severity>,
-    /// Promote diagnostics before scheduling dependents when no baseline can suppress them.
-    pub strict_diagnostics: bool,
+    /// Fail a task, and hold back its dependents, when it reports diagnostics at
+    /// or above this level, even after a successful exit. `None` keeps the exit
+    /// status as the only verdict, as fixes and formatting need.
+    pub fail_level: Option<Severity>,
+    /// Fail missing analyzers and truncated passes before scheduling dependents (`--strict`).
+    pub strict_results: bool,
     /// Failures that still count as passed for the tasks that depend on them.
     pub settles: &'a dyn Fn(&ToolResult) -> bool,
 }
@@ -557,7 +559,8 @@ impl FailurePolicy<'static> {
     pub fn strict(stop_at: Option<Severity>) -> Self {
         Self {
             stop_at,
-            strict_diagnostics: false,
+            fail_level: None,
+            strict_results: false,
             settles: &passes_only,
         }
     }
@@ -620,6 +623,7 @@ pub fn execute(
             .iter()
             .filter(|(id, task)| {
                 !task.inputs.is_empty()
+                    && tools::task_active(project, task)
                     && selection.includes(id)
                     && !invocations.iter().any(|invocation| &invocation.id == *id)
             })
@@ -741,8 +745,9 @@ pub(crate) fn run_invocations(
     let allocation = Arc::new(allocation);
     let FailurePolicy {
         stop_at,
+        fail_level,
+        strict_results,
         settles,
-        strict_diagnostics,
     } = failures;
     let present: BTreeSet<String> = invocations.iter().map(|item| item.id.clone()).collect();
     let mut hits = cache
@@ -876,11 +881,7 @@ pub(crate) fn run_invocations(
             break;
         };
         running -= 1;
-        if strict_diagnostics {
-            enforce_strict_result(&mut result);
-        }
-        // Settled now, passed once the baseline applies.
-        let settled = matches!(result.status, Status::Failed) && settles(&result);
+        let settled = settle(&mut result, fail_level, strict_results, settles);
         if matches!(result.status, Status::Missing) {
             crate::progress::skipped(&result.tool);
         } else {
@@ -930,6 +931,41 @@ pub(crate) fn run_invocations(
     results.sort_by(|left, right| left.tool.cmp(&right.tool));
     skipped.sort_by(|left, right| left.tool.cmp(&right.tool));
     Execution { results, skipped }
+}
+
+/// Applies the failure policy to a finished result and returns whether its
+/// failure is settled: it still lets dependents run because the baseline,
+/// applied after the run, passes it.
+///
+/// A pass promoted only for its diagnostics fails for nothing else, so it
+/// settles when the baseline covers every diagnostic at or above the fail
+/// level. Those that stay below it do not fail the run after the baseline.
+fn settle(
+    result: &mut ToolResult,
+    fail_level: Option<Severity>,
+    strict_results: bool,
+    settles: &dyn Fn(&ToolResult) -> bool,
+) -> bool {
+    if strict_results {
+        enforce_complete_result(result);
+    }
+    let promoted = match fail_level {
+        Some(level) if enforce_fail_level(result, level) => Some(level),
+        _ => None,
+    };
+    if !matches!(result.status, Status::Failed) {
+        return false;
+    }
+    match promoted {
+        Some(level) => {
+            let mut failing = result.clone();
+            failing
+                .diagnostics
+                .retain(|diagnostic| level.includes(&diagnostic.severity));
+            settles(&failing)
+        }
+        None => settles(result),
+    }
 }
 
 /// Decides, before anything runs, which invocations are served from cache.
@@ -1159,6 +1195,7 @@ struct PlannedCheck<'a> {
 /// What `quality check --dry-run --format json` prints.
 #[derive(Serialize)]
 struct CheckPlanReport<'a> {
+    ok: bool,
     schema_version: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<&'a str>,
@@ -1202,6 +1239,7 @@ pub fn write_check_plan(
         }
     };
     let report = CheckPlanReport {
+        ok: true,
         schema_version: REPORT_SCHEMA_VERSION,
         base: changes.map(|changes| changes.base.as_str()),
         selected: selected.iter().map(|check| check.id.as_str()).collect(),
@@ -1400,7 +1438,8 @@ pub fn print_check_plan(
                 } else if invocation.args != candidate.args || invocation.env != candidate.env {
                     "Changed-file scope; arguments or environment restrict the input."
                 } else if config.tasks.get(&invocation.id).is_some_and(|task| {
-                    task.extensions.is_empty()
+                    task.file_mode.is_none()
+                        && task.extensions.is_empty()
                         && task.config_files.is_empty()
                         && task.inputs.is_empty()
                 }) {
@@ -1443,8 +1482,8 @@ pub fn print_check_plan(
                 println!("\nSKIP {}\n  Reason: {reason}", tool.id);
             }
         }
-        for (id, policy) in &config.custom_tools {
-            if !policy.enabled || !tools::external_detects(project, policy) {
+        for (id, policy) in &config.tasks {
+            if !policy.enabled || !tools::task_detects(project, policy) {
                 println!(
                     "\nSKIP {id}\n  Reason: {}",
                     if policy.enabled {
@@ -1486,9 +1525,6 @@ fn collect_invocations(
         .collect();
     invocations.extend(config.tasks.iter().filter_map(|(id, task_config)| {
         tools::task_invocation(id, task_config, project, operation, changes)
-    }));
-    invocations.extend(config.custom_tools.iter().filter_map(|(id, tool_config)| {
-        tools::external_invocation(id, tool_config, project, operation, changes)
     }));
     invocations.retain(|invocation| {
         let adapter = invocation.id.split('@').next().unwrap_or(&invocation.id);
@@ -2030,6 +2066,130 @@ mod tests {
         assert!(result.guidance.is_none(), "{:?}", result.guidance);
         thread::sleep(Duration::from_millis(1100));
         assert!(!root.join("leftover.txt").exists());
+    }
+
+    fn finding(severity: &str) -> Diagnostic {
+        Diagnostic {
+            tool: "lint".to_owned(),
+            path: Some("src/a.ts".to_owned()),
+            line: Some(1),
+            column: None,
+            severity: severity.to_owned(),
+            message: format!("{severity} finding"),
+            rule: Some("rule".to_owned()),
+        }
+    }
+
+    fn passed_with(severities: &[&str]) -> ToolResult {
+        ToolResult {
+            tool: "lint".to_owned(),
+            name: "Lint".to_owned(),
+            status: Status::Passed,
+            failure_kind: None,
+            duration_ms: 0,
+            command: "lint".to_owned(),
+            diagnostics: severities
+                .iter()
+                .map(|severity| finding(severity))
+                .collect(),
+            output: String::new(),
+            output_truncated: false,
+            guidance: None,
+            cached: false,
+            baseline_safe: true,
+            owns_baseline: false,
+            executed: true,
+        }
+    }
+
+    #[test]
+    fn findings_at_the_fail_level_fail_a_successful_exit() {
+        let mut result = passed_with(&["warning"]);
+        assert!(!settle(
+            &mut result,
+            Some(Severity::Warning),
+            false,
+            &passes_only
+        ));
+        assert!(matches!(result.status, Status::Failed));
+        assert!(matches!(result.failure_kind, Some(FailureKind::Code)));
+        // A baseline can still suppress them.
+        assert!(result.baseline_safe);
+        assert!(RunReport::result_failed_at(&result, Severity::Warning));
+
+        let mut result = passed_with(&["warning"]);
+        settle(&mut result, Some(Severity::Error), false, &passes_only);
+        assert!(matches!(result.status, Status::Passed));
+
+        let mut result = passed_with(&["info"]);
+        settle(&mut result, Some(Severity::Info), false, &passes_only);
+        assert!(matches!(result.status, Status::Failed));
+    }
+
+    #[test]
+    fn without_a_fail_level_the_exit_status_decides() {
+        let mut result = passed_with(&["error"]);
+        assert!(!settle(&mut result, None, false, &passes_only));
+        assert!(matches!(result.status, Status::Passed));
+    }
+
+    #[test]
+    fn a_promoted_pass_settles_on_its_findings_at_the_fail_level() {
+        // Stands in for a baseline that covers warnings only.
+        let covers_warnings = |result: &ToolResult| {
+            result
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity == "warning")
+        };
+        let mut result = passed_with(&["warning", "info"]);
+        assert!(settle(
+            &mut result,
+            Some(Severity::Warning),
+            false,
+            &covers_warnings
+        ));
+        assert!(matches!(result.status, Status::Failed));
+        // The settlement saw only the findings that fail the task.
+        assert_eq!(result.diagnostics.len(), 2);
+
+        let mut result = passed_with(&["warning", "error"]);
+        assert!(!settle(
+            &mut result,
+            Some(Severity::Warning),
+            false,
+            &covers_warnings
+        ));
+    }
+
+    #[test]
+    fn strict_results_fail_missing_analyzers_and_truncated_passes() {
+        let mut truncated = passed_with(&[]);
+        truncated.output_truncated = true;
+        assert!(!settle(
+            &mut truncated,
+            Some(Severity::Info),
+            true,
+            &passes_only
+        ));
+        assert!(matches!(truncated.status, Status::Failed));
+        assert!(matches!(
+            truncated.failure_kind,
+            Some(FailureKind::Toolchain)
+        ));
+        assert!(!truncated.baseline_safe);
+
+        let mut missing = passed_with(&[]);
+        missing.status = Status::Missing;
+        settle(&mut missing, Some(Severity::Info), true, &passes_only);
+        assert!(missing.guidance.is_some());
+        assert!(RunReport::result_failed_at(&missing, Severity::Error));
+
+        // Without `--strict`, neither fails the task.
+        let mut truncated = passed_with(&[]);
+        truncated.output_truncated = true;
+        settle(&mut truncated, Some(Severity::Info), false, &passes_only);
+        assert!(matches!(truncated.status, Status::Passed));
     }
 
     fn captured(bytes: &[u8]) -> CapturedOutput {

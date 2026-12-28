@@ -18,14 +18,105 @@ const semanticVersion = new RegExp(
   "u",
 );
 
-export function releaseVersion(input: string, actionVersion: string): string {
-  const requested = input || actionVersion;
-  if (requested === "latest") return requested;
-  const version = requested.startsWith("v") ? requested.slice(1) : requested;
-  if (!semanticVersion.test(version)) {
-    throw new Error("version must be an exact semantic version (with an optional v prefix), or latest");
+const u64Max = 18446744073709551615n;
+
+/** The file the root Action reads when neither input names another release. */
+export const defaultVersionFile = ".quality-version";
+
+/**
+ * The characters Rust's `str::trim` removes: Unicode `White_Space`. JavaScript's own `trim`
+ * differs by keeping U+0085 and removing U+FEFF, so it would accept pins the CLI refuses.
+ */
+const leadingWhitespace = /^\p{White_Space}+/u;
+const trailingWhitespace = /\p{White_Space}+$/u;
+
+type VersionProblem = "format" | "range";
+
+/** Why a version without a `v` prefix is not one exact Quality release, if it is not. */
+function versionProblem(version: string): VersionProblem | undefined {
+  if (!semanticVersion.test(version)) return "format";
+  // The CLI parses major, minor and patch as unsigned 64-bit integers.
+  const core = version.split(/[-+]/u, 1)[0] ?? "";
+  return core.split(".").every((number) => BigInt(number) <= u64Max) ? undefined : "range";
+}
+
+function versionError(subject: string, problem: VersionProblem, expectation: string): Error {
+  const reason =
+    problem === "range" ? `with major, minor and patch numbers no larger than ${u64Max.toString()}` : expectation;
+  return new Error(`${subject} must name one release ${reason}, such as 5.0.0 or 5.0.0-rc.1`);
+}
+
+/**
+ * Validates the `version` input: one exact release, which may keep one leading `v`. Returns the
+ * release tag. Quality 5 removed `latest`, because a moving release cannot be reproduced.
+ */
+export function explicitReleaseVersion(input: string): string {
+  if (input === "latest") {
+    throw new Error(
+      "version no longer accepts latest; name one exact release, such as 5.0.0, or remove the input to read .quality-version",
+    );
   }
+  const version = input.startsWith("v") ? input.slice(1) : input;
+  const problem = versionProblem(version);
+  if (problem) throw versionError("version", problem, "as an exact semantic version without leading zeros");
   return `v${version}`;
+}
+
+/**
+ * Reads a version file the way the CLI reads `.quality-version`: the bytes must be UTF-8, one
+ * leading byte order mark is removed, Rust's whitespace is trimmed from both ends, and the rest
+ * must be one release without a `v` prefix whose core numbers fit in 64 bits. Returns the tag.
+ */
+export function versionFromFile(bytes: Uint8Array, shown: string): string {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch (error) {
+    throw new Error(`${shown} is not UTF-8 text; write only the release, such as 5.0.0`, { cause: error });
+  }
+  const version = (text.startsWith("\uFEFF") ? text.slice(1) : text)
+    .replace(leadingWhitespace, "")
+    .replace(trailingWhitespace, "");
+  if (!version) throw new Error(`${shown} is empty; write a version such as 5.0.0`);
+  const problem = versionProblem(version);
+  if (problem) throw versionError(shown, problem, "without a v prefix or leading zeros");
+  return `v${version}`;
+}
+
+export interface ReleaseVersionInputs {
+  /** The `version` input. */
+  version: string;
+  /** The `version-file` input, relative to the working directory. */
+  versionFile: string;
+  /** The absolute working directory. */
+  workingDirectory: string;
+  /** This Action's own release, used only when the default version file is absent. */
+  actionVersion: string;
+}
+
+/**
+ * Chooses the release tag the root Action installs: an explicit `version`, else the version file
+ * relative to the working directory, else this Action's release. The last applies only when the
+ * default `.quality-version` is absent; a version file the workflow names must exist.
+ *
+ * `read` returns the file's bytes, or `undefined` when it does not exist.
+ */
+export async function resolveReleaseVersion(
+  inputs: ReleaseVersionInputs,
+  read: (file: string) => Promise<Uint8Array | undefined>,
+): Promise<string> {
+  if (inputs.version) return explicitReleaseVersion(inputs.version);
+  const versionFile = inputs.versionFile || defaultVersionFile;
+  const bytes = await read(path.resolve(inputs.workingDirectory, versionFile));
+  if (bytes) return versionFromFile(bytes, versionFile);
+  if (versionFile !== defaultVersionFile) {
+    throw new Error(
+      `${versionFile} does not exist; create it with the release, such as 5.0.0, or set the version input`,
+    );
+  }
+  const problem = versionProblem(inputs.actionVersion);
+  if (problem) throw new Error("this Action's own release version is not an exact release");
+  return `v${inputs.actionVersion}`;
 }
 
 export function verifyBinaryVersion(stdout: string, requested: string): string {
@@ -33,10 +124,19 @@ export function verifyBinaryVersion(stdout: string, requested: string): string {
   if (!version || !semanticVersion.test(version)) {
     throw new Error("installed quality binary did not report a valid version");
   }
-  if (requested !== "latest" && requested !== `v${version}`) {
+  if (requested !== `v${version}`) {
     throw new Error(`installed quality version ${version} does not match requested ${requested}`);
   }
   return version;
+}
+
+/**
+ * The `check` option that writes SARIF for a release tag. Quality 5 renamed `--report` to
+ * `--sarif`; an explicitly requested older release still receives the option it knows.
+ */
+export function sarifOption(tag: string): "--report" | "--sarif" {
+  const major = /^v?(0|[1-9][0-9]*)\./u.exec(tag)?.[1];
+  return major !== undefined && BigInt(major) < 5n ? "--report" : "--sarif";
 }
 
 export function releaseRepository(
@@ -100,6 +200,8 @@ export function checkArguments(inputs: {
   strict?: boolean;
   jobBudget?: string;
   noCache?: boolean;
+  /** The SARIF option the installed release accepts; `--sarif` unless it predates Quality 5. */
+  sarifFlag?: "--report" | "--sarif";
 }): string[] {
   const args = ["check", "--format", "github"];
   if (inputs.strict) args.push("--strict");
@@ -110,7 +212,7 @@ export function checkArguments(inputs: {
   if (inputs.jobs) args.push("--jobs", inputs.jobs);
   if (inputs.timeoutSeconds) args.push("--timeout-seconds", inputs.timeoutSeconds);
   if (inputs.maxOutputBytes) args.push("--max-output-bytes", inputs.maxOutputBytes);
-  if (inputs.sarif) args.push("--report", inputs.sarif);
+  if (inputs.sarif) args.push(inputs.sarifFlag ?? "--sarif", inputs.sarif);
   // Only passed on request, so releases that predate the cache keep working.
   if (inputs.noCache) args.push("--no-cache");
   if (inputs.changedOnly && inputs.base) {
@@ -160,7 +262,20 @@ function malformedReportError(detail: string): Error {
   return new Error(`quality SARIF report is malformed: ${detail}`);
 }
 
+/** Parses the SARIF text the CLI wrote, reporting invalid JSON as a malformed report. */
+export function parseSarifReport(text: string): unknown {
+  try {
+    const report: unknown = JSON.parse(text);
+    return report;
+  } catch (error) {
+    throw new Error("quality SARIF report is malformed: not valid JSON", { cause: error });
+  }
+}
+
 /**
+ * Every Quality release writes a SARIF 2.1.0 log with a `runs` array, even
+ * when no check ran, so a log without one is malformed rather than empty.
+ *
  * A `quality` CLI from before the `qualityExecuted` marker existed omits
  * that property, so its runs always count toward `tools`. Only an
  * explicit `qualityExecuted: false` (a tool whose process never started)
@@ -171,8 +286,13 @@ export function summarizeSarifReport(report: unknown): SarifReportSummary {
   if (!isRecord(report)) {
     throw malformedReportError("top-level value is not an object");
   }
+  if (report["version"] !== "2.1.0") {
+    throw malformedReportError('"version" is not "2.1.0"');
+  }
   const runs = report["runs"];
-  if (runs === undefined) return { tools: 0, findings: 0 };
+  if (runs === undefined) {
+    throw malformedReportError('"runs" is missing');
+  }
   if (!isUnknownArray(runs)) {
     throw malformedReportError('"runs" is not an array');
   }
@@ -183,10 +303,24 @@ export function summarizeSarifReport(report: unknown): SarifReportSummary {
     if (!isRecord(run)) {
       throw malformedReportError(`runs[${index}] is not an object`);
     }
+    const tool = run["tool"];
+    const driver = isRecord(tool) ? tool["driver"] : undefined;
+    if (!isRecord(driver) || typeof driver["name"] !== "string" || !driver["name"].trim()) {
+      throw malformedReportError(`runs[${index}].tool.driver.name is missing or empty`);
+    }
     const results = run["results"];
     if (results !== undefined) {
       if (!isUnknownArray(results)) {
         throw malformedReportError(`runs[${index}].results is not an array`);
+      }
+      for (const [position, result] of results.entries()) {
+        if (!isRecord(result)) {
+          throw malformedReportError(`runs[${index}].results[${position}] is not an object`);
+        }
+        const message = result["message"];
+        if (!isRecord(message) || (typeof message["text"] !== "string" && typeof message["id"] !== "string")) {
+          throw malformedReportError(`runs[${index}].results[${position}] needs a message`);
+        }
       }
       findings += results.length;
     }

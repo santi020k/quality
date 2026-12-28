@@ -647,7 +647,7 @@ fn stack_update_moves_actions_to_the_commit_of_the_release() {
       - name: Title
         uses: \"santi020k/quality/actions/check-pr-title@{commit}\" # v{version}
         with:
-          quality-version: \"{version}\"
+          version: \"{version}\"
       - uses: santi020k/quality@{tag}
         with:
           version: v{version} # the CLI

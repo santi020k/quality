@@ -23,7 +23,7 @@ fn nested_project_annotations_and_sarif_use_workspace_paths() {
         .env("QUALITY_AGENT", "0")
         .arg("--root")
         .arg(&root)
-        .args(["check", "--format", "github", "--report", "report.sarif"])
+        .args(["check", "--format", "github", "--sarif", "report.sarif"])
         .env("GITHUB_WORKSPACE", &alias)
         .env_remove("GITHUB_STEP_SUMMARY")
         .output()

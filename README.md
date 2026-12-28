@@ -40,10 +40,12 @@ also works with your existing tools.
 
 ## Upgrading from Quality 4
 
-Before changing `.quality-version`, run `quality migrate --dry-run` with the
-Quality 5 binary from your repository root. The [migration audit](docs/migrate.md)
-reads local files without changing them. Follow the [Quality 5 upgrade guide](apps/site/src/content/docs/upgrading-to-quality-5.md)
-to update your configuration, workflow pins and Git hooks.
+Before changing `.quality-version`, run `quality migrate` with the Quality 5
+binary from your repository root. The [migration audit](docs/migrate.md) previews
+the changes without writing them; `quality migrate --write` applies the
+conversions it can make, such as moving `custom` adapters to `tasks`. Follow the
+[Quality 5 upgrade guide](apps/site/src/content/docs/upgrading-to-quality-5.md)
+to update your configuration, report flags, workflow pins and Git hooks.
 
 ## GitHub Action
 
@@ -54,14 +56,15 @@ to update your configuration, workflow pins and Git hooks.
 
 - uses: santi020k/quality@v5.0.0
   with:
-    version: v5.0.0
     changed-only: true
     fail-fast: true
-    report-level: warning
-    fail-level: warning
 ```
 
-The Action verifies the downloaded release checksum, adds pull-request annotations, writes a job summary, and produces SARIF for GitHub code scanning.
+The Action installs the exact release in `.quality-version` from its
+`working-directory`, or its own release when that file is absent. Set `version`
+to an exact release, such as `5.0.0`, or `version-file` to read another file.
+It verifies the downloaded release checksum, adds pull-request annotations, writes a job summary, and produces SARIF for GitHub code scanning.
+Warnings and errors are shown and fail the job by default.
 
 Reusable pnpm projects can also call
 `.github/workflows/reusable-pnpm-ci.yml` for frozen installs, build or test commands,
@@ -71,7 +74,8 @@ credentials, migrations and smoke checks project-owned. Pin shared automation to
 reviewed full commit SHA. For a monorepo job that only builds one package, set
 `install-filter: "@scope/site..."` on the reusable workflow or setup action. A job that runs
 `quality` can use `santi020k/quality/actions/setup-quality@<full-commit-sha>`, which installs
-the checksum-verified release that `.quality-version` pins.
+the checksum-verified release that `.quality-version` pins. Every Action and reusable
+workflow that installs Quality accepts the same `version` and `version-file` inputs.
 The frozen install includes the selected package and its workspace dependencies.
 Use the full install for jobs that also need tools from the workspace root.
 After a deploy, `santi020k/quality/actions/inspect-metadata@<full-commit-sha>` checks
@@ -177,7 +181,8 @@ quality preset list      # Compare built-in setup profiles
 quality preset apply recommended --dry-run # Preview language configs and dependencies
 quality preset apply recommended # Generate configs without overwriting existing files
 quality preset apply strict --install # Generate strict configs and install pinned JS tools
-quality migrate --dry-run # Inspect a project before upgrading to Quality 5
+quality migrate         # Preview what upgrading to Quality 5 needs
+quality migrate --write # Apply the conversions the audit can make
 quality doctor          # Explain what is enabled, installed, or missing
 quality stack check     # Compare santi020k tools and versions with the recommended stack
 quality stack update --dry-run # Preview raising outdated tools to the recommended versions
@@ -241,9 +246,10 @@ quality check --dry-run --explain --changed origin/main
 The text preview shows each executable, argument list, and working directory.
 `--explain` also lists changed inputs and explains why checks run or skip. It
 uses the same invocation builder as execution, including workspace scope,
-configuration changes, tasks, and custom adapters. A preview does not verify
+configuration changes, and tasks. A preview does not verify
 installed tools or prove that checks pass; use `quality doctor` and a real run.
-`--explain` requires `--dry-run`; previews cannot use `--format` or `--report`.
+`--explain` implies `--dry-run`. A preview prints text with `--format pretty`,
+the default, or a plan with `--format json`, and cannot write `--sarif`.
 
 Select adapters by ID for focused local or CI runs. Flags can be repeated or
 receive comma-separated IDs, and work with `check`, `format`, and `fix`:
@@ -270,12 +276,21 @@ quality check --format editor
 quality check --format github
 ```
 
-Write SARIF while keeping readable terminal or GitHub output with `--report`:
+Write SARIF while keeping readable terminal or GitHub output with `--sarif`:
 
 ```bash
-quality check --report quality.sarif
-quality check --format github --report artifacts/quality.sarif
+quality check --sarif quality.sarif
+quality check --format github --sarif artifacts/quality.sarif
 ```
+
+`quality check` shows and fails on warnings and errors by default. A
+diagnostic at or above `--fail-level` fails the run even when its analyzer exits
+successfully. Use `--report-level` and `--fail-level` to change the thresholds,
+or `--strict` to include information diagnostics.
+
+JSON output carries `schema_version: 1`, and results with an outcome add `ok`.
+See [compatibility](https://quality.santi020k.com/compatibility/) for the
+commands and their published schemas.
 
 ## Reuse task and hook commands
 
@@ -402,7 +417,7 @@ refresh untouched generated output. `quality doctor` reports current,
 update-available, and incompatible preset states.
 
 Preset updates merge tool policy into `quality.yml` without removing existing
-tasks, hooks, or custom adapters. Kotlin rules use a marked managed block in
+tasks or hooks. Kotlin rules use a marked managed block in
 `.editorconfig`, leaving unrelated editor settings intact. Whole generated
 files are replaced only while their recorded fingerprint proves they were not
 edited, unless `--force` is explicitly supplied.
@@ -426,30 +441,32 @@ resolved from `PATH` or can be overridden in `quality.yml`.
 
 ## External adapters
 
-Add an organization-specific or emerging analyzer without changing `quality`:
+Add an organization-specific or emerging analyzer as a task, without changing `quality`:
 
 ```yaml
 version: 1
 output: pretty
 baseline: .quality-baseline.json
 tools: {}
-custom:
+tasks:
   acme-lint:
     name: ACME Lint
     command: ./tools/acme-lint
+    args: [scan]
     extensions: [swift, kt]
     config_files: [.acme-lint.yml]
-    check_args: [scan]
-    format_check_args: [format, --check]
     format_args: [format]
     fix_args: [fix]
     file_mode: append
     parser: generic
 ```
 
-With `file_mode: append`, changed source paths are appended to the configured
-arguments. Use `project` for analyzers that must always inspect the whole
-project. Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
+Quality 5 replaces the `custom` section with tasks; `quality migrate --write`
+converts existing entries. With `file_mode: append`, changed source paths are
+appended to the configured arguments. Set `file_mode: project` to run the command
+against the whole project. `format_args` and `fix_args` let `quality format` and
+`quality fix` run the task, and `enabled: false` turns it off without removing it.
+Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
 `github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`,
 `typos-json`, and `tilde-json`. Generic diagnostics use the familiar format:
 
@@ -457,7 +474,7 @@ project. Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json
 path/to/file:line:column: warning: Message (rule-id)
 ```
 
-External adapters participate in `doctor`, concurrent execution, changed-file
+Tasks participate in `doctor`, concurrent execution, changed-file
 filtering, JSON/SARIF reports, GitHub annotations, and baselines. Commands are
 executed directly without a shell, so arguments remain explicit and portable.
 
@@ -671,7 +688,7 @@ guessing from script names.
 The latest 20 metadata-only runs per hook are retained in the Git directory at
 `quality/local-ci/`, separately for linked worktrees. Output and diagnostics are
 omitted from automatic history. Use `ci history`,
-`ci show`, and `ci compare` to inspect timing regressions. Pass `--report PATH`
+`ci show`, and `ci compare` to inspect timing regressions. Pass `--json PATH`
 when a complete, versioned JSON report is needed. That explicit report can
 contain command output and should not be committed when checks may print
 sensitive data.

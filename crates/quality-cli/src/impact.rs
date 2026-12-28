@@ -192,6 +192,8 @@ enum ResultStatus {
 #[derive(Debug, Serialize)]
 struct VerificationReport {
     schema_version: u8,
+    /// Whether the gate passed; the same value as `passed`, which stays for existing readers.
+    ok: bool,
     plan_id: String,
     head: String,
     passed: bool,
@@ -205,7 +207,7 @@ struct VerificationFailure {
     reason: &'static str,
 }
 
-pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
+pub fn run(root: &Path, command: ImpactCommand) -> Result<bool> {
     match command {
         ImpactCommand::Plan {
             config,
@@ -300,7 +302,10 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 eprintln!("Warning: could not record cached results: {error:#}");
             }
             match format {
-                CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                CiOutputFormat::Json => println!(
+                    "{}",
+                    crate::output::run_json(&report, crate::cli::Severity::Info)?
+                ),
                 CiOutputFormat::Pretty => {
                     println!(
                         "Impact run: {} ({} selected, {} skipped by the plan)",
@@ -319,7 +324,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 }
             }
             if report.failed() {
-                std::process::exit(1);
+                return Ok(false);
             }
         }
         ImpactCommand::Verify {
@@ -348,11 +353,11 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<()> {
                 }
             }
             if !report.passed {
-                std::process::exit(1);
+                return Ok(false);
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Runs the plan's selected nodes through the shared worker pool. A node
@@ -1030,6 +1035,7 @@ fn verify(root: &Path, plan: &ImpactPlan, results: &ImpactResults) -> Result<Ver
     }
     Ok(VerificationReport {
         schema_version: SCHEMA_VERSION,
+        ok: failures.is_empty(),
         plan_id: plan.plan_id.clone(),
         head: head.to_owned(),
         passed: failures.is_empty(),

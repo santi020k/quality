@@ -106,7 +106,7 @@ fn check_preview_validates_flags_selection_and_empty_policy() {
         vec!["check", "--github-output"],
         vec!["check", "--dry-run", "--format", "sarif"],
         vec!["check", "--explain", "--format", "json"],
-        vec!["check", "--dry-run", "--report", "preview.sarif"],
+        vec!["check", "--dry-run", "--sarif", "preview.sarif"],
         vec!["check", "--dry-run", "--only", "unknown"],
         vec!["check", "--dry-run", "--require-checks"],
     ] {

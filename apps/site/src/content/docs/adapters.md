@@ -264,27 +264,31 @@ Pawl owns its baseline and warning budget. Quality displays allowed warnings, fa
 
 ## External adapters
 
-Add an analyzer without changing the `quality` binary:
+Add an analyzer as a [repository task](/configuration/#repository-tasks), without changing the `quality` binary:
 
 ```yaml
 version: 1
 output: pretty
 tools: {}
-custom:
+tasks:
   acme-lint:
     name: ACME Lint
     command: ./tools/acme-lint
+    args: [scan]
     extensions: [swift, kt]
     config_files: [.acme-lint.yml]
-    check_args: [scan]
-    format_check_args: [format, --check]
+    file_mode: append
     format_args: [format]
     fix_args: [fix]
-    file_mode: append
     parser: generic
 ```
 
-Use `file_mode: append` to append changed source paths to configured arguments. Use `project` for analyzers that must inspect the whole repository.
+Quality 5 replaces the `custom` section with tasks. Run `quality migrate --write`
+to convert existing entries; `check_args` becomes `args`. Use `file_mode: append`
+to append changed source paths to the configured arguments. Set
+`file_mode: project` for analyzers that must inspect the whole repository. `format_args`
+and `fix_args` let `quality format` and `quality fix` run the task, and
+`enabled: false` turns it off.
 
 Supported parsers are `generic`, `codespell`, `eslint-json`,
 `github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, `pawl-json`,
@@ -296,4 +300,4 @@ from standard output. Generic diagnostics use:
 path/to/file:line:column: warning: Message (rule-id)
 ```
 
-External adapters participate in diagnostics, changed-file filtering, concurrent execution, GitHub annotations, SARIF, and baselines.
+Tasks participate in diagnostics, changed-file filtering, concurrent execution, GitHub annotations, SARIF, and baselines.

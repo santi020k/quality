@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-task-presets.schema.json",
+  "title": "quality task presets report",
+  "description": "Versioned JSON output from quality tasks presets --format json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "adopted", "suggestions", "applied", "skipped"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "ok": {
+      "description": "Suggestions never fail the command, so it is always true; errors exit with status 2 instead.",
+      "const": true
+    },
+    "adopted": {
+      "description": "Entries that already name a preset with uses.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/adopted" }
+    },
+    "suggestions": {
+      "description": "Entries that run exactly what a preset runs and could name it instead.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/suggestion" }
+    },
+    "applied": {
+      "description": "Suggestions that --write applied to quality.yml, or null without --write or when there was nothing to apply.",
+      "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/suggestion" } }]
+    },
+    "skipped": {
+      "description": "Suggestions that --write left alone because rewriting them would lose a comment or change the result, or null without --write.",
+      "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/suggestion" } }]
+    }
+  },
+  "$defs": {
+    "kind": { "enum": ["task", "hook-step"] },
+    "location": {
+      "description": "Such as tasks.pawl or hooks.pre-push.steps[2], counting steps from 1.",
+      "type": "string",
+      "minLength": 1
+    },
+    "adopted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "location", "preset"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/kind" },
+        "location": { "$ref": "#/$defs/location" },
+        "preset": { "type": "string", "minLength": 1 }
+      }
+    },
+    "suggestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "location", "preset", "overrides"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/kind" },
+        "location": { "$ref": "#/$defs/location" },
+        "preset": { "type": "string", "minLength": 1 },
+        "overrides": {
+          "description": "Fields that stay beside uses because they differ from the preset.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

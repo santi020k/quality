@@ -103,6 +103,7 @@ for (const command of ["check", "status"]) {
 test("the report schema describes a publish plan", () => {
   const report = {
     schema_version: 1,
+    ok: true,
     repository: "owner/name",
     commit: "a".repeat(40),
     dry_run: true,
@@ -121,8 +122,19 @@ test("the report schema describes a publish plan", () => {
     waiting: [{ name: "next", version: "0.0.0", reason: "it is still at 0.0.0" }],
   };
   assert.equal(validateReport(report), true, JSON.stringify(validateReport.errors));
+  assert.equal(validateReport({ ...report, ok: false }), false);
+  const { ok, ...withoutOk } = report;
+  assert.equal(ok, true);
+  assert.equal(validateReport(withoutOk), false);
   report.packages[0].state = "unknown";
   assert.equal(validateReport(report), false);
+});
+
+test("release check reports keep ok equal to passed", () => {
+  const report = { schema_version: 1, ok: true, passed: true, packages: [], findings: [] };
+  assert.equal(validateReport(report), true, JSON.stringify(validateReport.errors));
+  assert.equal(validateReport({ ...report, ok: false }), false);
+  assert.equal(validateReport({ ...report, passed: false }), false);
 });
 
 test("the configuration schema accepts commit message rules", () => {

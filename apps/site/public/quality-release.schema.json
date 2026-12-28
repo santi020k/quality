@@ -18,10 +18,14 @@
     "check": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "passed", "packages", "findings"],
+      "required": ["schema_version", "ok", "passed", "packages", "findings"],
       "properties": {
         "schema_version": {
           "const": 1
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Whether the release is ready. Always equal to passed."
         },
         "passed": {
           "type": "boolean"
@@ -79,15 +83,22 @@
           }
         }
       },
+      "if": { "properties": { "passed": { "const": true } }, "required": ["passed"] },
+      "then": { "properties": { "ok": { "const": true } } },
+      "else": { "properties": { "ok": { "const": false } } },
       "description": "quality release check --format json"
     },
     "status": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "changes", "releases", "prepared", "missing"],
+      "required": ["schema_version", "ok", "changes", "releases", "prepared", "missing"],
       "properties": {
         "schema_version": {
           "const": 1
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "False when work since --since has no change file, which is when missing is not empty."
         },
         "changes": {
           "type": "array",
@@ -162,10 +173,14 @@
     "publish": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "repository", "commit", "dry_run", "published", "packages", "waiting"],
+      "required": ["schema_version", "ok", "repository", "commit", "dry_run", "published", "packages", "waiting"],
       "properties": {
         "schema_version": {
           "const": 1
+        },
+        "ok": {
+          "const": true,
+          "description": "The report is printed only when every step succeeded."
         },
         "repository": {
           "type": "string"

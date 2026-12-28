@@ -112,7 +112,8 @@ quality stack update
 ```
 
 Name tools to update only those, such as `quality stack update pawl lumen`. The names are the
-`id` values in `quality stack list --format json`.
+`id` values in `quality stack list --format json`. `quality stack update --format json`
+reports the changes and what is left to do by hand, with `schema_version: 1` and `ok`.
 
 The command uses the recommended versions of the Quality that runs it. Install the new
 Quality release first, then run the command in each repository. It changes:

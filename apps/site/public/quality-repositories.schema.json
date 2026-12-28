@@ -5,9 +5,13 @@
   "description": "Versioned JSON output from quality repositories audit and apply.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "parent", "repositories", "summary"],
+  "required": ["schema_version", "ok", "parent", "repositories", "summary"],
   "properties": {
     "schema_version": { "const": 1 },
+    "ok": {
+      "description": "False exactly when a --fail-on condition holds and the command exits with status 1.",
+      "type": "boolean"
+    },
     "action_target": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "parent": { "type": "string" },
     "repositories": {

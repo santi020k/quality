@@ -103,9 +103,12 @@ pub fn plan(root: &Path, config: &Config, hook_name: &str) -> Result<LocalCiPlan
     })
 }
 
-pub fn print_plan(plan: &LocalCiPlan, format: CiOutputFormat) -> Result<()> {
+pub fn print_plan(plan: &LocalCiPlan, format: CiOutputFormat, ok: bool) -> Result<()> {
     match format {
-        CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(plan)?),
+        CiOutputFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&crate::output::Outcome::new(ok, plan))?
+        ),
         CiOutputFormat::Pretty => {
             println!("Local CI plan ({})", plan.hook);
             println!();

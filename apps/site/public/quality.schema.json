@@ -108,7 +108,7 @@
       "default": {}
     },
     "tasks": {
-      "description": "Repository-defined checks run by quality check.",
+      "description": "Repository-defined checks run by quality check. A task with format_args, format_check_args, or fix_args also runs for quality format and quality fix, and file_mode makes it a file-scoped analyzer.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/$defs/adapterId"
@@ -178,7 +178,8 @@
       "$ref": "#/$defs/deploy"
     },
     "custom": {
-      "description": "Custom file-oriented or project-wide analyzer adapters.",
+      "description": "Deprecated in Quality 5: custom adapters are tasks with file_mode. Quality 5 still loads this section as tasks; run quality migrate --write to move it into tasks.",
+      "deprecated": true,
       "type": "object",
       "propertyNames": {
         "$ref": "#/$defs/adapterId"
@@ -598,6 +599,31 @@
         "cache": {
           "description": "Set to false to disable result reuse without changing task selection. Setting it to true requires at least one input.",
           "type": "boolean"
+        },
+        "enabled": {
+          "description": "Set to false to keep the task in quality.yml without running it.",
+          "type": "boolean",
+          "default": true
+        },
+        "file_mode": {
+          "description": "Makes the task file-scoped: it runs only where the repository has a file with one of its extensions, and --changed selects it by those files. append passes the changed files to the command; project runs it on the whole project.",
+          "enum": ["append", "project"]
+        },
+        "format_check_args": {
+          "description": "Arguments for quality format --check, which verifies formatting without writing.",
+          "$ref": "#/$defs/stringArray"
+        },
+        "format_args": {
+          "description": "Arguments for quality format, and for quality fix when fix_args is absent.",
+          "$ref": "#/$defs/stringArray"
+        },
+        "fix_args": {
+          "description": "Arguments for quality fix.",
+          "$ref": "#/$defs/stringArray"
+        },
+        "install_hint": {
+          "description": "Shown by quality doctor when the command is missing.",
+          "type": "string"
         }
       },
       "if": {

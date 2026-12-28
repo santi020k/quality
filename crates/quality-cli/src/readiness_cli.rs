@@ -581,6 +581,7 @@ pub fn generate(root: &Path, args: ReadinessGenerateArgs) -> Result<bool> {
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "schema_version": 1,
+                "ok": true,
                 "written": written,
                 "policy": document,
                 "omitted": omitted,

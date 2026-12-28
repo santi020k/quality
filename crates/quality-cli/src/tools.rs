@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::changes::ChangeSet;
-use crate::config::{
-    DiagnosticParser, ExternalFileMode, ExternalToolConfig, TaskConfig, ToolConfig,
-};
+use crate::config::{DiagnosticParser, FileMode, TaskConfig, ToolConfig};
 use crate::project::Project;
 use crate::runner::Operation;
 
@@ -665,14 +663,24 @@ pub fn enable_adapter_cache(
     }
 }
 
-pub fn external_detects(project: &Project, config: &ExternalToolConfig) -> bool {
-    config.extensions.is_empty()
+/// Whether a task applies to this repository. A file-scoped task, one with
+/// `file_mode`, needs a file with one of its `extensions`; other tasks always apply.
+pub fn task_detects(project: &Project, config: &TaskConfig) -> bool {
+    config.file_mode.is_none()
+        || config.extensions.is_empty()
         || config
             .extensions
             .iter()
             .any(|extension| project.has_extension(extension))
 }
 
+/// Whether the task runs at all: it is enabled and applies to this repository.
+pub fn task_active(project: &Project, config: &TaskConfig) -> bool {
+    config.enabled && task_detects(project, config)
+}
+
+/// The command a task runs for `operation`. Every task checks; a task runs for
+/// `quality format` and `quality fix` only when it declares arguments for them.
 pub fn task_invocation(
     id: &str,
     config: &TaskConfig,
@@ -680,9 +688,19 @@ pub fn task_invocation(
     operation: Operation,
     changes: Option<&ChangeSet>,
 ) -> Option<Invocation> {
-    if !matches!(operation, Operation::Check) {
+    if !task_active(project, config) {
         return None;
     }
+    let check = matches!(operation, Operation::Check);
+    let mut args = match operation {
+        Operation::Check => config.args.clone(),
+        Operation::CheckFormat => config.format_check_args.clone()?,
+        Operation::Format => config.format_args.clone()?,
+        Operation::Fix => config
+            .fix_args
+            .clone()
+            .or_else(|| config.format_args.clone())?,
+    };
     let working_directory = workspace_path(
         &project.root,
         config
@@ -694,41 +712,16 @@ pub fn task_invocation(
         .strip_prefix(&project.root)
         .unwrap_or(Path::new(""));
     if let Some(changes) = changes {
-        if !config.extensions.is_empty()
-            || !config.config_files.is_empty()
-            || !config.inputs.is_empty()
-        {
-            // Declared inputs select the task the same way they key its cache:
-            // by their own paths, and by the pins that join every key.
-            let prefixes = crate::cache::input_prefixes(&config.inputs);
-            let input_changed = !config.inputs.is_empty()
-                && (changes.linked_inputs.iter().any(|path| {
-                    crate::cache::input_prefix_overlaps(path, &prefixes)
-                        || crate::cache::is_pinned_file(path, workspace)
-                }) || changes.files.iter().any(|path| {
-                    crate::cache::is_pinned_file(path, workspace)
-                        || config
-                            .inputs
-                            .iter()
-                            .any(|input| crate::cache::input_matches(input, path))
-                        || crate::cache::input_overlaps_unlisted_directory(
-                            &project.root,
-                            path,
-                            &prefixes,
-                        )
-                }));
-            let relevant = input_changed
-                || changes.workspace_link_changed(workspace)
-                || configured_file_changed(changes, workspace, &config.config_files)
-                || changes.selection_paths().any(|path| {
-                    path == Path::new("quality.yml")
-                        || (!config.extensions.is_empty()
-                            && path.strip_prefix(workspace).is_ok_and(|path| {
-                                external_accepts_extensions(path, &config.extensions)
-                            }))
-                });
-            if !relevant {
-                return None;
+        match config.file_mode {
+            None => {
+                if !project_task_changed(project, changes, workspace, config) {
+                    return None;
+                }
+            }
+            Some(mode) => {
+                args.extend(changed_task_files(
+                    project, changes, workspace, config, mode,
+                )?);
             }
         }
     }
@@ -738,19 +731,35 @@ pub fn task_invocation(
         name: config.name.clone().unwrap_or_else(|| id.to_owned()),
         command: config.command.clone(),
         working_directory,
-        args: config.args.clone(),
+        args,
         env: config.env.clone(),
         parser: config.parser,
         required: config.required,
-        install_hint: format!(
-            "Install or configure the `{id}` command declared under `tasks` in quality.yml."
-        ),
+        install_hint: config.install_hint.clone().unwrap_or_else(|| {
+            format!(
+                "Install or configure the `{id}` command declared under `tasks` in quality.yml."
+            )
+        }),
         timeout_seconds: config.timeout_seconds,
         max_output_bytes: config.max_output_bytes,
-        requires_files: config.requires_files.clone(),
-        outputs: config.outputs.clone(),
-        depends_on: config.depends_on.clone(),
-        cache: config.cacheable().then(|| {
+        // Ordering, artifacts and result reuse belong to checks. Formatting and fixes
+        // write files, so they never reuse a result.
+        requires_files: if check {
+            config.requires_files.clone()
+        } else {
+            Vec::new()
+        },
+        outputs: if check {
+            config.outputs.clone()
+        } else {
+            Vec::new()
+        },
+        depends_on: if check {
+            config.depends_on.clone()
+        } else {
+            Vec::new()
+        },
+        cache: (check && config.cacheable()).then(|| {
             // The root policy selects every task. Hash it like any other
             // input so a linked policy also gets the usual symlink safeguards.
             let mut inputs = config.inputs.clone();
@@ -763,90 +772,89 @@ pub fn task_invocation(
     })
 }
 
-pub fn external_invocation(
-    id: &str,
-    config: &ExternalToolConfig,
+/// Whether a declared input of the task changed. Inputs select the task the same
+/// way they key its cache: by their own paths, and by the pins that join every key.
+fn task_input_changed(
     project: &Project,
-    operation: Operation,
-    changes: Option<&ChangeSet>,
-) -> Option<Invocation> {
-    if !config.enabled || !external_detects(project, config) {
+    changes: &ChangeSet,
+    workspace: &Path,
+    config: &TaskConfig,
+) -> bool {
+    if config.inputs.is_empty() {
+        return false;
+    }
+    let prefixes = crate::cache::input_prefixes(&config.inputs);
+    changes.linked_inputs.iter().any(|path| {
+        crate::cache::input_prefix_overlaps(path, &prefixes)
+            || crate::cache::is_pinned_file(path, workspace)
+    }) || changes.files.iter().any(|path| {
+        crate::cache::is_pinned_file(path, workspace)
+            || config
+                .inputs
+                .iter()
+                .any(|input| crate::cache::input_matches(input, path))
+            || crate::cache::input_overlaps_unlisted_directory(&project.root, path, &prefixes)
+    })
+}
+
+/// Selection for a task without `file_mode`. A task that declares no inputs,
+/// extensions or configuration files runs on every change.
+fn project_task_changed(
+    project: &Project,
+    changes: &ChangeSet,
+    workspace: &Path,
+    config: &TaskConfig,
+) -> bool {
+    if config.extensions.is_empty() && config.config_files.is_empty() && config.inputs.is_empty() {
+        return true;
+    }
+    task_input_changed(project, changes, workspace, config)
+        || changes.workspace_link_changed(workspace)
+        || configured_file_changed(changes, workspace, &config.config_files)
+        || changes.selection_paths().any(|path| {
+            path == Path::new("quality.yml")
+                || (!config.extensions.is_empty()
+                    && path
+                        .strip_prefix(workspace)
+                        .is_ok_and(|path| accepts_extensions(path, &config.extensions)))
+        })
+}
+
+/// The arguments that `--changed` adds to a file-scoped task, or `None` when
+/// nothing it reads changed. A changed policy, configuration file or input runs the
+/// whole workspace; otherwise `append` passes the changed files that still exist.
+fn changed_task_files(
+    project: &Project,
+    changes: &ChangeSet,
+    workspace: &Path,
+    config: &TaskConfig,
+    mode: FileMode,
+) -> Option<Vec<String>> {
+    let relevant: Vec<_> = changes
+        .files
+        .iter()
+        .filter_map(|path| path.strip_prefix(workspace).ok())
+        .filter(|path| accepts_extensions(path, &config.extensions))
+        .map(Path::to_path_buf)
+        .collect();
+    let check_workspace = changes.workspace_link_changed(workspace)
+        || changes
+            .selection_paths()
+            .any(|path| path.file_name().is_some_and(|name| name == "quality.yml"))
+        || configured_file_changed(changes, workspace, &config.config_files)
+        || task_input_changed(project, changes, workspace, config);
+    if relevant.is_empty() && !check_workspace {
         return None;
     }
-    let mut args = match operation {
-        Operation::Check => config.check_args.clone(),
-        Operation::CheckFormat => config.format_check_args.clone()?,
-        Operation::Format => config.format_args.clone()?,
-        Operation::Fix => config
-            .fix_args
-            .clone()
-            .or_else(|| config.format_args.clone())?,
-    };
-
-    let working_directory = workspace_path(
-        &project.root,
-        config
-            .working_directory
-            .as_deref()
-            .unwrap_or_else(|| Path::new("")),
-    );
-    let workspace = working_directory
-        .strip_prefix(&project.root)
-        .unwrap_or(Path::new(""));
-
-    if let Some(changes) = changes {
-        let relevant: Vec<_> = changes
-            .files
-            .iter()
-            .filter_map(|path| path.strip_prefix(workspace).ok())
-            .filter(|path| external_accepts_path(path, config))
-            .map(Path::to_path_buf)
-            .collect();
-        let active_relevant: Vec<_> = relevant
-            .iter()
-            .filter(|path| {
-                let repository_path = workspace.join(path);
-                !changes.is_deleted(&repository_path)
-            })
-            .cloned()
-            .collect();
-        let check_workspace = changes.workspace_link_changed(workspace)
-            || changes
-                .selection_paths()
-                .any(|path| path.file_name().is_some_and(|name| name == "quality.yml"))
-            || configured_file_changed(changes, workspace, &config.config_files);
-        if relevant.is_empty() && !check_workspace {
-            return None;
-        }
-        if !check_workspace && matches!(config.file_mode, ExternalFileMode::Append) {
-            if active_relevant.is_empty() {
-                return None;
-            }
-            args.extend(active_relevant.iter().map(|path| file_argument(path)));
-        }
+    if check_workspace || mode == FileMode::Project {
+        return Some(Vec::new());
     }
-
-    Some(Invocation {
-        id: id.to_owned(),
-        name: config.name.clone().unwrap_or_else(|| id.to_owned()),
-        command: config.command.clone(),
-        working_directory,
-        args,
-        env: BTreeMap::new(),
-        parser: config.parser,
-        required: config.required,
-        install_hint: config.install_hint.clone().unwrap_or_else(|| {
-            format!(
-                "Install or configure the `{id}` command declared under `custom` in quality.yml."
-            )
-        }),
-        timeout_seconds: config.timeout_seconds,
-        max_output_bytes: config.max_output_bytes,
-        requires_files: Vec::new(),
-        outputs: Vec::new(),
-        depends_on: Vec::new(),
-        cache: None,
-    })
+    let active: Vec<String> = relevant
+        .iter()
+        .filter(|path| !changes.is_deleted(&workspace.join(path)))
+        .map(|path| file_argument(path))
+        .collect();
+    (!active.is_empty()).then_some(active)
 }
 
 fn file_argument(path: &Path) -> String {
@@ -858,11 +866,7 @@ fn file_argument(path: &Path) -> String {
     }
 }
 
-fn external_accepts_path(path: &Path, config: &ExternalToolConfig) -> bool {
-    external_accepts_extensions(path, &config.extensions)
-}
-
-fn external_accepts_extensions(path: &Path, extensions: &[String]) -> bool {
+fn accepts_extensions(path: &Path, extensions: &[String]) -> bool {
     if extensions.is_empty() {
         return true;
     }
@@ -1649,6 +1653,136 @@ fn outermost_workspaces(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf
 mod tests {
     use super::*;
     use crate::changes::ChangeSet;
+
+    fn changed_with_deleted(files: &[&str], deleted: &[&str]) -> ChangeSet {
+        ChangeSet {
+            base: "HEAD".to_owned(),
+            resolved_base: "HEAD".to_owned(),
+            files: files.iter().map(PathBuf::from).collect(),
+            deleted: deleted.iter().map(PathBuf::from).collect(),
+            linked_inputs: Default::default(),
+        }
+    }
+
+    fn task(text: &str) -> TaskConfig {
+        yaml_serde::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn file_scoped_tasks_keep_the_custom_adapter_behavior() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("widget.acme"), "").unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let config = task(
+            "command: ./acme\nargs: [scan]\nextensions: [acme]\nfile_mode: append\nformat_args: [format]\n",
+        );
+        let run = |operation, changes: Option<&ChangeSet>| {
+            task_invocation("acme", &config, &project, operation, changes)
+        };
+
+        assert_eq!(run(Operation::Check, None).unwrap().args, ["scan"]);
+        let changes =
+            changed_with_deleted(&["widget.acme", "gone.acme", "notes.md"], &["gone.acme"]);
+        assert_eq!(
+            run(Operation::Check, Some(&changes)).unwrap().args,
+            ["scan", "widget.acme"]
+        );
+        assert!(
+            run(
+                Operation::Check,
+                Some(&changed_with_deleted(&["notes.md"], &[]))
+            )
+            .is_none()
+        );
+        assert!(
+            run(
+                Operation::Check,
+                Some(&changed_with_deleted(&["gone.acme"], &["gone.acme"]))
+            )
+            .is_none()
+        );
+        assert_eq!(
+            run(
+                Operation::Check,
+                Some(&changed_with_deleted(&["quality.yml"], &[]))
+            )
+            .unwrap()
+            .args,
+            ["scan"]
+        );
+        assert_eq!(
+            run(Operation::Format, Some(&changes)).unwrap().args,
+            ["format", "widget.acme"]
+        );
+        assert_eq!(run(Operation::Fix, None).unwrap().args, ["format"]);
+        assert!(run(Operation::CheckFormat, None).is_none());
+
+        let project_mode = TaskConfig {
+            file_mode: Some(FileMode::Project),
+            ..config.clone()
+        };
+        assert_eq!(
+            task_invocation(
+                "acme",
+                &project_mode,
+                &project,
+                Operation::Check,
+                Some(&changes)
+            )
+            .unwrap()
+            .args,
+            ["scan"]
+        );
+
+        let elsewhere = TaskConfig {
+            extensions: vec!["other".to_owned()],
+            ..config.clone()
+        };
+        assert!(!task_detects(&project, &elsewhere));
+        assert!(task_invocation("acme", &elsewhere, &project, Operation::Check, None).is_none());
+        // Without `file_mode`, extensions select changes but never skip the task.
+        let gate = TaskConfig {
+            file_mode: None,
+            ..elsewhere
+        };
+        assert!(task_detects(&project, &gate));
+        assert_eq!(
+            task_invocation("acme", &gate, &project, Operation::Check, None)
+                .unwrap()
+                .args,
+            ["scan"]
+        );
+    }
+
+    #[test]
+    fn disabled_tasks_and_tasks_without_format_arguments_do_not_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = Project::discover(temp.path()).unwrap();
+        let gate = task("command: pnpm\nargs: [run, check]\ninputs: [src]\ndepends_on: [build]\n");
+        for operation in [Operation::CheckFormat, Operation::Format, Operation::Fix] {
+            assert!(task_invocation("gate", &gate, &project, operation, None).is_none());
+        }
+        let check = task_invocation("gate", &gate, &project, Operation::Check, None).unwrap();
+        assert!(check.cache.is_some());
+        assert_eq!(check.depends_on, ["build"]);
+
+        let formatter = TaskConfig {
+            fix_args: Some(vec!["run".to_owned(), "fix".to_owned()]),
+            ..gate.clone()
+        };
+        let fix = task_invocation("gate", &formatter, &project, Operation::Fix, None).unwrap();
+        assert_eq!(fix.args, ["run", "fix"]);
+        assert!(fix.cache.is_none() && fix.depends_on.is_empty());
+
+        let disabled = TaskConfig {
+            enabled: false,
+            ..formatter
+        };
+        assert!(!task_active(&project, &disabled));
+        for operation in [Operation::Check, Operation::Fix] {
+            assert!(task_invocation("gate", &disabled, &project, operation, None).is_none());
+        }
+    }
 
     #[test]
     fn detects_a_mixed_mobile_repository() {

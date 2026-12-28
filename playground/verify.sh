@@ -47,7 +47,7 @@ run_quality check --format json > "$temporary_root/error.json" || true
 grep -q 'demo-error' "$temporary_root/error.json"
 git -C "$sandbox" checkout -- src/greeting.demo
 
-run_quality check --report reports/quality.sarif >/dev/null 2>&1 || true
+run_quality check --sarif reports/quality.sarif >/dev/null 2>&1 || true
 test -f "$sandbox/reports/quality.sarif"
 grep -q 'demo-warning' "$sandbox/reports/quality.sarif"
 

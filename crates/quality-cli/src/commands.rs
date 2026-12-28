@@ -40,10 +40,9 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
     let project = || Project::discover(root);
     match command {
         Command::Stack { command } => stack::run(root, command),
-        // `dry_run` is required, so the audit is always read-only.
-        Command::Migrate { dry_run: _, format } => crate::migrate::run(root, format),
-        Command::Repositories { command } => passed(repositories::run(root, command)),
-        Command::Impact { command } => passed(impact::run(root, command)),
+        Command::Migrate { format, write, .. } => crate::migrate::run(root, format, write),
+        Command::Repositories { command } => repositories::run(root, command),
+        Command::Impact { command } => impact::run(root, command),
         Command::Cache { command } => passed(cache::run(root, &config()?.cache, command)),
         Command::Commit { command } => commit::run(root, config()?.commit.as_ref(), command),
         Command::Release { command } => release::run(root, config()?.release.as_ref(), command),
@@ -63,9 +62,9 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             let config = config()?;
             let report = runner::doctor(&project()?, &config);
             let format = format.unwrap_or(if term::terminal().agent.is_some() {
-                cli::OutputFormat::Agent
+                cli::DoctorFormat::Agent
             } else {
-                cli::OutputFormat::Pretty
+                cli::DoctorFormat::Pretty
             });
             output::print_doctor(&report, format)?;
             Ok(!report.has_errors())
@@ -81,7 +80,10 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             let config = config()?;
             match command {
                 HooksCommand::Install => passed(hooks::install(root, &config)),
-                HooksCommand::Status => passed(hooks::status(root, &config)),
+                HooksCommand::Status {
+                    format: cli::CiOutputFormat::Json,
+                } => hooks::json_status(root, &config),
+                HooksCommand::Status { .. } => passed(hooks::status(root, &config)),
                 HooksCommand::Uninstall => passed(hooks::uninstall(root, &config)),
                 HooksCommand::Run { event, args } => run_hook(root, &config, &event, &args),
             }
@@ -180,8 +182,8 @@ fn init(root: &Path, force: bool, dry_run: bool, gate: GateProfile) -> Result<()
 
 fn preset(project: impl Fn() -> Result<Project>, command: PresetCommand) -> Result<bool> {
     match command {
-        PresetCommand::List => presets::print_list(),
-        PresetCommand::Show { profile } => presets::print_profile(profile),
+        PresetCommand::List { format } => presets::print_list(format),
+        PresetCommand::Show { profile, format } => presets::print_profile(profile, format),
         PresetCommand::Apply {
             profile,
             dry_run,
@@ -190,7 +192,9 @@ fn preset(project: impl Fn() -> Result<Project>, command: PresetCommand) -> Resu
             only,
             gate,
         } => presets::apply(&project()?, profile, &only, gate, dry_run, force, install)?,
-        PresetCommand::Diff => return presets::diff(&project()?).map(|differs| !differs),
+        PresetCommand::Diff { format } => {
+            return presets::diff(&project()?, format).map(|differs| !differs);
+        }
         PresetCommand::Update {
             dry_run,
             force,
@@ -201,7 +205,11 @@ fn preset(project: impl Fn() -> Result<Project>, command: PresetCommand) -> Resu
     Ok(true)
 }
 
-fn check(root: &Path, args: CheckArgs) -> Result<bool> {
+fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
+    if args.strict {
+        args.report_level = cli::Severity::Info;
+        args.fail_level = cli::Severity::Info;
+    }
     let config = Config::load_or_default(root)?;
     let adapters = prepare_selection(&config, args.adapters)?;
     let changes = discover_changes(root, args.changed.as_deref())?;
@@ -217,7 +225,7 @@ fn check(root: &Path, args: CheckArgs) -> Result<bool> {
         )?;
         return Ok(true);
     }
-    if args.dry_run && args.format.is_some() {
+    if args.dry_run && !matches!(args.format, None | Some(cli::OutputFormat::Pretty)) {
         anyhow::bail!("`--dry-run` prints text, or JSON with `--format json`");
     }
     if args.dry_run || args.explain {
@@ -247,7 +255,8 @@ fn check(root: &Path, args: CheckArgs) -> Result<bool> {
         runner::FailurePolicy {
             // A baseline can suppress raw failures after the run.
             stop_at: (args.fail_fast && !has_baseline).then_some(args.fail_level),
-            strict_diagnostics: args.strict && !has_baseline,
+            fail_level: Some(args.fail_level),
+            strict_results: args.strict,
             settles: &settled,
         },
         changes.as_ref(),
@@ -354,8 +363,9 @@ fn ci(root: &Path, command: CiCommand) -> Result<bool> {
         } => {
             let config = Config::load_or_default(root)?;
             let plan = local_ci::plan(root, &config, &hook)?;
-            local_ci::print_plan(&plan, format)?;
-            return Ok(!strict || plan.summary.uncovered == 0);
+            let ok = !strict || plan.summary.uncovered == 0;
+            local_ci::print_plan(&plan, format, ok)?;
+            return Ok(ok);
         }
         CiCommand::Local {
             hook,
@@ -426,7 +436,8 @@ fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
         runner::Operation::Check,
         runner::FailurePolicy {
             stop_at: None,
-            strict_diagnostics: false,
+            fail_level: None,
+            strict_results: false,
             // Findings it records must not keep dependents from reporting theirs.
             settles: &baseline::recordable,
         },
@@ -457,15 +468,24 @@ fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
 }
 
 fn import_tasks(root: &Path, command: TasksCommand) -> Result<()> {
-    let (script, dry_run, independent, independent_known, force, gate) = match command {
+    let (script, dry_run, independent, independent_known, force, gate, format) = match command {
         TasksCommand::Import {
+            format,
             script,
             dry_run,
             independent,
             independent_known,
             force,
             gate,
-        } => (script, dry_run, independent, independent_known, force, gate),
+        } => (
+            script,
+            dry_run,
+            independent,
+            independent_known,
+            force,
+            gate,
+            format,
+        ),
         TasksCommand::Presets { write, format } => return task_presets(root, write, format),
     };
     let config = Config::load_or_default(root)?;
@@ -479,6 +499,23 @@ fn import_tasks(root: &Path, command: TasksCommand) -> Result<()> {
             independent_known,
         },
     )?;
+    if matches!(format, cli::CiOutputFormat::Json) {
+        let applied = if dry_run {
+            None
+        } else {
+            Some(task_import::apply(root, config, &plan, force)?)
+        };
+        println!(
+            "{}",
+            serde_json::json!({
+                "schema_version":1, "ok":true, "dry_run":dry_run,
+                "script":plan.script, "manager":plan.manager, "tasks":plan.tasks, "replaces":plan.replaces,
+                "path":applied.as_ref().map(|result| &result.path),
+                "preserved":applied.map(|result| result.preserved)
+            })
+        );
+        return Ok(());
+    }
     print!("{}", task_import::render(&plan));
     if dry_run {
         println!("\nPreview only; quality.yml would gain:\n");
@@ -524,6 +561,7 @@ fn task_presets(root: &Path, write: bool, format: cli::AdoptionFormat) -> Result
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version":1,"ok":true,
                 "adopted": report.adopted,
                 "suggestions": report.suggestions,
                 "applied": migration.as_ref().map(|migration| &migration.applied),

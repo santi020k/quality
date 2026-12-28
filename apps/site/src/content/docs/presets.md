@@ -33,6 +33,14 @@ GitHub Actions. Limit generation when needed:
 quality preset apply strict --only javascript,rust
 ```
 
+Scripts can read the catalog and drift as JSON with `schema_version: 1`:
+
+```bash
+quality preset list --format json
+quality preset show recommended --format json
+quality preset diff --format json
+```
+
 ## Ownership and merging
 
 Every application writes `.quality-preset.json` against the published
@@ -42,7 +50,7 @@ file.
 
 The ownership rules are deliberately conservative:
 
-- `quality.yml` is parsed and merged. Existing tasks, hooks, custom adapters,
+- `quality.yml` is parsed and merged. Existing tasks, hooks,
   output selection, and baseline path survive preset updates.
 - `.editorconfig` receives a section between `quality-preset:start` and
   `quality-preset:end` markers. Settings outside those markers remain owned by

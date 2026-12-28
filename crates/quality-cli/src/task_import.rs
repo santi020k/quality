@@ -96,7 +96,7 @@ struct Step {
 /// Steps that may run together; every stage waits for the one before it.
 type Stage = Vec<Step>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct PlannedTask {
     pub id: String,
     pub source: String,
@@ -275,7 +275,7 @@ fn plan_steps(
     let mut reserved: BTreeSet<String> = crate::tools::catalog()
         .into_iter()
         .map(|tool| tool.id.to_owned())
-        .chain(config.custom_tools.keys().cloned())
+        .chain(config.migrated_custom.iter().cloned())
         .collect();
 
     let mut tasks: Vec<PlannedTask> = Vec::new();
@@ -306,22 +306,10 @@ fn plan_steps(
             tasks.push(PlannedTask {
                 source: render_tokens(&step.tokens),
                 task: TaskConfig {
-                    name: None,
                     command,
                     args,
-                    working_directory: None,
-                    env: BTreeMap::new(),
-                    required: true,
-                    extensions: Vec::new(),
-                    config_files: Vec::new(),
-                    parser: DiagnosticParser::Generic,
-                    timeout_seconds: None,
-                    max_output_bytes: None,
-                    requires_files: Vec::new(),
-                    outputs: Vec::new(),
                     depends_on,
-                    inputs: Vec::new(),
-                    cache: None,
+                    ..TaskConfig::default()
                 },
                 id,
                 independent,

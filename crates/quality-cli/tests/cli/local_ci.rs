@@ -173,7 +173,7 @@ fn ci_local_reports_failure_timing_and_supports_a_focused_rerun() {
 
     let failed = quality(
         temp.path(),
-        &["ci", "local", "--report", "local-ci.json", "--no-history"],
+        &["ci", "local", "--json", "local-ci.json", "--no-history"],
     );
 
     assert_eq!(failed.status.code(), Some(1));

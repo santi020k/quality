@@ -221,6 +221,8 @@ struct Counts {
 #[derive(Debug, PartialEq, Serialize)]
 struct Report {
     schema_version: u8,
+    /// Whether the command succeeded; the same value as `passed`, which stays for existing readers.
+    ok: bool,
     passed: bool,
     counts: Counts,
     flaky: Vec<Finding>,
@@ -385,9 +387,11 @@ fn analyze(samples: Vec<Sample>) -> Result<Report> {
     counts.failures = failures.len();
     counts.regressions = regressions.len();
     counts.infrastructure = infrastructure.len();
+    let passed = counts.failed == 0 && counts.cancelled == 0 && counts.infra_error == 0;
     Ok(Report {
         schema_version: SCHEMA_VERSION,
-        passed: counts.failed == 0 && counts.cancelled == 0 && counts.infra_error == 0,
+        ok: passed,
+        passed,
         counts,
         flaky,
         failures,
@@ -728,6 +732,8 @@ mod tests {
 
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["ok"], value["passed"]);
         assert_eq!(value["flaky"][0]["evidence"][0]["duration_ms"], 120);
         assert!(value["failures"].as_array().unwrap().is_empty());
         assert!(value["regressions"].as_array().unwrap().is_empty());

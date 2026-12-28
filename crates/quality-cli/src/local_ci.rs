@@ -66,6 +66,12 @@ impl LocalCiReport {
     pub fn passed(&self) -> bool {
         self.status == LocalCiStatus::Passed
     }
+
+    /// The public JSON form: the report with `ok`, which is true exactly when the run passed.
+    /// Retained history keeps the plain report; reading ignores `ok`, so either form loads.
+    fn outcome(&self) -> crate::output::Outcome<'_, Self> {
+        crate::output::Outcome::new(self.passed(), self)
+    }
 }
 
 pub enum RunMode {
@@ -169,7 +175,7 @@ pub fn execute(
 
 pub fn print_report(report: &LocalCiReport, format: CiOutputFormat) -> Result<()> {
     match format {
-        CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(report)?),
+        CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report.outcome())?),
         CiOutputFormat::Pretty => {
             println!("Local CI ({})", report.hook);
             println!();
@@ -261,7 +267,7 @@ pub fn write_report(report: &LocalCiReport, path: &Path) -> Result<()> {
         fs::create_dir_all(parent)
             .with_context(|| format!("could not create report directory {}", parent.display()))?;
     }
-    let serialized = serde_json::to_vec_pretty(report)?;
+    let serialized = serde_json::to_vec_pretty(&report.outcome())?;
     crate::atomic::write(path, &serialized)
         .with_context(|| format!("could not write local CI report to {}", path.display()))
 }

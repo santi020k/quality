@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-stack-update.schema.json",
+  "title": "quality stack update report",
+  "description": "JSON output from quality stack update --format json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "ok",
+    "quality_version",
+    "root",
+    "dry_run",
+    "updates",
+    "files",
+    "install",
+    "by_hand",
+    "notes",
+    "message"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "ok": {
+      "type": "boolean",
+      "description": "False when something is left to change by hand, which also exits with 1."
+    },
+    "quality_version": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "updates": {
+      "type": "array",
+      "description": "Every version that changed, or would change in a dry run.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tool", "from", "to", "file"],
+        "properties": {
+          "tool": {
+            "type": "string",
+            "description": "The tool, or the package that it requires."
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The files those versions are in."
+    },
+    "install": {
+      "type": "boolean",
+      "description": "Whether a lockfile has to be installed again to follow the manifests."
+    },
+    "by_hand": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Changes that are left to a person."
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "message": {
+      "type": "string",
+      "description": "The closing sentence of the readable output."
+    }
+  }
+}

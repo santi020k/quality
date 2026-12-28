@@ -6,12 +6,25 @@ description: Every Quality CLI command, from init and check to hooks, release, a
 
 ## `quality migrate`
 
-Run `quality migrate --dry-run` with Quality 5 before changing a 4.x pin.
-The audit checks the pin, configuration, deploy markers, Knip, incremental CI,
-managed hook launchers and `santi020k/quality` workflow pins.
-It leaves repository files untouched and works even with an invalid pin.
+Run `quality migrate` with Quality 5 before changing a 4.x pin.
+The audit checks the pin, configuration, `custom` adapters, deploy markers, Knip,
+incremental CI, managed hook launchers and `santi020k/quality` workflow pins.
+It previews by default, leaves repository files untouched and works even with an
+invalid pin. `quality migrate --write` applies the conversions it can make, such
+as moving `custom` adapters to `tasks`.
 Use `--format json` for automation. Exit code 1 means there are actions to
 take. Review items need a manual check even when the exit code is 0.
+
+```bash
+quality migrate
+quality migrate --format json
+quality migrate --write
+```
+
+Migrations such as `quality migrate`, `quality deploy migrate` and
+`quality baseline migrate` preview unless you pass `--write`. Commands that write
+by default, such as `quality init` and `quality preset apply`, take `--dry-run`
+for a preview.
 
 Follow [Upgrade to Quality 5](/upgrading-to-quality-5/) to apply the changes.
 
@@ -80,6 +93,9 @@ JavaScript setup installs [Pawl](https://pawl.santi020k.com) and the exact Biome
 version it needs. `preset setup` prints native installation or Gradle/SwiftPM
 guidance, while `preset setup --install` executes supported platform commands.
 
+`preset list`, `preset show` and `preset diff` accept `--format json` for scripts.
+The [preset schema](/quality-preset.schema.json) describes the applied-preset record.
+
 ## `quality doctor`
 
 Validate configuration and explain enabled, available, optional, and missing
@@ -91,7 +107,9 @@ quality doctor --format agent
 ```
 
 The agent format summarizes required action and the checks available for the
-next run. Doctor retains the same exit status in every output format.
+next run. Doctor retains the same exit status in every output format. It does not
+write SARIF, because it reports setup rather than code findings; use
+`--format json` for a machine-readable result.
 
 Doctor also warns when `quality.yml` configures Git hooks that are not
 installed, and names `quality hooks install`. The warning does not change the
@@ -116,7 +134,7 @@ analyzer-specific environment overrides. Add `--explain` to see changed inputs,
 including deleted paths, selection and skip reasons, and whether an applicable
 check retains its full configured scope or receives changed-file arguments.
 Changed inputs are the Git change set; each command determines the actual
-analyzer scope. Tasks and custom adapters participate in the same plan.
+analyzer scope. Tasks participate in the same plan.
 
 No analyzers run, no baseline is applied, and no report is written. A successful
 preview means planning succeeded, not that tools are installed or checks pass.
@@ -124,10 +142,12 @@ Use `quality doctor` and `quality check` for verification. `--require-checks`
 retains its normal policy: no configured selected checks is an error, but a
 changed-file run can legitimately skip every configured check.
 
-`--explain` implies `--dry-run`. The text preview conflicts with `--report`. For a
-script or a workflow, print the plan as JSON, or write it to `GITHUB_OUTPUT`:
+`--explain` implies `--dry-run`. A preview cannot write `--sarif`. It prints text
+with `--format pretty`, the default. For a script or a workflow, print the plan as
+JSON, or write it to `GITHUB_OUTPUT`:
 
 ```bash
+quality check --dry-run --format pretty    # the text plan, named explicitly
 quality check --dry-run --format json      # selected and skipped IDs, and each command
 quality check --changed "$BASE" --dry-run --github-output
 ```
@@ -140,10 +160,11 @@ names a summary output, `any` or `checks`, fails `--github-output`; rename the t
 working directory, `depends_on`, and whether it is required.
 
 ```bash
-quality check --format github --report quality.sarif
+quality check --format github --sarif quality.sarif
 quality check --format agent
 quality check --changed origin/main
-quality check --report-level warning --fail-level error
+quality check --fail-level error
+quality check --strict
 quality check --fail-fast
 quality check --jobs 4 --timeout-seconds 120
 quality check --max-output-bytes 1048576
@@ -152,9 +173,16 @@ quality check --only eslint --only astro-check
 quality check --exclude cargo-clippy
 ```
 
-`--report-level` controls which diagnostics are displayed and written to SARIF. `--fail-level` independently controls which severities fail the command.
+`--sarif PATH` writes a SARIF 2.1.0 log next to the console output. `format` and
+`fix` accept it too.
 
-JSON output includes `schema_version: 1` and an aggregate `summary` with tool
+`--report-level` controls which diagnostics are displayed and written to SARIF. `--fail-level` independently controls which severities fail the command.
+Both default to `warning`. A diagnostic at or above `--fail-level` fails the
+command even when its analyzer exits successfully. `--strict` shows and fails on
+every diagnostic, including information, and on a missing analyzer or truncated
+result.
+
+JSON output includes `schema_version: 1`, `ok`, and an aggregate `summary` with tool
 states, severity counts, affected files, and counts by rule. The published
 [`quality` report schema](/quality-report.schema.json) defines the complete
 machine-readable contract.
@@ -194,7 +222,7 @@ the shared `AGENT` and `AI_AGENT`.
 | `FORCE_COLOR=1`   | Colors and the layout for people, even in a pipe  |
 
 Use repeatable `--only ID` or `--exclude ID` flags to select built-in adapters,
-repository tasks, or custom tools. Comma-separated IDs are also accepted. The
+or repository tasks. Comma-separated IDs are also accepted. The
 selection is recorded in JSON and SARIF output so automated reports retain the
 exact execution scope.
 
@@ -238,13 +266,13 @@ subdirectories are refused. Review retained files manually before removing them.
 ## `quality tasks import`
 
 ```sh
-quality tasks import [SCRIPT] [--dry-run] [--independent ID,...] [--independent-known] [--force] [--gate auto|fast|full]
+quality tasks import [SCRIPT] [--dry-run] [--independent ID,...] [--independent-known] [--force] [--gate auto|fast|full] [--format pretty|json]
 ```
 
 Splits a serial package script into one task per step, preserving its order with
 `depends_on`. Without `SCRIPT`, the script `quality init` would import is used.
 `--dry-run` prints the plan without writing; `--force` replaces tasks that
-already use the same IDs. See [configuration](/configuration) for the rules.
+already use the same IDs. `--format json` prints the plan and its result as JSON. See [configuration](/configuration) for the rules.
 When the plan contains direct commands, keep the original gate if they rely on
 its package-script environment, such as `npm_lifecycle_event`.
 
@@ -261,6 +289,7 @@ Verify formatting without changing files:
 ```bash
 quality format --check
 quality format --only prettier
+quality format --check --sarif quality.sarif
 ```
 
 Enable one formatter per file type. Prettier and the Biome formatter both write
@@ -319,6 +348,7 @@ or remove only launchers managed by quality:
 ```bash
 quality hooks install
 quality hooks status
+quality hooks status --format json
 quality hooks uninstall
 ```
 
@@ -408,7 +438,7 @@ quality ci plan --strict
 quality ci local
 quality ci local --step 2
 quality ci local --hook pre-commit
-quality ci local --format json --report reports/local-ci.json
+quality ci local --json reports/local-ci.json
 quality ci history --hook pre-push
 quality ci show latest --hook pre-push
 quality ci compare --hook pre-push
@@ -431,7 +461,7 @@ The 20 most recent metadata-only runs per hook are kept in the Git directory at
 `quality/local-ci/` unless `--no-history` is passed; linked worktrees keep their
 own history. `ci history`, `ci show`, and `ci compare` inspect
 status and timing changes. Automatic history omits command output and diagnostics. An explicit
-`--report` retains bounded output and follows the published
+`--json PATH` report retains bounded output and follows the published
 [`quality local CI report schema`](/quality-local-ci.schema.json); do not commit
 reports from commands that may print sensitive information. JSON plans follow
 the [`local CI plan schema`](/quality-ci-plan.schema.json).
@@ -517,9 +547,9 @@ quality release promote                   # Move the major tag and the latest re
 ```
 
 With several packages, `add`, `check`, `publish`, and `promote` accept a
-repeatable `--package`, and `notes` requires one. `check`, `status`, and `publish`
-support `--format json`, and `status` also supports `--format markdown` for a pull
-request summary.
+repeatable `--package`, and `notes` requires one. `init`, `version`, `check`,
+`status`, `sync`, `notes`, and `publish` support `--format json`, and `status` also
+supports `--format markdown` for a pull request summary.
 
 `status --since`, `check`, and `sync --check` exit `1` when they find a problem.
 Invalid configuration, unreadable files, and failed requests exit `2`.
@@ -545,7 +575,7 @@ quality deploy record --target web --revision <sha>  # Record an earlier commit
 ```
 
 Every command accepts a repeatable `--target` and an `--environment`, which defaults to
-`production`. `plan` supports `--format json`. `run` deploys independent targets at the
+`production`. `plan`, `build`, `run`, and `record` support `--format json`. `run` deploys independent targets at the
 same time, and `--jobs` limits how many. `--no-record` leaves the history unchanged, so
 the next run deploys the same targets again.
 
@@ -637,6 +667,7 @@ quality stack list                 # The recommended tools and versions
 quality stack update --dry-run     # Preview raising outdated versions
 quality stack update               # Write them; exits 1 when something is left to do by hand
 quality stack update pawl lumen    # Only these tools
+quality stack update --format json # The changes and what is left, for scripts
 ```
 
 `check` and `list` are offline and change no files. `update` edits manifests, pnpm catalogs,

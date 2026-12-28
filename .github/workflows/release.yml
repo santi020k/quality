@@ -186,7 +186,7 @@ jobs:
               args: [--version]
           YAML
           "$binary" --root release/check-smoke check --format json \
-            --report "$PWD/release/check-smoke/quality.sarif" \
+            --sarif "$PWD/release/check-smoke/quality.sarif" \
             > release/check-smoke/pass.json
           jq -e '.schema_version == 1' release/check-smoke/pass.json >/dev/null
           jq -e '.version == "2.1.0"' release/check-smoke/quality.sarif >/dev/null
@@ -242,7 +242,7 @@ jobs:
               args: [--version]
           "@ | Set-Content -Encoding utf8NoBOM release/check-smoke/quality.yml
           $reportPath = (Join-Path (Get-Location) "release/check-smoke/quality.sarif")
-          & $binary --root release/check-smoke check --format json --report $reportPath |
+          & $binary --root release/check-smoke check --format json --sarif $reportPath |
             Set-Content -Encoding utf8NoBOM release/check-smoke/pass.json
           if ($LASTEXITCODE -ne 0) { throw "Passing archive check failed" }
           if ((Get-Content -Raw release/check-smoke/pass.json | ConvertFrom-Json).schema_version -ne 1) {

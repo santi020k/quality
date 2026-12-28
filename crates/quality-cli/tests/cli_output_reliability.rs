@@ -197,9 +197,9 @@ fn successful_structured_output_keeps_warnings_despite_stderr_warnings() {
 
     let output = quality(temp.path(), &["check", "--format", "json"]);
 
-    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
     let result = &json(&output)["results"][0];
-    assert_eq!(result["status"], "passed");
+    assert_eq!(result["status"], "failed");
     assert_eq!(result["diagnostics"][0]["path"], "a.ts");
     assert_eq!(result["diagnostics"][0]["severity"], "warning");
     assert_eq!(result["diagnostics"][0]["rule"], "no-console");
@@ -762,7 +762,8 @@ fn pawl_owns_its_warning_budget_and_baseline() {
     });
     write_task(temp.path(), &print_line(&report.to_string()), "pawl-json");
     let output = quality(temp.path(), &["check", "--format", "json"]);
-    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert_eq!(json(&output)["ok"], false);
     let diagnostic = &json(&output)["results"][0]["diagnostics"][0];
     assert_eq!(diagnostic["severity"], "warning");
     assert_eq!(diagnostic["path"], "packages/app/a.ts");
@@ -851,7 +852,9 @@ fn tasks_that_pass_with_findings_still_show_them() {
         "pawl-json",
     );
 
-    let plain = plain_view(temp.path(), &["check"]).output().unwrap();
+    let plain = plain_view(temp.path(), &["check", "--fail-level", "error"])
+        .output()
+        .unwrap();
     assert!(plain.status.success(), "{}", describe(&plain));
     let text = String::from_utf8_lossy(&plain.stdout);
     assert!(text.contains("  ✓ lint"), "{text}");
@@ -861,9 +864,12 @@ fn tasks_that_pass_with_findings_still_show_them() {
     );
     assert!(text.contains("Quality checks passed"), "{text}");
 
-    let quiet = plain_view(temp.path(), &["check", "--report-level", "error"])
-        .output()
-        .unwrap();
+    let quiet = plain_view(
+        temp.path(),
+        &["check", "--fail-level", "error", "--report-level", "error"],
+    )
+    .output()
+    .unwrap();
     assert!(quiet.status.success(), "{}", describe(&quiet));
     assert!(
         !String::from_utf8_lossy(&quiet.stdout).contains("Remove debugger."),
@@ -871,7 +877,9 @@ fn tasks_that_pass_with_findings_still_show_them() {
         describe(&quiet)
     );
 
-    let rich = people_view(temp.path(), &["check"]).output().unwrap();
+    let rich = people_view(temp.path(), &["check", "--fail-level", "error"])
+        .output()
+        .unwrap();
     assert!(rich.status.success(), "{}", describe(&rich));
     let text = strip_colors(&rich.stdout);
     assert!(text.contains("✔ lint"), "{text}");

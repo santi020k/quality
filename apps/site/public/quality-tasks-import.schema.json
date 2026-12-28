@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quality.santi020k.com/quality-tasks-import.schema.json",
+  "title": "quality tasks import",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "ok", "dry_run", "script", "manager", "tasks", "replaces", "path", "preserved"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "script": {
+      "type": "string"
+    },
+    "manager": {
+      "type": "string"
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "source", "task", "independent"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "task": {
+            "type": "object",
+            "required": ["command"],
+            "properties": {
+              "command": {
+                "type": "string"
+              }
+            }
+          },
+          "independent": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "replaces": {
+      "type": ["string", "null"]
+    },
+    "path": {
+      "type": ["string", "null"]
+    },
+    "preserved": {
+      "type": ["boolean", "null"]
+    }
+  }
+}

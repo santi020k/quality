@@ -307,7 +307,7 @@ pub(super) fn render_agent_run(
             );
         }
         let thresholds = if matches!(operation, Operation::Check)
-            && (report_level != Severity::Info || fail_level != Severity::Info)
+            && (report_level != Severity::Warning || fail_level != Severity::Warning)
         {
             format!(
                 " --report-level {} --fail-level {}",

@@ -29,11 +29,11 @@ you commit a configuration that uses them**, in one change:
   ```
 
 - The Action reference and its `version` input (`santi020k/quality@v5.0.0`).
+  Without `version`, the Action reads `.quality-version`.
 - If the reusable pnpm workflow installs Quality, update its commit SHA and set
-  `quality-version` to `v5.0.0`.
+  `version-file: .quality-version`, or `version` to `5.0.0`.
 - If you use `setup-pnpm` directly, update its commit SHA and upgrade the
-  separate step that installs Quality. Only the reusable workflow accepts
-  `quality-version`.
+  separate step that installs Quality, such as `actions/setup-quality`.
 - Any install command in CI, container images, or onboarding scripts.
 
 Run `quality doctor && quality check` on the new version before changing the
@@ -116,7 +116,7 @@ jobs:
     uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@<reviewed-release-commit-sha>
     with:
       fetch-depth: 0
-      quality-version: v5.0.0
+      version-file: .quality-version
       command: quality check --require-checks
       pull-request-command: quality check --changed "$QUALITY_BASE_REF" --require-checks
       quality-cache: true

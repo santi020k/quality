@@ -45,6 +45,8 @@ struct Message {
 #[derive(Serialize)]
 struct Output {
     schema_version: u8,
+    /// Whether the command succeeded; the same value as `passed`, which stays for existing readers.
+    ok: bool,
     passed: bool,
     messages: Vec<CheckedMessage>,
 }
@@ -83,6 +85,7 @@ pub fn run(root: &Path, config: Option<&CommitConfig>, command: CommitCommand) -
         CiOutputFormat::Json => {
             let output = Output {
                 schema_version: 1,
+                ok: passed,
                 passed,
                 messages: checked,
             };

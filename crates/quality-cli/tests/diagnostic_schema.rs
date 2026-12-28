@@ -36,8 +36,14 @@ fn generic_diagnostics_use_normalized_severity_and_positive_source_positions() {
             .env_remove("QUALITY_LOCAL_CI")
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let ok = collection == "results";
+        assert_eq!(
+            output.status.code(),
+            Some(if ok { 0 } else { 1 }),
+            "{output:?}"
+        );
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], ok);
         let diagnostic = &report[collection][0]["diagnostics"][0];
         assert_eq!(diagnostic["severity"], "info", "{report}");
         assert_eq!(diagnostic["line"], serde_json::Value::Null, "{report}");

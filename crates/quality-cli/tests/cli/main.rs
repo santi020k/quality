@@ -10,6 +10,7 @@ mod init;
 mod local_ci;
 mod presets;
 mod preview;
+mod public_api;
 mod reports;
 mod repositories;
 mod stack;

@@ -1,13 +1,20 @@
 # Audit a Quality 4 to 5 upgrade
 
-`quality migrate --dry-run` lists what a repository needs before it moves to
-Quality 5. It reads files only. It never writes to the repository or uses the
-network.
+`quality migrate` lists what a repository needs before it moves to Quality 5.
+It previews by default: it reads files only and never writes to the repository
+or uses the network. Add `--write` to apply the conversions it can make, such as
+moving `custom` adapters to `tasks`.
 
 ```bash
-quality migrate --dry-run
-quality migrate --dry-run --format json
+quality migrate
+quality migrate --format json
+quality migrate --write
+git diff -- quality.yml
 ```
+
+Like `quality deploy migrate` and `quality baseline migrate`, a migration
+previews unless you pass `--write`. Commands that write by default, such as
+`quality init` or `quality preset apply`, keep `--dry-run` for a preview.
 
 The command runs even when `.quality-version` is invalid or names Quality 4,
 so you can run it before you change the pin. It exits with 0 when nothing blocks
@@ -26,7 +33,7 @@ Each finding has one status:
 | Area             | Check                                                                                                                                                                   |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pin`            | `.quality-version` parses as a release version. Leading zeros and a `v` prefix are refused, with the corrected pin when one exists. A Quality 4 pin requires an update. |
-| `config`         | `quality.yml` passes Quality 5 validation, after the deploy conversion that `quality deploy migrate --write` would make.                                                |
+| `config`         | `quality.yml` passes Quality 5 validation, after the `custom` conversion of `--write` and the deploy conversion of `quality deploy migrate --write`.                    |
 | `deploy`         | Each target with `check.revision_url` declares `revision_file` or `external_revision: true`. Uses the same conversion as `quality deploy migrate`.                      |
 | `knip`           | When the default Knip adapter is in use, the installed Knip, or the range in `package.json`, is 5.64.0 or later. Custom `check_args` skip this check.                   |
 | `incremental-ci` | `.github/incremental-ci.json` passes the bundled planner's validation, and no workflow runs a copied planner script.                                                    |
@@ -45,6 +52,7 @@ data only. Without Node.js, this check reports `review`.
 | Invalid pin                                | Write the corrected pin it shows, for example `printf '%s\n' 5.0.0-rc.1 > .quality-version`.                              |
 | Quality 4 pin                              | Update the pin, the Action `version` input and install commands in one change.                                            |
 | Shell step writes the revision marker      | Run `quality deploy migrate --write`, then review `git diff -- quality.yml`.                                              |
+| `custom` adapter                           | Run `quality migrate --write` to move it to `tasks`, then review `git diff -- quality.yml`.                               |
 | Target the deploy migration cannot convert | Set `revision_file` to the file served at `check.revision_url`, or `external_revision: true` when the platform serves it. |
 | Knip older than 5.64.0                     | Upgrade Knip, for example `npm install --save-dev knip@^5.64.0`.                                                          |
 | Job without inputs                         | Add `paths`, map the job to impact nodes with inputs through `node` or `nodes`, or set `fresh: true`.                     |
@@ -56,7 +64,8 @@ data only. Without Node.js, this check reports `review`.
 | Outdated managed hook launcher             | Run `quality hooks install` with the Quality 5 binary, then `quality hooks status`.                                       |
 | Workflow pins a Quality 4 tag or version   | Move the `uses` ref to the Quality 5 tag or its commit, and match `version` inputs to `.quality-version` or remove them.  |
 | Commit commented with a Quality 4 release  | `review`: the audit cannot resolve commits offline. Confirm the commit, then pin the Quality 5 commit and comment.        |
-| Version input Quality 5 refuses            | Write one exact release, such as `5.0.0`. The reusable pnpm workflow needs the tag form, such as `v5.0.0`.                |
+| Version input Quality 5 refuses            | Write one exact release, such as `5.0.0`, or remove the input to read `.quality-version`.                                 |
+| `quality-version` input                    | Rename it to `version`, or remove it and let `version-file` read `.quality-version`.                                      |
 | `full` input other than `true` or `false`  | Set the incremental CI Action's `full` input to `true`, `false` or an expression that evaluates to one of them.           |
 
 For npm projects, update `@santi020k/quality` in `dependencies` or
@@ -71,16 +80,52 @@ The workflow check reads only `uses` entries for `santi020k/quality` itself. It
 ignores other repositories, commented-out lines, branches such as `main`, and
 expressions such as `${{ inputs.version }}`. A commit pin is reported only when
 its trailing comment, such as `# v4.5.1`, names an older release. The `version`
-input is checked on the root Action and `actions/setup-quality`, and
-`quality-version` on every `santi020k/quality` reference. The fix names the
-release of the running binary, or `v5.0.0` when it is older.
+and `quality-version` inputs are checked on every `santi020k/quality` reference.
+The fix names the release of the running binary, or `v5.0.0` when it is older.
 
-Quality 5 Actions also refuse version inputs that are not one exact release.
-The root Action accepts a release with an optional `v`, or `latest`.
-`actions/setup-quality` and `actions/check-pr-title` accept a release with an
-optional `v`, so `v5`, `5.0` and `05.0.0` fail. The reusable pnpm workflow
-requires the tag form, such as `v5.0.0`. Empty values and expressions are not
+Quality 5 Actions and reusable workflows that install the CLI share two inputs:
+`version`, one exact release with an optional `v`, and `version-file`, which
+defaults to `.quality-version` in the working directory. `latest`, `v5`, `5.0`
+and `05.0.0` fail. When `version` is empty and the default file is absent, the
+root Action installs its own release. Empty values and expressions are not
 reported.
+
+### Update command flags
+
+The audit checks literal CLI invocations in root npm scripts, GitHub workflow
+steps and direct Quality commands in tasks and hooks. Replace `--report` with `--sarif` for `check`, `format` and `fix`, or
+`--json` for `ci local`. Use `quality doctor --format json` for setup reports.
+Review shell scripts and commands assembled from variables separately.
+The audit leaves these files untouched.
+
+### Convert `custom` adapters
+
+`quality migrate --write` rewrites each `custom` entry as a task with the same ID.
+`check_args` becomes `args`, and `name`, `command`, `working_directory`,
+`enabled`, `required`, `extensions`, `config_files`, `file_mode`, `parser`,
+`format_args`, `fix_args`, `timeout_seconds` and `max_output_bytes` keep their
+names. The conversion makes the old default explicit with `file_mode: append`.
+Tasks without `file_mode` use project task selection. Review any entry the report marks
+`review` and move it by hand.
+
+```yaml
+# Quality 4
+custom:
+  acme-lint:
+    command: ./tools/acme-lint
+    extensions: [swift, kt]
+    check_args: [scan]
+    fix_args: [fix]
+
+# Quality 5
+tasks:
+  acme-lint:
+    command: ./tools/acme-lint
+    args: [scan]
+    extensions: [swift, kt]
+    file_mode: append
+    fix_args: [fix]
+```
 
 Reinstall outdated hook launchers with the Quality 5 binary after resolving
 configuration issues. The Knip check also reads ranges from pnpm catalogs, and

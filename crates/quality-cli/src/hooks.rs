@@ -114,6 +114,39 @@ fn remove_legacy_launchers(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn json_status(root: &Path, config: &Config) -> Result<bool> {
+    let mut hooks = std::collections::BTreeMap::new();
+    let mut ok = true;
+    if config.hooks.contains_key("pre-pull") {
+        hooks.insert("pre-pull", "managed-by-pull");
+    }
+    if native_events(config).next().is_some() {
+        let overridden = configured_hooks_path(root)?.is_some();
+        let directory = hooks_directory(root)?;
+        for event in native_events(config) {
+            let path = directory.join(event);
+            let state = if overridden {
+                "overridden"
+            } else if !path.exists() || !is_managed(&path)? {
+                "missing"
+            } else if !is_executable(&path) {
+                "not-executable"
+            } else if !is_current(&path, event) {
+                "outdated"
+            } else {
+                "installed"
+            };
+            ok &= matches!(state, "installed" | "outdated");
+            hooks.insert(event.as_str(), state);
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({"schema_version":1,"ok":ok,"hooks":hooks})
+    );
+    Ok(ok)
+}
+
 pub fn status(root: &Path, config: &Config) -> Result<()> {
     if config.hooks.is_empty() {
         println!("No hooks are configured in quality.yml.");

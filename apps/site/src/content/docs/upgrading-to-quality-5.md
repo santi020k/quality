@@ -1,23 +1,35 @@
 ---
 
 title: Upgrade to Quality 5
-description: Move a repository from Quality 4 to 5. Fix the version pin, deploy revision checks, Knip and incremental CI, then roll back if needed.
+description: Move a repository from Quality 4 to 5. Fix the version pin, report flags and severity defaults, custom adapters, Action inputs, JSON consumers, deploy revision checks, Knip and incremental CI, then roll back if needed.
 ---
 
 Run the Quality 5 binary from the repository root before you change the pin.
-The migration report leaves project files untouched.
+`quality migrate` previews what the upgrade needs and leaves project files
+untouched.
 
 ```bash
-quality migrate --dry-run
+quality migrate
 ```
 
 Resolve each `action` and check each `review` item by hand. The audit exits
 with code `1` when actions remain and `2` if the audit fails. A report with
-only `ready` and `review` items exits with code `0`.
+only `ready` and `review` items exits with code `0`. When you are ready, apply
+the conversions the audit can make and review them:
+
+```bash
+quality migrate --write
+git diff -- quality.yml
+```
 
 Use the report to decide which steps apply to your repository.
 
 - [Check the format of `.quality-version`](#check-the-pin-format).
+- [Update Action and workflow version inputs](#update-action-and-workflow-version-inputs).
+- [Rename report flags](#rename-report-flags) in scripts, hooks and workflows.
+- [Review the new severity defaults](#review-the-new-severity-defaults).
+- [Move `custom` adapters to tasks](#move-custom-adapters-to-tasks).
+- [Update JSON and SARIF consumers](#update-json-and-sarif-consumers).
 - [Declare who writes the revision](#declare-who-writes-the-revision) for deploy
   targets with `check.revision_url`.
 - [Upgrade Knip](#upgrade-knip) if you use the default adapter.
@@ -39,11 +51,6 @@ If you install Quality through npm, update `@santi020k/quality` in the root
 `package.json` to match the pin and refresh the lockfile. The audit flags
 simple ranges such as `^4.7.0` and names npm scripts that run the copied
 incremental CI planner, gate or tests.
-
-The root Action accepts an exact release or `latest`. Values such as `v5`, `5.0`
-or `05.0.0` fail in `setup-quality` and `check-pr-title`, and the reusable pnpm
-workflow needs the tag form, such as `v5.0.0`. The report lists each input that
-Quality 5 refuses.
 
 When the running CLI differs from the pin, Quality 5 looks for the exact release
 in the project's installed `@santi020k/quality` package and a per-version cache.
@@ -69,7 +76,7 @@ for cache and standalone installs.
 After you complete the applicable steps below, repeat the audit and run the full gate.
 
 ```bash
-quality migrate --dry-run
+quality migrate
 quality doctor
 quality check
 ```
@@ -79,7 +86,7 @@ quality check
 Quality 5 reads `.quality-version` with the same parser as release versions.
 Quality 4 accepted leading zeros, such as `05.0.0-rc.01`, and skipped numbers
 too large to compare. Quality 5 refuses these pins everywhere, including in the Git
-hooks and the `setup-quality` and `check-pr-title` Actions, which also refuse a `v`
+hooks and in every Action that reads a version file, which also refuse a `v`
 prefix in the file:
 
 ```text
@@ -93,6 +100,145 @@ corrected pin and the command that writes it. Leading zeros in build metadata,
 such as `+build.01`, are valid and stay as they are. A number too large for an
 unsigned 64-bit integer has no automatic correction. Write the release you
 actually use.
+
+## Update Action and workflow version inputs
+
+Every composite Action and reusable workflow that installs the Quality CLI now
+takes the same two inputs:
+
+| Input          | Value                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------- |
+| `version`      | One exact release, such as `5.0.0` or `v5.0.0-rc.1`. Takes precedence over the file.        |
+| `version-file` | File that holds the pin, relative to the working directory. Defaults to `.quality-version`. |
+
+Rename `quality-version` to `version` on `actions/check-pr-title` and the
+reusable workflows, or remove it so `version-file` reads `.quality-version`:
+
+```yaml
+# Quality 4
+- uses: santi020k/quality/actions/check-pr-title@<full-commit-sha> # v4.7.0
+  with:
+    quality-version: 4.7.0
+
+# Quality 5
+- uses: santi020k/quality/actions/check-pr-title@<full-commit-sha> # v5.0.0
+```
+
+The root Action no longer accepts `latest`, and `v5`, `5.0` or `05.0.0` still
+fail. Leave `version` empty to install the release in `.quality-version` from the
+Action's `working-directory`. When that default file is absent, the Action
+installs its own release, so `santi020k/quality@v5.0.0` installs Quality 5.0.0.
+A `version-file` you set explicitly must exist.
+
+```yaml
+- uses: santi020k/quality@v5.0.0
+  with:
+    working-directory: apps/mobile # reads apps/mobile/.quality-version
+```
+
+## Rename report flags
+
+`--report` used to mean two different files. Quality 5 names each flag after the
+format it writes:
+
+| Quality 4                                         | Quality 5                                       |
+| ------------------------------------------------- | ----------------------------------------------- |
+| `quality check --report quality.sarif`            | `quality check --sarif quality.sarif`           |
+| `quality format --check --report quality.sarif`   | `quality format --check --sarif quality.sarif`  |
+| `quality fix --report quality.sarif`              | `quality fix --sarif quality.sarif`             |
+| `quality ci local --report reports/local-ci.json` | `quality ci local --json reports/local-ci.json` |
+
+Search scripts, `package.json`, `quality.yml` hook steps and workflows for
+`--report ` and update each one. `--report-level` is unchanged. The root Action's
+`sarif` input and output keep their names.
+
+`quality doctor` no longer accepts `--format sarif`, because it reports setup
+rather than code findings. Use `--format json` instead. A check preview now
+accepts `--format pretty` explicitly, as well as `--format json`:
+
+```bash
+quality check --dry-run --format pretty
+quality check --dry-run --format json
+```
+
+## Review the new severity defaults
+
+`quality check` now defaults to `--report-level warning` and
+`--fail-level warning`, and so does the root Action. Information diagnostics are
+hidden and never fail a run unless you ask for them.
+
+A diagnostic at or above `--fail-level` now fails the run even when its analyzer
+exits successfully. Quality 4 could pass a tool that printed a warning and exited
+with `0`. Expect new failures from such tools after the upgrade, and fix them or
+set the threshold you intend.
+
+`--strict` includes information diagnostics. It fails on every diagnostic, a
+missing analyzer or a truncated result.
+
+| Goal                                         | Flags                 | Action inputs        |
+| -------------------------------------------- | --------------------- | -------------------- |
+| Default: show and fail on warnings or errors | none                  | none                 |
+| Show warnings, fail only on errors           | `--fail-level error`  | `fail-level: error`  |
+| Show and fail on everything                  | `--strict`            | `strict: true`       |
+| Show information, fail on warnings           | `--report-level info` | `report-level: info` |
+
+## Move `custom` adapters to tasks
+
+Quality 5 replaces the `custom` section with `tasks`. Tasks now accept the
+fields that only external adapters had: `enabled`, `file_mode`, `format_args` and
+`fix_args`. `quality migrate --write` converts each `custom` entry to a task with
+the same ID. `check_args` becomes `args`, and the conversion writes `file_mode`
+explicitly to preserve the old default of `append`. Quality 5 also translates
+legacy entries in memory until you migrate the file.
+
+```yaml
+# Quality 4
+custom:
+  acme-lint:
+    name: ACME Lint
+    command: ./tools/acme-lint
+    extensions: [swift, kt]
+    check_args: [scan]
+    format_args: [format]
+    fix_args: [fix]
+
+# Quality 5
+tasks:
+  acme-lint:
+    name: ACME Lint
+    command: ./tools/acme-lint
+    args: [scan]
+    extensions: [swift, kt]
+    file_mode: append
+    format_args: [format]
+    fix_args: [fix]
+```
+
+Review the result with `git diff -- quality.yml`, and move by hand any entry the
+report marks `review`. Selection by ID with `--only` and `--exclude` and existing
+baseline entries keep working because the ID is unchanged. See
+[Repository tasks](/configuration/#repository-tasks).
+
+## Update JSON and SARIF consumers
+
+Every JSON result includes `schema_version: 1`. Results with an outcome, such as
+a check, a status or a write, also include a boolean `ok`. Existing fields stay
+where they were, so a consumer that reads them keeps working. Prefer `ok` over
+inferring success from exit codes or domain fields.
+
+These commands gain `--format json`:
+
+- `quality hooks status`
+- `quality preset list`, `quality preset show` and `quality preset diff`
+- `quality tasks import`
+- `quality release init`, `quality release version`, `quality release sync` and `quality release notes`
+- `quality deploy build`, `quality deploy run` and `quality deploy record`
+- `quality stack update`
+
+Quality validates a SARIF log only when it contains a `runs` array. Quality's own
+logs always have one. A hand-written or merged file passed to the review Action's
+`sarif` input without `runs` is rejected. See
+[Compatibility](/compatibility/#stable-contracts) for the published schemas.
 
 ## Declare who writes the revision
 
@@ -173,7 +319,9 @@ failure.
 ## Roll back
 
 Restore the previous `.quality-version`, `quality.yml`, Action pin and workflow
-files from Git, then reinstall Quality 4. Remove `external_revision` and restore the
-revision settings and deploy steps supported by the previous version. Restore any planner
-scripts that your Quality 4 workflows imported. Run `quality hooks install`
-with Quality 4 in each clone that uses managed hooks.
+files from Git, then reinstall Quality 4. Restore the `custom` section and the
+`--report` flags, and the `quality-version` inputs your workflows passed. Remove
+`external_revision` and restore the revision settings and deploy steps supported
+by the previous version. Restore any planner scripts that your Quality 4
+workflows imported. Run `quality hooks install` with Quality 4 in each clone that
+uses managed hooks.

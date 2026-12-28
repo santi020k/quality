@@ -453,7 +453,7 @@ fn github_output_annotates_findings_and_writes_a_report() {
             "check",
             "--format",
             "github",
-            "--report",
+            "--sarif",
             "reports/quality.sarif",
         ],
     );
