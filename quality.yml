@@ -1,61 +1,29 @@
 # yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json
-# tilde: ignore actionlint clippy detekt knip ktlint swiftformat swiftlint
-# quality.yml — one code-quality workflow for this repository
 version: 1
-output: pretty
-baseline: .quality-baseline.json
+profile: strict
 stack:
   required: [quality, pawl, commitprompt, tilde, astro-doctor, og]
-tools:
-  actionlint:
-    enabled: true
-    required: true
-  astro-check:
-    enabled: true
-    required: true
-  cargo-clippy:
-    enabled: true
-    required: true
-  cargo-fmt:
-    enabled: true
-    required: true
-  eslint:
-    enabled: false
-  prettier:
-    enabled: false
-  santi-og:
-    enabled: true
-    required: true
-  tilde:
-    enabled: true
-    required: true
 tasks:
-  pawl:
-    uses: pawl
-    name: Shared JavaScript and documentation policy
+  # Turbo already runs Cargo through the CLI workspace, with the lockfile
+  # enforced and a separate target directory for the integration tests.
+  auto-cargo-test: { enabled: false }
+  auto-cargo-build: { enabled: false }
+  contracts:
+    command: pnpm
+    args: [run, check:versions]
+    extensions: [mjs, json, yml, yaml, toml]
   astro-doctor:
     uses: astro-doctor
     working_directory: apps/site
     extensions: [astro]
-    config_files:
-      - package.json
-      - astro.config.mjs
-      - pnpm-lock.yaml
+    config_files: [package.json, astro.config.mjs, pnpm-lock.yaml]
   action-typecheck:
     name: GitHub Action type-check
     command: pnpm
-    args:
-      - run
-      - check
+    args: [run, check]
     working_directory: packages/action
-    required: true
-    extensions:
-      - ts
-    config_files:
-      - package.json
-      - tsconfig.json
-      - pnpm-lock.yaml
-    parser: generic
+    extensions: [ts]
+    config_files: [package.json, tsconfig.json, pnpm-lock.yaml]
 release:
   repository: santi020k/quality
   checks: [ci.yml, codeql.yml, pr-title.yml]

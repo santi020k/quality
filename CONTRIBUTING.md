@@ -8,11 +8,16 @@ Then run:
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm validate
+pnpm quality check
 ```
 
-For faster feedback while editing, run `pnpm check --changed HEAD`. Once your
-work is committed, plan and run the checks that it affects, as GitHub does:
+After a change, run `pnpm quality check` (or `pnpm check`). The strict profile
+runs the repository analyzers, workspace tests, playground verification, version
+contracts and production builds. Builds regenerate the Action bundle and site
+assets, so review any changes to generated files. Use `pnpm quality check --quick`
+for feedback while editing.
+
+Once your work is committed, plan and run the checks that it affects, as GitHub does:
 
 ```sh
 pnpm ci:plan --base origin/main
