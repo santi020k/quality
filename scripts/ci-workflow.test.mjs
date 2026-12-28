@@ -64,6 +64,45 @@ test("Quality adopts its own in-development CLI and migration audit", () => {
   assert.equal(version.stdout.trim(), `quality ${cli.version}`);
 });
 
+test("the daily check keeps all required analyzers and runs each workspace gate once", () => {
+  const checkPlan = (script) => {
+    const [node, ...args] = scripts[script].split(" ");
+    assert.equal(node, "node");
+    const result = spawnSync(process.execPath, [...args, "--dry-run", "--format", "json"], {
+      cwd: repository,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).checks;
+  };
+  const daily = checkPlan("check");
+  const analyzers = checkPlan("check:analyzers");
+  assert.deepEqual(analyzers.map(({ id }) => id).sort(), [
+    "action-typecheck",
+    "actionlint",
+    "astro-check@apps/site",
+    "astro-doctor",
+    "cargo-clippy",
+    "cargo-fmt",
+    "pawl",
+    "santi-og@apps/site",
+    "tilde",
+  ]);
+  assert.ok(daily.every((check) => check.required));
+  assert.deepEqual(
+    daily.filter((check) => analyzers.some(({ id }) => id === check.id)),
+    analyzers,
+  );
+  assert.deepEqual(
+    daily
+      .filter((check) => !analyzers.some(({ id }) => id === check.id))
+      .map(({ command, args }) => [command, ...args].join(" "))
+      .sort(),
+    ["pnpm run build", "pnpm run check:versions", "pnpm run test"],
+  );
+  assert.deepEqual(impact.nodes.analyzers.args, ["run", "check:analyzers"]);
+});
+
 test("the complete impact graph covers every part of the validation gate", () => {
   const workspaces = ["apps/site", "crates/quality-cli", "packages/action"].map(
     (path) => JSON.parse(read(`${path}/package.json`)).name,
