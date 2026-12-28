@@ -9,6 +9,7 @@
     "turbo.json",
     "Cargo.toml",
     "Cargo.lock",
+    "rust-toolchain.toml",
     ".github/",
     "scripts/",
     "actions/impact-jobs/",

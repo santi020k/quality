@@ -85,7 +85,7 @@ jobs:
           install -m 755 "$dir/quality" target/debug/quality
           test "$(target/debug/quality --version)" = "quality ${TAG#v}"
       # Later main revisions may require behavior missing from the last release.
-      - uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         if: steps.release.outputs.eligible == 'true' && steps.release.outputs.reuse_cli != 'true'
       - name: Restore Rust build cache
         if: steps.release.outputs.eligible == 'true' && steps.release.outputs.reuse_cli != 'true'

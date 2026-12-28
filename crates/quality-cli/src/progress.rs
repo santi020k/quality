@@ -137,11 +137,11 @@ pub fn skipped(id: &str) {
 pub fn note(message: &str) {
     let mut guard = BOARD.lock().unwrap_or_else(PoisonError::into_inner);
     let mut stderr = std::io::stderr().lock();
-    if let Some(board) = guard.as_mut() {
-        if board.drawn > 0 {
-            let _ = write!(stderr, "\u{1b}[{}A\r\u{1b}[0J", board.drawn);
-            board.drawn = 0;
-        }
+    if let Some(board) = guard.as_mut()
+        && board.drawn > 0
+    {
+        let _ = write!(stderr, "\u{1b}[{}A\r\u{1b}[0J", board.drawn);
+        board.drawn = 0;
     }
     let _ = writeln!(stderr, "{message}");
     let _ = stderr.flush();

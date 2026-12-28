@@ -682,10 +682,10 @@ fn run_hook(root: &Path, config: &Config, event: &str, args: &[OsString]) -> Res
         1024 * 1024,
         true,
     )?;
-    if !report.passed() {
-        if let Some(staged) = staged {
-            hooks::check_recovery(root, &staged);
-        }
+    if !report.passed()
+        && let Some(staged) = staged
+    {
+        hooks::check_recovery(root, &staged);
     }
     retain_local_ci_history(root, config, &report);
     local_ci::print_report(&report, cli::CiOutputFormat::Pretty)?;

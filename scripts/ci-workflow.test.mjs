@@ -380,7 +380,7 @@ test("PR workflows keep least privilege, pinned actions and caches", () => {
     "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
     "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
     "dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1",
-    "dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b",
+    "dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a",
     "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115",
     "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
   ]);
@@ -866,6 +866,7 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
       "npm/quality.js",
       "install.ps1",
       "Cargo.lock",
+      "rust-toolchain.toml",
       "crates/quality-cli/src/main.rs",
       "scripts/install-ps1.test.mjs",
       ".github/platform-compatibility-ci.json",

@@ -248,10 +248,10 @@ fn local(root: &Path, policies: &[Policy]) -> Result<LocalSnapshot> {
     let mut environment = BTreeMap::new();
     for policy in policies {
         for tool in &policy.tools {
-            if !tools.contains_key(&tool.name) {
-                if let Some(value) = version(root, &tool.name) {
-                    tools.insert(tool.name.clone(), value);
-                }
+            if !tools.contains_key(&tool.name)
+                && let Some(value) = version(root, &tool.name)
+            {
+                tools.insert(tool.name.clone(), value);
             }
         }
         for setting in &policy.environment {
@@ -626,11 +626,9 @@ pub fn report(root: &Path, args: ReadinessArgs, doctor: bool) -> Result<bool> {
             local: snapshot.as_ref(),
             jobs_only: args.pr.is_some(),
         };
-        if !doctor {
-            if let EvidenceSource::Loaded(evidence) = source {
-                reports.push(ci_diagnose(policy, evidence));
-                continue;
-            }
+        if !doctor && let EvidenceSource::Loaded(evidence) = source {
+            reports.push(ci_diagnose(policy, evidence));
+            continue;
         }
         let mut report = release_doctor(policy, &input);
         if !doctor {

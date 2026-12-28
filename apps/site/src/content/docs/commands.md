@@ -355,15 +355,17 @@ quality completions zsh
 
 ## `quality instructions`
 
-Print deterministic instructions for an AI coding agent without modifying the
-repository:
+Preview the recommended instructions or update the managed Quality section
+in the project’s `AGENTS.md`.
 
 ```bash
-quality instructions --format agents
+quality instructions --format agents  # Print Markdown without writing
+quality instructions --write          # Create the file or update the section
 ```
 
-Paste the output into the consuming repository's `AGENTS.md`. See
-[AI coding agents](/ai-agents/) for the complete workflow.
+Keep custom guidance outside the managed section. See
+[Add repository instructions](/ai-agents/#add-repository-instructions)
+for existing files and marker errors.
 
 ## `quality hooks`
 

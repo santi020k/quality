@@ -20,9 +20,11 @@ export const renderLlmsIndex = (site: URL, entries: DocEntry[]) => {
 
   return `# Quality by santi020k
 
-> One fast, predictable code-quality workflow for Rust, Swift, Android/Kotlin, JavaScript, TypeScript, Astro, content, and GitHub Actions repositories.
+> One fast, predictable code-quality workflow for Rust, Python, Swift, Android/Kotlin, JavaScript, TypeScript, Astro, content, and GitHub Actions repositories.
 
 quality is a deterministic local CLI. It detects and runs established ecosystem analyzers; its checking path does not call an AI service.
+
+Optional AI pull request reviews run separately through the \`santi020k/quality/actions/review\` GitHub Action with your own provider API key. They never decide whether deterministic checks pass or fail.
 
 ## Documentation
 
@@ -48,7 +50,7 @@ export const renderLlmsFull = (entries: DocEntry[]) => {
 
 > Complete documentation for the quality CLI, optimized for coding agents and other language-model tools.
 
-quality is deterministic: it runs repository-local analyzers and never calls an AI service as part of the checking path.
+quality is deterministic: it runs repository-local analyzers and never calls an AI service as part of the checking path. Optional AI pull request reviews are a separate, opt-in GitHub Action and do not affect check results.
 
 ${documentation}
 `;

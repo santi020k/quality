@@ -241,16 +241,15 @@ fn plan_tasks(
                 && task.cache.is_none()
         })
         .map(|(id, _)| id.clone());
-    if let Some(replaced) = &replaces {
-        if let Some((consumer, _)) = config
+    if let Some(replaced) = &replaces
+        && let Some((consumer, _)) = config
             .tasks
             .iter()
             .find(|(_, task)| task.depends_on.contains(replaced))
-        {
-            bail!(
-                "`{consumer}` depends on `{replaced}`; importing would replace that prerequisite. Update the dependency before importing `{script}`."
-            );
-        }
+    {
+        bail!(
+            "`{consumer}` depends on `{replaced}`; importing would replace that prerequisite. Update the dependency before importing `{script}`."
+        );
     }
     let tasks = plan_steps(project, config, scripts, &manager, stages, options)?;
     let inlined = inlined_tasks(config, &initial, &tasks)?;
@@ -670,23 +669,23 @@ fn expand(
 ) -> Result<Vec<Stage>> {
     let mut stages = Vec::new();
     for step in steps {
-        if let Some((parallel, names)) = run_all_scripts(&step.tokens) {
-            if names.iter().all(|name| scripts.contains_key(name)) {
-                let steps: Vec<Step> = names
-                    .iter()
-                    .map(|name| Step {
-                        tokens: vec![manager.to_owned(), "run".to_owned(), name.clone()],
-                    })
-                    .collect();
-                if parallel {
-                    stages.push(steps);
-                } else {
-                    for step in steps {
-                        stages.extend(expand_step(project, scripts, manager, step, visiting)?);
-                    }
+        if let Some((parallel, names)) = run_all_scripts(&step.tokens)
+            && names.iter().all(|name| scripts.contains_key(name))
+        {
+            let steps: Vec<Step> = names
+                .iter()
+                .map(|name| Step {
+                    tokens: vec![manager.to_owned(), "run".to_owned(), name.clone()],
+                })
+                .collect();
+            if parallel {
+                stages.push(steps);
+            } else {
+                for step in steps {
+                    stages.extend(expand_step(project, scripts, manager, step, visiting)?);
                 }
-                continue;
             }
+            continue;
         }
         stages.extend(expand_step(project, scripts, manager, step, visiting)?);
     }
