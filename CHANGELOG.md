@@ -9,7 +9,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Without a `quality.yml`, `quality check` now discovers and runs tests, builds and type checks locally and in CI. These commands run repository code, so use them only in trusted repositories. Preview them with `quality check --dry-run` or set `profile: minimal` in `quality.yml` to disable automatic checks.
 
-- Existing configurations keep their behavior. Preview automatic checks with `quality init --upgrade`. New configurations created by `quality repositories audit --apply` use the recommended profile.
+- Existing configurations keep their behavior. Preview automatic checks with `quality init --upgrade`. New configurations created by `quality repositories apply` use the recommended profile.
 
 - Run browser tests after UI edits and dependency audits after manifest or lockfile edits with `quality check`.
 
