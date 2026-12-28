@@ -719,24 +719,40 @@ function prContext(overrides = {}) {
   };
 }
 
-function priorRun(workflow, id, sha, branch) {
+// Evaluates a workflow's pull request run-name the way GitHub does for pull request 7.
+function runName(workflowText, runBase) {
+  const line = parse(workflowText)["run-name"];
+  const format = line?.match(
+    /format\('([^']*)', github\.event\.pull_request\.number, github\.event\.pull_request\.base\.sha\)/,
+  )?.[1];
+  assert.ok(format, "The workflow names pull request runs after their number and base.");
+  return format.replace("{0}", "7").replace("{1}", runBase);
+}
+
+// The live Actions API reports each run's own head_sha, but run.pull_requests always carries the
+// pull request's current head and base, whichever commit the run tested.
+function priorRun(workflow, id, sha, branch, displayTitle) {
   return {
     id,
     head_sha: sha,
+    display_title: displayTitle,
     event: "pull_request",
     path: `.github/workflows/${workflow}`,
     head_branch: branch,
     head_repository: { full_name: owner },
     created_at: new Date().toISOString(),
-    pull_requests: [{ number: 7, head: { sha }, base: { sha: base } }],
+    pull_requests: [{ number: 7, head: { sha: head }, base: { sha: base } }],
   };
 }
 
 function mockApi(config, runs, branch) {
   const query = `event=pull_request&branch=${encodeURIComponent(branch)}&per_page=30`;
+  const workflowText = config.workflow === ciConfig.workflow ? ciWorkflow : platformWorkflow;
   const responses = {
     [`${prefix}/actions/workflows/${config.workflow}/runs?${query}`]: {
-      workflow_runs: runs.map(({ id, sha }) => priorRun(config.workflow, id, sha, branch)),
+      workflow_runs: runs.map(({ id, sha, runBase = base }) =>
+        priorRun(config.workflow, id, sha, branch, runName(workflowText, runBase)),
+      ),
     },
   };
   for (const { id, sha, conclusions, changed } of runs) {
@@ -1043,3 +1059,18 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
   assert.equal(manual.matrix.test.include.length, 3);
   assert.ok(Object.values(manual.steps.test).every((steps) => Object.values(steps).every(Boolean)));
 });
+
+for (const config of [ciConfig, platformConfig]) {
+  test(`${config.workflow} rejects older successes across a base change`, async () => {
+    assert.equal(config.baseFromRunName, true);
+    const passed = { conclusions: conclusionsFor(config), changed: ["docs/quality-ci.md"] };
+    const moved = await planFor(config, {
+      runs: [
+        { ...passed, id: 850, sha: skippedHead, runBase: "f".repeat(40) },
+        { ...passed, id: 800, sha: previous },
+      ],
+    });
+    assert.ok(Object.values(moved.jobs).every(Boolean));
+    assert.match(Object.values(moved.reasons).join("\n"), /against the same base/);
+  });
+}

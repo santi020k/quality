@@ -284,6 +284,50 @@ test("base branch changes count because the merge result is tested", async () =>
   assert.deepEqual(result.jobs, { lint: true, test: true, docs: true, publish: true });
 });
 
+test("run.pull_requests proves a base only while it still names the run's own head", async () => {
+  // The live Actions API reports the pull request's current head and base on every earlier run.
+  const live = { pull_requests: [{ number: 7, head: { sha: head }, base: { sha: base } }] };
+  const { api } = scenario({ runs: [run(800, previous, live)], comparison: compare("identical") });
+  const result = await plan({ config, context, api, inputs });
+  assert.deepEqual(result.jobs, { lint: true, test: true, docs: true, publish: true });
+  assert.match(result.reasons.lint, /against the same base/u);
+});
+
+test("baseFromRunName reads the base each run recorded in its name", async () => {
+  assert.equal(config.baseFromRunName, false);
+  for (const value of ["true", 1, null]) {
+    assert.throws(
+      () => loadConfig({ workflow: "ci.yml", baseFromRunName: value, jobs: { a: { fresh: true } } }),
+      /baseFromRunName must be true or false/u,
+    );
+  }
+  const named = loadConfig({
+    workflow: "ci.yml",
+    baseFromRunName: true,
+    ignore: ["**/*.md"],
+    jobs: { lint: { paths: ["src/**"] }, publish: { name: "Publish dry run", fresh: true } },
+  });
+  const live = (title) => ({
+    display_title: title,
+    pull_requests: [{ number: 7, head: { sha: head }, base: { sha: older } }],
+  });
+  const outcome = async (title, files = ["README.md"]) =>
+    (
+      await plan({
+        config: named,
+        context,
+        api: scenario({ runs: [run(800, previous, live(title))], comparison: compare("ahead", files) }).api,
+        inputs,
+      })
+    ).jobs.lint;
+  assert.equal(await outcome(`CI · PR 7 · base ${base}`), false);
+  assert.equal(await outcome(`CI · PR 7 · base ${older}`), true);
+  const invalid = ["Add lint", `base ${base} and more`, `base ${base}x`, undefined];
+  await Promise.all(invalid.map(async (title) => assert.equal(await outcome(title), true, String(title))));
+  // A pull request title shaped like the run name came from a workflow without the run-name.
+  assert.equal(await outcome(`base ${base}`, [".github/workflows/ci.yml"]), true);
+});
+
 test("shared, workflow, toolchain and unknown paths run every job", async () => {
   await Promise.all(
     [

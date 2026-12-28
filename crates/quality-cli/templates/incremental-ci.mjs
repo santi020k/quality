@@ -5,6 +5,8 @@ import { relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const commitPattern = /^[0-9a-f]{40}$/u;
+// With baseFromRunName, the workflow's run-name ends with "base ${{ github.event.pull_request.base.sha }}".
+const runNameBasePattern = /(?:^|\s)base ([0-9a-f]{40})$/u;
 const jobIdPattern = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
 const compareFileLimit = 300;
 const jobsPerPage = 100;
@@ -334,9 +336,23 @@ export function loadConfig(raw, graph) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Configuration must be an object.");
   rejectUnknownKeys(
     raw,
-    ["$schema", "impact", "workflow", "jobs", "shared", "ignore", "fullLabels", "maxRuns", "maxAgeHours"],
+    [
+      "$schema",
+      "impact",
+      "workflow",
+      "jobs",
+      "shared",
+      "ignore",
+      "fullLabels",
+      "maxRuns",
+      "maxAgeHours",
+      "baseFromRunName",
+    ],
     "Configuration",
   );
+  if (raw.baseFromRunName !== undefined && typeof raw.baseFromRunName !== "boolean") {
+    throw new Error("baseFromRunName must be true or false.");
+  }
   if (typeof raw.workflow !== "string" || !/^[\w.-]+\.ya?ml$/u.test(raw.workflow)) {
     throw new Error("workflow must be a workflow file name such as ci.yml.");
   }
@@ -421,6 +437,7 @@ export function loadConfig(raw, graph) {
     fullLabels: stringList(raw.fullLabels, "fullLabels", ["ci:full"]),
     maxRuns,
     maxAgeHours,
+    baseFromRunName: raw.baseFromRunName === true,
   };
 }
 
@@ -700,6 +717,20 @@ function samePullRequest(run, context, workflowPath) {
   );
 }
 
+// The base commit an earlier run merged with, or undefined when it cannot be proven.
+// GitHub reports run.pull_requests with the pull request's current head and base, not those of the
+// run, so they prove the base only while the head they report is still the run's own commit.
+// With baseFromRunName, the run name records the base when the run was created. An older workflow
+// without that run-name shows the pull request title instead, which anyone can make look like one;
+// such a run used a different workflow file, a shared input, so its results are never reused.
+function runBase(run, number, fromRunName) {
+  if (fromRunName) {
+    return typeof run.display_title === "string" ? runNameBasePattern.exec(run.display_title)?.[1] : undefined;
+  }
+  const pr = run.pull_requests.find((item) => item?.number === number);
+  return pr.head?.sha === run.head_sha ? pr.base?.sha : undefined;
+}
+
 // A name reported more than once cannot be tied to one result, whatever the conclusions.
 function duplicateName(jobs, names) {
   return names.find((name) => jobs.filter((job) => job?.name === name).length > 1);
@@ -756,9 +787,13 @@ async function selectJobs({ config, context, api, inputs }) {
   async function inspectRun(index) {
     const run = runs[index];
     if (!run || pending.size === 0) return;
-    const pr = run.pull_requests.find((item) => item?.number === number);
-    // A PR workflow tests the synthetic merge. A different base invalidates every remaining baseline.
-    if (pr.base?.sha !== baseSha || pr.head?.sha !== run.head_sha) return;
+    // A PR workflow tests the synthetic merge. A different or unknown base invalidates every remaining
+    // baseline, so the walk stops here.
+    if (runBase(run, number, config.baseFromRunName) !== baseSha) {
+      missing = "No earlier run of this pull request against the same base";
+      missingCause = "no-history";
+      return;
+    }
     // The age counts from when the run was created, so a slow run must start inside the window.
     const age = Date.now() - Date.parse(run.created_at);
     // An unreadable or future creation time cannot prove the run is recent, but it is not expired.
