@@ -30,6 +30,63 @@ test("bounded groups drain after failure and return the first failure in declara
   await assert.rejects(parallelChecks([], () => 0));
 });
 
+test("estimates start the longest checks first and keep declaration order otherwise", async () => {
+  const schedule = async (items, jobs, options) => {
+    const started = [];
+    let active = 0;
+    let peak = 0;
+    const status = await parallelChecks(
+      items,
+      async ({ name, code }) => {
+        started.push(name);
+        active++;
+        peak = Math.max(peak, active);
+        await Promise.resolve();
+        active--;
+        return code;
+      },
+      jobs,
+      options,
+    );
+    return { status, started, peak };
+  };
+  const checks = [
+    { name: "short", cost: 1, code: 3 },
+    { name: "unknown", code: 0 },
+    { name: "long", cost: 9, code: 5 },
+    { name: "medium", cost: 4, code: 0 },
+    { name: "tie", cost: 4, code: 0 },
+  ];
+  const cost = (item) => item.cost;
+  assert.deepEqual(await schedule(checks, 2), {
+    status: 3,
+    started: ["short", "unknown", "long", "medium", "tie"],
+    peak: 2,
+  });
+  assert.deepEqual(await schedule(checks, 2, { estimate: cost }), {
+    status: 3,
+    started: ["long", "medium", "tie", "short", "unknown"],
+    peak: 2,
+  });
+  assert.deepEqual(await schedule(checks, 1, { estimate: cost }), {
+    status: 3,
+    started: ["long", "medium", "tie", "short", "unknown"],
+    peak: 1,
+  });
+  const invalid = ({ name }) => {
+    if (name === "short") throw new Error("no estimate");
+    return { unknown: Number.NaN, long: -1, medium: Number.POSITIVE_INFINITY, tie: "9" }[name];
+  };
+  assert.deepEqual((await schedule(checks, 2, { estimate: invalid })).started, [
+    "short",
+    "unknown",
+    "long",
+    "medium",
+    "tie",
+  ]);
+  await assert.rejects(parallelChecks(checks, () => 0, 2, { estimate: 1 }));
+});
+
 test("verified new branches reuse only matching inputs and successful clean runs", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "quality-hooks-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

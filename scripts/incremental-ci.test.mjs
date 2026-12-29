@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
 import {
@@ -446,6 +448,53 @@ test("fork runs without a verified PR identity cannot count", async () => {
   });
   const result = await plan({ config, context: forkContext, api, inputs });
   assert.equal(result.jobs.lint, true);
+});
+
+test("large comparisons require complete local trees and include both sides of renames", async (t) => {
+  const checkout = mkdtempSync(resolve(tmpdir(), "quality-large-"));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: checkout,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" },
+    }).trim();
+  git("init", "-q", "--object-format=sha1");
+  const commit = () => {
+    git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "fixture");
+    return git("rev-parse", "HEAD");
+  };
+  mkdirSync(resolve(checkout, "src"));
+  mkdirSync(resolve(checkout, "docs"));
+  writeFileSync(resolve(checkout, "src/old.js"), "source");
+  const before = commit();
+  const reported = Array.from({ length: 300 }, (_, index) => `docs/${index}.md`);
+  for (const path of reported) writeFileSync(resolve(checkout, path), "docs");
+  const docsOnly = commit();
+  renameSync(resolve(checkout, "src/old.js"), resolve(checkout, "docs/new.md"));
+  const renamed = commit();
+  writeFileSync(resolve(checkout, "pnpm-lock.yaml"), "shared");
+  const shared = commit();
+  const select = async (headSha, paths = reported) => {
+    const { api } = scenario({
+      runs: [run(800, before)],
+      jobResults: { 800: jobs(before, allPassed) },
+      comparison: {
+        [`${prefix}/compare/${before}...${headSha}`]: {
+          status: "ahead",
+          files: paths.map((filename) => ({ filename })),
+        },
+      },
+    });
+    return (await plan({ config, context: { ...context, headSha }, api, inputs, checkout })).jobs;
+  };
+  const all = { lint: true, test: true, docs: true, publish: true };
+  assert.deepEqual(await select(docsOnly), { lint: false, test: false, docs: false, publish: true });
+  assert.deepEqual(await select(renamed), { ...all, docs: false });
+  assert.deepEqual(await select(shared), all);
+  assert.deepEqual(await select(head), all);
+  assert.deepEqual(await select(docsOnly, [...reported.slice(1), "missing.md"]), all);
 });
 
 test("force pushes, missing commits and large comparisons run the job", async () => {

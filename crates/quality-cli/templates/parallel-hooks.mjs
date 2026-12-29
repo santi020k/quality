@@ -7,14 +7,32 @@ import { join } from "node:path";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+// An estimate only orders work. A missing, invalid or failing estimate counts as zero.
+const estimated = (estimate, check) => {
+  try {
+    const value = estimate(check);
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+};
+
 // Groups are barriers. Each member owns its outputs and may finish even if a peer fails.
-export async function parallelChecks(checks, run, jobs = Math.min(2, availableParallelism())) {
+// `estimate` optionally starts the longest checks first. Ties keep declaration order and the
+// returned failure is always the first one in declaration order.
+export async function parallelChecks(checks, run, jobs = Math.min(2, availableParallelism()), { estimate } = {}) {
   if (!checks.length || !Number.isSafeInteger(jobs) || jobs < 1) throw new Error("Invalid parallel check group");
+  if (estimate !== undefined && typeof estimate !== "function") throw new Error("Invalid parallel check estimate");
+  const order = checks.map((_, index) => index);
+  if (estimate) {
+    const costs = checks.map((check) => estimated(estimate, check));
+    order.sort((left, right) => costs[right] - costs[left] || left - right);
+  }
   let next = 0;
   const results = [];
   const worker = async () => {
-    if (next < checks.length) {
-      const index = next++;
+    if (next < order.length) {
+      const index = order[next++];
       try {
         const status = await Promise.resolve().then(() => run(checks[index]));
         results[index] = Number.isInteger(status) && status >= 0 && status < 256 ? status : 1;

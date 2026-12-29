@@ -166,6 +166,13 @@ to set the limit. Keep producers in earlier steps and separate jobs that use
 the same devices, ports or build outputs. A failure drains the group and
 blocks later steps.
 
+To shorten the group's wall time, pass `{estimate}` as the fourth argument, for
+example `parallelChecks(checks, run, 2, {estimate: (check) => check.seconds})`.
+Checks then start longest estimate first. Ties, and estimates that are missing,
+invalid or throw, keep declaration order. Every check still runs, the worker
+limit is unchanged and the returned exit code is still the first failure in
+declaration order.
+
 For checks that produce no required outputs, wrap the command in
 `cachedCheck({directory, args, identity, maxAge}, run)`. Choose a private ignored
 directory, unique command arguments and an expiry in milliseconds. Define

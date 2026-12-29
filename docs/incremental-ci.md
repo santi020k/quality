@@ -173,7 +173,7 @@ Rerun causes:
 - `previous-failure`: the earlier result failed, was cancelled, missing or incomplete.
 - `ambiguous`: the earlier run reported the job or step name more than once.
 - `comparison-unavailable`: the earlier head cannot be compared, for example after a force push or
-  rebase, or when 300 or more files changed.
+  rebase, or when a large comparison cannot be completed locally.
 - `shared-input`: a `shared`, workflow, configuration or impact graph input changed.
 - `input-changed`: a path or impact input of the unit changed.
 - `unclassified-path`: a changed file matches no configured path or `ignore` glob.
@@ -308,7 +308,10 @@ Otherwise each job is decided on its own:
 4. Count both sides of renames. A changed base invalidates the result because PR jobs test a merge.
 5. The job runs when a changed file matches `shared`, matches the job's `paths` or impact inputs,
    or matches no job, `shared` or `ignore` glob (unknown paths run). A comparison reaching
-   GitHub's 300-file limit runs the job.
+   GitHub's 300-file limit triggers a local Git comparison of the two exact commits. The CLI
+   and Action use the full list only if it includes every path GitHub reported. Missing history,
+   unreadable paths, a timeout or output over 8 MiB runs the job. A checkout that already has
+   both commits can benefit without another fetch. Keep shallow checkouts where that costs less.
 6. `fresh` jobs always run.
 7. Jobs with `lanes` or `steps` apply rules 1 to 6 to each lane and step separately, with the
    job's inputs added to each. The job runs when any of them runs.
