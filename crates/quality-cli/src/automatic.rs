@@ -334,10 +334,12 @@ fn covers(scripts: &Scripts, existing: &TaskConfig, task: &TaskConfig) -> bool {
             )
             .flat_map(root_steps)
             .any(|step| {
+                // Extra arguments such as `pytest -k smoke` may narrow the run,
+                // so other tools only count when the step matches exactly.
                 if native {
                     runs_whole(step, &target_words)
                 } else {
-                    contains_sequence(&words(step), &target_words)
+                    same_command(&words(step), &target_words)
                 }
             }),
     }
@@ -399,13 +401,6 @@ fn same_command(left: &[String], right: &[String]) -> bool {
                     left == right
                 }
             })
-}
-
-fn contains_sequence(words: &[String], sequence: &[String]) -> bool {
-    !sequence.is_empty()
-        && words
-            .windows(sequence.len())
-            .any(|window| same_command(window, sequence))
 }
 
 fn script_task(
@@ -1357,6 +1352,23 @@ mod tests {
         assert!(runs_whole("swift build -c release", &swift));
         assert!(!runs_whole("swift build --product App", &swift));
         assert!(!runs_whole("swift build-tool", &swift));
+    }
+
+    #[test]
+    fn narrowed_pytest_does_not_cover_the_full_run() {
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let target = task(python, &["-m", "pytest"], None);
+        let scripts = Scripts::default();
+        assert!(!covers(
+            &scripts,
+            &task(python, &["-m", "pytest", "-k", "smoke"], None),
+            &target
+        ));
+        assert!(covers(
+            &scripts,
+            &task(python, &["-m", "pytest"], None),
+            &target
+        ));
     }
 
     #[test]
