@@ -343,9 +343,9 @@ pub(super) mod tests {
         assert_eq!(lint.rerun_argv(), Some(vec!["pnpm".into(), "lint".into()]));
         assert!(optional.job("Gate").is_some_and(|job| job.required));
         // Round trip: an opt-out survives, and nothing else gains or loses the flag.
-        let reparsed = Policy::parse(&serde_json::to_string(&optional).expect("serializes"))
+        let round_trip = Policy::parse(&serde_json::to_string(&optional).expect("serializes"))
             .expect("round trip");
-        assert_eq!(reparsed, optional);
+        assert_eq!(round_trip, optional);
         let value = serde_json::to_value(&optional).expect("serializes");
         assert_eq!(value["jobs"][0]["required"], false);
         assert_eq!(value["jobs"][1]["required"], false);

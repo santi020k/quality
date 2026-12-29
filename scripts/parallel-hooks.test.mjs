@@ -408,7 +408,7 @@ test("exact independent files are opt-in, strictly validated and keep shared inp
     "docs//guide.md",
     "docs\\guide.md",
     ":(glob)shared",
-    "docs/[g]uide.md",
+    "docs/guide.[mt]d",
     " shared",
     "",
     1,

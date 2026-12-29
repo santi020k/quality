@@ -151,7 +151,7 @@ export async function parallelChecks(checks, run, jobs = Math.min(2, availablePa
             state[index] = status === 0 ? "passed" : "failed";
             for (const resource of held[index]) busy.delete(resource);
             active--;
-            pump();
+            return pump();
           })
           .catch(reject);
       }
