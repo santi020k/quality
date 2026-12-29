@@ -24,6 +24,7 @@ const VERSIONED: [&str; 5] = [
 ];
 
 pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
+    let mut unnamed = Vec::new();
     let mut stale = Vec::new();
     let mut commits = Vec::new();
     let mut refused = Vec::new();
@@ -34,7 +35,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         let Ok(workflow) = yaml_serde::from_str::<Value>(text) else {
             continue;
         };
-        for (uses, with) in references(&workflow) {
+        for (uses, with) in references(&workflow, path, &mut unnamed) {
             let Some((subpath, reference)) = quality_reference(uses) else {
                 continue;
             };
@@ -156,19 +157,43 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
             ),
         ));
     }
+    if !unnamed.is_empty() {
+        findings.push(Finding::review(
+            "workflow-names",
+            format!("Action steps without a display name can show a full commit ID in the run log.\n{}", unnamed.join("\n")),
+            "Add a descriptive `name` to each step, such as `Check out the repository`. Keep the full `uses` pin.",
+        ));
+    }
     findings
 }
 
 /// `uses` with its `with` inputs, for reusable workflow jobs and for steps.
-fn references(workflow: &Value) -> Vec<(&str, Option<&Value>)> {
+fn references<'a>(
+    workflow: &'a Value,
+    path: &str,
+    unnamed: &mut Vec<String>,
+) -> Vec<(&'a str, Option<&'a Value>)> {
     let Some(jobs) = workflow.get("jobs").and_then(Value::as_object) else {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for job in jobs.values() {
+    for (id, job) in jobs {
         let steps = job.get("steps").and_then(Value::as_array);
-        for entry in std::iter::once(job).chain(steps.into_iter().flatten()) {
+        for (index, entry) in std::iter::once(job)
+            .chain(steps.into_iter().flatten())
+            .enumerate()
+        {
             if let Some(uses) = entry.get("uses").and_then(Value::as_str) {
+                // Index zero is a reusable workflow call. Steps start at one in the report.
+                if index > 0
+                    && entry
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s.trim().is_empty())
+                {
+                    let action = uses.split_once('@').map_or(uses, |(name, _)| name);
+                    unnamed.push(format!("{path}: job `{id}`, step {index} (`{action}`)"));
+                }
                 found.push((uses.trim(), entry.get("with")));
             }
         }
@@ -276,6 +301,33 @@ mod tests {
     }
 
     #[test]
+    fn suggests_names_for_action_steps_without_exposing_the_pin() {
+        let findings = run(r#"jobs:
+  check:
+    steps:
+      - run: echo ok
+      - uses: actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - name: ' '
+        uses: ./actions/setup
+      - name: Install Node
+        uses: actions/setup-node@v7
+  shared:
+    uses: owner/repo/.github/workflows/shared.yml@main
+"#);
+        let review = &findings[1];
+        assert_eq!(review.area, "workflow-names");
+        assert_eq!(review.status, Status::Review);
+        assert!(
+            review
+                .message
+                .contains("ci.yml: job `check`, step 2 (`actions/checkout`)")
+        );
+        assert!(review.message.contains("step 3 (`./actions/setup`)"));
+        assert!(!review.message.contains('@'));
+        assert_eq!(review.message.lines().count(), 3);
+    }
+
+    #[test]
     fn accepts_one_exact_release_with_an_optional_v() {
         for value in [
             "5.0.0",
@@ -331,7 +383,7 @@ mod tests {
     with:
       quality-range: "5"
 "#);
-        assert_eq!(findings.len(), 2, "{findings:?}");
+        assert_eq!(findings.len(), 3, "{findings:?}");
         let refused = &findings[0];
         assert_eq!(refused.status, Status::Action);
         for expected in [
@@ -376,7 +428,7 @@ mod tests {
       version: 5.0.0
       version-file: .quality-version
 "#);
-        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings.len(), 2, "{findings:?}");
         assert_eq!(findings[0].status, Status::Ready);
     }
 }

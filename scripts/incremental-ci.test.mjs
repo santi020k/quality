@@ -330,6 +330,147 @@ test("baseFromRunName reads the base each run recorded in its name", async () =>
   assert.equal(await outcome(`base ${base}`, [".github/workflows/ci.yml"]), true);
 });
 
+test("baseFromPlanStep is a boolean and excludes baseFromRunName", () => {
+  assert.equal(config.baseFromPlanStep, false);
+  const policy = (fields) => loadConfig({ workflow: "ci.yml", ...fields, jobs: { a: { fresh: true } } });
+  for (const value of ["true", 1, null]) {
+    assert.throws(() => policy({ baseFromPlanStep: value }), /baseFromPlanStep must be true or false/u);
+  }
+  assert.throws(
+    () => policy({ baseFromRunName: true, baseFromPlanStep: true }),
+    /baseFromRunName and baseFromPlanStep cannot both be true/u,
+  );
+  assert.equal(policy({ baseFromPlanStep: true }).baseFromPlanStep, true);
+  assert.equal(policy({ baseFromRunName: true, baseFromPlanStep: false }).baseFromRunName, true);
+  assert.equal(policy({ baseFromRunName: false, baseFromPlanStep: true }).baseFromRunName, false);
+});
+
+test("baseFromPlanStep reads the base from exactly one successful proof step on the run's head", async () => {
+  const stepConfig = loadConfig({
+    workflow: "ci.yml",
+    baseFromPlanStep: true,
+    ignore: ["**/*.md"],
+    jobs: { lint: { paths: ["src/**"] }, publish: { name: "Publish dry run", fresh: true } },
+  });
+  const proof = (sha = base, conclusion = "success") => ({ name: `Record PR base ${sha}`, conclusion });
+  const planRecord = (steps = [proof()], overrides = {}) => ({
+    name: "Plan",
+    conclusion: "success",
+    head_sha: previous,
+    steps: [{ name: "Set up job", conclusion: "success" }, ...steps],
+    ...overrides,
+  });
+  const records = (...extra) => ({
+    jobs: [...jobs(previous, { lint: "success", "Publish dry run": "success" }).jobs, ...extra],
+  });
+  // GitHub reports the current pull request on every run, and the readable run name has no SHA.
+  const runJobsPath = `${prefix}/actions/runs/800/jobs?filter=latest&per_page=100`;
+  const live = {
+    display_title: "CI · PR 7 · Readable title",
+    pull_requests: [{ number: 7, head: { sha: head }, base: { sha: older } }],
+  };
+  const outcome = async (jobResult, files = ["README.md"]) => {
+    const { api, requested } = scenario({
+      runs: [run(800, previous, live)],
+      jobResults: { 800: jobResult },
+      comparison: compare("ahead", files),
+    });
+    const result = await plan({ config: stepConfig, context, api, inputs });
+    // The proof and the job results come from one read of the run's jobs, with no other request.
+    assert.equal(requested.filter((path) => path === runJobsPath).length, 1);
+    assert.ok(requested.every((path) => path === runsPath || path === runJobsPath || path.includes("/compare/")));
+    return result;
+  };
+
+  const reused = await outcome(records(planRecord()));
+  assert.equal(reused.jobs.lint, false);
+  assert.match(reused.reasons.lint, /Reusing the success of ccccccc in run 800/u);
+
+  const rejected = {
+    missing: records(planRecord([])),
+    "no step list": records(planRecord(undefined, { steps: undefined })),
+    "duplicate in one job": records(planRecord([proof(), proof()])),
+    "duplicate in another job": records(planRecord(), {
+      name: "Other",
+      conclusion: "success",
+      head_sha: previous,
+      steps: [proof()],
+    }),
+    "conflicting duplicate": records(planRecord([proof(), proof(older)])),
+    "other base": records(planRecord([proof(older)])),
+    "short sha": records(planRecord([proof(base.slice(0, 7))])),
+    "trailing text": records(planRecord([{ name: `Record PR base ${base} again`, conclusion: "success" }])),
+    "failed step": records(planRecord([proof(base, "failure")])),
+    "skipped step": records(planRecord([proof(base, "skipped")])),
+    "unfinished step": records(planRecord([proof(base, null)])),
+    "failed job": records(planRecord(undefined, { conclusion: "failure" })),
+    "other head": records(planRecord(undefined, { head_sha: older })),
+    "unexpected job": records(planRecord(undefined, { name: "Other" })),
+    "repeated job name": records(planRecord(), planRecord([])),
+  };
+  await Promise.all(
+    Object.entries(rejected).map(async ([label, jobResult]) => {
+      const result = await outcome(jobResult);
+      assert.equal(result.jobs.lint, true, label);
+      assert.match(result.reasons.lint, /against the same base/u, label);
+    }),
+  );
+
+  // The run name is never read in this mode, even when it ends with the base.
+  const titled = scenario({
+    runs: [run(800, previous, { ...live, display_title: `CI · PR 7 · base ${base}` })],
+    jobResults: { 800: records(planRecord([])) },
+    comparison: compare("ahead", ["README.md"]),
+  });
+  assert.equal((await plan({ config: stepConfig, context, api: titled.api, inputs })).jobs.lint, true);
+
+  // A proof for another base stops the walk, so an older run with a valid proof is not reached.
+  const stopped = scenario({
+    runs: [run(800, previous, live), run(700, older, live)],
+    jobResults: { 800: records(planRecord([proof(older)])) },
+    comparison: {},
+  });
+  const walk = await plan({ config: stepConfig, context, api: stopped.api, inputs });
+  assert.equal(walk.jobs.lint, true);
+  assert.ok(!stopped.requested.some((path) => path.includes("/actions/runs/700/")));
+
+  // Unreadable job records still fall back to a full run.
+  const unreadable = scenario({ runs: [run(800, previous, live)], jobResults: { 800: {} }, comparison: {} });
+  const fallback = await plan({ config: stepConfig, context, api: unreadable.api, inputs });
+  assert.equal(fallback.metrics.misses["history-unavailable"], 2);
+});
+
+test("the step summary links 8-character commit IDs while JSON keeps 7", async () => {
+  const { api, requested } = scenario({ comparison: compare("identical") });
+  const result = await plan({ config, context, api, inputs });
+  assert.ok(requested.includes(`${prefix}/compare/${previous}...${head}`));
+  assert.deepEqual(Object.keys(result), ["full", "jobs", "reasons", "steps", "matrix", "units", "metrics"]);
+  assert.equal(result.reasons.lint, "Reusing the success of ccccccc in run 800; no input changed.");
+  const selection = outputLines(result).find((line) => line.startsWith("selection="));
+  assert.ok(!selection.includes("cccccccc"));
+  assert.ok(!JSON.stringify(result).includes("cccccccc"));
+
+  const link = `[\`cccccccc\`](https://github.com/${repository}/commit/${previous})`;
+  const summary = summaryMarkdown(result);
+  assert.ok(summary.includes(`| lint | reuse | Reusing the success of ${link} in run 800; no input changed. |`));
+  assert.ok(summary.includes(`| docs | reuse | Reusing the success of ${link} in run 800`));
+  assert.match(summary, /\| publish \| run \| Fresh jobs always run\. \|/u);
+  assert.ok(!summary.includes("ccccccc in run"));
+
+  const enterprise = summaryMarkdown(result, { serverUrl: "https://ghe.example.com/" });
+  assert.ok(enterprise.includes(`[\`cccccccc\`](https://ghe.example.com/${repository}/commit/${previous})`));
+  for (const serverUrl of ["http://github.com", "javascript:alert(1)", "https://x.test/path", ""]) {
+    const plain = summaryMarkdown(result, { serverUrl });
+    assert.ok(plain.includes("Reusing the success of `cccccccc` in run 800"), serverUrl);
+    assert.ok(!plain.includes("](h"), serverUrl);
+  }
+
+  // A result read back from JSON has no evidence, so its reasons stay as they are.
+  const copied = summaryMarkdown(JSON.parse(JSON.stringify(result)));
+  assert.ok(!copied.includes("/commit/"));
+  assert.ok(copied.includes("Reusing the success of ccccccc in run 800"));
+});
+
 test("shared, workflow, toolchain and unknown paths run every job", async () => {
   await Promise.all(
     [

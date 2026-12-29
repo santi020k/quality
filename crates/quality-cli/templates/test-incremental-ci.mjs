@@ -177,6 +177,15 @@ function syntheticApi(config, scenario) {
       };
     }),
   );
+  if (config.baseFromPlanStep) {
+    jobs.push({
+      name: "Plan",
+      conclusion: "success",
+      status: "completed",
+      head_sha: previous,
+      steps: [{ name: `Record PR base ${base}`, conclusion: "success", status: "completed" }],
+    });
+  }
   const run = {
     id: 1,
     event: "pull_request",
@@ -187,7 +196,7 @@ function syntheticApi(config, scenario) {
     created_at: new Date(Date.now() - (scenario.ageHours ?? 0) * 60 * 60 * 1000).toISOString(),
     // The earlier run tested the same base: run.pull_requests still names its head, and a workflow
     // with baseFromRunName records that base at the end of its run name.
-    display_title: `CI · base ${base}`,
+    display_title: config.baseFromRunName ? `CI · base ${base}` : "Check code quality · PR 1",
     pull_requests: [{ number: 1, head: { sha: previous }, base: { sha: base } }],
   };
   const runs = `${prefix}/actions/workflows/${encodeURIComponent(config.workflow)}/runs?event=pull_request&branch=${branch}&per_page=${config.maxRuns}`;

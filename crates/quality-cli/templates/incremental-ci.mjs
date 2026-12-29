@@ -8,6 +8,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const commitPattern = /^[0-9a-f]{40}$/u;
 // With baseFromRunName, the workflow's run-name ends with "base ${{ github.event.pull_request.base.sha }}".
 const runNameBasePattern = /(?:^|\s)base ([0-9a-f]{40})$/u;
+// With baseFromPlanStep, one step of the run is named "Record PR base ${{ github.event.pull_request.base.sha }}".
+const planStepPrefix = "Record PR base ";
+const planStepPattern = /^Record PR base ([0-9a-f]{40})$/u;
+// Reuse evidence for the step summary only. Not enumerable, so outputs and JSON never include it.
+const reuseEvidence = Symbol("reuseEvidence");
 const jobIdPattern = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
 const compareFileLimit = 300;
 const jobsPerPage = 100;
@@ -348,11 +353,18 @@ export function loadConfig(raw, graph) {
       "maxRuns",
       "maxAgeHours",
       "baseFromRunName",
+      "baseFromPlanStep",
     ],
     "Configuration",
   );
   if (raw.baseFromRunName !== undefined && typeof raw.baseFromRunName !== "boolean") {
     throw new Error("baseFromRunName must be true or false.");
+  }
+  if (raw.baseFromPlanStep !== undefined && typeof raw.baseFromPlanStep !== "boolean") {
+    throw new Error("baseFromPlanStep must be true or false.");
+  }
+  if (raw.baseFromRunName === true && raw.baseFromPlanStep === true) {
+    throw new Error("baseFromRunName and baseFromPlanStep cannot both be true. Choose one source for the base.");
   }
   if (typeof raw.workflow !== "string" || !/^[\w.-]+\.ya?ml$/u.test(raw.workflow)) {
     throw new Error("workflow must be a workflow file name such as ci.yml.");
@@ -461,6 +473,7 @@ export function loadConfig(raw, graph) {
     maxRuns,
     maxAgeHours,
     baseFromRunName: raw.baseFromRunName === true,
+    baseFromPlanStep: raw.baseFromPlanStep === true,
   };
 }
 
@@ -746,12 +759,36 @@ function samePullRequest(run, context, workflowPath) {
 // With baseFromRunName, the run name records the base when the run was created. An older workflow
 // without that run-name shows the pull request title instead, which anyone can make look like one;
 // such a run used a different workflow file, a shared input, so its results are never reused.
-function runBase(run, number, fromRunName) {
-  if (fromRunName) {
+// With baseFromPlanStep, a step name records it instead; see planStepBase.
+function runBase(run, number, config, records) {
+  if (config.baseFromPlanStep) return planStepBase(run, records);
+  if (config.baseFromRunName) {
     return typeof run.display_title === "string" ? runNameBasePattern.exec(run.display_title)?.[1] : undefined;
   }
   const pr = run.pull_requests.find((item) => item?.number === number);
   return pr.head?.sha === run.head_sha ? pr.base?.sha : undefined;
+}
+
+// The base an earlier run recorded in its proof step, or undefined when it cannot be proven.
+// Every step of the run whose name starts with "Record PR base " is a candidate. Exactly one must
+// exist, its name must end with one full commit SHA, it must have succeeded, and its job must have
+// succeeded once under its name on the run's own head. A missing, repeated, malformed, unfinished or
+// failed proof, or one in a job for another commit, proves nothing, so the run is never reused.
+function planStepBase(run, records) {
+  const candidates = records.flatMap((record) =>
+    Array.isArray(record?.steps)
+      ? record.steps
+          .filter((step) => typeof step?.name === "string" && step.name.startsWith(planStepPrefix))
+          .map((step) => ({ record, step }))
+      : [],
+  );
+  if (candidates.length !== 1) return;
+  const [{ record: job, step: proof }] = candidates;
+  const sha = planStepPattern.exec(proof.name)?.[1];
+  if (sha === undefined || proof.conclusion !== "success") return;
+  if (job.conclusion !== "success" || job.head_sha !== run.head_sha) return;
+  if (job.name !== "Plan" || duplicateName(records, ["Plan"]) !== undefined) return;
+  return sha;
 }
 
 // A name reported more than once cannot be tied to one result, whatever the conclusions.
@@ -810,9 +847,12 @@ async function selectJobs({ config, context, api, inputs, checkout }) {
   async function inspectRun(index) {
     const run = runs[index];
     if (!run || pending.size === 0) return;
+    // A proof step is read from the job records, so baseFromPlanStep reads them before the base check.
+    // Unreadable records fail the whole plan, as they do below.
+    const proofRecords = config.baseFromPlanStep ? await runJobs(api, prefix, run.id) : undefined;
     // A PR workflow tests the synthetic merge. A different or unknown base invalidates every remaining
     // baseline, so the walk stops here.
-    if (runBase(run, number, config.baseFromRunName) !== baseSha) {
+    if (runBase(run, number, config, proofRecords) !== baseSha) {
       missing = "No earlier run of this pull request against the same base";
       missingCause = "no-history";
       return;
@@ -831,7 +871,7 @@ async function selectJobs({ config, context, api, inputs, checkout }) {
       missingCause = "expired";
       return;
     }
-    const records = await runJobs(api, prefix, run.id);
+    const records = proofRecords ?? (await runJobs(api, prefix, run.id));
     runRecords.set(run.id, records);
     for (const [key, unit] of pending) {
       const evidence = evaluate(unit, config.jobs[unit.job], run, records);
@@ -893,11 +933,19 @@ async function selectJobs({ config, context, api, inputs, checkout }) {
         run: reason !== "",
         reason: reason || `Reusing the success of ${short} in run ${baseline.runId}; no input changed.`,
         ...(cause && { cause }),
+        ...(!reason && { commit: baseline.sha }),
       });
     }),
   );
   propagateNeeds(config, units, decisions);
-  return shapeResult(config, units, decisions, false, { baselines, runRecords });
+  const result = shapeResult(config, units, decisions, false, { baselines, runRecords });
+  // Each reuse reason names one run, and a run has one head, so the reason identifies the full commit.
+  const commits = new Map();
+  for (const decision of decisions.values()) {
+    if (!decision.run && decision.commit) commits.set(decision.reason, decision.commit);
+  }
+  Object.defineProperty(result, reuseEvidence, { value: { repository, commits }, enumerable: false });
+  return result;
 }
 
 // Reads every job record of one run in pages of jobsPerPage, up to maxRunJobs records.
@@ -1216,9 +1264,24 @@ function metricsMarkdown(metrics) {
   return lines;
 }
 
+// Rewrites a reuse reason to name its commit by an 8-character ID linked to the commit page.
+// The JSON reason keeps its 7-character ID. Without a valid server URL, the ID is not linked.
+function reuseText(reason, evidence, serverUrl) {
+  const commit = evidence?.commits.get(reason);
+  if (!commit) return reason;
+  const id = `\`${commit.slice(0, 8)}\``;
+  const server = typeof serverUrl === "string" ? serverUrl.replace(/\/+$/u, "") : "";
+  const label = /^https:\/\/[A-Za-z0-9.-]+(?::\d+)?$/u.test(server)
+    ? `[${id}](${server}/${evidence.repository}/commit/${commit})`
+    : id;
+  return reason.replace(` ${commit.slice(0, 7)} `, ` ${label} `);
+}
+
 // One row per job, followed by one row per lane or step of jobs that configure them.
-export function summaryMarkdown(result) {
-  const row = (label, run, reason) => `| ${label} | ${run ? "run" : "reuse"} | ${reason.replaceAll("|", "\\|")} |`;
+export function summaryMarkdown(result, { serverUrl = "https://github.com" } = {}) {
+  const evidence = result[reuseEvidence];
+  const row = (label, run, reason) =>
+    `| ${label} | ${run ? "run" : "reuse"} | ${reuseText(reason, evidence, serverUrl).replaceAll("|", "\\|")} |`;
   const rows = Object.keys(result.jobs).flatMap((id) => [
     row(id, result.jobs[id], result.reasons[id]),
     ...(result.units[id] ?? []).map((unit) =>
@@ -1267,7 +1330,7 @@ async function main(argv, env) {
   };
   const result = await plan({ config, context, api, inputs, checkout: process.cwd() });
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `${outputLines(result).join("\n")}\n`);
-  const summary = summaryMarkdown(result);
+  const summary = summaryMarkdown(result, { serverUrl: env.GITHUB_SERVER_URL || undefined });
   if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, summary);
   process.stdout.write(summary);
 }

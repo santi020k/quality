@@ -46,6 +46,7 @@ upgrade, run `quality check`. Use `--fail-level error` to allow warnings or
 | `hooks`          | No managed Git hook launcher configured in `quality.yml` was written by an older Quality. Reported only when one needs updating.                                        |
 | `package`        | The root `package.json` has no direct Quality 4 dependency or npm script that runs a copied planner, gate or test script.                                               |
 | `workflows`      | Quality Actions and reusable workflows use current tags and valid version inputs. The incremental CI plan accepts only `true` or `false` for `full`.                    |
+| `workflow-names` | Action steps have display names. Missing names are suggestions for review.                                                                                              |
 
 The incremental CI check runs the planner that ships with Quality under Node.js
 20 or later, from a temporary folder outside the checkout. The checkout supplies
@@ -82,7 +83,11 @@ Replace `node scripts/incremental-ci.mjs plan` and `gate` in npm scripts with
 `quality ci incremental plan` and `quality ci incremental gate`. Move tests to
 `quality ci incremental test --fixtures <file>`.
 
-The workflow check reads only `uses` entries for `santi020k/quality` itself. It
+The audit suggests display names for unnamed action steps in any workflow.
+For example, give `actions/checkout` the name `Check out the repository` and keep
+its full commit pin. This suggestion is advisory. It leaves workflow files untouched.
+
+The version check reads only `uses` entries for `santi020k/quality` itself. It
 ignores other repositories, commented-out lines, branches such as `main`, and
 expressions such as `${{ inputs.version }}`. A commit pin is reported only when
 its trailing comment, such as `# v4.5.1`, names an older release. The `version`

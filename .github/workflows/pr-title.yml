@@ -48,13 +48,15 @@ jobs:
           esac
           [[ "$BASE" =~ ^[a-f0-9]{40}$ ]] || exit 1
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: >-
           !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
         with:
           ref: ${{ steps.policy.outputs.base }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         if: >-
           !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
       # The squash commit takes the title, so it follows the same rules as `quality commit check`

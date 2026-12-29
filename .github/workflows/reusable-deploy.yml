@@ -55,11 +55,14 @@ jobs:
       digest: ${{ steps.evidence.outputs.digest }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f # Quality 5 pin resolver
-      - uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
+      - name: Install Quality
+        uses: santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f # Quality 5 pin resolver
+      - name: Set up the pnpm workspace
+        uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
         with:
           cache-save: default-branch
           install-filter: ${{ inputs.build-filter }}
@@ -93,11 +96,14 @@ jobs:
       contents: read
       deployments: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f # Quality 5 pin resolver
-      - uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
+      - name: Install Quality
+        uses: santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f # Quality 5 pin resolver
+      - name: Set up the pnpm workspace
+        uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
         with:
           cache-save: default-branch
           install-filter: ${{ inputs.deploy-filter }}

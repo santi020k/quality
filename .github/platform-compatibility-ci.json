@@ -1,6 +1,6 @@
 {
   "workflow": "platform-compatibility.yml",
-  "baseFromRunName": true,
+  "baseFromPlanStep": true,
   "shared": [
     "Cargo.lock",
     "Cargo.toml",

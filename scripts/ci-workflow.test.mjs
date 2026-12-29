@@ -217,6 +217,7 @@ const runnerActions = new Set([
 ]);
 const workflowScripts = {
   plan: [
+    `echo "Comparing against [\${BASE_SHA:0:8}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$BASE_SHA)." >> "$GITHUB_STEP_SUMMARY"`,
     'if [[ "$QUALITY_CI_FULL_GRAPH" == true || "$FORCE_FULL" == true ]]; then',
     'echo "full=true" >> "$GITHUB_OUTPUT"',
     'node scripts/full-impact-plan.mjs > "$RUNNER_TEMP/quality-impact-plan.json"',
@@ -447,6 +448,17 @@ test("CI runs graph commands instead of copies of them", () => {
   assert.match(ciJobs.release, /-- stack check\n/);
   assert.equal(scripts.ci, "cargo run --locked --quiet --package quality -- impact run");
   assert.equal(scripts["ci:plan"], "cargo run --locked --quiet --package quality -- impact plan");
+});
+
+test("action steps have readable names in workflows and composite actions", () => {
+  for (const path of globSync([".github/workflows/*.yml", "actions/*/action.yml", "action.yml"], { cwd: repository })) {
+    const workflow = parse(read(path));
+    for (const job of workflow.jobs ? Object.values(workflow.jobs) : [workflow.runs]) {
+      for (const step of job.steps ?? []) {
+        if (step.uses) assert.ok(step.name?.trim(), `${path} needs a name for ${step.uses}`);
+      }
+    }
+  }
 });
 
 test("PR workflows keep least privilege, pinned actions and caches", () => {
@@ -785,16 +797,6 @@ function prContext(overrides = {}) {
   };
 }
 
-// Evaluates a workflow's pull request run-name the way GitHub does for pull request 7.
-function runName(workflowText, runBase) {
-  const line = parse(workflowText)["run-name"];
-  const format = line?.match(
-    /format\('([^']*)', github\.event\.pull_request\.number, github\.event\.pull_request\.base\.sha\)/,
-  )?.[1];
-  assert.ok(format, "The workflow names pull request runs after their number and base.");
-  return format.replace("{0}", "7").replace("{1}", runBase);
-}
-
 // The live Actions API reports each run's own head_sha, but run.pull_requests always carries the
 // pull request's current head and base, whichever commit the run tested.
 function priorRun(workflow, id, sha, branch, displayTitle) {
@@ -814,22 +816,35 @@ function priorRun(workflow, id, sha, branch, displayTitle) {
 function mockApi(config, runs, branch) {
   const query = `event=pull_request&branch=${encodeURIComponent(branch)}&per_page=30`;
   const workflowText = config.workflow === ciConfig.workflow ? ciWorkflow : platformWorkflow;
+  const workflow = parse(workflowText);
+  const title = workflow["run-name"];
+  assert.ok(title.includes("format('PR {0}'") && !title.includes("sha"));
+  const planner = workflow.jobs.plan;
+  const proof = planner.steps.find((step) => step.name?.startsWith("Record PR base "));
+  const baseExpression = `\${{ github.event.pull_request.base.sha }}`;
+  assert.equal(proof.name, `Record PR base ${baseExpression}`);
   const responses = {
     [`${prefix}/actions/workflows/${config.workflow}/runs?${query}`]: {
-      workflow_runs: runs.map(({ id, sha, runBase = base }) =>
-        priorRun(config.workflow, id, sha, branch, runName(workflowText, runBase)),
-      ),
+      workflow_runs: runs.map(({ id, sha }) => priorRun(config.workflow, id, sha, branch, title)),
     },
   };
-  for (const { id, sha, conclusions, changed } of runs) {
+  for (const { id, sha, conclusions, changed, runBase = base } of runs) {
     responses[`${prefix}/actions/runs/${id}/jobs?filter=latest&per_page=100`] = {
-      total_count: Object.keys(conclusions).length,
-      jobs: Object.entries(conclusions).map(([name, conclusion]) => ({
-        name,
-        conclusion,
-        head_sha: sha,
-        steps: Object.values(config.jobs.test?.steps ?? {}).map((step) => ({ name: step.name, conclusion })),
-      })),
+      total_count: Object.keys(conclusions).length + 1,
+      jobs: [
+        {
+          name: planner.name,
+          head_sha: sha,
+          conclusion: "success",
+          steps: [{ name: proof.name.replace(baseExpression, runBase), conclusion: "success" }],
+        },
+        ...Object.entries(conclusions).map(([name, conclusion]) => ({
+          name,
+          conclusion,
+          head_sha: sha,
+          steps: Object.values(config.jobs.test?.steps ?? {}).map((step) => ({ name: step.name, conclusion })),
+        })),
+      ],
     };
     if (changed) {
       responses[`${prefix}/compare/${sha}...${head}`] = {
@@ -1160,7 +1175,7 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
 
 for (const config of [ciConfig, platformConfig]) {
   test(`${config.workflow} rejects older successes across a base change`, async () => {
-    assert.equal(config.baseFromRunName, true);
+    assert.equal(config.baseFromPlanStep, true);
     const passed = { conclusions: conclusionsFor(config), changed: ["docs/quality-ci.md"] };
     const moved = await planFor(config, {
       runs: [

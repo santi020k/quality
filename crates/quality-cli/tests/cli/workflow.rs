@@ -19,7 +19,23 @@ fn ci_generates_a_workflow_without_overwriting_by_default() {
     assert!(!workflow_text.contains("__QUALITY_INSTALL_COMMAND__"));
     assert!(!workflow_text.contains("__QUALITY_RUNNER__"));
     assert!(!workflow_text.contains("__QUALITY_PROJECT_SETUP__"));
-    let _: yaml_serde::Value = yaml_serde::from_str(&workflow_text).unwrap();
+    let generated: serde_json::Value = yaml_serde::from_str(&workflow_text).unwrap();
+    assert!(
+        generated["run-name"]
+            .as_str()
+            .unwrap()
+            .starts_with("Check code quality")
+    );
+    for step in generated["jobs"]["quality"]["steps"].as_array().unwrap() {
+        if step.get("uses").is_some() {
+            assert!(
+                step["name"]
+                    .as_str()
+                    .is_some_and(|name| !name.trim().is_empty()),
+                "{step}"
+            );
+        }
+    }
 
     let second = quality(temp.path(), &["ci", "github", "--install", install]);
     assert_eq!(second.status.code(), Some(2));
@@ -162,6 +178,7 @@ fn ci_generates_a_thin_shared_pnpm_workflow() {
         "uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@{reference} # v{}",
         env!("CARGO_PKG_VERSION")
     )));
+    assert!(workflow.contains("run-name: Check code quality"));
     // Without a version, the reusable workflow would not install Quality.
     assert!(workflow.contains(&format!("version: \"v{}\"", env!("CARGO_PKG_VERSION"))));
     assert!(workflow.contains("node-version-file: .node-version"));

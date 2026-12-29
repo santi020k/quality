@@ -31,7 +31,8 @@ runs:
       id: evidence
       shell: bash
       run: quality deploy artifact create apps/website/dist
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+    - name: Upload the verified website
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       id: upload
       with:
         name: verified-website

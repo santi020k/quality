@@ -41,7 +41,8 @@ runs:
         esac
         [[ "$BASE" =~ ^[a-f0-9]{40}$ ]] || exit 1
         echo "base=$BASE" >> "$GITHUB_OUTPUT"
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Check out the repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ steps.policy.outputs.base }}
         persist-credentials: false
@@ -49,7 +50,8 @@ runs:
           ${{ inputs.rules }}
           /${{ inputs.version-file }}
         sparse-checkout-cone-mode: false
-    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+    - name: Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       if: inputs.installation == 'npm'
       with:
         node-version: ${{ inputs.node-version }}

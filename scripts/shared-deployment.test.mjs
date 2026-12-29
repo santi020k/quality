@@ -180,7 +180,7 @@ test("website restore fails closed on missing outputs, changed refs and unauthor
 
 test("manual PR checks bind the title and policy to one verified base response", (t) => {
   const source = composite("check-pr-title");
-  const script = source.split("      run: |\n")[1].split("    - uses:")[0].replaceAll(/^ {8}/gm, "");
+  const script = source.split("      run: |\n")[1].split("\n    - ")[0].replaceAll(/^ {8}/gm, "");
   for (const name of ["pr-title", "reusable-pr-title"]) {
     const caller = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
     assert.ok(
