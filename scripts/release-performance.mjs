@@ -53,7 +53,7 @@ function runnerSeconds(jobs) {
   return total;
 }
 
-function measure(release, site, jobs, earlier) {
+function measure(release, site, jobs, executed, earlier) {
   const published = step(jobs, "Publish to npm", "Publish the packages that npm does not have");
   const installed = step(jobs, "Install the published npm package", "Install @santi020k/quality from npm");
   const deployed = step(jobs, "Deploy site", "Deploy to Cloudflare Workers")?.conclusion === "success";
@@ -62,7 +62,7 @@ function measure(release, site, jobs, earlier) {
     complete,
     fullRelease: release.conclusion === "success" && release.run_attempt === 1 && installed?.conclusion === "success",
     times: {
-      "Runner time (all attempts)": earlier === null ? null : runnerSeconds([...earlier, ...jobs]),
+      "Runner time (all attempts)": earlier === null ? null : runnerSeconds([...earlier, ...executed]),
       "Runner time (prior attempts)": earlier === null ? null : runnerSeconds(earlier),
       Release: seconds(release.run_started_at, release.updated_at),
       Deployment: deployed ? seconds(site.run_started_at, site.updated_at) : null,
@@ -163,7 +163,8 @@ export async function report(site, api) {
     if (entries.length !== data.total_count || new Set(entries.map((job) => job.id)).size !== entries.length) {
       throw new Error("Incomplete job listing");
     }
-    return entries.filter((job) => job.run_attempt === undefined || job.run_attempt === attempt);
+    // Carried jobs still describe the completed stages, but consumed time on their original attempt.
+    return { entries, executed: entries.filter((job) => job.run_attempt === undefined || job.run_attempt === attempt) };
   };
   async function priorAttempts(runs) {
     try {
@@ -171,7 +172,7 @@ export async function report(site, api) {
       const collect = async (run, attempt = 1) => {
         if (attempt === run.run_attempt) return [];
         const batch = await jobs(run, attempt);
-        return batch.concat(await collect(run, attempt + 1));
+        return batch.executed.concat(await collect(run, attempt + 1));
       };
       return (await Promise.all(runs.map((run) => collect(run)))).flat();
     } catch {
@@ -181,7 +182,13 @@ export async function report(site, api) {
   }
   async function sample(run, deployment) {
     const [first, second] = await Promise.all([jobs(run), jobs(deployment)]);
-    return measure(run, deployment, [...first, ...second], await priorAttempts([run, deployment]));
+    return measure(
+      run,
+      deployment,
+      [...first.entries, ...second.entries],
+      [...first.executed, ...second.executed],
+      await priorAttempts([run, deployment]),
+    );
   }
   const current = await sample(release, site);
   const list = async (file, filter = "") => {

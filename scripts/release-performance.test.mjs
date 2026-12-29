@@ -223,7 +223,7 @@ test("carried-over jobs count once and cancellations before assignment use no ru
   const current = pair(10, 90, 2);
   const history = [pair(1, 60)];
   const api = fixture(current, history);
-  const original = { id: 501, run_attempt: 1, runner_id: 99, ...build("prior", 30) };
+  const original = { id: 501, run_attempt: 1, runner_id: 99, ...build("Compile Intel Mac binary", 30) };
   const summary = await report(current.site, async (path) => {
     if (path.startsWith("runs/10/attempts/1/jobs")) return { jobs: [original], total_count: 1 };
     const data = await api(path);
@@ -233,6 +233,7 @@ test("carried-over jobs count once and cancellations before assignment use no ru
     }
     return data;
   });
+  assert.ok(summary.includes("| Intel compile | 30s |"));
   assert.ok(summary.includes("| Runner time (all attempts) | 1m 27s | 57s |"));
   assert.ok(summary.includes("| Runner time (prior attempts) | 30s | — | — |"));
 });
