@@ -44,7 +44,8 @@ const GOAL = 8 * 60;
 function runnerSeconds(jobs) {
   let total = 0;
   for (const job of jobs) {
-    if (job.conclusion === "skipped") continue;
+    if (job.conclusion === "skipped" || (job.conclusion === "cancelled" && job.runner_id === null && !job.started_at))
+      continue;
     const elapsed = seconds(job.started_at, job.completed_at);
     if (elapsed === null || !job.runner_id) return null;
     total += elapsed;
@@ -106,7 +107,8 @@ function format(release, site, current, history) {
     "| --- | ---: | ---: | ---: |",
   ];
   for (const [name, value] of Object.entries(current.times)) {
-    const base = median(history.map((item) => item.times[name]));
+    // History includes only first attempts, so there is no retry baseline.
+    const base = name === "Runner time (prior attempts)" ? null : median(history.map((item) => item.times[name]));
     const delta = value === null || base === null ? null : value - base;
     const change = delta === null ? "—" : `${delta > 0 ? "+" : ""}${delta}s`;
     lines.push(
@@ -161,7 +163,7 @@ export async function report(site, api) {
     if (entries.length !== data.total_count || new Set(entries.map((job) => job.id)).size !== entries.length) {
       throw new Error("Incomplete job listing");
     }
-    return entries;
+    return entries.filter((job) => job.run_attempt === undefined || job.run_attempt === attempt);
   };
   async function priorAttempts(runs) {
     try {

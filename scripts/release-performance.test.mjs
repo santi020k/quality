@@ -218,3 +218,21 @@ test("runner totals include earlier failed attempts, pagination and concurrent j
   assert.ok(missing.includes("| Runner time (all attempts) | — |"));
   assert.ok(missing.includes("| Release | 1m 30s |"));
 });
+
+test("carried-over jobs count once and cancellations before assignment use no runner time", async () => {
+  const current = pair(10, 90, 2);
+  const history = [pair(1, 60)];
+  const api = fixture(current, history);
+  const original = { id: 501, run_attempt: 1, runner_id: 99, ...build("prior", 30) };
+  const summary = await report(current.site, async (path) => {
+    if (path.startsWith("runs/10/attempts/1/jobs")) return { jobs: [original], total_count: 1 };
+    const data = await api(path);
+    if (path.startsWith("runs/10/attempts/2/jobs")) {
+      data.jobs.push(original, { id: 502, run_attempt: 2, runner_id: null, started_at: null, conclusion: "cancelled" });
+      data.total_count += 2;
+    }
+    return data;
+  });
+  assert.ok(summary.includes("| Runner time (all attempts) | 1m 27s | 57s |"));
+  assert.ok(summary.includes("| Runner time (prior attempts) | 30s | — | — |"));
+});
