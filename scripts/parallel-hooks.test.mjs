@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,6 +60,15 @@ test("verified new branches reuse only matching inputs and successful clean runs
   commit("another");
   assert.equal(run(7), 7);
   assert.equal(run(8), 8);
+  const head = git("rev-parse", "HEAD");
+  const record = `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(head.length)}\n`;
+  const env = { QUALITY_HOOK: "pre-push" };
+  assert.ok(pushKey({ cwd, env, args, runtime: () => 1, record }));
+  assert.equal(pushKey({ cwd, env, args, runtime: () => undefined, record }), undefined);
+  assert.equal(pushKey({ cwd, env, args, runtime: () => null, record }), undefined);
+  writeFileSync(join(cwd, "untracked"), "dirty");
+  assert.equal(pushKey({ cwd, env, args, runtime: () => 1, record }), undefined);
+  rmSync(join(cwd, "untracked"));
   git("update-index", "--skip-worktree", "shared");
   assert.equal(identity(), undefined);
 });
@@ -82,4 +92,70 @@ test("parallel retries retain a passing sibling and invalidate failures and chan
   key = "changed";
   assert.equal(await group(0), 0);
   assert.deepEqual(calls, ["a", "b", "b", "a", "b"]);
+});
+
+test("malformed evidence is never reused", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-evidence-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["check"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  const identity = () => ({ head: "revision", key: "shared" });
+  let calls = 0;
+  const run = (maxAge) =>
+    cachedCheck({ directory, args, identity, maxAge }, () => {
+      calls++;
+      return 3;
+    });
+  const now = Date.now();
+  for (const [content, maxAge] of [
+    [`shared ${now} extra`, 60000],
+    [`shared ${now}\n`, 60000],
+    ["shared ", Number.POSITIVE_INFINITY],
+    ["shared 0x1", Number.POSITIVE_INFINITY],
+    [`shared\t${now}`, 60000],
+    [`shared ${now}.5`, 60000],
+  ]) {
+    writeFileSync(file, content);
+    assert.equal(run(maxAge), 3, JSON.stringify(content));
+  }
+  assert.equal(calls, 6);
+  writeFileSync(file, `shared ${now}`);
+  assert.equal(run(60000), 0);
+  assert.equal(calls, 6);
+  assert.equal(
+    cachedCheck({ directory, args, identity: () => ({ key: "shared" }), maxAge: 60000 }, () => 9),
+    9,
+  );
+});
+
+test("identity and cache write failures keep the live result and skip reuse", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-identity-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let calls = 0;
+  let identityCalls = 0;
+  const flaky = () => {
+    if (identityCalls++ % 2) throw new Error("identity unavailable");
+    return { head: "revision", key: "shared" };
+  };
+  const run = (identity, status = 0) =>
+    cachedCheck({ directory, args: ["check"], identity, maxAge: 60000 }, () => {
+      calls++;
+      return Promise.resolve(status);
+    });
+  assert.equal(await run(flaky), 0);
+  assert.equal(await run(flaky), 0);
+  assert.equal(calls, 2);
+  assert.equal(await run(() => ({ head: "revision", key: "has space" })), 0);
+  assert.equal(await run(() => ({ head: "revision", key: "has space" })), 0);
+  assert.equal(calls, 4);
+  const file = join(
+    directory,
+    createHash("sha256")
+      .update(JSON.stringify(["check"]))
+      .digest("hex"),
+  );
+  mkdirSync(`${file}.${process.pid}.tmp`);
+  assert.equal(await run(() => ({ head: "revision", key: "shared" })), 0);
+  assert.equal(await run(() => ({ head: "revision", key: "shared" })), 0);
+  assert.equal(calls, 6);
 });

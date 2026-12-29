@@ -80,21 +80,36 @@ export function pushKey({ cwd, env, args, runtime, record, independent = [] }) {
         .some((entry) => entry && !entry.startsWith("H "))
     )
       return;
-    const key = digest([scope, args, runtime(), independent, inputs(cwd, head, independent)]);
+    // An unknown runtime would collide with every other unknown runtime. Run live instead.
+    const version = runtime();
+    if (version === undefined || version === null) return;
+    const key = digest([scope, args, version, independent, inputs(cwd, head, independent)]);
     if (head === git(cwd, "rev-parse", "HEAD").trim()) return { key, head };
   } catch {
     // An unavailable tool or unreadable checkout must run live.
   }
 }
 
+// Identity is evidence only. A failing or malformed identity disables reuse and never fails a check.
+function readIdentity(identity) {
+  try {
+    const value = identity();
+    if (!value || typeof value.head !== "string" || !value.head) return;
+    if (typeof value.key === "string" && /^\S+$/.test(value.key)) return value;
+  } catch {
+    // Run live without saving evidence.
+  }
+}
+
 export function cachedCheck({ directory, args, identity, maxAge }, run) {
   const file = join(directory, digest(args));
-  const before = identity();
+  const before = readIdentity(identity);
   if (before) {
     try {
-      const [saved, time] = readFileSync(file, "utf8").split(" ");
-      const age = Date.now() - Number(time);
-      if (saved === before.key && age >= 0 && age < maxAge) {
+      // Accept only the exact `<key> <decimal milliseconds>` record this helper writes.
+      const match = /^(\S+) (\d{1,16})$/.exec(readFileSync(file, "utf8"));
+      const age = match ? Date.now() - Number(match[2]) : Number.NaN;
+      if (match?.[1] === before.key && age >= 0 && age < maxAge) {
         process.stdout.write(`Reusing passed ${args.join(" ")}\n`);
         return 0;
       }
@@ -105,12 +120,21 @@ export function cachedCheck({ directory, args, identity, maxAge }, run) {
   rmSync(file, { force: true });
   const save = (status) => {
     if (status === 0 && before) {
-      const after = identity();
+      const after = readIdentity(identity);
       if (after?.key === before.key && after.head === before.head) {
-        mkdirSync(directory, { recursive: true });
         const temporary = `${file}.${process.pid}.tmp`;
-        writeFileSync(temporary, `${before.key} ${Date.now()}`);
-        renameSync(temporary, file);
+        try {
+          mkdirSync(directory, { recursive: true });
+          writeFileSync(temporary, `${before.key} ${Date.now()}`);
+          renameSync(temporary, file);
+        } catch {
+          // An unwritable cache only loses reuse. It must not turn a pass into a failure.
+          try {
+            rmSync(temporary, { force: true });
+          } catch {
+            // Nothing else to clean up.
+          }
+        }
       }
     }
     return status;

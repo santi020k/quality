@@ -3,6 +3,14 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 5.2.0
+
+### Minor Changes
+
+- Check and update exact Quality versions in readiness policies and include prerequisites in focused agent reruns.
+
+- Export a standalone pre-push helper for bounded parallel checks and dependency-aware retries.
+
 ## 5.1.0
 
 ### Minor Changes
