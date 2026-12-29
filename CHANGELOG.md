@@ -3,6 +3,32 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 5.1.0
+
+### Minor Changes
+
+- Without a `quality.yml`, `quality check` now discovers and runs tests, builds and type checks locally and in CI. These commands run repository code, so use them only in trusted repositories. Preview them with `quality check --dry-run` or set `profile: minimal` in `quality.yml` to disable automatic checks.
+
+- Existing configurations keep their behavior. Preview automatic checks with `quality init --upgrade`. New configurations created by `quality repositories apply` use the recommended profile.
+
+- Run browser tests after UI edits and dependency audits after manifest or lockfile edits with `quality check`.
+
+- Use `extends` to share checks from a local file, the built-in `"@santi020k/way"` preset, or an installed npm package such as `"@team/quality-preset"`. Inspect the effective policy with `quality config show` and preview equivalent overrides with `quality config simplify`.
+
+- Write tasks and steps for hooks, releases and deployments as argument lists such as `[pnpm, test]`. Set a task to `off` to disable it.
+
+- Preview a shorter configuration with `quality config simplify --compact`. Quality checks that the preview preserves the full policy before printing it.
+
+- Shorten hooks with `uses: pawl-changed`, `uses: commit-check` and `uses: whitespace-check`. The compact configuration preview recognizes matching hooks and wraps long path lists across fewer lines.
+
+- Group release and deployment paths on one line. Use `replace_all` to sync every version match in one or more files, and `worker: true` or `open_next: true` to deploy from the repository root.
+
+- Group release tag settings under `tag`, sync matching Cargo manifests with `cargo_version`, and list deploy check paths relative to the host of `revision_url`.
+
+### Patch Changes
+
+- Use the pinned TypeScript 7.1.2 compiler for GitHub Action checks even when another compiler is on PATH. Keep the TypeScript 6 API available to the bundler.
+
 ## 5.0.0
 
 ### Major Changes

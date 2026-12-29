@@ -65,6 +65,7 @@ function fixture(current, history = [], deployed = true) {
           name: "Install the published npm package",
           steps: [{ name: "Install @santi020k/quality from npm", conclusion: "success", completed_at: time(51) }],
         },
+        ...(entry.builds ?? []),
       ],
     });
     responses.set(`runs/${site.id}/attempts/1/jobs?per_page=100`, {
@@ -125,6 +126,42 @@ test("performance compares five successful deployments, excluding plans, reruns 
   assert.ok(summary.includes("| npm install wait | 19s | 19s | 0s |"));
   assert.ok(summary.includes("1/2 exact hits (50%)"));
   assert.ok(summary.includes("Deploy site · 28s\n- Prepare release · 25s"));
+  assert.ok(summary.includes("| Intel compile | — | — | — |"));
+  assert.ok(summary.includes("Only complete, successful first attempts count toward the release goal (under 8m)."));
+});
+
+const build = (name, length, conclusion = "success") => ({
+  name,
+  conclusion,
+  started_at: time(0),
+  completed_at: time(length),
+});
+
+test("Intel and Windows builds compare only successful jobs and leave missing history unavailable", async () => {
+  const intel = "Compile Intel Mac binary";
+  const windows = "Build x86_64-pc-windows-msvc";
+  const current = { ...pair(10, 200), builds: [build(intel, 300), build(windows, 250, "failure")] };
+  const history = [
+    { ...pair(3, 100), builds: [build(intel, 200), build(windows, 900, "cancelled")] },
+    { ...pair(2, 100), builds: [build(intel, 400, "failure")] },
+    pair(1, 100),
+  ];
+  const summary = await report(current.site, fixture(current, history));
+  assert.ok(summary.includes("| Intel compile | 5m 0s | 3m 20s | **+100s** |"));
+  assert.ok(summary.includes("| Windows build | — | — | — |"));
+});
+
+test("the release goal is met only below eight minutes and only for successful releases", async () => {
+  const goal = (length, conclusion = "success") => {
+    const current = pair(1, length);
+    current.release.conclusion = conclusion;
+    return report(current.site, fixture(current));
+  };
+  assert.ok((await goal(479)).includes("Release met the goal of under 8m at 7m 59s."));
+  assert.ok((await goal(480)).includes("Release **missed** the goal of under 8m at 8m 0s."));
+  const failed = await goal(100, "failure");
+  assert.ok(failed.includes("Only complete, successful first attempts count toward the release goal (under 8m)."));
+  assert.doesNotMatch(failed, /(met|missed).*goal/);
 });
 
 test("a skipped deployment and an empty history are not reported as fast deployments", async () => {

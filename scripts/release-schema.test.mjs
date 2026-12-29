@@ -18,6 +18,23 @@ assert.ok(validateReport);
 
 const version = { file: "package.json" };
 
+test("compact release settings reject conflicting fields", () => {
+  const tag = { name: "v{version}", title: "App {version}", major: true };
+  const cargo = { cargo_version: ["Cargo.toml", "alias/Cargo.toml"] };
+  const valid = (fields) => validateConfig({ version: 1, release: { packages: { app: { version, ...fields } } } });
+  assert.equal(valid({ tag, sync: [cargo] }), true, JSON.stringify(validateConfig.errors));
+  for (const fields of [
+    { tag, title: "Duplicate" },
+    { tag, major_tag: false },
+    { tag: { major: true } },
+    { tag: { name: "invalid" } },
+    { sync: [{ cargo_version: [] }] },
+    { sync: [{ ...cargo, pattern: "{version}" }] },
+  ]) {
+    assert.equal(valid(fields), false, JSON.stringify(fields));
+  }
+});
+
 test("the configuration schema accepts documented release sections", () => {
   for (const release of [
     { packages: { app: { version } } },
@@ -56,6 +73,59 @@ test("the configuration schema accepts documented release sections", () => {
     },
   ]) {
     assert.equal(validateConfig({ version: 1, release }), true, JSON.stringify(validateConfig.errors));
+  }
+});
+
+test("release and deployment paths accept one level of groups", () => {
+  const config = (paths) => ({ release: { packages: { app: { version, paths } } } });
+  const deploy = (paths) => ({
+    deploy: { shared: paths, ignore: paths, targets: { web: { package: "web", inputs: paths } } },
+  });
+  for (const make of [config, deploy]) {
+    assert.equal(validateConfig(make(["src", ["a", "b"]])), true);
+    for (const paths of [[[]], [[""]], [[1]], [[["a"]]]]) {
+      assert.equal(validateConfig(make(paths)), false);
+    }
+  }
+});
+
+test("replace_all accepts a file or files and excludes conflicting selectors", () => {
+  const valid = (rule) => validateConfig({ release: { packages: { app: { version, sync: [rule] } } } });
+  const one = { file: "README.md", replace_all: "v{version}" };
+  assert.equal(valid(one), true);
+  assert.equal(valid({ files: ["a.md", "b.md"], replace_all: "v{version}" }), true);
+  for (const extra of [
+    { every: false },
+    { pattern: "v{version}" },
+    { pointer: "/version" },
+    { files: ["a"] },
+    { replace_all: "" },
+  ]) {
+    assert.equal(valid({ ...one, ...extra }), false);
+  }
+});
+
+test("compact tasks follow the same schema with or without a base policy", () => {
+  for (const base of [{}, { extends: "team" }]) {
+    assert.equal(validateConfig({ ...base, tasks: { verify: ["make", "test"], "auto-cargo-test": "off" } }), true);
+    for (const verify of [[], [true], "make test", false, ["make", 1]]) {
+      assert.equal(validateConfig({ ...base, tasks: { verify } }), false);
+    }
+  }
+});
+
+test("hook and release steps accept literal argument lists alongside named commands", () => {
+  const named = { name: "Build", run: ["make", "build"] };
+  for (const step of [["make"], ["pnpm", "run", "verify", "true", ""]]) {
+    const config = {
+      hooks: { "pre-push": [step, named], "pre-commit": { steps: [step] } },
+      release: { packages: { app: { version } }, after_version: [step], before_publish: [step] },
+    };
+    assert.equal(validateConfig(config), true, JSON.stringify(validateConfig.errors));
+  }
+  for (const step of [[], ["make", false], ["pnpm", 1], "make build"]) {
+    assert.equal(validateConfig({ hooks: { "pre-push": [step] } }), false);
+    assert.equal(validateConfig({ release: { packages: { app: { version } }, after_version: [step] } }), false);
   }
 });
 

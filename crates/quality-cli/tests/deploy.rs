@@ -321,6 +321,52 @@ fn compares_root_manifests_by_what_they_change() {
 }
 
 #[test]
+fn installed_presets_leave_deployment_history_in_git() {
+    let repository = fixture();
+    let root = repository.path();
+    write(root, ".gitignore", "node_modules/\n");
+    write(
+        root,
+        "node_modules/@team/preset/quality.yml",
+        "version: 1\n",
+    );
+    let policy = format!("extends: '@team/preset'\n{CONFIG}");
+    write(root, "quality.yml", &policy);
+    commit(root, "Adopt an installed policy");
+    assert!(ids(root).is_empty());
+    write(
+        root,
+        "quality.yml",
+        &policy.replace("name: Upload", "name: Publish"),
+    );
+    commit(root, "Change how web is deployed");
+    assert_eq!(
+        selected(root),
+        [("web".to_owned(), vec!["settings".to_owned()])]
+    );
+}
+
+#[test]
+fn compares_inherited_target_settings_at_each_commit() {
+    let repository = fixture();
+    let root = repository.path();
+    write(root, "quality.yml", "version: 1\nextends: ./team.yml\n");
+    write(root, "team.yml", CONFIG);
+    commit(root, "Move deploy policy to a preset");
+    assert!(ids(root).is_empty());
+    write(
+        root,
+        "team.yml",
+        &CONFIG.replace("name: Upload", "name: Publish"),
+    );
+    commit(root, "Change how web is deployed in the preset");
+    assert_eq!(
+        selected(root),
+        [("web".to_owned(), vec!["settings".to_owned()])]
+    );
+}
+
+#[test]
 fn explains_problems_before_deploying() {
     let repository = fixture();
     let root = repository.path();
@@ -393,8 +439,15 @@ set -eu
 body=$(cat)
 [ ! -e "$FAKE/gh-down" ] || { echo "gh: HTTP 503" >&2; exit 1; }
 # Targets finish together, and this state is a plain file.
-until mkdir "$FAKE/lock" 2>/dev/null; do sleep 0.01; done
-trap 'rmdir "$FAKE/lock"' EXIT
+# On Linux let the kernel release the lock when the fake client exits.
+# macOS has no stock flock command, so keep the portable directory lock there.
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$FAKE/deployments.lock"
+    flock -x 9
+else
+    until mkdir "$FAKE/lock" 2>/dev/null; do sleep 0.01; done
+    trap 'rmdir "$FAKE/lock"' EXIT
+fi
 # Like gh, color the output on a pipe when a variable forces a terminal.
 if [ -n "${GH_FORCE_TTY:-}" ] || [ "${CLICOLOR_FORCE:-0}" != 0 ]; then printf '\033[1;37m'; fi
 field() { printf '%s' "$body" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
@@ -1020,4 +1073,227 @@ fn migration_leaves_custom_marker_commands_untouched() {
             "{feedback}"
         );
     }
+}
+
+#[test]
+fn compact_preview_writes_true_only_for_exact_generated_root_steps() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let wrangler = "        - name: Deploy to Cloudflare Workers\n          command: wrangler\n          args: [deploy]\n";
+    let build = "        - name: Build the Worker with OpenNext\n          command: pnpm\n          args: [exec, opennextjs-cloudflare, build]\n";
+    let ship = "        - name: Deploy to Cloudflare Workers\n          command: pnpm\n          args: [exec, opennextjs-cloudflare, deploy]\n";
+    let target = |id: &str, steps: &str| {
+        format!(
+            "    {id}:\n      inputs: [{id}]\n      steps:\n{steps}      revision_file: {id}/release.json\n"
+        )
+    };
+    let original = [
+        "version: 1\ndeploy:\n  targets:\n".to_owned(),
+        target("root", wrangler),
+        target("next", &format!("{build}{ship}")),
+        target(
+            "folder",
+            &format!("{wrangler}          working_directory: apps/web\n"),
+        ),
+        // Near misses keep every step and option.
+        target(
+            "unnamed",
+            "        - command: wrangler\n          args: [deploy]\n",
+        ),
+        target(
+            "renamed",
+            &wrangler.replace("Cloudflare Workers", "Workers"),
+        ),
+        target("extra", &format!("{wrangler}{wrangler}")),
+        target("swapped", &format!("{ship}{build}")),
+        target(
+            "partial",
+            &format!("{build}{ship}          working_directory: apps/web\n"),
+        ),
+    ]
+    .concat();
+    write(root, "quality.yml", &original);
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let short = preview();
+    let preview_yaml: Value = yaml_serde::from_str(&short).unwrap();
+    let targets = &preview_yaml["deploy"]["targets"];
+    assert_eq!(targets["root"]["worker"], true);
+    assert_eq!(targets["next"]["open_next"], true);
+    assert_eq!(targets["folder"]["worker"], "apps/web");
+    for id in ["unnamed", "renamed", "extra", "swapped", "partial"] {
+        assert!(
+            targets[id]["steps"].is_array(),
+            "{id} lost steps in {short}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("quality.yml")).unwrap(),
+        original
+    );
+    write(root, "quality.yml", &short);
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}
+
+#[test]
+fn compact_preview_shortens_only_exact_same_origin_checks() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let target = |id: &str, check: &str| {
+        format!(
+            "    {id}:\n      inputs: [{id}]\n      steps: [{{command: wrangler, args: [deploy]}}]\n      revision_file: {id}/release.json\n      check:\n{check}"
+        )
+    };
+    let revision = "        revision_url: https://example.com/release.json\n";
+    let original = [
+        "version: 1\ndeploy:\n  targets:\n".to_owned(),
+        target(
+            "paths",
+            &format!("        urls: ['https://example.com/', 'https://example.com/docs/?a=1']\n{revision}"),
+        ),
+        target("marker", revision),
+        // Near misses keep the long form.
+        target(
+            "other",
+            &format!("        urls: ['https://example.com/', 'https://other.example/']\n{revision}"),
+        ),
+        target(
+            "sibling",
+            &format!("        urls: ['https://example.com.evil/']\n{revision}"),
+        ),
+        target(
+            "double",
+            &format!("        urls: ['https://example.com//docs']\n{revision}"),
+        ),
+        "    no-marker:\n      inputs: [no-marker]\n      steps: [{command: wrangler, args: [deploy]}]\n      check:\n        urls: ['https://example.com/', 'https://example.com/docs/']\n".to_owned(),
+    ]
+    .concat();
+    write(root, "quality.yml", &original);
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let short = preview();
+    let preview_yaml: Value = yaml_serde::from_str(&short).unwrap();
+    let targets = &preview_yaml["deploy"]["targets"];
+    let url = "https://example.com/release.json";
+    assert_eq!(targets["paths"]["revision_url"], url, "{short}");
+    assert_eq!(
+        targets["paths"]["check"],
+        serde_json::json!(["/", "/docs/?a=1"]),
+        "{short}"
+    );
+    assert_eq!(targets["marker"]["revision_url"], url, "{short}");
+    assert!(targets["marker"].get("check").is_none(), "{short}");
+    assert_eq!(
+        targets["no-marker"]["check"]["origin"],
+        "https://example.com"
+    );
+    for id in ["other", "sibling", "double"] {
+        assert!(targets[id]["check"].is_object(), "{id} changed in {short}");
+        assert!(
+            targets[id].get("revision_url").is_none(),
+            "{id} changed in {short}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("quality.yml")).unwrap(),
+        original
+    );
+    // The preview loads to the same configuration and is already as short as it gets.
+    write(root, "quality.yml", &short);
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}
+
+#[test]
+fn target_revision_url_keeps_the_marker_requirements_of_the_long_form() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let load = |fields: &str| {
+        write(
+            root,
+            "quality.yml",
+            &format!(
+                "version: 1\ndeploy:\n  targets:\n    docs:\n      inputs: [manual]\n      steps: [[wrangler, deploy]]\n{fields}"
+            ),
+        );
+        Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
+            .arg("--root")
+            .arg(root)
+            .args(["config", "show", "--format", "json"])
+            .output()
+            .unwrap()
+    };
+    let revision = "      revision_url: https://docs.test/release.json\n";
+    let long = load(
+        "      revision_file: dist/release.json\n      check:\n        urls: ['https://docs.test/']\n        revision_url: https://docs.test/release.json\n",
+    );
+    assert!(long.status.success(), "{long:?}");
+    let short = load(&format!(
+        "      revision_file: dist/release.json\n{revision}      check: [/]\n"
+    ));
+    assert!(short.status.success(), "{short:?}");
+    assert_eq!(short.stdout, long.stdout);
+    for fields in [
+        revision.to_owned(),
+        format!("{revision}      check: [/]\n"),
+        format!(
+            "{revision}      external_revision: true\n      revision_file: dist/release.json\n"
+        ),
+        format!(
+            "{revision}      revision_file: dist/release.json\n      check: {{urls: ['https://docs.test/']}}\n"
+        ),
+        "      revision_file: dist/release.json\n      check: [/]\n".to_owned(),
+    ] {
+        let output = load(&fields);
+        assert!(!output.status.success(), "{fields} loaded: {output:?}");
+    }
+    let external = load(&format!("{revision}      external_revision: true\n"));
+    assert!(external.status.success(), "{external:?}");
+}
+
+#[test]
+fn compact_deploy_syntax_preserves_the_plan_and_detects_changed_arguments() {
+    let repository = fixture();
+    let root = repository.path();
+    let short = CONFIG.replace(
+        "command: sh\n          args: [steps.sh, api]",
+        "run: [sh, steps.sh, api]",
+    );
+    assert_ne!(CONFIG, short);
+    write(root, "quality.yml", &short);
+    commit(root, "Shorten the deploy step");
+    assert!(ids(root).is_empty());
+    write(
+        root,
+        "quality.yml",
+        &short.replace("steps.sh, api", "other.sh, api"),
+    );
+    commit(root, "Replace the deploy script");
+    assert!(ids(root).contains(&"api".to_owned()));
 }

@@ -413,9 +413,11 @@ impl Repository {
                 .unwrap_or_default();
         }
         // A `uses` preset runs its command, so the commands it fills in count as configured.
+        // So do the tasks, hooks and stack exceptions that an `extends` preset gives.
         let quality_yml = read_yaml(&root.join("quality.yml")).and_then(|config| {
             config
-                .map(|mut config| {
+                .map(|config| {
+                    let (mut config, _) = crate::extends::resolve(root, config)?;
                     crate::ecosystem_presets::expand(&mut config)?;
                     Ok(config)
                 })

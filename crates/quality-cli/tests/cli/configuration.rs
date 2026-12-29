@@ -311,3 +311,546 @@ fn quality_version_pin_is_enforced_before_project_commands() {
     .unwrap();
     assert!(quality(temp.path(), &["ci", "history"]).status.success());
 }
+
+#[test]
+fn shared_preset_preview_preserves_effective_policy_and_hook_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("quality-presets")).unwrap();
+    fs::write(root.join("quality-presets/team.yml"), "version: 1\ntools:\n  actionlint: {enabled: true, required: true}\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [diff, --check, HEAD, --]\n").unwrap();
+    let original = "version: 1\ntools:\n  actionlint: {enabled: true, required: false}\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [status]\n      - command: git\n        args: [diff, --check, HEAD, --]\n";
+    let path = root.join("quality.yml");
+    fs::write(&path, original).unwrap();
+    let show = || {
+        let output = quality(root, &["config", "show"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let before = show();
+    let result = quality(root, &["config", "simplify", "--extends", "team"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("extends: team"));
+    fs::write(&path, result.stdout).unwrap();
+    assert_eq!(before, show());
+    let incompatible = "version: 1\n";
+    fs::write(&path, incompatible).unwrap();
+    assert!(
+        !quality(root, &["config", "simplify", "--extends", "team"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), incompatible);
+}
+
+#[test]
+fn shared_preset_rejects_missing_remote_nested_and_escaping_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    fs::write(temp.path().join("outside.yml"), "version: 1\n").unwrap();
+    fs::write(root.join("nested.yml"), "extends: ./base.yml\n").unwrap();
+    fs::write(root.join("base.yml"), "version: 1\n").unwrap();
+    for source in [
+        "missing",
+        "../outside.yml",
+        "https://example.com/base.yml",
+        "./nested.yml",
+    ] {
+        fs::write(
+            root.join("quality.yml"),
+            format!("version: 1\nextends: {source}\n"),
+        )
+        .unwrap();
+        assert!(
+            !quality(&root, &["config", "show"]).status.success(),
+            "{source}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn editing_a_local_preset_rechecks_filtered_tasks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nextends: ./team.yml\n",
+    )
+    .unwrap();
+    let preset = root.join("team.yml");
+    let policy = "version: 1\ntasks:\n  example:\n    command: sh\n    args: [-c, 'exit 0']\n    inputs: ['src/**']\n";
+    fs::write(&preset, policy).unwrap();
+    git(root, &["add", "quality.yml", "team.yml"]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    let check = || quality(root, &["check", "--only", "example", "--changed"]);
+    assert!(check().status.success());
+    fs::write(preset, policy.replace("exit 0", "exit 1")).unwrap();
+    assert_eq!(check().status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn installed_presets_recheck_filtered_tasks_when_the_lockfile_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(root.join("quality.yml"), "version: 1\nextends: npm:team\n").unwrap();
+    let package = root.join("node_modules/team");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("quality.yml"), "version: 1\ntasks:\n  example:\n    command: sh\n    args: [-c, 'exit 1']\n    extensions: [ts]\n").unwrap();
+    fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
+    git(root, &["add", "quality.yml", ".gitignore"]);
+    git(root, &["commit", "--quiet", "-m", "initial"]);
+    fs::write(root.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+    let check = quality(root, &["check", "--only", "example", "--changed"]);
+    assert_eq!(check.status.code(), Some(1), "{check:?}");
+}
+
+#[test]
+fn installed_presets_merge_offline_and_report_the_exact_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("quality.yml");
+    for (reference, requested) in [
+        ("npm:team-policy", "npm:team-policy"),
+        ("@team/quality-preset", "npm:@team/quality-preset"),
+        ("npm:@team/quality-preset", "@team/quality-preset"),
+    ] {
+        let name = reference.strip_prefix("npm:").unwrap_or(reference);
+        let package = root.join("node_modules").join(name);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("quality.yml"),
+            "version: 1\ntools:\n  eslint: {enabled: true, required: true}\n",
+        )
+        .unwrap();
+        fs::write(
+            &path,
+            format!("version: 1\nextends: '{reference}'\ntools:\n  eslint: {{required: false}}\n"),
+        )
+        .unwrap();
+        let result = quality(root, &["config", "show", "--format", "json"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let shown: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(shown["extends"]["preset"], reference);
+        assert_eq!(
+            shown["extends"]["source"],
+            package
+                .join("quality.yml")
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+        );
+        assert_eq!(shown["config"]["tools"]["eslint"]["enabled"], true);
+        assert_eq!(shown["config"]["tools"]["eslint"]["required"], false);
+        let preview = quality(root, &["config", "simplify", "--extends", requested]);
+        assert!(
+            preview.status.success(),
+            "{}",
+            String::from_utf8_lossy(&preview.stderr)
+        );
+        let policy: yaml_serde::Value = yaml_serde::from_slice(&preview.stdout).unwrap();
+        assert_eq!(policy["extends"], requested);
+    }
+}
+
+#[test]
+fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    let shadow = temp.path().join("node_modules/@santi020k/way");
+    fs::create_dir_all(&shadow).unwrap();
+    fs::write(shadow.join("quality.yml"), "version: 999").unwrap();
+    let mut previous = None;
+    for name in [
+        "santi020k",
+        "santi020k@1",
+        "@santi020k/way",
+        "@santi020k/way@1",
+        "npm:@santi020k/way",
+    ] {
+        fs::write(&path, format!("version: 1\nextends: '{name}'\n")).unwrap();
+        let result = quality(temp.path(), &["config", "show"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let value: yaml_serde::Value = yaml_serde::from_slice(&result.stdout).unwrap();
+        assert_eq!(value["stack"]["required"].as_sequence().unwrap().len(), 7);
+        assert!(value["profile"].is_null());
+        assert_eq!(value["tasks"]["pawl"]["command"], "pnpm");
+        assert_eq!(value["hooks"]["pre-pull"]["steps"][0]["command"], "git");
+        if let Some(before) = previous.replace(value.clone()) {
+            assert_eq!(before, value);
+        }
+    }
+}
+
+#[test]
+fn simplify_can_preview_the_scoped_name_for_the_same_way_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    let original = "version: 1\nextends: santi020k@1\n";
+    fs::write(&path, original).unwrap();
+    let result = quality(
+        temp.path(),
+        &["config", "simplify", "--extends", "@santi020k/way"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let preview: yaml_serde::Value = yaml_serde::from_slice(&result.stdout).unwrap();
+    assert_eq!(preview["extends"], "@santi020k/way");
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[test]
+fn simplify_without_a_base_keeps_quoted_keys_and_inline_lists() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    let task =
+        "tasks:\n  \"example\":\n    command: git\n    args: [diff, --check] # local policy\n";
+    fs::write(&path, format!("version: 1\noutput: pretty\n{task}")).unwrap();
+    let preview = quality(temp.path(), &["config", "simplify"]);
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(preview.stdout).unwrap(),
+        format!("version: 1\n{task}")
+    );
+}
+
+#[test]
+fn compact_workflow_round_trip_preserves_gates_and_literal_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("quality.yml");
+    let original = r#"# Team checks
+version: 1
+tools:
+  actionlint: {enabled: true, required: true}
+tasks:
+  verify:
+    command: pnpm
+    args: [run, verify, '--', 'a,b', 'x:y', 'true', '1', '', '$HOME']
+    required: true
+    parser: generic
+  skip: {enabled: false}
+  build:
+    command: pnpm
+    args: [run, build]
+    depends_on: [verify]
+    required: false
+hooks:
+  pre-push:
+    steps:
+      - command: pnpm
+        args: [run, verify]
+        env: {CI: 'true'}
+      - run: [make, verify, --, 'one long argument that keeps this step on multiple lines in the compact preview without losing any spaces']
+release:
+  repository: example/project
+  packages:
+    web:
+      version: {file: package.json}
+      changelog: CHANGELOG.md
+      tag: "v{version}"
+      title: "App {version}"
+      major_tag: true
+      sync:
+        - apps/web/package.json
+        - packages/lib/package.json
+        - {file: app.json, pointer: /expo/version}
+        - {file: a/Cargo.toml, pattern: '^version = "{version}"$'}
+        - {file: b/Cargo.toml, pattern: '^version = "{version}"$'}
+  before_publish: []
+  after_version:
+    - command: pnpm
+      args: [install, --lockfile-only]
+deploy:
+  targets:
+    docs:
+      inputs: [docs]
+      steps:
+        - command: make
+          args: [publish]
+    web:
+      inputs: [apps/web]
+      revision_file: apps/web/dist/release.json
+      steps:
+        - name: Deploy to Cloudflare Workers
+          command: wrangler
+          args: [deploy]
+          working_directory: apps/web
+      check:
+        urls: [https://example.com/, https://example.com/docs/]
+        revision_url: https://example.com/release.json
+"#;
+    fs::write(&path, original).unwrap();
+    let run = |args: &[&str]| {
+        let result = quality(root, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let short = preview();
+    for snippet in [
+        "actionlint: required",
+        "verify: [pnpm, run, verify",
+        "skip: off",
+        "- [make, publish]",
+        "- [pnpm, install, --lockfile-only]",
+        "- run:\n        - make",
+        "run: [pnpm",
+        "worker: apps/web",
+        "revision_url: https://example.com/release.json",
+        "check: [/, /docs/]",
+        "major: true",
+        "files: [apps/web/package.json, packages/lib/package.json]",
+        "cargo_version: [a/Cargo.toml, b/Cargo.toml]",
+        "version: package.json",
+        "required: false",
+        "before_publish: []",
+    ] {
+        assert!(short.contains(snippet), "{snippet} missing from {short}");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    fs::write(path, &short).unwrap();
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}
+
+#[test]
+fn compact_wraps_long_path_lists_in_order_and_keeps_unbreakable_lists_as_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("quality.yml");
+    let paths = (1..=14)
+        .map(|n| format!("      - packages/library-{n:02}/src/**"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let long = format!("apps/{}/dist/**", "generated-".repeat(10));
+    let original = format!(
+        r#"version: 1
+tasks:
+  verify:
+    command: make
+    args:
+      - verify
+      - 'true'
+      - '1'
+      - ''
+      - 'a,b'
+      - '#comment'
+      - 'key:'
+      - '$HOME'
+    inputs:
+      - src/z/**
+      - src/a/**
+      - docs/**/*.md
+      - scripts/**/*.mjs
+      - package.json
+      - pnpm-lock.yaml
+      - tsconfig.json
+release:
+  repository: example/project
+  packages:
+    web:
+      version: {{file: package.json}}
+      paths:
+{paths}
+deploy:
+  shared: [turbo.json, pnpm-workspace.yaml]
+  ignore:
+    - '**/*.md'
+    - '**/*.test.ts'
+    - '**/*.spec.ts'
+    - '**/__snapshots__/**'
+    - '**/fixtures/**'
+    - docs/**
+    - .github/**
+    - .changeset/**
+  targets:
+    web:
+      inputs:
+        - apps/web/**
+        - {long}
+      steps:
+        - command: make
+          args: [publish]
+"#
+    );
+    fs::write(&path, &original).unwrap();
+    let run = |args: &[&str]| {
+        let result = quality(root, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let short = preview();
+    // Layout: long flow lists wrap onto indented continuation lines, and a list with an
+    // entry that cannot fit stays a block list.
+    for snippet in [
+        "paths: [packages/library-01/src/**, packages/library-02/src/**,",
+        "\n        packages/library-",
+        "library-14/src/**]",
+        "ignore: ['**/*.md',",
+        "shared: [turbo.json, pnpm-workspace.yaml]",
+        "inputs:\n        - apps/web/**\n        - apps/generated-",
+    ] {
+        assert!(short.contains(snippet), "{snippet:?} missing from {short}");
+    }
+    // Quoting and order: compare with whitespace collapsed so the assertion does not depend
+    // on where a flow list wraps.
+    let flat = short.split_whitespace().collect::<Vec<_>>().join(" ");
+    for snippet in [
+        "verify, 'true', '1', '', \"a,b\", \"#comment\", \"key:\"",
+        "src/z/**, src/a/**",
+    ] {
+        assert!(flat.contains(snippet), "{snippet:?} missing from {short}");
+    }
+    // Only the entry that cannot fit may exceed the width.
+    let wide = short
+        .lines()
+        .filter(|line| line.len() > 104)
+        .collect::<Vec<_>>();
+    assert!(
+        wide.iter().all(|line| line.contains(&long)),
+        "{wide:?} are too wide in {short}"
+    );
+    assert!(
+        short.lines().count() + 15 < original.lines().count(),
+        "{short}"
+    );
+    fs::write(&path, &short).unwrap();
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}
+
+#[test]
+fn compact_commands_replace_inherited_arguments_even_when_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("base.yml"),
+        "tasks:\n  lint:\n    run: [pnpm, run, lint]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("quality.yml"),
+        "extends: ./base.yml\ntasks:\n  lint: [make]\n",
+    )
+    .unwrap();
+    let result = quality(dir.path(), &["config", "show", "--format", "json"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let lint = &value["config"]["tasks"]["lint"];
+    assert_eq!(lint["command"], "make");
+    assert!(!lint.to_string().contains("pnpm"));
+    assert!(lint["args"].is_null() || lint["args"] == serde_json::json!([]));
+}
+
+#[test]
+fn grouped_release_and_deploy_paths_keep_order_and_sync_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quality.yml");
+    let original = r#"version: 1
+release:
+  packages:
+    app:
+      version: package.json
+      paths: [src, [a, b], [c, d], assets]
+      sync:
+        - {file: a.md, pattern: 'v{version}', every: true}
+        - {file: b.md, replace_all: 'v{version}'}
+        - {file: c.md, pattern: 'v{version}'}
+deploy:
+  shared: [[theme, fonts], icons]
+  ignore: [docs, ['**/*.test.ts', '**/*.spec.ts']]
+  targets:
+    app:
+      inputs: [[src, assets], public]
+      steps: [[make, publish]]
+"#;
+    fs::write(&path, original).unwrap();
+    let run = |args: &[&str]| {
+        let result = quality(dir.path(), args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let show = || run(&["config", "show", "--format", "json"]);
+    let preview = || run(&["config", "simplify", "--compact"]);
+    let before = show();
+    let policy: serde_json::Value = serde_json::from_str(&before).unwrap();
+    let release = &policy["config"]["release"]["packages"]["app"];
+    assert_eq!(
+        release["paths"],
+        serde_json::json!(["src", "a", "b", "c", "d", "assets"])
+    );
+    let deploy = &policy["config"]["deploy"];
+    assert_eq!(
+        deploy["shared"],
+        serde_json::json!(["theme", "fonts", "icons"])
+    );
+    assert_eq!(
+        deploy["ignore"],
+        serde_json::json!(["docs", "**/*.test.ts", "**/*.spec.ts"])
+    );
+    assert_eq!(
+        deploy["targets"]["app"]["inputs"],
+        serde_json::json!(["src", "assets", "public"])
+    );
+    let short = preview();
+    assert!(
+        short.contains("replace_all:") && short.contains("files: [a.md, b.md]"),
+        "{short}"
+    );
+    assert!(
+        short.contains("pattern:") && short.contains("file: c.md"),
+        "{short}"
+    );
+    fs::write(path, &short).unwrap();
+    assert_eq!(show(), before);
+    assert_eq!(preview(), short);
+}

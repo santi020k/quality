@@ -15,7 +15,7 @@ use crate::project::Project;
 use crate::{
     baseline, cache, changes, commit, deploy, ecosystem_presets, github_workflow, hooks, impact,
     local_ci, output, presets, progress, release, repositories, runner, stack, task_import, term,
-    version_pin,
+    version_pin, workflow,
 };
 
 /// Runs a command that works on a repository. Returns whether it passed.
@@ -56,11 +56,36 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             force,
             dry_run,
             gate,
-        } => passed(init(root, force, dry_run, gate)),
+            profile,
+            upgrade,
+            write,
+            expanded,
+            install,
+        } => {
+            if upgrade {
+                return passed(workflow::upgrade(root, profile, write));
+            }
+            let profile = profile.unwrap_or(cli::PresetProfile::Recommended);
+            if install {
+                return passed(presets::apply(
+                    &project()?,
+                    profile,
+                    &[],
+                    gate,
+                    dry_run,
+                    force,
+                    true,
+                ));
+            }
+            passed(init(root, force, dry_run, gate, profile, expanded))
+        }
         Command::Preset { command } => preset(project, command),
+        Command::Config { command } => crate::config_cli::run(root, command),
         Command::Doctor { format } => {
-            let config = config()?;
-            let report = runner::doctor(&project()?, &config);
+            let project = project()?;
+            let mut config = workflow::resolve(&project, false)?;
+            config.hooks = workflow::hooks(root)?.hooks;
+            let report = runner::doctor(&project, &config);
             let format = format.unwrap_or(if term::terminal().agent.is_some() {
                 cli::DoctorFormat::Agent
             } else {
@@ -77,7 +102,7 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
         Command::Tasks { command } => passed(import_tasks(root, command)),
         Command::Pull { args } => pull(root, &args),
         Command::Hooks { command } => {
-            let config = config()?;
+            let config = workflow::hooks(root)?;
             match command {
                 HooksCommand::Install => passed(hooks::install(root, &config)),
                 HooksCommand::Status {
@@ -147,14 +172,28 @@ fn passed(result: Result<()>) -> Result<bool> {
     result.map(|()| true)
 }
 
-fn init(root: &Path, force: bool, dry_run: bool, gate: GateProfile) -> Result<()> {
+fn init(
+    root: &Path,
+    force: bool,
+    dry_run: bool,
+    gate: GateProfile,
+    profile: cli::PresetProfile,
+    expanded: bool,
+) -> Result<()> {
     let project = Project::discover(root)?;
+    let path = root.join("quality.yml");
+    let text = config::starter(&project, gate, profile, expanded)?;
     if dry_run {
-        print!("{}", config::initial_text_with_gate(&project, gate)?);
+        workflow::preview(&project, Config::from_text(&text, &path)?)?;
+        print!("{text}");
         return Ok(());
     }
-    let path = root.join("quality.yml");
-    config::write_initial_with_gate(&path, &project, force, gate)?;
+    anyhow::ensure!(
+        force || !path.exists(),
+        "{} already exists; use --upgrade to preview automatic checks or --force to replace it",
+        path.display()
+    );
+    crate::atomic::write(&path, text.as_bytes())?;
     println!("Created {}", display_path(&path));
     let config = Config::load_or_default(root)?;
     if config
@@ -176,7 +215,12 @@ fn init(root: &Path, force: bool, dry_run: bool, gate: GateProfile) -> Result<()
         );
         println!("and declaring `inputs` on a task lets unchanged runs reuse its pass.");
     }
-    println!("Next: quality doctor && quality check");
+    println!(
+        "Run `quality check`. Preview additional analyzers with `quality preset apply {profile} --dry-run`."
+    );
+    println!(
+        "Optional: `quality hooks install` for Git and `quality instructions --write` for coding agents."
+    );
     Ok(())
 }
 
@@ -205,17 +249,114 @@ fn preset(project: impl Fn() -> Result<Project>, command: PresetCommand) -> Resu
     Ok(true)
 }
 
+fn select_conditional(
+    root: &Path,
+    config: &mut Config,
+    added: &[String],
+    selection: &mut AdapterSelection,
+    full: bool,
+    changes: Option<&changes::ChangeSet>,
+) {
+    let mut ids = crate::automatic::CONDITIONAL
+        .iter()
+        .map(|&(id, _)| id)
+        .filter(|id| added.iter().any(|added| added == id) && selection.includes(id))
+        .peekable();
+    if ids.peek().is_none() {
+        return;
+    }
+    if !selection.only.is_empty() {
+        let builds = prerequisites(config, ids);
+        selection.only.extend(builds);
+        selection.normalize();
+        return;
+    }
+    if full {
+        return;
+    }
+    // Unknown history must never silently drop a check.
+    let inferred;
+    let scope = if let Some(changes) = changes {
+        changes
+    } else {
+        let Some(set) = workflow::conditional_base(root)
+            .and_then(|base| discover_changes(root, Some(&base)).ok().flatten())
+        else {
+            return;
+        };
+        inferred = set;
+        &inferred
+    };
+    for id in ids {
+        if let Some(task) = config.tasks.get_mut(id) {
+            task.enabled = scope
+                .selection_paths()
+                .any(|path| crate::automatic::affected(id, path));
+        }
+    }
+}
+
+/// Every task or tool that `roots` depend on, directly or through other
+/// dependencies. Cycles stop at visited IDs and unknown IDs are kept as named.
+fn prerequisites<'a>(config: &Config, roots: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let dependencies = |id: &str| {
+        config
+            .tasks
+            .get(id)
+            .map(|task| &task.depends_on)
+            .or_else(|| config.tools.get(id).map(|tool| &tool.depends_on))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let roots: Vec<&str> = roots.into_iter().collect();
+    let mut seen: std::collections::BTreeSet<String> =
+        roots.iter().map(|&id| id.to_owned()).collect();
+    let mut pending: Vec<String> = roots.into_iter().flat_map(dependencies).collect();
+    let mut found = Vec::new();
+    while let Some(id) = pending.pop() {
+        if seen.insert(id.clone()) {
+            pending.extend(dependencies(&id));
+            found.push(id);
+        }
+    }
+    found
+}
+
 fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
+    let project = Project::discover(root)?;
+    let (mut config, added) = workflow::resolve_with_ids(&project, args.quick)?;
+    if config.profile == Some(cli::PresetProfile::Strict) {
+        args.strict = true;
+        args.require_checks |= !args.quick;
+    }
     if args.strict {
         args.report_level = cli::Severity::Info;
         args.fail_level = cli::Severity::Info;
     }
-    let config = Config::load_or_default(root)?;
-    let adapters = prepare_selection(&config, args.adapters)?;
-    let changes = discover_changes(root, args.changed.as_deref())?;
+    let mut adapters = prepare_selection(&config, args.adapters)?;
+    let changes = if args.quick
+        && args.changed.is_none()
+        && env::var_os(hooks::HOOK_VARIABLE).is_some_and(|event| event == "pre-commit")
+    {
+        changes::staged(root).ok()
+    } else if args.changed.is_some() || args.full || args.strict && !args.quick {
+        discover_changes(root, args.changed.as_deref())?
+    } else {
+        workflow::base(root, config.profile, args.quick)
+            .and_then(|base| discover_changes(root, Some(base)).ok().flatten())
+            .filter(|changes| !changes.files.is_empty())
+    };
+    select_conditional(
+        root,
+        &mut config,
+        &added,
+        &mut adapters,
+        args.full,
+        changes.as_ref(),
+    );
     if args.github_output || matches!(args.format, Some(cli::OutputFormat::Json)) && args.dry_run {
         runner::write_check_plan(
-            &Project::discover(root)?,
+            &project,
             &config,
             changes.as_ref(),
             &adapters,
@@ -230,7 +371,7 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
     }
     if args.dry_run || args.explain {
         runner::print_check_plan(
-            &Project::discover(root)?,
+            &project,
             &config,
             changes.as_ref(),
             &adapters,
@@ -249,7 +390,7 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
     }
     let live = live_progress(format, "Checking");
     let report = runner::execute(
-        &Project::discover(root)?,
+        &project,
         &config,
         runner::Operation::Check,
         runner::FailurePolicy {
@@ -361,7 +502,7 @@ fn ci(root: &Path, command: CiCommand) -> Result<bool> {
             format,
             strict,
         } => {
-            let config = Config::load_or_default(root)?;
+            let config = workflow::hooks(root)?;
             let plan = local_ci::plan(root, &config, &hook)?;
             let ok = !strict || plan.summary.uncovered == 0;
             local_ci::print_plan(&plan, format, ok)?;
@@ -376,7 +517,7 @@ fn ci(root: &Path, command: CiCommand) -> Result<bool> {
             max_output_bytes,
             args,
         } => {
-            let config = Config::load_or_default(root)?;
+            let config = workflow::hooks(root)?;
             let report = local_ci::execute(
                 root,
                 &config,
@@ -429,9 +570,10 @@ fn create_baseline(root: &Path, command: BaselineCommand) -> Result<()> {
             *execution
         }
     };
-    let config = Config::load_or_default(root)?;
+    let project = Project::discover(root)?;
+    let config = workflow::resolve(&project, false)?;
     let report = runner::execute(
-        &Project::discover(root)?,
+        &project,
         &config,
         runner::Operation::Check,
         runner::FailurePolicy {
@@ -617,7 +759,8 @@ fn task_presets(root: &Path, write: bool, format: cli::AdoptionFormat) -> Result
 }
 
 fn pull(root: &Path, args: &[OsString]) -> Result<bool> {
-    let config = Config::load_or_default(root)?;
+    // The same hooks as install, status and `hooks run`, including a profile's inferred gates.
+    let config = workflow::hooks(root)?;
     // A pull without its gate would look checked when nothing ran.
     if !config.hooks.contains_key("pre-pull") {
         anyhow::bail!(
@@ -783,4 +926,46 @@ pub fn display_path(path: &Path) -> String {
         .unwrap_or(path)
         .display()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depends(ids: &[&str]) -> config::TaskConfig {
+        config::TaskConfig {
+            depends_on: ids.iter().map(|id| (*id).to_owned()).collect(),
+            ..config::TaskConfig::default()
+        }
+    }
+
+    #[test]
+    fn only_browser_selects_its_build_prerequisites_transitively() {
+        let mut config = Config::default();
+        for (id, task) in [
+            ("auto-browser", depends(&["site-build"])),
+            ("site-build", depends(&["generate"])),
+            // A cycle and an unknown dependency must not loop or panic.
+            ("generate", depends(&["site-build", "missing"])),
+            ("unrelated", depends(&[])),
+        ] {
+            config.tasks.insert(id.to_owned(), task);
+        }
+        let mut selection = AdapterSelection {
+            only: vec!["auto-browser".to_owned()],
+            exclude: Vec::new(),
+        };
+        select_conditional(
+            Path::new("."),
+            &mut config,
+            &["auto-browser".to_owned()],
+            &mut selection,
+            false,
+            None,
+        );
+        assert_eq!(
+            selection.only,
+            ["auto-browser", "generate", "missing", "site-build"]
+        );
+    }
 }

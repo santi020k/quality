@@ -14,6 +14,12 @@ use crate::release::ReleaseSettings;
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub version: u8,
+    /// A shared quality.yml merged under this one: a bundled preset, an installed npm package, or
+    /// a repository-relative YAML file. See [`crate::extends`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extends: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::cli::PresetProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stack: Option<crate::stack::StackPolicy>,
     pub output: OutputFormat,
@@ -45,6 +51,9 @@ pub struct Config {
     /// The tasks and hook steps that named a `uses` preset, which is already expanded.
     #[serde(skip)]
     pub(crate) presets: crate::ecosystem_presets::PresetUses,
+    /// The preset that `extends` merged in, so a rewrite keeps inheriting from it.
+    #[serde(skip)]
+    pub(crate) inherited: Option<crate::extends::Inherited>,
 }
 
 /// Changes to the conventional commit message rules, in Commitlint's rule format.
@@ -83,6 +92,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: 1,
+            extends: None,
+            profile: None,
             stack: None,
             output: OutputFormat::Pretty,
             baseline: PathBuf::from(".quality-baseline.json"),
@@ -96,6 +107,7 @@ impl Default for Config {
             release: None,
             deploy: None,
             presets: crate::ecosystem_presets::PresetUses::default(),
+            inherited: None,
         }
     }
 }
@@ -240,6 +252,7 @@ pub struct TaskConfig {
     pub requires_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "empty_command")]
     pub command: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
@@ -293,6 +306,10 @@ pub struct TaskConfig {
     /// Shown by `quality doctor` when the command is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_hint: Option<String>,
+}
+
+fn empty_command(path: &Path) -> bool {
+    path.as_os_str().is_empty()
 }
 
 impl Default for TaskConfig {
@@ -390,7 +407,11 @@ impl Config {
 
     /// Loads quality.yml text read from `path`, expanding presets and validating the result.
     pub(crate) fn from_text(text: &str, path: &Path) -> Result<Self> {
-        let mut config = Self::parse_yaml(text)
+        let root = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut config = Self::parse_effective(text, root)
             .with_context(|| format!("invalid configuration in {}", path.display()))?;
         if config.version != 1 {
             anyhow::bail!(
@@ -448,6 +469,10 @@ impl Config {
 
     /// Deserializes quality.yml text without validating it. A `uses` preset fills in the
     /// fields that its task or hook step leaves out; text without presets parses as before.
+    ///
+    /// This is the file's own layer: `extends` is kept as written but not merged, so an
+    /// edit made from it and written back with [`Config::to_yaml`] keeps inheriting.
+    /// Readers that decide what runs use [`Config::parse_effective`] instead.
     pub(crate) fn parse_yaml(text: &str) -> Result<Self> {
         if let Some((value, presets)) = crate::ecosystem_presets::expand_text(text)? {
             let mut config: Self = yaml_serde::from_value(value)?;
@@ -457,11 +482,87 @@ impl Config {
         Ok(yaml_serde::from_str(text)?)
     }
 
+    /// Deserializes quality.yml text with its `extends` preset merged underneath, without
+    /// validating it. Text without `extends` parses exactly like [`Config::parse_yaml`].
+    pub(crate) fn parse_effective(text: &str, root: &Path) -> Result<Self> {
+        if !text.contains("extends") {
+            return Self::parse_yaml(text);
+        }
+        // Text that is not valid YAML is reported by the typed parser.
+        let Ok(local) = yaml_serde::from_str::<yaml_serde::Value>(text) else {
+            return Self::parse_yaml(text);
+        };
+        let (merged, inherited) = crate::extends::resolve(root, local)?;
+        let Some(inherited) = inherited else {
+            return Self::parse_yaml(text);
+        };
+        let mut config = Self::from_value(merged).with_context(|| {
+            format!(
+                "quality.yml does not combine with `extends: {}`",
+                inherited.reference
+            )
+        })?;
+        config.inherited = Some(inherited);
+        Ok(config)
+    }
+
+    /// Deserializes a YAML value after expanding its `uses` presets.
+    fn from_value(mut value: yaml_serde::Value) -> Result<Self> {
+        let presets = crate::ecosystem_presets::expand(&mut value)?;
+        let mut config: Self = yaml_serde::from_value(value)?;
+        config.presets = presets;
+        Ok(config)
+    }
+
     /// The configuration as YAML, with each preset entry written as `uses` plus its overrides.
+    /// A configuration that `extends` a preset is written as only what differs from it, and
+    /// an edit that the preset would undo, such as removing an inherited task, is refused.
     pub(crate) fn to_yaml(&self) -> Result<String> {
         let mut value = yaml_serde::to_value(self).context("could not serialize configuration")?;
         crate::ecosystem_presets::compact(&mut value, &self.presets);
+        if let Some(inherited) = &self.inherited {
+            value = self.local_layer(&value, inherited)?;
+        }
         yaml_serde::to_string(&value).context("could not serialize configuration")
+    }
+
+    /// What this configuration sets beyond its preset, checked to load back to the same result.
+    fn local_layer(
+        &self,
+        full: &yaml_serde::Value,
+        inherited: &crate::extends::Inherited,
+    ) -> Result<yaml_serde::Value> {
+        let base = Self::from_value(inherited.base.clone()).with_context(|| {
+            format!(
+                "could not read the settings inherited from `extends: {}`",
+                inherited.reference
+            )
+        })?;
+        let mut base_value =
+            yaml_serde::to_value(&base).context("could not serialize configuration")?;
+        crate::ecosystem_presets::compact(&mut base_value, &base.presets);
+        let version = yaml_serde::to_value(self.version)?;
+        let layer = crate::extends::with_header(
+            crate::extends::subtract(full, &base_value),
+            version,
+            Some(&inherited.reference),
+        );
+        let mut merged = inherited.base.clone();
+        crate::extends::merge(&mut merged, layer.clone());
+        let mut reloaded = Self::from_value(merged)?;
+        reloaded.link_artifacts()?;
+        let expected = serde_json::to_value(self)?;
+        let actual = serde_json::to_value(&reloaded)?;
+        if expected != actual {
+            let mut paths = Vec::new();
+            crate::extends::differences(&expected, &actual, "", &mut paths);
+            anyhow::bail!(
+                "this change would be undone by `extends: {}` at {}; edit quality.yml by hand, and compare with `quality config show`",
+                inherited.reference,
+                paths.join(", ")
+            );
+        }
+        Ok(layer)
     }
 
     fn link_artifacts(&mut self) -> Result<()> {
@@ -578,7 +679,7 @@ impl Config {
                 );
             }
             validate_custom_id(id, "task")?;
-            if task.command.as_os_str().is_empty() {
+            if task.enabled && task.command.as_os_str().is_empty() {
                 anyhow::bail!("task `{id}` must define a non-empty command");
             }
             if let Some(directory) = &task.working_directory {
@@ -870,12 +971,21 @@ pub fn initial_text(project: &Project) -> Result<String> {
 }
 
 pub fn initial_text_with_gate(project: &Project, gate: GateProfile) -> Result<String> {
+    starter(project, gate, crate::cli::PresetProfile::Recommended, true)
+}
+
+pub(crate) fn starter(
+    project: &Project,
+    gate: GateProfile,
+    profile: crate::cli::PresetProfile,
+    expanded: bool,
+) -> Result<String> {
     let detected = crate::tools::catalog()
         .into_iter()
         .filter(|tool| tool.detect(project))
         .map(|tool| tool.id.to_owned())
         .collect::<BTreeSet<_>>();
-    policy_text_with_tools(project, gate, &detected, None)
+    policy_text_with_tools(project, gate, &detected, profile, expanded)
 }
 
 /// What a preset wants to run.
@@ -897,6 +1007,9 @@ pub fn merge_preset_text_with_gate(
     profile: crate::cli::PresetProfile,
 ) -> Result<String> {
     let mut config = Config::load_or_default(&project.root)?;
+    if !project.root.join("quality.yml").exists() {
+        config.profile = Some(profile);
+    }
     let gate_tasks = detect_gate_tasks(project, gate, &config);
     let canonical_script_detected = gate_tasks.is_some();
     for id in selected.retired {
@@ -969,7 +1082,8 @@ fn policy_text_with_tools(
     project: &Project,
     gate: GateProfile,
     selected_tools: &BTreeSet<String>,
-    preset: Option<crate::cli::PresetProfile>,
+    profile: crate::cli::PresetProfile,
+    expanded: bool,
 ) -> Result<String> {
     let gate_tasks = detect_gate_tasks(project, gate, &Config::default());
     let canonical_script_detected = gate_tasks.is_some();
@@ -997,7 +1111,11 @@ fn policy_text_with_tools(
         tasks.insert("typecheck".to_owned(), task);
     }
     let hooks = detect_repository_hooks(project);
+    if !expanded && tasks.is_empty() && hooks.is_empty() {
+        return Ok(format!("version: 1\nprofile: {profile}\n"));
+    }
     let config = Config {
+        profile: Some(profile),
         tools,
         tasks,
         hooks,
@@ -1011,11 +1129,6 @@ fn policy_text_with_tools(
          # A canonical repository script replaces analyzer checks when one is detected,\n\
          # while the analyzers remain available to `quality format` and `quality fix`.\n",
     );
-    if let Some(profile) = preset {
-        text.push_str(&format!(
-            "# Generated from the `{profile}` preset; rerun `quality preset apply {profile}` to refresh it.\n"
-        ));
-    }
     if let Some(script) = &split {
         text.push_str(&split_gate_comment(script));
     }
@@ -1172,7 +1285,7 @@ fn detect_typecheck(project: &Project) -> Option<TaskConfig> {
 }
 
 /// Whether a required task runs Pawl, directly or through the root package scripts.
-fn tasks_run_pawl(project: &Project, tasks: &BTreeMap<String, TaskConfig>) -> bool {
+pub(crate) fn tasks_run_pawl(project: &Project, tasks: &BTreeMap<String, TaskConfig>) -> bool {
     let scripts = fs::read_to_string(project.root.join("package.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -1198,7 +1311,7 @@ fn tasks_run_pawl(project: &Project, tasks: &BTreeMap<String, TaskConfig>) -> bo
         })
 }
 
-fn pawl_task(manager: &str) -> TaskConfig {
+pub(crate) fn pawl_task(manager: &str) -> TaskConfig {
     let quiet: &[&str] = if manager == "pnpm" {
         &["--silent"]
     } else {
@@ -1290,7 +1403,7 @@ fn commit_check_hook() -> HookConfig {
     }
 }
 
-fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
+pub(crate) fn detect_repository_hooks(project: &Project) -> BTreeMap<String, HookConfig> {
     let mut hooks = BTreeMap::new();
     if crate::commit::reads_commitlint_file(&project.root) {
         hooks.insert("commit-msg".to_owned(), commit_check_hook());
@@ -1596,7 +1709,7 @@ fn shell_words(command: &str) -> Vec<String> {
     words
 }
 
-fn command_invokes_script(command: &str, script: &str) -> bool {
+pub(crate) fn command_invokes_script(command: &str, script: &str) -> bool {
     // Keep argument searches within one command. In `npm run lint && biome check`,
     // "check" names the Biome operation, even if a package script has that name.
     command.split([';', '&', '|', '(', ')', '\n']).any(|step| {
@@ -1612,7 +1725,12 @@ fn command_invokes_script(command: &str, script: &str) -> bool {
                 "run" | "run-script" => {
                     args.iter().find(|arg| !arg.starts_with('-')) == Some(&script)
                 }
-                "run-s" | "run-p" | "npm-run-all" | "npm-run-all2" => args.contains(&script),
+                "run-s" | "run-p" | "npm-run-all" | "npm-run-all2" => args.iter().any(|arg| {
+                    *arg == script
+                        || arg.strip_suffix('*').is_some_and(|prefix| {
+                            !arg.starts_with('-') && script.starts_with(prefix)
+                        })
+                }),
                 "yarn" | "pnpm" | "bun" => {
                     args.first() == Some(&script)
                         && !crate::task_import::manager_builtin(token, script)

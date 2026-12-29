@@ -81,18 +81,23 @@ fn repository() -> tempfile::TempDir {
     directory
 }
 
-fn plan(root: &Path, args: &[&str]) -> Value {
+fn quality_json(root: &Path, command: &[&str], args: &[&str]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_quality"))
         .env("QUALITY_AGENT", "0")
         .env_remove("GITHUB_OUTPUT")
         .arg("--root")
         .arg(root)
-        .args(["deploy", "plan", "--target", "site", "--format", "json"])
+        .args(command)
+        .args(["--format", "json"])
         .args(args)
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn plan(root: &Path, args: &[&str]) -> Value {
+    quality_json(root, &["deploy", "plan", "--target", "site"], args)
 }
 
 fn deploys(root: &Path, base: &str) -> bool {
@@ -153,9 +158,10 @@ fn the_deploy_job_needs_only_its_sparse_checkout() {
 
 #[test]
 fn the_site_check_reads_the_revision_that_its_step_writes() {
-    let config: Value = yaml_serde::from_str(FILES[0].1).unwrap();
+    let repository = repository();
+    let policy = quality_json(repository.path(), &["config", "show"], &[]);
     let wrangler: Value = serde_json::from_str(FILES[4].1).unwrap();
-    let site = &config["deploy"]["targets"]["site"];
+    let site = &policy["config"]["deploy"]["targets"]["site"];
     let host = wrangler["routes"][0]["pattern"].as_str().unwrap();
     assert_eq!(
         site["check"]["revision_url"],

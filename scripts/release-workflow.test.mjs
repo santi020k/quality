@@ -552,6 +552,8 @@ function installFromNpm(t, ready, { printed = "quality $VERSION" } = {}) {
 }
 
 test("the npm check tries at once and starts each attempt from an empty cache", (t) => {
+  const script = runStep("npm-verify", "Install @santi020k/quality from npm");
+  assert.match(script, /npm exec --cache "\$cache" --prefer-online --fetch-retries=0/);
   const first = installFromNpm(t, 1);
   assert.equal(first.result.status, 0, first.result.stderr + first.result.stdout);
   assert.equal(first.attempts, 1);
@@ -576,10 +578,10 @@ test("the npm check retries for at least 300 seconds in short waits and fails wi
   assert.ok(total >= 300, `The retries wait ${total} seconds`);
   assert.ok(total - seconds.at(-1) < 300, "The retries stop once they wait 300 seconds");
   assert.ok(
-    seconds.every((value) => value >= 1 && value <= 5),
+    seconds.every((value) => value >= 1 && value <= 2),
     seconds.join(" "),
   );
-  assert.deepEqual(seconds.slice(0, 5), [1, 2, 4, 5, 5]);
+  assert.deepEqual(seconds.slice(0, 5), [1, 2, 2, 2, 2]);
   // One wait between each two attempts, and none after the last.
   assert.equal(waits.length, attempts - 1);
   assert.deepEqual(
@@ -752,7 +754,9 @@ test("only the Intel Mac archive waits for its cross-compiled binary", () => {
   const compile = job("build-intel");
   assert.match(compile, /runs-on: xcode-27\n/);
   assert.match(compile, /cargo build --locked --release --package quality --target x86_64-apple-darwin\n/);
-  assert.match(compile, /name: intel-mac-executable\n/);
+  assert.match(compile, /CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"/);
+  assert.match(compile, /name: intel-mac-executable\n +compression-level: 0/);
+  assert.ok(job("build").includes("runner.os == 'Windows' && '16' || '1'"));
   const intel = job("package-intel");
   assert.match(intel, /- os: macos-15-intel\n/);
   assert.match(intel, /name: intel-mac-executable\n {10}path: target\/x86_64-apple-darwin\/release\n/);

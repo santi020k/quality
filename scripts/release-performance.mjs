@@ -32,6 +32,14 @@ function cacheResults(jobs) {
   return results;
 }
 
+// Failed, cancelled and skipped jobs and older runs without the job are not observations.
+function jobTime(jobs, name) {
+  const job = jobs.find((item) => item.name === name && item.conclusion === "success");
+  return job ? seconds(job.started_at, job.completed_at) : null;
+}
+
+const GOAL = 8 * 60;
+
 function measure(release, site, jobs) {
   const published = step(jobs, "Publish to npm", "Publish the packages that npm does not have");
   const installed = step(jobs, "Install the published npm package", "Install @santi020k/quality from npm");
@@ -39,6 +47,7 @@ function measure(release, site, jobs) {
   const complete = release.conclusion === "success" && site.conclusion === "success" && deployed;
   return {
     complete,
+    fullRelease: release.conclusion === "success" && release.run_attempt === 1 && installed?.conclusion === "success",
     times: {
       Release: seconds(release.run_started_at, release.updated_at),
       Deployment: deployed ? seconds(site.run_started_at, site.updated_at) : null,
@@ -47,6 +56,8 @@ function measure(release, site, jobs) {
         published?.conclusion === "success" && installed?.conclusion === "success"
           ? seconds(published.completed_at, installed.completed_at)
           : null,
+      "Intel compile": jobTime(jobs, "Compile Intel Mac binary"),
+      "Windows build": jobTime(jobs, "Build x86_64-pc-windows-msvc"),
     },
     caches: cacheResults(jobs),
     jobs: jobs
@@ -89,6 +100,13 @@ function format(release, site, current, history) {
     );
   }
   if (!current.complete) lines.push("", "No successful release and deployment pair. End-to-end time is unavailable.");
+  const elapsed = current.times.Release;
+  lines.push(
+    "",
+    !current.fullRelease || elapsed === null
+      ? "Only complete, successful first attempts count toward the release goal (under 8m)."
+      : `Release ${elapsed < GOAL ? "met" : "**missed**"} the goal of under 8m at ${duration(elapsed)}.`,
+  );
   lines.push(
     "",
     "npm wait includes scheduling, registry propagation, retries and installation.",

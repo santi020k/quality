@@ -19,8 +19,10 @@
 `quality` is one fast, predictable code-quality workflow for repositories that
 contain Rust, Swift, Android/Kotlin, Python, JavaScript, and Astro projects. It does not replace the
 ecosystem's best analyzers. It detects, runs, and explains them through one CLI.
-Add your type-check, test, and build scripts as repository tasks to bring the
-full validation gate together. [Pawl](https://pawl.santi020k.com) is the linting and
+In a trusted project without `quality.yml`, run `quality check` to discover
+type checks, tests and builds. Preview the commands with `quality check --dry-run`.
+For an existing policy, run `quality init --upgrade` to review additions and
+`quality init --upgrade --write` to enable them. [Pawl](https://pawl.santi020k.com) is the linting and
 formatting companion that the JavaScript presets set up, and it replaces the earlier
 ESLint Config packages ([migrate](https://pawl.santi020k.com/guide/migrate/)). Quality
 also works with your existing tools.
@@ -55,7 +57,7 @@ to update your configuration, report flags, workflow pins and Git hooks.
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v5.0.0
+- uses: santi020k/quality@v5.1.0
   with:
     changed-only: true
     fail-fast: true
@@ -88,7 +90,8 @@ problems. See [Inspect production metadata](apps/site/src/content/docs/github-ac
 ```console
 $ quality init
 Created quality.yml
-Next: quality doctor && quality check
+Run `quality check`. Preview additional analyzers with `quality preset apply recommended --dry-run`.
+Optional: `quality hooks install` for Git and `quality instructions --write` for coding agents.
 
 $ quality doctor
 Project: /work/mobile-app
@@ -150,7 +153,7 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v5.0.0`, or set `$env:QUALITY_VERSION = "v5.0.0"` before PowerShell runs
+`sh -s -- v5.1.0`, or set `$env:QUALITY_VERSION = "v5.1.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
@@ -174,7 +177,7 @@ cargo install --path crates/quality-cli
 Then run these commands from any repository:
 
 ```bash
-quality init            # Write an explicit policy based on detected files
+quality init            # Save the recommended profile and existing gates
 quality init --dry-run  # Preview adoption without writing quality.yml
 quality init --gate fast # Prefer the repository's fast local gate
 quality init --gate full # Prefer the repository's complete gate
@@ -188,7 +191,9 @@ quality doctor          # Explain what is enabled, installed, or missing
 quality stack check     # Compare santi020k tools and versions with the recommended stack
 quality stack update --dry-run # Preview raising outdated tools to the recommended versions
 quality stack update    # Write those versions to manifests, catalogs, and workflows
-quality check           # Run applicable linters concurrently
+quality check           # Run applicable analyzers and repository checks
+quality check --quick   # Fast feedback while editing
+quality check --full    # Verify the entire project
 quality check --format agent # Emit compact Markdown for an AI coding agent
 quality --root ~/Projects repositories audit # Audit a folder of repositories
 quality --root ~/Projects repositories audit --fail-on invalid,missing-configuration # Enforce audit findings in CI
@@ -664,7 +669,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v5.0.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v5.1.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:

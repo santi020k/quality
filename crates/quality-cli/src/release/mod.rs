@@ -16,7 +16,7 @@ mod plan;
 mod prompt;
 mod semver;
 mod settings;
-mod workspace;
+pub(crate) mod workspace;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;

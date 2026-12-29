@@ -1,6 +1,7 @@
 //! Running Git for an explicit project root.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use anyhow::{Context, Result, ensure};
@@ -51,10 +52,78 @@ pub fn isolated_command(root: &Path) -> Command {
 }
 
 pub fn output(root: &Path, args: &[&str]) -> Result<Output> {
-    command(root)
-        .args(args)
+    output_with_index(root, None, args)
+}
+
+/// Like [`output`], but reading `index` instead of the usual index when one is given. Only
+/// pass an index that [`temporary_index`] verified.
+pub(crate) fn output_with_index(
+    root: &Path,
+    index: Option<&Path>,
+    args: &[&str],
+) -> Result<Output> {
+    let mut git = command(root);
+    if let Some(index) = index {
+        git.env("GIT_INDEX_FILE", index);
+    }
+    git.args(args)
         .output()
         .context("could not run Git; is it installed?")
+}
+
+/// An index that a hook received for a commit from a temporary index, such as `git commit -a`
+/// or `git commit <paths>`.
+pub(crate) struct TemporaryIndex {
+    /// The value as Git gave it, for a process that runs from the top of the work tree.
+    pub(crate) value: OsString,
+    /// The same file, resolved from the top of the work tree.
+    pub(crate) path: PathBuf,
+}
+
+/// The index that `value` names for the repository at `root`, when it is not the usual one.
+/// Git resolves a relative index from the top of the work tree. Without the usual index to
+/// compare with, the value may name the usual one, which must not follow a process into other
+/// repositories, so it is dropped like the other repository variables.
+pub(crate) fn temporary_index(root: &Path, value: Option<OsString>) -> Option<TemporaryIndex> {
+    let value = value.filter(|value| !value.is_empty())?;
+    let (top, usual) = usual_index(root)?;
+    let path = top.join(&value);
+    (!same_file(&usual, &path)).then_some(TemporaryIndex { value, path })
+}
+
+/// The index that a hook process received in `GIT_INDEX_FILE`, when it is a temporary one.
+pub(crate) fn hook_temporary_index(root: &Path) -> Option<TemporaryIndex> {
+    temporary_index(root, std::env::var_os("GIT_INDEX_FILE"))
+}
+
+/// The top of the work tree at `root`, and the index that Git uses there without the hook's
+/// variables.
+fn usual_index(root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let output = output(
+        root,
+        &["rev-parse", "--show-toplevel", "--git-path", "index"],
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    let top = PathBuf::from(lines.next()?);
+    // Git writes the index path relative to the directory it runs in, here `root`.
+    let usual = root.join(lines.next()?);
+    Some((top, usual))
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    resolved(left) == resolved(right)
+}
+
+/// The path with its directory resolved, so that `sub/../.git/index` and `.git/index` match
+/// even before Git has written the index.
+fn resolved(path: &Path) -> PathBuf {
+    match (path.parent().map(Path::canonicalize), path.file_name()) {
+        (Some(Ok(directory)), Some(name)) => directory.join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// The full identifier of the commit that `revision` names, using one of the commands above.

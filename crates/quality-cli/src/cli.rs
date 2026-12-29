@@ -38,8 +38,23 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Create a friendly starter configuration.
+    /// Prepare automatic checks or preview an upgrade to an existing configuration.
     Init {
+        /// Add automatic checks to an existing policy. Preview unless --write is set.
+        #[arg(long, conflicts_with_all = ["force", "install", "expanded", "gate"])]
+        upgrade: bool,
+        /// Save the reviewed upgrade.
+        #[arg(long, requires = "upgrade", conflicts_with = "dry_run")]
+        write: bool,
+        /// Write the detected tool settings explicitly.
+        #[arg(long, conflicts_with = "install")]
+        expanded: bool,
+        /// Apply the matching ecosystem preset and install its dependencies.
+        #[arg(long, conflicts_with = "upgrade")]
+        install: bool,
+        /// Select how much verification to run.
+        #[arg(long, value_enum)]
+        profile: Option<PresetProfile>,
         /// Replace an existing quality.yml.
         #[arg(long)]
         force: bool,
@@ -54,6 +69,11 @@ pub enum Command {
     Preset {
         #[command(subcommand)]
         command: PresetCommand,
+    },
+    /// Show the effective quality.yml, or preview one that relies on a shared preset.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
     },
     /// Check installed tools and project configuration.
     Doctor {
@@ -156,6 +176,12 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
+    /// Check the entire project even when a local branch comparison is available.
+    #[arg(long, conflicts_with_all = ["changed", "quick"])]
+    pub full: bool,
+    /// Run the editing loop without inferred tests and builds.
+    #[arg(long)]
+    pub quick: bool,
     /// Preview the check commands without executing analyzers. Text, or `--format json`.
     #[arg(long, conflicts_with = "report")]
     pub dry_run: bool,
@@ -258,6 +284,26 @@ pub enum StackCommand {
         /// Show the changes without writing them.
         #[arg(long)]
         dry_run: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print the configuration Quality uses: `extends` merged, `uses` presets expanded, and
+    /// defaults filled in. Nothing is written.
+    Show {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Preview quality.yml without the settings that a preset already gives. Nothing is
+    /// written, and the preview is printed only when it loads to the same configuration.
+    Simplify {
+        /// The preset to build on, such as `@santi020k/way` or `@team/quality-preset`. Defaults to `extends` in quality.yml.
+        #[arg(long, value_name = "PRESET")]
+        extends: Option<String>,
+        /// Rewrite the preview using short workflow forms. Only header comments are retained.
+        #[arg(long)]
+        compact: bool,
     },
 }
 

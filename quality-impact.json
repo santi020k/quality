@@ -76,7 +76,7 @@
       "inputs": [],
       "always": true,
       "command": "pnpm",
-      "args": ["run", "check"]
+      "args": ["run", "check:analyzers"]
     },
     "playground": {
       "inputs": ["playground/"],

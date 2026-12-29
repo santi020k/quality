@@ -45,12 +45,12 @@ curl -fsSL https://quality.santi020k.com/install.sh | sh
 It installs the latest release. To install a version, pass it to the script:
 
 ```bash
-curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v5.0.0
+curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v5.1.0
 ```
 
 Set `QUALITY_INSTALL_DIR` to use another directory. To run the installer from
 the release itself, as `.quality-version` mismatch messages do, download it from
-`https://raw.githubusercontent.com/santi020k/quality/v5.0.0/install.sh`.
+`https://raw.githubusercontent.com/santi020k/quality/v5.1.0/install.sh`.
 
 ### Windows x86-64
 
@@ -63,13 +63,13 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 It installs the latest release. To install a version, set it first, like
-`$env:QUALITY_VERSION = "v5.0.0"`. Set `QUALITY_INSTALL_DIR` to use another
+`$env:QUALITY_VERSION = "v5.1.0"`. Set `QUALITY_INSTALL_DIR` to use another
 folder, or `QUALITY_NO_MODIFY_PATH=1` to leave `Path` as it is. Terminals that
 were already open need a restart to see the new `Path`.
 
 To install by hand, download `quality-x86_64-pc-windows-msvc.zip` and its
 matching `.zip.sha256` file from
-[the v5.0.0 release](https://github.com/santi020k/quality/releases/tag/v5.0.0).
+[the v5.1.0 release](https://github.com/santi020k/quality/releases/tag/v5.1.0).
 Open PowerShell in the download folder and run the whole block to verify
 the checksum before extracting the CLI.
 
@@ -147,26 +147,46 @@ build metadata such as `+build.01`, copy it exactly. When only a `v` prefix or
 leading zeros make the pin invalid, the error prints the corrected version and
 the command that writes it. See [Upgrade to Quality 5](/upgrading-to-quality-5/).
 
+## Automatic checks
+
+Quality can run the tests, builds, type checks and lint scripts that a
+repository already declares. Only use automatic checks in repositories you
+trust, because they run the repository's own scripts and build tools.
+
+Without a `quality.yml`, `quality check` uses the `recommended` profile and
+finds these checks on its own.
+
+```bash
+quality check --dry-run   # preview the discovered commands
+quality check             # run them
+```
+
+For an existing policy, preview the additional checks before opting in.
+
+```bash
+quality init --upgrade           # preview the change
+quality init --upgrade --write   # add profile: recommended
+```
+
+Use `quality check --quick` for a fast editing loop and `quality check --full`
+for the complete project. See [profiles and automatic
+checks](/configuration/#profiles-and-automatic-checks).
+
 ## Initialize a repository
 
-Run these commands from the repository you want to check:
+To save the profile for your team, run `quality init`. Use `quality init --expanded`
+to list detected tools explicitly. To also generate analyzer configuration and
+install the recommended dependencies in a new project, preview the changes first.
 
 ```bash
-quality init
-quality doctor
+quality init --install --dry-run
+quality init --install
 quality check
 ```
 
-To bootstrap analyzer configuration as well as `quality.yml`, apply the
-balanced preset:
-
-```bash
-quality preset apply recommended --dry-run
-quality preset apply recommended --install
-quality preset diff
-quality doctor
-quality check
-```
+Git hooks and coding agent instructions are optional. Review `quality ci plan`
+and `quality instructions` before running `quality hooks install` or
+`quality instructions --write`.
 
 Use `minimal` for essential checks or `strict` for tighter limits and
 warning-free policies. Presets generate ordinary ecosystem configuration

@@ -330,6 +330,55 @@ fn invalid_task_graphs_and_inputs_are_rejected() {
 }
 
 #[test]
+fn installed_presets_are_cached_even_when_git_ignores_dependencies() {
+    let directory = repository(json!({
+        "version": 1,
+        "extends": "npm:team",
+        "tasks": {"lint": counting("lint.log", json!({"inputs": ["src/"]}))}
+    }));
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "*.log\nnode_modules/\n").unwrap();
+    let package = root.join("node_modules/team");
+    fs::create_dir_all(&package).unwrap();
+    let policy = package.join("quality.yml");
+    fs::write(&policy, "version: 1\n").unwrap();
+    assert_eq!(report(root, &[]).0, Some(0));
+    assert_eq!(result(&report(root, &[]).1, "lint")["cached"], true);
+    fs::write(&policy, "version: 1\n# updated\n").unwrap();
+    assert_eq!(report(root, &[]).0, Some(0));
+    assert_eq!(runs(root, "lint.log"), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn pnpm_linked_presets_are_cached_and_invalidated() {
+    let directory = repository(json!({
+        "version": 1,
+        "extends": "npm:team",
+        "tasks": {"lint": counting("lint.log", json!({"inputs": ["src/"]}))}
+    }));
+    let root = directory.path();
+    fs::write(root.join(".gitignore"), "*.log\nnode_modules/\n").unwrap();
+    let package = root.join("node_modules/.pnpm/team@1.0.0/node_modules/team");
+    fs::create_dir_all(&package).unwrap();
+    let link = root.join("node_modules/team");
+    std::os::unix::fs::symlink(".pnpm/team@1.0.0/node_modules/team", link).unwrap();
+    let policy = package.join("quality.yml");
+    fs::write(&policy, "version: 1\n").unwrap();
+    let (code, first) = report(root, &[]);
+    assert_eq!(code, Some(0), "{first}");
+    let (code, second) = report(root, &[]);
+    assert_eq!(code, Some(0), "{second}");
+    assert_eq!(result(&second, "lint")["cached"], true, "{second}");
+    assert_eq!(runs(root, "lint.log"), 1);
+    fs::write(&policy, "version: 1\n# updated\n").unwrap();
+    let (code, edited) = report(root, &[]);
+    assert_eq!(code, Some(0), "{edited}");
+    assert!(result(&edited, "lint").get("cached").is_none(), "{edited}");
+    assert_eq!(runs(root, "lint.log"), 2);
+}
+
+#[test]
 fn tasks_with_inputs_reuse_a_pass_until_an_input_changes() {
     let directory = repository(json!({
         "version": 1,

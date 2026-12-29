@@ -54,6 +54,20 @@ quality init --gate fast
 quality init --gate full
 ```
 
+Add [automatic checks](/configuration/#profiles-and-automatic-checks) to an
+existing `quality.yml`:
+
+```bash
+quality init --upgrade                              # print the result and the discovered checks
+quality init --upgrade --write                      # save profile: recommended
+quality init --upgrade --profile strict --write     # save another profile
+```
+
+`--upgrade` previews by default and leaves the rest of the file as written. It
+adds a root `profile` key when the file has none. When the file already sets a
+profile, `--profile` must match it. `--write` requires `--upgrade`, and
+`--upgrade` conflicts with `--force`, `--install`, `--expanded`, and `--gate`.
+
 ## `quality preset`
 
 Inspect or apply built-in, language-aware analyzer policies:
@@ -96,6 +110,31 @@ guidance, while `preset setup --install` executes supported platform commands.
 `preset list`, `preset show` and `preset diff` accept `--format json` for scripts.
 The [preset schema](/quality-preset.schema.json) describes the applied-preset record.
 
+## `quality config`
+
+Inspect the full policy or preview a shorter file. Neither command writes files.
+
+```sh
+quality config show
+quality config show --format json
+quality config simplify
+quality config simplify --extends @santi020k/way@1
+quality config simplify --compact --extends @santi020k/way@1
+```
+
+For a [team preset](/configuration/#share-a-preset-through-an-npm-package)
+already installed in the project, preview adoption with
+`quality config simplify --extends @team/quality-preset`. The `npm:` prefix
+is optional for scoped packages. To preview removing it from an existing
+reference, run the same command and review the printed YAML.
+
+`show` includes automatic checks and hooks. `simplify` removes redundant
+defaults and uses matching task and hook presets. It rejects a
+[shared configuration](/configuration/#shared-configuration) that changes
+the effective policy. Add `--compact` for [short workflow forms](/configuration/#compact-workflows).
+This preview rewrites formatting and keeps only header comments. Review the
+preview before replacing your file.
+
 ## `quality doctor`
 
 Validate configuration and explain enabled, available, optional, and missing
@@ -120,6 +159,19 @@ Prettier show as run by Pawl rather than not detected.
 ## `quality check`
 
 Run all applicable analyzers concurrently and normalize their diagnostics.
+
+With a `profile`, or without a `quality.yml`, the run also includes
+[automatic checks](/configuration/#profiles-and-automatic-checks) and picks its
+scope from the branch:
+
+```bash
+quality check           # compare a feature branch with origin/HEAD, or check everything
+quality check --quick   # uncommitted changes against HEAD, without discovered tasks
+quality check --full    # the entire project
+```
+
+`--full` conflicts with `--quick` and `--changed`. Automatic checks run the
+repository's scripts, so use them only in repositories you trust.
 
 Preview the exact invocation inputs without starting analyzers:
 
@@ -378,6 +430,11 @@ quality hooks status
 quality hooks status --format json
 quality hooks uninstall
 ```
+
+When `quality.yml` sets `profile`, Quality adds `pre-commit` running
+`quality check --quick` and `pre-push` running `quality check --full` for
+events that `hooks` does not configure. See [default
+hooks](/configuration/#default-hooks).
 
 By default, a pinned launcher looks for an exact match in the project’s
 untracked `node_modules/.bin/quality`, the per-user version cache and then
@@ -705,7 +762,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v5.0.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v5.1.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

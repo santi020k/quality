@@ -19,7 +19,14 @@ test("release and pre-push gates stay full", () => {
   assert.equal(scripts["pre-push"], "pnpm run ci --full");
   assert.equal(scripts.ci, `${scripts.quality} impact run`);
   assert.equal(ciRaw.impact, "quality-impact.json");
-  const steps = parse(read("quality.yml")).hooks["pre-push"].steps;
+  // Check the commands Quality will execute after resolving presets and compact YAML.
+  const policy = spawnSync(
+    process.execPath,
+    [resolve(repository, "crates/quality-cli/quality.mjs"), "config", "show", "--format", "json"],
+    { cwd: repository, encoding: "utf8" },
+  );
+  assert.equal(policy.status, 0, policy.stderr);
+  const steps = JSON.parse(policy.stdout).config.hooks["pre-push"].steps;
   const hookCommands = steps.map(({ command, args }) => [command, ...(args ?? [])].join(" "));
   const browser = hookCommands.indexOf("pnpm --filter @quality/site exec playwright install chromium");
   assert.ok(browser >= 0 && browser < hookCommands.indexOf("env CI=true pnpm run pre-push"));
@@ -62,6 +69,53 @@ test("Quality adopts its own in-development CLI and migration audit", () => {
   );
   assert.equal(version.status, 0, version.stderr);
   assert.equal(version.stdout.trim(), `quality ${cli.version}`);
+});
+
+test("the daily check keeps all required analyzers and runs each workspace gate once", () => {
+  const checkPlan = (script) => {
+    const [node, ...args] = scripts[script].split(" ");
+    assert.equal(node, "node");
+    const result = spawnSync(process.execPath, [...args, "--full", "--dry-run", "--format", "json"], {
+      cwd: repository,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).checks;
+  };
+  const daily = checkPlan("check");
+  const analyzers = checkPlan("check:analyzers");
+  assert.deepEqual(analyzers.map(({ id }) => id).sort(), [
+    "action-typecheck",
+    "actionlint",
+    "astro-check@apps/site",
+    "astro-doctor",
+    "cargo-clippy",
+    "cargo-fmt",
+    "pawl",
+    "santi-og@apps/site",
+    "tilde",
+  ]);
+  assert.ok(daily.every((check) => check.required));
+  assert.deepEqual(
+    daily.filter((check) => analyzers.some(({ id }) => id === check.id)),
+    analyzers,
+  );
+  assert.deepEqual(
+    daily
+      .filter((check) => !analyzers.some(({ id }) => id === check.id))
+      .map(({ command, args }) => [command, ...args].join(" "))
+      .sort(),
+    [
+      "pnpm run build",
+      "pnpm run check:rust-security",
+      "pnpm run check:security",
+      "pnpm run check:versions",
+      "pnpm run test",
+      "pnpm run test:site",
+    ],
+  );
+  assert.deepEqual(daily.find(({ id }) => id === "auto-browser").depends_on, ["auto-build"]);
+  assert.deepEqual(impact.nodes.analyzers.args, ["run", "check:analyzers"]);
 });
 
 test("the complete impact graph covers every part of the validation gate", () => {
@@ -123,6 +177,18 @@ test("the Rust tests start a binary that no other Cargo command replaces", () =>
 test("every declared impact input still exists", () => {
   const inputs = [impact.global_inputs, ...Object.values(impact.nodes).map((node) => node.inputs)].flat();
   for (const path of inputs) assert.ok(existsSync(resolve(repository, path)), path);
+});
+
+test("non-JavaScript fixtures install their preset tools before running adapters", () => {
+  const jobs = workflowJobs(read(".github/workflows/adapter-compatibility.yml"));
+  for (const id of ["python", "swift"]) {
+    const command = `target/debug/quality --root compatibility/${id}`;
+    const apply = jobs[id].indexOf(`${command} preset apply recommended --only ${id}`);
+    const setup = jobs[id].indexOf(`${command} preset setup --install`);
+    const check = jobs[id].indexOf(`${command} check --require-checks`);
+    assert.ok(apply >= 0 && apply < setup && setup < check, id);
+    if (id === "swift") assert.ok(jobs[id].indexOf(`${command} format`) > setup);
+  }
 });
 
 // --- Incremental PR workflows -------------------------------------------------------------------

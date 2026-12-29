@@ -28,13 +28,18 @@ pub(super) enum Outcome {
 pub(super) const MANUAL_STEPS: &str = "Move each `custom` entry under `tasks`, rename `check_args` to `args`, and add `file_mode: append` unless the entry sets `file_mode`. See docs/migrate.md.";
 
 /// Plans the conversion of quality.yml text. An error means the text does not load.
+#[cfg(test)]
 pub(super) fn convert(text: &str) -> Result<Outcome> {
+    convert_at(text, Path::new("quality.yml"))
+}
+
+/// Plans the conversion of the quality.yml text read from `path`, which locates `extends`.
+pub(super) fn convert_at(text: &str, path: &Path) -> Result<Outcome> {
     let legacy = Config::parse_yaml(text)?;
     if legacy.legacy_custom.is_empty() {
         return Ok(Outcome::Absent);
     }
     let ids: Vec<String> = legacy.legacy_custom.keys().cloned().collect();
-    let path = Path::new("quality.yml");
     let expected = serde_json::to_value(Config::from_text(text, path)?)?;
     let Some(edited) = edit(text, &ids) else {
         return Ok(Outcome::Manual {

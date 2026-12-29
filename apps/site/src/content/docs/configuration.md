@@ -6,7 +6,7 @@ description: Configure built-in and external quality analyzers.
 
 Configuration lives in `quality.yml` at the repository root.
 
-`quality init` adds a YAML language-server comment that points compatible
+`quality init --expanded` adds a YAML language-server comment that points compatible
 editors to the published [`quality.yml` JSON Schema](/quality.schema.json).
 
 ```yaml
@@ -25,6 +25,303 @@ tools:
 `output` accepts `pretty`, `agent`, `editor`, `json`, `sarif`, or `github`.
 Use `agent` for compact Markdown, `editor` for one diagnostic per line, and
 `json` or `sarif` for complete machine-readable reports.
+
+## Shared configuration
+
+Use `extends` to load a trusted base policy before applying repository settings.
+A profile controls automatic discovery independently.
+
+```yaml
+version: 1
+extends: "@santi020k/way"
+profile: recommended
+```
+
+Quality includes the [Way preset](https://github.com/santi020k/quality/blob/main/crates/quality-cli/templates/santi020k-v1.yml)
+for the seven-tool stack. This name always uses the policy compiled into Quality,
+even if the Way agent installer is present in `node_modules`. Quote the name because YAML reserves the leading `@`.
+Use `@santi020k/way@1` to pin version 1. The aliases `santi020k` and
+`santi020k@1` also work.
+It requires Actionlint and Tilde, adds the Pawl task, validates commit messages
+and checks whitespace before a pull. It leaves build order, release gates and
+deployments to each repository. Use `quality stack check` to check required tools.
+
+For your own policy, commit a YAML file such as `quality-presets/team.yml`
+and use `extends: team` or `extends: ./quality-presets/team.yml`. Review the
+file as executable code. Quality loads one base locally and rejects nested
+inheritance. Local keys override matching keys recursively. Lists such as
+`steps`, `args` and `stack.required` replace the entire inherited list.
+An empty mapping keeps inherited keys.
+
+### Share a preset through an npm package
+
+A team can put a `quality.yml` at the root of a package. For example, the
+package manifest can include only the policy in its published files.
+
+```json
+{
+  "name": "@team/quality-preset",
+  "version": "1.0.0",
+  "files": ["quality.yml"]
+}
+```
+
+Start with a standalone policy. Leave `extends` out of the package and keep
+`deploy` in the consuming repository so Git can compare deployment settings
+at each revision.
+
+```yaml
+version: 1
+tools:
+  eslint:
+    enabled: true
+    required: true
+```
+
+Review the package's commands and hooks before adopting it. Replace the example
+name with your own, install it at the repository root and commit the lockfile.
+
+```sh
+pnpm add -D @team/quality-preset
+```
+
+In the consuming repository's `quality.yml`, choose that package as the base.
+
+```yaml
+version: 1
+extends: "@team/quality-preset"
+```
+
+Quote scoped names in YAML. Both `"@team/quality-preset"` and
+`"npm:@team/quality-preset"` read `node_modules/@team/quality-preset/quality.yml`.
+Quality reserves `@santi020k/way` for its bundled policy, even with the prefix.
+
+Use `npm:team-preset` for an unscoped package. A bare `team-preset` selects
+`quality-presets/team-preset.yml` in the repository. Paths ending in `.yml`
+or `.yaml` stay local, so keep `npm:` for packages with those endings.
+
+Use the package manager to select the version. Quality never downloads a preset or imports JavaScript.
+Install locked dependencies before running Quality in CI. Missing packages fail
+the check. A pnpm package link must resolve inside the root `node_modules`,
+and the YAML file itself must be a regular file of at most 1 MiB.
+
+Run `quality config show --format json` to inspect `extends.source` and the
+merged settings. Quality includes the installed file in task cache keys and
+reconsiders filtered checks when root files such as `package.json`, lockfiles or
+toolchain version files change.
+
+### Preview a migration
+
+```sh
+quality config show
+quality config simplify --extends @santi020k/way@1
+```
+
+Run these commands against the original file. The second prints a proposed
+`quality.yml` only if the resulting policy is equivalent. It never edits your
+file. Review comments and formatting separately, then compare `quality config show`
+and `quality check --full --dry-run` before and after applying the preview.
+Run `quality config simplify` again to remove redundant overrides.
+Adding a profile to a legacy repository can add checks, so review that change separately.
+
+## Compact workflows
+
+Run `quality config simplify --compact` to preview shorter YAML. Add
+`--extends @santi020k/way@1` to try the shared policy in the same preview.
+Quality expands the result and compares it with your current policy before
+printing anything to standard output. The command never edits the file.
+Compact output keeps header comments only. Copy over any explanations you need.
+
+```yaml
+version: 1
+tools:
+  actionlint: required
+  astro-check: reported
+tasks:
+  verify: [pnpm, run, verify]
+  auto-cargo-test: off
+hooks:
+  pre-commit:
+    - uses: pawl-changed
+  commit-msg:
+    - uses: commit-check
+  pre-pull:
+    - uses: whitespace-check
+  pre-push:
+    - uses: frozen-lockfile
+    - [pnpm, run, verify]
+release:
+  packages:
+    web:
+      version: package.json
+      sync: [apps/web/package.json]
+  after_version:
+    - [pnpm, install, --lockfile-only]
+deploy:
+  targets:
+    web:
+      package: "@example/web"
+      worker: apps/web
+      revision_file: apps/web/dist/release.json
+      revision_url: https://example.com/release.json
+      check: [/, /docs/]
+```
+
+- Write a task or a hook, release or deployment step as a list of strings.
+  The first word names the executable. Quality passes the remaining strings
+  literally, without a shell. Quote numbers and booleans. Each step needs its
+  own list, even for a single command like `- [make]`.
+- Use `run: [pnpm, run, verify]` alongside settings like `env`, `parser` or
+  `working_directory`. The expanded `command` and `args` form also works.
+  Both list forms replace inherited arguments, even when the list contains
+  only the executable.
+- Set a task to `off` to disable it. This sets only `enabled: false` and
+  keeps other settings inherited from a preset.
+- `required` enables a tool and requires it. `reported` also sets `check: false`.
+  Use it when a task already runs that analyzer. `off` sets `enabled: false`.
+- `pawl-changed` runs Pawl on changed files and reads its JSON diagnostics.
+  `commit-check` passes Git’s message file to `quality commit check`.
+  `whitespace-check` runs `git diff --check HEAD --` before a pull.
+  Set `name`, `working_directory` or other overrides beside `uses`.
+- A hook may list its steps directly. Keep the `steps` key when the hook
+  has other settings, such as `expose_push_range`.
+- A version or sync path means `{file: path}`. Consecutive sync entries can
+  share a rule, as in `{files: [README.md, guide.md], replace_all: "v{version}"}`.
+- Group related paths on one line in release package `paths`, deploy `shared`
+  and `ignore`, or target `inputs`. Quality reads each group in order. Use one
+  level of nonempty groups and keep individual paths wherever useful.
+- `worker` runs `wrangler deploy`. `open_next` runs
+  `pnpm exec opennextjs-cloudflare build` followed by
+  `pnpm exec opennextjs-cloudflare deploy`. Set either to `true` for the
+  repository root or give it a directory. Use explicit `steps` for custom
+  commands, arguments or environment variables.
+- A target-level `revision_url` checks the revision marker. Add `check: [/, /docs/]`
+  to check paths on the same host. Use a full HTTPS URL with a path for the marker.
+- In a `check` mapping, `origin` prefixes every check path, including `revision_url`. Use full HTTPS URLs
+  without an origin when checks span multiple hosts.
+
+## Profiles and automatic checks
+
+The root `profile` key turns on defaults that Quality resolves in memory each
+run. It accepts `minimal`, `recommended`, or `strict`.
+
+```yaml
+version: 1
+profile: recommended
+```
+
+- Without a `quality.yml`, Quality uses `recommended`.
+- A `quality.yml` without `profile` keeps its existing behavior. Run
+  `quality init --upgrade` to preview the opt-in and add `--write` to save it.
+  `quality doctor` suggests this when it finds checks to add.
+- `recommended` and `strict` add automatic checks. `minimal` adds none.
+- When Pawl manages the JavaScript, every profile adds a `pawl` task unless a
+  configured task already runs Pawl.
+
+Automatic checks run code from the repository. Enable them only in
+repositories you trust, and preview them first with `quality check --dry-run`.
+
+### What Quality discovers
+
+| Source                                                                                   | Task IDs                                                               | Command                                              |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------- |
+| Root `package.json` scripts                                                              | `auto-check`, `auto-typecheck`, `auto-lint`, `auto-test`, `auto-build` | `<manager> run <script>`                             |
+| Workspace package scripts, when the root lacks that script                               | `auto-test-packages-app` and similar                                   | the same command in the package directory            |
+| `Cargo.toml`                                                                             | `auto-cargo-test`, `auto-cargo-build`                                  | `cargo test --workspace`, `cargo build --workspace`  |
+| TypeScript and a root `tsconfig.json` without a type-check script in a non-Astro project | `auto-typecheck`                                                       | local `tsc --noEmit`                                 |
+| `@santi020k/astro-doctor` dependency                                                     | `astro-doctor`                                                         | local Astro Doctor                                   |
+| `pytest.ini` or pytest configuration in `pyproject.toml`                                 | `auto-pytest`                                                          | `python3 -m pytest` (`python` on Windows)            |
+| `go.mod`                                                                                 | `auto-go-vet`, `auto-go-test`, `auto-go-build`                         | `go vet ./...`, `go test ./...`, `go build ./...`    |
+| `Package.swift`                                                                          | `auto-swift-build`, `auto-swift-test`                                  | `swift build`, and `swift test` when `Tests/` exists |
+
+With no configured tasks, Quality looks for `verify:quality`, `verify`, `validate`, or `check` first.
+Script names are `typecheck`, `type-check`, `check:types`, or `types:check` for
+type checks, `lint` for linting, `test`, `test:unit`, or `tests` for tests, and
+`build` for builds. The package manager comes from `packageManager` or the
+lockfile, with npm as the fallback. Test tasks run with `CI=true` so runners
+such as Vitest and Jest exit after one run.
+
+Quality skips a script if it meets one of these conditions.
+
+- It only prints a placeholder, such as npm's `no test specified`
+- It watches for changes, starts a server, or uses a recognized fix, publish, or deploy command.
+- It runs Quality itself, directly or through other scripts
+- It lints with a tool that Quality already checks through an adapter, such as
+  ESLint, Biome, or Prettier
+- It repeats a command that an enabled task already runs
+
+A task ID that `quality.yml` already names keeps its settings. Override a
+discovered check by declaring its ID, or turn it off as shown below.
+
+```yaml
+tasks:
+  auto-build:
+    enabled: false
+```
+
+### Scope
+
+Browser tests and audits are conditional when the root `package.json` declares these scripts.
+Quality uses the first available script in each group.
+
+- `auto-browser` runs `test:browser`, `test:site`, or `test:e2e` after discovered builds.
+  It watches common UI files, components, public assets, browser tests, framework
+  configuration and web sources in `src/` and `apps/*/src/`.
+- `auto-audit` runs `check:security` or `audit:deps` for JavaScript manifests,
+  lockfiles, dependency patches and package manager settings.
+- `auto-cargo-audit` runs `check:rust-security` or `audit:rust` for Cargo manifests,
+  lockfiles and Cargo configuration.
+
+These scripts can require a local browser or network access. Quality includes staged,
+unstaged, deleted and untracked files. It uses an explicit `--changed` base, the
+local task branch's recorded start commit or the feature branch comparison below.
+Otherwise it compares with `HEAD`. In CI without an explicit base, with missing
+history or with `--full`, all three run. Use `--quick` to skip them or
+`--only auto-browser` to force browser tests and their builds.
+
+Other discovered tasks always run in changed-file mode.
+With the `recommended` profile, `quality check` uses the following scope rules.
+
+- On a feature branch, it compares with the local `origin/HEAD` ref. Quality
+  never fetches or guesses a branch name.
+- It checks the full project in CI, on `release/*` branches, on the default
+  branch, without an `origin/HEAD` ref, or when the comparison finds no changed
+  files.
+- `--quick` checks uncommitted changes against `HEAD` and skips discovered
+  tasks.
+- `--full` checks the entire project.
+
+`strict` checks the full project unless `--quick` or `--changed` is given.
+
+### Default hooks
+
+When `quality.yml` sets `profile`, `quality hooks install` adds two hooks
+unless `hooks` already configures those events.
+
+```yaml
+hooks:
+  pre-commit:
+    steps:
+      - command: quality
+        args: [check, --quick]
+  pre-push:
+    steps:
+      - command: quality
+        args: [check, --full]
+```
+
+The default pre-commit hook selects staged paths and reads their working-tree contents. On the first commit, it falls back to the full quick check.
+
+Quality also adds the hooks it detects, such as a `commit-msg` check for
+commitlint or Commitprompt and a Pawl `pre-commit` step. A detected hook takes
+the place of the default for its event. A repository without `quality.yml` gets
+no default hooks.
+
+### Limits
+
+- Rust, Go, and Swift packages are found only at the repository root.
+- Workspace discovery reads pnpm or package.json patterns. Root scripts take precedence over member scripts of the same kind.
+- Script detection is heuristic. Review wrappers and lifecycle scripts before running them.
 
 ## Tool settings
 
@@ -413,26 +710,21 @@ release:
   checks: [ci.yml]
   packages:
     cli:
-      version:
-        file: packages/cli/package.json
+      version: packages/cli/package.json
+      paths:
+        - [packages/cli, crates/cli]
+        - install.sh
       sync:
-        - file: Cargo.toml
-          pattern: '^version = "{version}"$'
-        - file: README.md
-          pattern: "cli@v{version}"
-          every: true
+        - cargo_version: [Cargo.toml]
+        - { files: [README.md, guide.md], replace_all: "cli@v{version}" }
       changelog: CHANGELOG.md
-      tag: v{version}
-      title: CLI {version}
-      major_tag: true
+      tag: { name: "v{version}", title: "CLI {version}", major: true }
       npm: [packages/cli]
     site:
-      version:
-        file: apps/site/package.json
+      version: apps/site/package.json
       changelog: apps/site/CHANGELOG.md
   after_version:
-    - command: pnpm
-      args: [install, --lockfile-only]
+    - [pnpm, install, --lockfile-only]
 ```
 
 | Setting          | Meaning                                                                                                |
@@ -514,6 +806,18 @@ capture group, where the version is. A pattern must match once unless `every` is
 set, and `^` and `$` match at line boundaries. Only the version's own characters
 change, so formatting is kept.
 
+A package can group its tag settings under `tag`. Use `name` for the tag template
+and optionally include `title` and `major`. With this form, omit the package-level
+`title` and `major_tag`.
+
+In `sync`, `files: [package.json, apps/web/package.json]` updates both JSON versions.
+Use `cargo_version` for files with exactly one line matching `^version = "{version}"$`.
+Keep an explicit pattern for other formats or multiple version lines.
+
+In `sync`, `replace_all` combines `pattern` and `every: true`. Each file must
+have a match. Use it with either `file` or `files`, and leave out `pointer`,
+`pattern` and `every`.
+
 Quality 3 rejects this section as an unknown key. Update `.quality-version`, CI,
 and local installations before you add it.
 
@@ -524,15 +828,13 @@ The optional `deploy` section configures [`quality deploy`](/deployments/).
 ```yaml
 deploy:
   shared: [brand]
-  ignore: ["**/*.test.ts"]
+  ignore:
+    - ["**/*.test.ts", "**/*.spec.ts"]
+    - docs
   targets:
     api:
       package: "@app/api"
-      steps:
-        - name: Deploy the Worker
-          command: wrangler
-          args: [deploy]
-          working_directory: apps/api
+      worker: apps/api
     web:
       package: "@app/web"
       inputs: [content]
@@ -559,7 +861,7 @@ A target needs a `package`, or `inputs` and `steps`:
 | `revision_before_step` | One-based step that `revision_file` is written before. Defaults to `1`, right after the shared build.                 |
 | `check`                | `urls` that must respond in production, and a `revision_url` that must show the deployed commit. Use either or both.  |
 
-In Quality 5, `check.revision_url` requires either `revision_file` or `external_revision: true`.
+A revision URL in either form requires either `revision_file` or `external_revision: true`.
 Use [the migration guide](/deployments/#migrate-revision-checks-to-quality-5) to convert old shell steps.
 
 Paths are repository-relative files, directories, or glob patterns. A step has a

@@ -4,6 +4,7 @@
 //! The library only exposes [`run`], which starts the command.
 
 mod atomic;
+mod automatic;
 mod baseline;
 mod cache;
 mod capture;
@@ -12,11 +13,15 @@ mod cli;
 mod commands;
 mod commit;
 mod commit_rules;
+mod compact;
+mod compact_preview;
 mod config;
+mod config_cli;
 mod deploy;
 mod diagnostics;
 mod ecosystem_presets;
 mod environment;
+mod extends;
 mod flaky;
 mod gh;
 mod git;
@@ -42,6 +47,7 @@ mod task_import;
 mod term;
 mod tools;
 mod version_pin;
+mod workflow;
 
 use std::env;
 use std::ffi::OsString;

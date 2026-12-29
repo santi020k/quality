@@ -1,211 +1,94 @@
 # yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json
-# tilde: ignore actionlint clippy detekt knip ktlint swiftformat swiftlint
-# quality.yml — one code-quality workflow for this repository
 version: 1
-output: pretty
-baseline: .quality-baseline.json
+profile: strict
 stack:
   required: [quality, pawl, commitprompt, tilde, astro-doctor, og]
-tools:
-  actionlint:
-    enabled: true
-    required: true
-  astro-check:
-    enabled: true
-    required: true
-  cargo-clippy:
-    enabled: true
-    required: true
-  cargo-fmt:
-    enabled: true
-    required: true
-  eslint:
-    enabled: false
-  prettier:
-    enabled: false
-  santi-og:
-    enabled: true
-    required: true
-  tilde:
-    enabled: true
-    required: true
 tasks:
-  pawl:
-    uses: pawl
-    name: Shared JavaScript and documentation policy
+  # Turbo already runs Cargo through the CLI workspace, with the lockfile
+  # enforced and a separate target directory for the integration tests.
+  auto-cargo-test: off
+  auto-cargo-build: off
+  contracts: { extensions: [mjs, json, yml, yaml, toml], run: [pnpm, run, check:versions] }
   astro-doctor:
     uses: astro-doctor
     working_directory: apps/site
     extensions: [astro]
-    config_files:
-      - package.json
-      - astro.config.mjs
-      - pnpm-lock.yaml
+    config_files: [package.json, astro.config.mjs, pnpm-lock.yaml]
   action-typecheck:
     name: GitHub Action type-check
-    command: pnpm
-    args:
-      - run
-      - check
     working_directory: packages/action
-    required: true
-    extensions:
-      - ts
-    config_files:
-      - package.json
-      - tsconfig.json
-      - pnpm-lock.yaml
-    parser: generic
+    extensions: [ts]
+    config_files: [package.json, tsconfig.json, pnpm-lock.yaml]
+    run: [pnpm, run, check]
 release:
   repository: santi020k/quality
   checks: [ci.yml, codeql.yml, pr-title.yml]
   packages:
     quality:
-      version:
-        file: crates/quality-cli/package.json
+      version: crates/quality-cli/package.json
       sync:
-        - file: package.json
-        - file: packages/action/package.json
-        - file: crates/quality-cli/Cargo.toml
-          pattern: '^version = "{version}"$'
+        - files: [package.json, packages/action/package.json]
         # The quality-cli alias on crates.io starts the quality crate of the same version.
-        - file: crates/quality-cli-alias/Cargo.toml
-          pattern: '^version = "{version}"$'
-        - file: crates/quality-cli-alias/Cargo.toml
-          pattern: '^quality = \{ path = "\.\./quality-cli", version = "={version}" \}$'
-        - file: README.md
-          pattern: "v{version}"
-          every: true
-        - file: install.sh
-          pattern: '(?:install\.sh|sh -s --) v{version}'
-          every: true
-        - file: install.ps1
-          pattern: 'QUALITY_VERSION = "v{version}"'
-        - file: apps/site/src/content/docs/commands.md
-          pattern: "--tag v{version}"
-          every: true
-        - file: apps/site/src/content/docs/deployments.md
-          pattern: "v{version}"
-          every: true
-        - file: apps/site/src/content/docs/getting-started.md
-          pattern: "v{version}"
-          every: true
-        - file: apps/site/src/content/docs/github-actions.md
-          pattern: "(?:quality@|version: |example `|--tag )v{version}"
-          every: true
-        - file: apps/site/src/content/docs/migrating-to-faster-gates.md
-          pattern: "v{version}"
-          every: true
+        - cargo_version: [crates/quality-cli/Cargo.toml, crates/quality-cli-alias/Cargo.toml]
+        - pattern: '^quality = \{ path = "\.\./quality-cli", version = "={version}" \}$'
+          file: crates/quality-cli-alias/Cargo.toml
+        - { replace_all: "v{version}", file: README.md }
+        - { replace_all: "(?:install\\.sh|sh -s --) v{version}", file: install.sh }
+        - { pattern: 'QUALITY_VERSION = "v{version}"', file: install.ps1 }
+        - { replace_all: "--tag v{version}", file: apps/site/src/content/docs/commands.md }
+        - replace_all: "v{version}"
+          files: [apps/site/src/content/docs/deployments.md, apps/site/src/content/docs/getting-started.md]
+        - replace_all: "(?:quality@|version: |example `|--tag )v{version}"
+          file: apps/site/src/content/docs/github-actions.md
+        - { replace_all: "v{version}", file: apps/site/src/content/docs/migrating-to-faster-gates.md }
       paths:
-        - crates/quality-cli
-        - crates/quality-cli-alias
-        - packages/action
-        - actions
-        - action.yml
-        - install.sh
-        - install.ps1
-        - npm
-        - scripts/npm-packages.mjs
-        - .github/workflows/reusable-pnpm-ci.yml
-        - .github/workflows/reusable-quality-review.yml
-        - .github/workflows/reusable-deploy-plan.yml
-        - .github/workflows/reusable-deploy.yml
+        - [crates/quality-cli, crates/quality-cli-alias, packages/action]
+        - [actions, action.yml, install.sh, install.ps1, npm, scripts/npm-packages.mjs]
+        - [.github/workflows/reusable-pnpm-ci.yml, .github/workflows/reusable-quality-review.yml]
+        - [.github/workflows/reusable-deploy-plan.yml, .github/workflows/reusable-deploy.yml]
       changelog: CHANGELOG.md
-      tag: "v{version}"
-      title: "Quality {version}"
-      major_tag: true
-    site:
-      version:
-        file: apps/site/package.json
-      changelog: apps/site/CHANGELOG.md
+      tag: { name: "v{version}", title: "Quality {version}", major: true }
+    site: { version: apps/site/package.json, changelog: apps/site/CHANGELOG.md }
   after_version:
-    - command: cargo
-      args: [update, --workspace, --quiet]
-    - command: pnpm
-      args: [install, --lockfile-only]
-    - command: pnpm
-      args: [--filter, "@quality/action", run, build]
+    - [cargo, update, --workspace, --quiet]
+    - [pnpm, install, --lockfile-only]
+    - [pnpm, --filter, "@quality/action", run, build]
 # .github/workflows/deploy-site.yml plans and deploys the site after a verified release.
 deploy:
   # The site build reads none of these. Turbo lists the root files for the Rust CLI. The site
   # serves install.sh and install.ps1, so a change to them deploys it.
   ignore:
-    - Cargo.toml
-    - Cargo.lock
-    - crates/quality-cli-alias
-    - quality-impact.json
-    - apps/site/tests
-    - apps/site/playwright.config.ts
-    - apps/site/scripts/*.test.mjs
+    - [Cargo.toml, Cargo.lock, crates/quality-cli-alias, quality-impact.json]
+    - [apps/site/tests, apps/site/playwright.config.ts, apps/site/scripts/*.test.mjs]
   targets:
     site:
       package: "@quality/site"
       # Written just before the first step, so a restored build cannot serve an older revision.
       revision_file: apps/site/.astro-dist/release.json
-      steps:
-        - name: Deploy to Cloudflare Workers
-          command: wrangler
-          args: [deploy]
-      check:
-        urls:
-          - https://quality.santi020k.com/
-          - https://quality.santi020k.com/getting-started/
-          - https://quality.santi020k.com/quality.schema.json
-          - https://quality.santi020k.com/install.sh
-          - https://quality.santi020k.com/install.ps1
-        revision_url: https://quality.santi020k.com/release.json
+      worker: true
+      revision_url: https://quality.santi020k.com/release.json
+      check: [/, /getting-started/, /quality.schema.json, /install.sh, /install.ps1]
 hooks:
-  pre-commit:
-    steps:
-      - name: Check changed files with Pawl
-        command: pnpm
-        args: [--silent, exec, pawl, check, --changed, --ci, --format, json]
-        parser: pawl-json
-  commit-msg:
-    steps:
-      - name: Validate commit message
-        command: quality
-        args: [commit, check]
-        pass_hook_args: true
-  pre-pull:
-    steps:
-      - name: Check local edits for whitespace errors
-        command: git
-        args: [diff, --check, HEAD, --]
+  pre-commit: [{ uses: pawl-changed }]
+  commit-msg: [{ uses: commit-check }]
+  pre-pull: [{ uses: whitespace-check }]
   pre-push:
-    steps:
-      - name: Check tool versions
-        command: cargo
-        args: [run, --locked, --quiet, --package, quality, --, stack, check]
-      - uses: frozen-lockfile
-      - name: Check release notes on release branches
-        command: sh
-        args:
-          - -ec
-          - |
-            case "$(git branch --show-current)" in
-              release/*) cargo run --locked --quiet --package quality -- release check ;;
-            esac
-      - name: Audit the Rust lockfile
-        command: sh
-        args:
-          - -ec
-          - |
-            root="${XDG_CACHE_HOME:-$HOME/.cache}/quality/cargo-audit-0.23.0"
-            if [ ! -x "$root/bin/cargo-audit" ]; then
-              cargo +stable install cargo-audit --locked --version 0.23.0 --root "$root"
-            fi
-            test "$("$root/bin/cargo-audit" --version)" = "cargo-audit 0.23.0"
-            "$root/bin/cargo-audit" audit --file Cargo.lock --deny warnings
-      - name: Prepare the browser used in CI
-        command: pnpm
-        args: [--filter, "@quality/site", exec, playwright, install, chromium]
-      - name: Run every CI check from quality-impact.json
-        command: env
-        args: [CI=true, pnpm, run, pre-push]
-        pass_hook_args: false
-        covers:
-          - pnpm run ci
-      - name: Verify the Worker deployment bundle without uploading
-        command: pnpm
-        args: [exec, wrangler, deploy, --dry-run, --install-skills=false]
+    - name: Check tool versions
+      run: [cargo, run, --locked, --quiet, --package, quality, --, stack, check]
+    - uses: frozen-lockfile
+    - name: Check release notes on release branches
+      command: sh
+      args:
+        - -ec
+        - |
+          case "$(git branch --show-current)" in
+            release/*) cargo run --locked --quiet --package quality -- release check ;;
+          esac
+    - { name: Audit the Rust lockfile, run: [sh, scripts/audit-rust.sh] }
+    - name: Prepare the browser used in CI
+      run: [pnpm, --filter, "@quality/site", exec, playwright, install, chromium]
+    - name: Run every CI check from quality-impact.json
+      covers: [pnpm run ci]
+      run: [env, CI=true, pnpm, run, pre-push]
+    - name: Verify the Worker deployment bundle without uploading
+      run: [pnpm, exec, wrangler, deploy, --dry-run, --install-skills=false]

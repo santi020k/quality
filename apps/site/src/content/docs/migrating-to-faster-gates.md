@@ -24,14 +24,14 @@ you commit a configuration that uses them**, in one change:
 
   ```bash
   curl --proto '=https' --tlsv1.2 -fsSL \
-    https://raw.githubusercontent.com/santi020k/quality/v5.0.0/install.sh \
-    | sh -s -- santi020k/quality v5.0.0
+    https://raw.githubusercontent.com/santi020k/quality/v5.1.0/install.sh \
+    | sh -s -- santi020k/quality v5.1.0
   ```
 
-- The Action reference and its `version` input (`santi020k/quality@v5.0.0`).
+- The Action reference and its `version` input (`santi020k/quality@v5.1.0`).
   Without `version`, the Action reads `.quality-version`.
 - If the reusable pnpm workflow installs Quality, update its commit SHA and set
-  `version-file: .quality-version`, or `version` to `5.0.0`.
+  `version-file: .quality-version`, or set `version` to the same exact CLI release.
 - If you use `setup-pnpm` directly, update its commit SHA and upgrade the
   separate step that installs Quality, such as `actions/setup-quality`.
 - Any install command in CI, container images, or onboarding scripts.

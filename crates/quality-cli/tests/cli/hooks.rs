@@ -272,6 +272,53 @@ fn pull_checks_the_gate_before_fetching_and_forwards_git_arguments() {
     );
 }
 
+#[test]
+fn pull_runs_the_pre_pull_gate_a_profile_infers() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nprofile: recommended\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"prepull":"node gate.cjs"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("gate.cjs"),
+        "require('node:fs').writeFileSync('ran', 'yes'); process.exit(7);",
+    )
+    .unwrap();
+    let args = ["pull", "--", "--ff-only", "missing-remote"];
+    let status = quality(root, &["hooks", "status"]);
+    assert!(String::from_utf8_lossy(&status.stdout).contains("quality pull"));
+    // The inferred gate runs and its failure stops the pull before Git fetches.
+    let gated = quality(root, &args);
+    assert_eq!(gated.status.code(), Some(1), "{gated:?}");
+    assert!(root.join("ran").is_file(), "{gated:?}");
+    assert!(
+        !String::from_utf8_lossy(&gated.stderr).contains("configures none"),
+        "{gated:?}"
+    );
+    assert!(!root.join(".git/FETCH_HEAD").exists());
+
+    // A script that runs `quality pull` itself is not inferred, so the pull cannot recurse.
+    fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"prepull":"quality pull"}}"#,
+    )
+    .unwrap();
+    let recursive = quality(root, &args);
+    assert_eq!(recursive.status.code(), Some(2), "{recursive:?}");
+    assert!(
+        String::from_utf8_lossy(&recursive.stderr).contains("configures none"),
+        "{recursive:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn hooks_install_run_status_and_uninstall_managed_launchers() {
@@ -725,6 +772,29 @@ fn a_launcher_runs_only_an_explicit_pin_binary_that_reports_the_pin() {
 
 #[cfg(unix)]
 #[test]
+fn migration_reports_old_launchers_for_profile_hooks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nprofile: recommended\n",
+    )
+    .unwrap();
+    let hooks = root.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("pre-commit"), LEGACY_LAUNCHER).unwrap();
+
+    let audit = quality(root, &["migrate", "--dry-run"]);
+    let stdout = String::from_utf8_lossy(&audit.stdout);
+    assert!(
+        stdout.contains("Managed launcher(s) pre-commit"),
+        "{audit:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn hooks_install_updates_launchers_from_an_older_release_and_removes_a_stale_pre_pull() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -1159,4 +1229,52 @@ fn hooks_run_under_a_newer_cli_than_the_pin() {
     // Other commands keep refusing a pin from an older major version.
     let output = quality(temp.path(), &["doctor"]);
     assert!(!output.status.success());
+}
+
+#[test]
+fn compact_hook_presets_preserve_arguments_parsers_and_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("quality.yml");
+    let text = r#"version: 1
+hooks:
+  pre-commit:
+    - name: Check changed files with Pawl
+      parser: pawl-json
+      run: [pnpm, --silent, exec, pawl, check, --changed, --ci, --format, json]
+      working_directory: web
+    - {name: Other parser, run: [pnpm, --silent, exec, pawl, check, --changed, --ci, --format, json]}
+  commit-msg:
+    - {name: Validate commit message, pass_hook_args: true, run: [quality, commit, check]}
+    - {name: No forwarding, run: [quality, commit, check]}
+  pre-pull:
+    steps:
+      - name: Check local edits for whitespace errors
+        command: git
+        args: [diff, --check, HEAD, --]
+"#;
+    fs::write(&path, text).unwrap();
+    let run = |args: &[&str]| {
+        let result = quality(root, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let before = run(&["config", "show"]);
+    let preview = run(&["config", "simplify", "--compact"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    for preset in ["pawl-changed", "commit-check", "whitespace-check"] {
+        assert_eq!(
+            preview.matches(&format!("uses: {preset}")).count(),
+            1,
+            "{preview}"
+        );
+    }
+    assert!(preview.contains("working_directory: web"));
+    fs::write(path, &preview).unwrap();
+    assert_eq!(run(&["config", "show"]), before);
+    assert_eq!(run(&["config", "simplify", "--compact"]), preview);
 }

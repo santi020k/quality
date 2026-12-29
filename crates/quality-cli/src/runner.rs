@@ -491,6 +491,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         environment: crate::environment::inspect(project, config),
         config_improvements: crate::ecosystem_presets::doctor_hints(config)
             .into_iter()
+            .chain(crate::workflow::recommendations(project, config))
             .chain(crate::repositories::workflow_improvements(
                 &project.root,
                 config,
@@ -1513,6 +1514,20 @@ fn collect_invocations(
     selection: &AdapterSelection,
     cache_directory: Option<&std::path::Path>,
 ) -> Vec<Invocation> {
+    // A local policy edit can change any analyzer or task, including its input filters.
+    let preset_path = config
+        .inherited
+        .as_ref()
+        .and_then(|preset| preset.source.as_ref());
+    let changes = changes.filter(|set| {
+        !preset_path.is_some_and(|path| {
+            set.selection_paths().any(|changed| {
+                changed == path
+                    || (path.starts_with("node_modules")
+                        && crate::cache::is_pinned_file(changed, std::path::Path::new("")))
+            })
+        })
+    });
     let mut invocations: Vec<_> = tools::catalog()
         .into_iter()
         .flat_map(|tool| {
@@ -1529,6 +1544,25 @@ fn collect_invocations(
     invocations.extend(config.tasks.iter().filter_map(|(id, task_config)| {
         tools::task_invocation(id, task_config, project, operation, changes)
     }));
+    let cached_path = config
+        .inherited
+        .as_ref()
+        .and_then(|preset| preset.cached.as_ref());
+    if let Some(path) = cached_path {
+        for spec in invocations
+            .iter_mut()
+            .filter_map(|invocation| invocation.cache.as_mut())
+        {
+            if path.starts_with("node_modules") {
+                // Git ignores installed dependencies. Hash this exact file instead,
+                // at its verified path, because pnpm links the package directory.
+                spec.config_files
+                    .push(path.to_string_lossy().replace('\\', "/"));
+            } else {
+                spec.inputs.push(path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
     invocations.retain(|invocation| {
         let adapter = invocation.id.split('@').next().unwrap_or(&invocation.id);
         selection.includes(adapter)
