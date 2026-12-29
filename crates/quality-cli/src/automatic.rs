@@ -319,7 +319,8 @@ fn covers(scripts: &Scripts, existing: &TaskConfig, task: &TaskConfig) -> bool {
     }
     // Only the scripts of the manifest in the task's directory are known, so
     // steps that select other packages or directories do not count.
-    let reached = reached_scripts(scripts, &line, whole_root_steps);
+    // Implicit lifecycle hooks may not run, so only explicit invocations count.
+    let reached = reached_scripts(scripts, &line, whole_root_steps, false);
     let native = matches!(
         target_words.first().map(String::as_str),
         Some("go" | "cargo" | "swift")
@@ -668,12 +669,16 @@ fn forwards_arguments(step: &str) -> bool {
     }
 }
 
-/// Follow nested scripts and lifecycle hooks. Coverage only counts steps in
-/// this package, while safety checks must inspect all reachable steps.
+/// Follow nested scripts and, when `lifecycle` is set, their implicit pre and
+/// post hooks. Coverage only counts steps in this package that certainly run:
+/// package managers or their settings may skip implicit hooks (Yarn 4 never
+/// runs `preverify`), so coverage leaves them out. Safety checks must still
+/// inspect every step that may run.
 fn reached_scripts(
     scripts: &Scripts,
     command: &str,
     select: fn(&str) -> Vec<&str>,
+    lifecycle: bool,
 ) -> BTreeSet<String> {
     let mut reached = BTreeSet::new();
     let mut pending = vec![command.to_owned()];
@@ -684,7 +689,12 @@ fn reached_scripts(
                 .iter()
                 .any(|step| config::command_invokes_script(step, name))
         }) {
-            for name in [format!("pre{name}"), name.clone(), format!("post{name}")] {
+            let names = if lifecycle {
+                vec![format!("pre{name}"), name.clone(), format!("post{name}")]
+            } else {
+                vec![name.clone()]
+            };
+            for name in names {
                 if let Some(next) = scripts.get(&name).and_then(Value::as_str)
                     && reached.insert(name)
                 {
@@ -715,7 +725,7 @@ fn fans_out(command: &str) -> bool {
 }
 
 fn reached_commands(scripts: &Scripts, command: &str) -> Vec<String> {
-    reached_scripts(scripts, command, |line| vec![line])
+    reached_scripts(scripts, command, |line| vec![line], true)
         .iter()
         .filter_map(|name| scripts.get(name)?.as_str().map(str::to_owned))
         .collect()
@@ -1413,6 +1423,34 @@ mod tests {
         }
         // Safety traversal still follows forwarded invocations.
         let reached = reached_commands(&scripts, &run("nested"));
+        assert!(reached.iter().any(|command| command == "node --test"));
+    }
+
+    #[test]
+    fn implicit_lifecycle_hooks_do_not_cover_but_stay_reachable_for_safety() {
+        // Yarn 4 and `ignore-scripts` skip `preverify`, so `verify` may not run the tests.
+        let scripts = scripts_of(&serde_json::json!({"scripts": {
+            "test": "node --test",
+            "preverify": "npm run test",
+            "verify": "eslint .",
+            "postinstall": "node --test",
+            "install": "tsc",
+            "explicit": "npm run preverify",
+        }}));
+        let target = task("npm", &["run", "test"], None);
+        assert!(!covers(&scripts, &task("yarn", &["verify"], None), &target));
+        assert!(!covers(
+            &scripts,
+            &task("npm", &["run", "install"], None),
+            &task("node", &["--test"], None)
+        ));
+        // An explicit invocation of the hook script still counts.
+        assert!(covers(
+            &scripts,
+            &task("npm", &["run", "explicit"], None),
+            &target
+        ));
+        let reached = reached_commands(&scripts, &run("verify"));
         assert!(reached.iter().any(|command| command == "node --test"));
     }
 

@@ -759,7 +759,8 @@ fn task_presets(root: &Path, write: bool, format: cli::AdoptionFormat) -> Result
 }
 
 fn pull(root: &Path, args: &[OsString]) -> Result<bool> {
-    let config = Config::load_or_default(root)?;
+    // The same hooks as install, status and `hooks run`, including a profile's inferred gates.
+    let config = workflow::hooks(root)?;
     // A pull without its gate would look checked when nothing ran.
     if !config.hooks.contains_key("pre-pull") {
         anyhow::bail!(

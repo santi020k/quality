@@ -272,6 +272,53 @@ fn pull_checks_the_gate_before_fetching_and_forwards_git_arguments() {
     );
 }
 
+#[test]
+fn pull_runs_the_pre_pull_gate_a_profile_infers() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nprofile: recommended\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"prepull":"node gate.cjs"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("gate.cjs"),
+        "require('node:fs').writeFileSync('ran', 'yes'); process.exit(7);",
+    )
+    .unwrap();
+    let args = ["pull", "--", "--ff-only", "missing-remote"];
+    let status = quality(root, &["hooks", "status"]);
+    assert!(String::from_utf8_lossy(&status.stdout).contains("quality pull"));
+    // The inferred gate runs and its failure stops the pull before Git fetches.
+    let gated = quality(root, &args);
+    assert_eq!(gated.status.code(), Some(1), "{gated:?}");
+    assert!(root.join("ran").is_file(), "{gated:?}");
+    assert!(
+        !String::from_utf8_lossy(&gated.stderr).contains("configures none"),
+        "{gated:?}"
+    );
+    assert!(!root.join(".git/FETCH_HEAD").exists());
+
+    // A script that runs `quality pull` itself is not inferred, so the pull cannot recurse.
+    fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"prepull":"quality pull"}}"#,
+    )
+    .unwrap();
+    let recursive = quality(root, &args);
+    assert_eq!(recursive.status.code(), Some(2), "{recursive:?}");
+    assert!(
+        String::from_utf8_lossy(&recursive.stderr).contains("configures none"),
+        "{recursive:?}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn hooks_install_run_status_and_uninstall_managed_launchers() {

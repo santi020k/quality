@@ -439,8 +439,15 @@ set -eu
 body=$(cat)
 [ ! -e "$FAKE/gh-down" ] || { echo "gh: HTTP 503" >&2; exit 1; }
 # Targets finish together, and this state is a plain file.
-until mkdir "$FAKE/lock" 2>/dev/null; do sleep 0.01; done
-trap 'rmdir "$FAKE/lock"' EXIT
+# On Linux let the kernel release the lock when the fake client exits.
+# macOS has no stock flock command, so keep the portable directory lock there.
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$FAKE/deployments.lock"
+    flock -x 9
+else
+    until mkdir "$FAKE/lock" 2>/dev/null; do sleep 0.01; done
+    trap 'rmdir "$FAKE/lock"' EXIT
+fi
 # Like gh, color the output on a pipe when a variable forces a terminal.
 if [ -n "${GH_FORCE_TTY:-}" ] || [ "${CLICOLOR_FORCE:-0}" != 0 ]; then printf '\033[1;37m'; fi
 field() { printf '%s' "$body" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
