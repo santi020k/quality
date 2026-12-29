@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
@@ -28,21 +28,11 @@ impl HookRepository {
     }
 
     fn new(root: &Path, index: Option<OsString>) -> Self {
-        let Some(value) = index.filter(|value| !value.is_empty()) else {
-            return Self {
-                temporary_index: None,
-            };
-        };
-        // Git resolves a relative index from the top of the work tree, and so does every Git
-        // command that a step runs in it. In another repository, a relative path names a file
-        // of that repository, so the step gets the value unchanged. A path in a linked worktree
-        // is already absolute, and `join` keeps it.
-        // Without the usual index to compare with, the index may be the usual one, which must
-        // not follow a step into other repositories, so the step loses it like the others.
-        let temporary =
-            usual_index(root).is_some_and(|(top, usual)| !same_file(&usual, &top.join(&value)));
+        // Every Git command that a step runs in the work tree resolves a relative index from
+        // its top, like Git. In another repository, a relative path names a file of that
+        // repository, so the step gets the value unchanged.
         Self {
-            temporary_index: temporary.then_some(value),
+            temporary_index: crate::git::temporary_index(root, index).map(|index| index.value),
         }
     }
 
@@ -61,36 +51,6 @@ impl HookRepository {
 pub(super) struct StepEnvironment {
     pub(super) input: pre_push::HookInput,
     pub(super) repository: HookRepository,
-}
-
-/// The top of the work tree at `root`, and the index that Git uses there without the hook's
-/// variables.
-fn usual_index(root: &Path) -> Option<(PathBuf, PathBuf)> {
-    let output = crate::git::output(
-        root,
-        &["rev-parse", "--show-toplevel", "--git-path", "index"],
-    )
-    .ok()
-    .filter(|output| output.status.success())?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut lines = text.lines();
-    let top = PathBuf::from(lines.next()?);
-    // Git writes the index path relative to the directory it runs in, here `root`.
-    let usual = root.join(lines.next()?);
-    Some((top, usual))
-}
-
-fn same_file(left: &Path, right: &Path) -> bool {
-    resolved(left) == resolved(right)
-}
-
-/// The path with its directory resolved, so that `sub/../.git/index` and `.git/index` match
-/// even before Git has written the index.
-fn resolved(path: &Path) -> PathBuf {
-    match (path.parent().map(Path::canonicalize), path.file_name()) {
-        (Some(Ok(directory)), Some(name)) => directory.join(name),
-        _ => path.to_path_buf(),
-    }
 }
 
 pub(super) fn execute_step(

@@ -341,14 +341,22 @@ fn covers(scripts: &Scripts, existing: &TaskConfig, task: &TaskConfig) -> bool {
         .first()
         .filter(|arg| *arg == "run")
         .and(task.args.get(1));
-    let line = command_line(existing);
-    if same_command(&words(&line), &target_words) {
+    let argv = std::iter::once(existing.command.to_string_lossy().into_owned())
+        .chain(existing.args.iter().cloned())
+        .collect::<Vec<_>>();
+    if same_command(&argv, &target_words) {
         return true;
     }
+    // A task runs its arguments without a shell, so `sh -c "npm run test"` or an
+    // argument `&&` must not read as a step that runs the script.
+    if !argv.iter().all(|word| simple_word(word)) {
+        return false;
+    }
+    let line = argv.join(" ");
     // Only the scripts of the manifest in the task's directory are known, so
     // steps that select other packages or directories do not count.
     // Implicit lifecycle hooks may not run, so only explicit invocations count.
-    let reached = reached_scripts(scripts, &line, whole_root_steps, false);
+    let reached = reached_scripts(scripts, &line, covering_steps, runs_script_directly, false);
     let native = matches!(
         target_words.first().map(String::as_str),
         Some("go" | "cargo" | "swift")
@@ -362,6 +370,7 @@ fn covers(scripts: &Scripts, existing: &TaskConfig, task: &TaskConfig) -> bool {
                     .filter_map(|name| scripts.get(name)?.as_str()),
             )
             .flat_map(root_steps)
+            .filter(|step| simple_step(step))
             .any(|step| {
                 // Extra arguments such as `pytest -k smoke` may narrow the run,
                 // so other tools only count when the step matches exactly.
@@ -703,7 +712,8 @@ fn has_conditional_execution(command: &str) -> bool {
 /// leaves it. Ambiguous commands have no steps that certainly run.
 fn root_steps(command: &str) -> Vec<&str> {
     let mut root = Vec::new();
-    if has_conditional_execution(command) {
+    // Splitting at a quoted separator could turn printed text into a command.
+    if command.contains(['\'', '"', '\\']) || has_conditional_execution(command) {
         return root;
     }
     for step in steps(command) {
@@ -727,6 +737,56 @@ fn whole_root_steps(command: &str) -> Vec<&str> {
         .into_iter()
         .filter(|step| !forwards_arguments(step))
         .collect()
+}
+
+/// The whole root steps that are simple commands, the only ones whose words coverage
+/// can read without a shell parser.
+fn covering_steps(command: &str) -> Vec<&str> {
+    whole_root_steps(command)
+        .into_iter()
+        .filter(|step| simple_step(step))
+        .collect()
+}
+
+/// Whether the shell passes every word of `step` on literally: no quotes, escapes,
+/// expansions, redirection or globs, so `echo 'npm run test'` or `node -e "…"`
+/// cannot look like a command.
+fn simple_step(step: &str) -> bool {
+    step.split_ascii_whitespace().all(simple_word)
+}
+
+fn simple_word(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-._/:=@+,%".contains(character))
+}
+
+/// Whether the simple `step` runs `script` with the package manager in command
+/// position, such as `CI=1 npm test` or `pnpm run test`, but not `echo npm run test`.
+fn runs_script_directly(step: &str, script: &str) -> bool {
+    if !simple_step(step) {
+        return false;
+    }
+    let words: Vec<&str> = step.split_ascii_whitespace().collect();
+    let Some(start) = manager_position(&words) else {
+        return false;
+    };
+    let manager = file_name(words[start]);
+    let mut index = manager_options(&words).end;
+    if matches!(words.get(index), Some(&("run" | "run-script"))) {
+        index += 1;
+        while words.get(index).is_some_and(|word| word.starts_with('-')) {
+            index += 1;
+        }
+        return words.get(index) == Some(&script);
+    }
+    words.get(index) == Some(&script)
+        && if manager == "npm" {
+            matches!(script, "test" | "start" | "restart" | "stop")
+        } else {
+            !crate::task_import::manager_builtin(manager, script)
+        }
 }
 
 /// Whether a step passes arguments to the script it runs, which may narrow it,
@@ -763,22 +823,23 @@ fn forwards_arguments(step: &str) -> bool {
 /// post hooks. Coverage only counts steps in this package that certainly run:
 /// package managers or their settings may skip implicit hooks (Yarn 4 never
 /// runs `preverify`), so coverage leaves them out. Safety checks must still
-/// inspect every step that may run.
+/// inspect every step that may run, including invocations that `invokes` finds
+/// anywhere in a step.
 fn reached_scripts(
     scripts: &Scripts,
     command: &str,
     select: fn(&str) -> Vec<&str>,
+    invokes: fn(&str, &str) -> bool,
     lifecycle: bool,
 ) -> BTreeSet<String> {
     let mut reached = BTreeSet::new();
     let mut pending = vec![command.to_owned()];
     while let Some(command) = pending.pop() {
         let steps = select(&command);
-        for name in scripts.keys().filter(|name| {
-            steps
-                .iter()
-                .any(|step| config::command_invokes_script(step, name))
-        }) {
+        for name in scripts
+            .keys()
+            .filter(|name| steps.iter().any(|step| invokes(step, name)))
+        {
             let names = if lifecycle {
                 vec![format!("pre{name}"), name.clone(), format!("post{name}")]
             } else {
@@ -815,10 +876,16 @@ fn fans_out(command: &str) -> bool {
 }
 
 fn reached_commands(scripts: &Scripts, command: &str) -> Vec<String> {
-    reached_scripts(scripts, command, |line| vec![line], true)
-        .iter()
-        .filter_map(|name| scripts.get(name)?.as_str().map(str::to_owned))
-        .collect()
+    reached_scripts(
+        scripts,
+        command,
+        |line| vec![line],
+        config::command_invokes_script,
+        true,
+    )
+    .iter()
+    .filter_map(|name| scripts.get(name)?.as_str().map(str::to_owned))
+    .collect()
 }
 
 fn tokens(command: &str) -> impl Iterator<Item = &str> {
@@ -1757,6 +1824,57 @@ mod tests {
             vec![("repository-check", task("npm", &["run", "verify"], None))],
         );
         assert!(added.iter().any(|id| id == "auto-test"), "{added:?}");
+    }
+
+    #[test]
+    fn only_unquoted_commands_in_command_position_cover() {
+        let scripts = scripts_of(&serde_json::json!({"scripts": {
+            "test": "node --test",
+            "build": "tsc",
+            "echoed": "node verify.cjs && echo 'npm run test'",
+            "argument": "node verify.cjs && echo npm run test",
+            "printed": "echo 'start && npm run test && end'",
+            "inline": "node -e \"require('child_process').execSync('npm run test')\"",
+            "quoted": "node verify.cjs && 'npm run test'",
+            "native": "node verify.cjs && \"tsc --noEmit\"",
+            "direct": "node verify.cjs && CI=1 npm run test",
+        }}));
+        let target = task("npm", &["run", "test"], None);
+        for name in ["echoed", "argument", "inline", "quoted", "printed"] {
+            assert!(
+                !covers(&scripts, &task("npm", &["run", name], None), &target),
+                "{name}"
+            );
+        }
+        assert!(!covers(
+            &scripts,
+            &task("npm", &["run", "native"], None),
+            &task("tsc", &["--noEmit"], None)
+        ));
+        assert!(covers(
+            &scripts,
+            &task("npm", &["run", "direct"], None),
+            &target
+        ));
+        // A task's arguments are not shell text.
+        for (command, args) in [
+            ("sh", &["-c", "npm run test"][..]),
+            ("node", &["verify.cjs", "&&", "npm", "run", "test"]),
+            ("echo", &["npm", "run", "test"]),
+        ] {
+            assert!(
+                !covers(&scripts, &task(command, args, None), &target),
+                "{command} {args:?}"
+            );
+        }
+        assert!(!covers(
+            &scripts,
+            &task("sh", &["-c", "tsc"], None),
+            &task("tsc", &[], None)
+        ));
+        // Safety traversal still follows invocations anywhere in a step.
+        let reached = reached_commands(&scripts, &run("echoed"));
+        assert!(reached.iter().any(|command| command == "node --test"));
     }
 
     #[test]

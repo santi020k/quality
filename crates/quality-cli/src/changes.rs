@@ -22,16 +22,29 @@ pub struct ChangeSet {
 }
 
 pub fn discover(root: &Path, base: &str) -> Result<ChangeSet> {
-    discover_paths(root, base, false)
+    discover_paths(root, base, false, None)
 }
 
+/// What the commit of a `pre-commit` hook contains. A commit from a temporary index, such as
+/// `git commit -a` or `git commit <paths>`, keeps the usual index unchanged, so read the one
+/// that Git gave the hook once it is verified to be another file.
 pub(crate) fn staged(root: &Path) -> Result<ChangeSet> {
-    let mut changes = discover_paths(root, "HEAD", true)?;
-    changes.include_link_targets(root)?;
+    staged_from(root, git::hook_temporary_index(root).as_ref())
+}
+
+fn staged_from(root: &Path, index: Option<&git::TemporaryIndex>) -> Result<ChangeSet> {
+    let index = index.map(|index| index.path.as_path());
+    let mut changes = discover_paths(root, "HEAD", true, index)?;
+    changes.include_link_targets_from(root, index)?;
     Ok(changes)
 }
 
-fn discover_paths(root: &Path, base: &str, staged_only: bool) -> Result<ChangeSet> {
+fn discover_paths(
+    root: &Path,
+    base: &str,
+    staged_only: bool,
+    index: Option<&Path>,
+) -> Result<ChangeSet> {
     ensure_repository(root)?;
     let head = git::resolve_revision(git::command(root), "HEAD").context(
         "changed-file mode needs at least one Git commit; run without `--changed` in a new repository",
@@ -43,7 +56,7 @@ fn discover_paths(root: &Path, base: &str, staged_only: bool) -> Result<ChangeSe
         let revision = git::resolve_revision(git::command(root), base).with_context(|| {
             format!("Git base `{base}` does not resolve to a commit; {GIT_HISTORY_GUIDANCE}")
         })?;
-        collect_diff(root, &[&format!("{revision}...{head}")], &mut changes).with_context(
+        collect_diff(root, None, &[&format!("{revision}...{head}")], &mut changes).with_context(
             || format!("could not compare the project with `{base}`; {GIT_HISTORY_GUIDANCE}"),
         )?;
         revision
@@ -51,10 +64,11 @@ fn discover_paths(root: &Path, base: &str, staged_only: bool) -> Result<ChangeSe
 
     // A single diff against HEAD hides a staged edit undone in the working tree.
     // Collect both sides of the index, then deduplicate paths across all scopes.
-    collect_diff(root, &["--cached", &head], &mut changes)
+    collect_diff(root, index, &["--cached", &head], &mut changes)
         .context("could not inspect staged changes")?;
     if !staged_only {
-        collect_diff(root, &[], &mut changes).context("could not inspect unstaged changes")?;
+        collect_diff(root, None, &[], &mut changes)
+            .context("could not inspect unstaged changes")?;
         collect_untracked(root, &mut changes).context("could not inspect untracked files")?;
     }
 
@@ -105,10 +119,16 @@ impl ChangeSet {
     /// symlink through which a task or adapter may read it. Inspect the index
     /// once, without following links during project discovery.
     pub fn include_link_targets(&mut self, root: &Path) -> Result<()> {
+        self.include_link_targets_from(root, None)
+    }
+
+    /// Like [`Self::include_link_targets`], reading the links that `index` stages when given.
+    fn include_link_targets_from(&mut self, root: &Path, index: Option<&Path>) -> Result<()> {
         if self.files.is_empty() {
             return Ok(());
         }
-        let output = git::output(root, &["ls-files", "--stage", "-z", "--", "."])?;
+        let output =
+            git::output_with_index(root, index, &["ls-files", "--stage", "-z", "--", "."])?;
         anyhow::ensure!(
             output.status.success(),
             "could not inspect Git links for changed task inputs"
@@ -190,14 +210,19 @@ struct DiffPaths {
     linked_inputs: BTreeSet<PathBuf>,
 }
 
-fn collect_diff(root: &Path, comparison: &[&str], changes: &mut DiffPaths) -> Result<()> {
+fn collect_diff(
+    root: &Path,
+    index: Option<&Path>,
+    comparison: &[&str],
+    changes: &mut DiffPaths,
+) -> Result<()> {
     // Keep rename reporting as a deletion and an addition. Raw mode identifies
     // symlinks and submodules even after deletion or replacement by a file.
     // Keep every status, including unmerged paths in the index.
     let mut args = vec!["diff", "--no-renames", "--relative", "--raw", "-z"];
     args.extend_from_slice(comparison);
     args.extend(["--", "."]);
-    let output = git::output(root, &args)?;
+    let output = git::output_with_index(root, index, &args)?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("git {} failed: {}", args.join(" "), message.trim());
@@ -347,6 +372,47 @@ mod tests {
 
         assert_eq!(changes.files, vec![PathBuf::from("rules.txt")]);
         assert!(!changes.is_deleted(Path::new("rules.txt")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_selection_reads_a_verified_temporary_index_with_its_links() {
+        let temp = tempfile::tempdir().unwrap();
+        // Links resolve to canonical paths, as under the canonical root of a run.
+        let root = &temp.path().canonicalize().unwrap();
+        run_git(root, &["init", "--quiet"]);
+        run_git(root, &["config", "user.email", "quality@example.test"]);
+        run_git(root, &["config", "user.name", "Quality Tests"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        std::fs::write(root.join("b.txt"), "b\n").unwrap();
+        std::os::unix::fs::symlink("a.txt", root.join("alias.txt")).unwrap();
+        run_git(root, &["add", "a.txt", "b.txt", "alias.txt"]);
+        run_git(root, &["commit", "--quiet", "-m", "initial"]);
+        std::fs::write(root.join("a.txt"), "changed a\n").unwrap();
+        std::fs::write(root.join("b.txt"), "changed b\n").unwrap();
+
+        // As `git commit a.txt` does: stage into a copy, leaving the usual index unchanged.
+        let next = root.join(".git/next-index-1.lock");
+        std::fs::copy(root.join(".git/index"), &next).unwrap();
+        let output = git::command(root)
+            .env("GIT_INDEX_FILE", &next)
+            .args(["add", "a.txt"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+
+        assert!(git::temporary_index(root, Some(".git/index".into())).is_none());
+        let index = git::temporary_index(root, Some(".git/next-index-1.lock".into())).unwrap();
+        let changes = staged_from(root, Some(&index)).unwrap();
+        assert_eq!(changes.files, vec![PathBuf::from("a.txt")]);
+        assert_eq!(
+            changes.linked_inputs,
+            BTreeSet::from([PathBuf::from("alias.txt")])
+        );
+
+        let usual = staged_from(root, None).unwrap();
+        assert!(usual.files.is_empty());
+        assert!(usual.linked_inputs.is_empty());
     }
 
     // `--root` can point at a subdirectory of a larger Git repository (for
