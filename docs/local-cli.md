@@ -207,6 +207,12 @@ not depend on the failure still runs. The group returns the exit code of the
 first check in declaration order that ran and failed, as before. Ready checks
 start in estimate order, or in declaration order without `estimate`.
 
+With `name`, a group that has failures ends with one stderr line such as
+`Failed parallel checks: cargo-test (exit 101), lint (exit 1)`. It lists each
+check that ran and failed, in declaration order, so a failure stays visible
+after long output from slower siblings. Control and formatting characters in names print as `?`.
+Groups without `name` print no summary.
+
 Validation fails closed. The group rejects before any check starts in these
 cases: an unknown option, a non-function option, `needs` without `name`, or a
 missing, blank or duplicate name. It also rejects non-string or blank entries,
@@ -217,12 +223,19 @@ For checks that produce no required outputs, wrap the command in
 `cachedCheck({directory, args, identity, maxAge}, run)`. Choose a private ignored
 directory, unique command arguments and an expiry in milliseconds. Define
 `identity` as a function returning
-`pushKey({cwd, env: process.env, args, runtime, record, independent})`.
+`pushKey({cwd, env: process.env, args, runtime, record, independent, independentFiles})`.
 Enable `expose_push_range` and pass the original Git stdin string as `record`
 for branch creation. Supply a function returning all relevant tool versions
 and settings as `runtime`. Default reuse requires the same revision. Listing
 unrelated repository directories in `independent` permits reuse when only
-those files change. Include all transitive inputs, including scripts and
+those files change. To omit single files instead, such as unrelated tests or
+docs for a source-only check, pass their exact repository-relative paths as
+`independentFiles`. Each entry uses only letters, digits and `_ . @ + -`
+segments separated by `/`, with no globs, pathspec magic, `.` or `..`, and must
+not repeat or lie inside an `independent` directory. Invalid entries throw, so
+nothing is reused. If an entry is not a tracked regular file, the key keeps the
+exact revision. Every other path stays an input, and omitting the option keeps
+the existing key. Include all transitive inputs, including scripts and
 fixtures. Keep audits, release decisions and output preparation live.
 
 ### Retrying safely with `cachedCheck`

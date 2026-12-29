@@ -589,7 +589,10 @@ quality ci diagnose --evidence jobs.json --format json
 conditional jobs and runtime names. If discovery omits a workflow, select
 workflows explicitly with repeated `--workflow` flags before writing.
 Add `--force` with `--write` to replace a policy. `--pr` reads the pull request through the authenticated GitHub CLI.
-`--policy PATH` selects another policy file. These reports never run checks or
+`--policy PATH` selects another policy file. A job with `"required": false` is
+diagnosed with its rerun command but only warns when it fails. Required jobs that
+it blocks still fail the report. Generation never marks a job optional.
+These reports never run checks or
 change a pull request. Exit code 1 means blocking findings, 2 an input or
 collection error. See
 [release readiness](https://github.com/santi020k/quality/blob/main/docs/release-readiness.md).

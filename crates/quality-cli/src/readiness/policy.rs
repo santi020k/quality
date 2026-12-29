@@ -50,6 +50,20 @@ pub(crate) struct PolicyJob {
     /// The job needs the hosted runner, such as signing or another operating system.
     #[serde(default)]
     pub(crate) hosted_only: bool,
+    /// `false` makes the job diagnostic only: its failure is a warning with the commands that
+    /// reproduce it, and a missing or skipped result does not block readiness. Jobs that need it
+    /// stay required. Only an explicit `false` in the file sets this; generation never does.
+    #[serde(default = "required_by_default", skip_serializing_if = "is_required")]
+    pub(crate) required: bool,
+}
+
+fn required_by_default() -> bool {
+    true
+}
+
+/// serde's `skip_serializing_if` passes the field by reference.
+fn is_required(required: &bool) -> bool {
+    *required
 }
 
 impl PolicyJob {
@@ -130,6 +144,11 @@ impl Policy {
         }
         if self.jobs.is_empty() {
             bail!("jobs must list at least one required job");
+        }
+        if !self.jobs.iter().any(|job| job.required) {
+            bail!(
+                "jobs must list at least one required job; every job sets `required: false`, so nothing would gate a release"
+            );
         }
         let mut names = BTreeSet::new();
         for job in &self.jobs {
@@ -267,6 +286,24 @@ pub(super) mod tests {
         Policy::parse(POLICY).expect("fixture policy is valid")
     }
 
+    /// Required `Build` and `Aggregate`, with optional lanes beside and before the aggregate.
+    pub(crate) const OPTIONAL_POLICY: &str = r#"{
+        "schema_version": 1,
+        "workflow": { "name": "CI", "path": ".github/workflows/ci.yml", "event": "pull_request" },
+        "jobs": [
+            { "name": "Build", "rerun": ["cargo", "build", "--locked"] },
+            { "name": "Lint", "rerun": ["pnpm", "lint"], "required": false },
+            { "name": "Fuzz", "hosted_only": true, "required": false },
+            { "name": "Aggregate", "hosted_only": true, "needs": ["Build", "Lint"] },
+            { "name": "Docs", "rerun": ["pnpm", "docs"], "required": false },
+            { "name": "Bench", "rerun": ["cargo", "bench"], "required": false, "needs": ["Build"] }
+        ]
+    }"#;
+
+    pub(crate) fn optional_policy() -> Policy {
+        Policy::parse(OPTIONAL_POLICY).expect("fixture policy is valid")
+    }
+
     fn with_jobs(jobs: &str) -> Result<Policy> {
         Policy::parse(&format!(
             r#"{{"schema_version":1,"workflow":{{"name":"CI","path":".github/workflows/ci.yml"}},"jobs":{jobs}}}"#
@@ -286,6 +323,36 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn jobs_are_required_unless_a_policy_opts_out() {
+        let policy = policy();
+        assert!(policy.jobs.iter().all(|job| job.required));
+        let text = serde_json::to_string(&policy).expect("policy serializes");
+        assert!(
+            !text.contains("required"),
+            "a required job is written without the field: {text}"
+        );
+
+        let optional = with_jobs(
+            r#"[{"name":"Lint","rerun":["pnpm","lint"],"required":false},
+                {"name":"Fuzz","hosted_only":true,"required":false,"needs":["Lint"]},
+                {"name":"Gate","hosted_only":true,"needs":["Lint","Fuzz"],"required":true}]"#,
+        )
+        .expect("optional jobs are valid next to a required one");
+        let lint = optional.job("Lint").expect("listed");
+        assert!(!lint.required);
+        assert_eq!(lint.rerun_argv(), Some(vec!["pnpm".into(), "lint".into()]));
+        assert!(optional.job("Gate").is_some_and(|job| job.required));
+        // Round trip: an opt-out survives, and nothing else gains or loses the flag.
+        let reparsed = Policy::parse(&serde_json::to_string(&optional).expect("serializes"))
+            .expect("round trip");
+        assert_eq!(reparsed, optional);
+        let value = serde_json::to_value(&optional).expect("serializes");
+        assert_eq!(value["jobs"][0]["required"], false);
+        assert_eq!(value["jobs"][1]["required"], false);
+        assert!(value["jobs"][2].get("required").is_none());
+    }
+
+    #[test]
     fn rejects_invalid_policies() {
         assert!(with_jobs("[]").is_err());
         assert!(with_jobs(r#"[{"name":"A"}]"#).is_err(), "rerun required");
@@ -302,6 +369,20 @@ pub(super) mod tests {
         );
         assert!(with_jobs(r#"[{"name":"A","rerun":["x"],"extra":1}]"#).is_err());
         assert!(with_jobs(r#"[{"name":"A","rerun":["x"]}]"#).is_ok());
+        for malformed in [
+            r#"[{"name":"A","rerun":["x"],"required":false}]"#,
+            r#"[{"name":"A","rerun":["x"],"required":false},{"name":"B","hosted_only":true,"required":false}]"#,
+            r#"[{"name":"A","rerun":["x"],"required":"false"}]"#,
+            r#"[{"name":"A","rerun":["x"],"required":0}]"#,
+            r#"[{"name":"A","rerun":["x"],"required":null}]"#,
+            r#"[{"name":"A","rerun":["x"]},{"name":"B","required":false}]"#,
+            r#"[{"name":"A","rerun":["x"]},{"name":"B","required":false,"hosted_only":true,"rerun":["y"]}]"#,
+            r#"[{"name":"A","rerun":["x"],"needs":["B"]},{"name":"B","rerun":["y"],"required":false,"needs":["A"]}]"#,
+            r#"[{"name":"A","rerun":["x"]},{"name":"B","rerun":["y"],"required":false,"needs":["C"]}]"#,
+            r#"[{"name":"A","rerun":["x"]},{"name":"A","rerun":["y"],"required":false}]"#,
+        ] {
+            assert!(with_jobs(malformed).is_err(), "{malformed}");
+        }
         assert!(
             Policy::parse(
                 r#"{"schema_version":1,"workflow":{"name":"CI","path":"ci.yml"},"jobs":[{"name":"A","rerun":["x"]}]}"#

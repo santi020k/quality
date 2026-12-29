@@ -167,6 +167,7 @@ test("prerequisites order dependents and skip only those whose prerequisite fail
   assert.deepEqual(new Set(started), new Set(["build", "lint", "types", "bundle"]));
   assert.ok(finished.indexOf("types") < started.indexOf("bundle"));
   assert.deepEqual(writes.sort(), [
+    "Failed parallel checks: build (exit 4), lint (exit 6)\n",
     "Skipping docs: prerequisite lint did not pass\n",
     "Skipping e2e: prerequisite test did not pass\n",
     "Skipping test: prerequisite build did not pass\n",
@@ -187,6 +188,34 @@ test("prerequisites order dependents and skip only those whose prerequisite fail
   );
   assert.deepEqual(chain.started, ["a", "b", "c"]);
   assert.deepEqual(chain.finished, ["a", "b", "c"]);
+});
+
+test("named groups end with one sanitized summary of failed checks only", async () => {
+  const capture = async (options, members) => {
+    const writes = [];
+    const original = process.stderr.write;
+    process.stderr.write = (chunk) => writes.push(String(chunk));
+    try {
+      return { status: await parallelChecks(members, observe().run, 2, options), writes };
+    } finally {
+      process.stderr.write = original;
+    }
+  };
+  const checks = [
+    { name: "slow", ticks: 5 },
+    { name: "cargo\u001b[31m\u202e\n", code: 101 },
+    { name: "after", needs: ["cargo\u001b[31m\u202e\n"] },
+    { name: "lint", code: 3, ticks: 2 },
+  ];
+  assert.deepEqual(await capture(deviceOptions, checks), {
+    status: 101,
+    writes: [
+      "Skipping after: prerequisite cargo?[31m?? did not pass\n",
+      "Failed parallel checks: cargo?[31m?? (exit 101), lint (exit 3)\n",
+    ],
+  });
+  assert.deepEqual(await capture({}, checks.slice(0, 2)), { status: 101, writes: [] });
+  assert.deepEqual(await capture(deviceOptions, [{ name: "ok" }]), { status: 0, writes: [] });
 });
 
 test("estimates still order ready checks when resources and prerequisites apply", async () => {
@@ -327,6 +356,68 @@ test("a nested working directory keys and checks the whole repository", (t) => {
   assert.equal(run(0), 0);
   git("update-index", "--skip-worktree", "shared");
   assert.equal(identity(), undefined);
+});
+
+test("exact independent files are opt-in, strictly validated and keep shared inputs", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-files-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cwd = join(directory, "repo");
+  mkdirSync(join(cwd, "tests"), { recursive: true });
+  mkdirSync(join(cwd, "docs"));
+  const git = (...params) => execFileSync("git", params, { cwd, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "topic");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  const commit = (path, content = path) => {
+    writeFileSync(join(cwd, path), content);
+    git("add", path);
+    git("commit", "-qm", "change");
+  };
+  for (const path of ["shared", "source", "tests/unit.test.mjs", "docs/guide.md", "docs/other.md"]) commit(path);
+  const env = { QUALITY_HOOK: "pre-push" };
+  const args = ["check"];
+  const key = (independentFiles) => {
+    const head = git("rev-parse", "HEAD");
+    const record = `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(head.length)}\n`;
+    return pushKey({ cwd, env, args, runtime: () => 1, record, independentFiles });
+  };
+  const sha = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const scope = ["create", "refs/heads/topic", "refs/heads/topic"];
+  // Without opting in, the key is unchanged and still pins the exact revision.
+  assert.equal(key(undefined).key, sha([scope, args, 1, [], git("rev-parse", "HEAD")]));
+  assert.equal(key([]).key, key(undefined).key);
+  const files = ["tests/unit.test.mjs", "docs/guide.md"];
+  const run = (status) => cachedCheck({ directory, args, identity: () => key(files), maxAge: 60000 }, () => status);
+  assert.equal(run(0), 0);
+  commit("tests/unit.test.mjs", "edited");
+  commit("docs/guide.md", "edited");
+  assert.equal(run(7), 0);
+  commit("docs/other.md", "edited");
+  assert.equal(run(7), 7);
+  commit("source", "edited");
+  assert.equal(run(8), 8);
+  // A missing file or a directory keeps the exact revision instead of omitting anything.
+  for (const listed of [["missing"], ["docs"]])
+    assert.equal(key(listed).key, sha([scope, args, 1, [], git("rev-parse", "HEAD"), listed]));
+  for (const invalid of [
+    "docs/*.md",
+    "docs/guide.md/",
+    "/shared",
+    "./shared",
+    "docs/../shared",
+    "docs//guide.md",
+    "docs\\guide.md",
+    ":(glob)shared",
+    "docs/[g]uide.md",
+    " shared",
+    "",
+    1,
+  ])
+    assert.throws(() => key([invalid]), /Invalid independent files/, JSON.stringify(invalid));
+  assert.throws(() => key("shared"), /Invalid independent files/);
+  assert.throws(() => key(["shared", "shared"]), /Invalid independent files/);
+  const nested = { cwd, env: {}, args, runtime: () => 1, independent: ["docs"], independentFiles: ["docs/guide.md"] };
+  assert.throws(() => pushKey(nested), /Invalid independent files/);
 });
 
 test("parallel retries retain a passing sibling and invalidate failures and changed inputs", async (t) => {

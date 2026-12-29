@@ -17,6 +17,9 @@ const estimated = (estimate, check) => {
   }
 };
 
+// Replace control, format (including bidirectional) and line separator characters.
+const printable = (label) => label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
+
 const OPTIONS = new Set(["estimate", "name", "resources", "needs"]);
 
 // Resources and prerequisites decide correctness, so unlike estimates they fail closed: any
@@ -121,7 +124,9 @@ export async function parallelChecks(checks, run, jobs = Math.min(2, availablePa
         const failed = prerequisites[index].find((other) => state[other] === "failed" || state[other] === "blocked");
         if (failed === undefined) continue;
         state[index] = "blocked";
-        process.stderr.write(`Skipping ${labels[index]}: prerequisite ${labels[failed]} did not pass\n`);
+        process.stderr.write(
+          `Skipping ${printable(labels[index])}: prerequisite ${printable(labels[failed])} did not pass\n`,
+        );
       }
       // Scan in priority order so a check waiting for a device never delays an unrelated one.
       for (const index of order) {
@@ -154,6 +159,14 @@ export async function parallelChecks(checks, run, jobs = Math.min(2, availablePa
     };
     pump();
   });
+  // Named groups end with one line naming every failed check, so a failure stays visible
+  // after long sibling output. Blocked checks already printed their own line.
+  if (options.name) {
+    const failed = labels.flatMap((label, index) =>
+      state[index] === "failed" ? [`${printable(label)} (exit ${results[index]})`] : [],
+    );
+    if (failed.length) process.stderr.write(`Failed parallel checks: ${failed.join(", ")}\n`);
+  }
   const failure = results.find((status) => status !== undefined && status !== 0);
   // A skipped check always has a failed ancestor; fail closed if that ever stops holding.
   return failure ?? (state.every((value) => value === "passed") ? 0 : 1);
@@ -184,22 +197,48 @@ function pushScope(cwd, env, head, record) {
 }
 
 // Include every tracked path by default, including new files, modes, shared scripts and pins.
-// Only explicitly independent directories can be omitted by a source-only check.
-function inputs(cwd, head, independent) {
-  if (!independent.length) return head;
+// Only explicitly independent directories and exact files can be omitted by a source-only check.
+function inputs(cwd, head, independent, independentFiles) {
+  if (!independent.length && !independentFiles.length) return head;
   // A nested working directory must still hash the whole repository with root-relative paths.
   const files = git(cwd, "ls-tree", "--full-tree", "-rz", head).split("\0");
   // Links may point into an omitted tree. Keep the exact revision in that case.
   if (files.some((entry) => entry.startsWith("120000 ") || entry.startsWith("160000 "))) return head;
+  const path = (entry) => entry.slice(entry.indexOf("\t") + 1);
+  // Every listed file must be a tracked regular file, or the key keeps the exact revision.
+  if (independentFiles.length) {
+    const regular = new Set(files.filter((entry) => /^100(?:644|755) blob /.test(entry)).map(path));
+    if (!independentFiles.every((file) => regular.has(file))) return head;
+  }
+  const omitted = new Set(independentFiles);
   return digest(
     files.filter((entry) => {
-      const path = entry.slice(entry.indexOf("\t") + 1);
-      return !independent.some((directory) => path.startsWith(`${directory}/`));
+      const file = path(entry);
+      return !omitted.has(file) && !independent.some((directory) => file.startsWith(`${directory}/`));
     }),
   );
 }
 
-export function pushKey({ cwd, env, args, runtime, record, independent = [] }) {
+// Exact repository-relative paths only: no globs, pathspec magic, escapes, `.` or `..` segments.
+const EXACT_FILE = /^[\w.@+-]+(?:\/[\w.@+-]+)*$/;
+function exactFiles(files, independent) {
+  if (
+    !Array.isArray(files) ||
+    files.some(
+      (file) =>
+        typeof file !== "string" ||
+        !EXACT_FILE.test(file) ||
+        file.split("/").some((part) => part === "." || part === "..") ||
+        independent.some((directory) => file.startsWith(`${directory}/`)),
+    ) ||
+    new Set(files).size !== files.length
+  )
+    throw new Error("Invalid independent files");
+  return [...files];
+}
+
+export function pushKey({ cwd, env, args, runtime, record, independent = [], independentFiles = [] }) {
+  const omittedFiles = exactFiles(independentFiles, independent);
   if (env.QUALITY_HOOK !== "pre-push") return;
   try {
     const head = git(cwd, "rev-parse", "--verify", "HEAD").trim();
@@ -215,7 +254,10 @@ export function pushKey({ cwd, env, args, runtime, record, independent = [] }) {
     // An unknown runtime would collide with every other unknown runtime. Run live instead.
     const version = runtime();
     if (version === undefined || version === null) return;
-    const key = digest([scope, args, version, independent, inputs(cwd, head, independent)]);
+    const parts = [scope, args, version, independent, inputs(cwd, head, independent, omittedFiles)];
+    // Consumers that do not opt in keep their existing key.
+    if (omittedFiles.length) parts.push(omittedFiles);
+    const key = digest(parts);
     if (head === git(cwd, "rev-parse", "HEAD").trim()) return { key, head };
   } catch {
     // An unavailable tool or unreadable checkout must run live.

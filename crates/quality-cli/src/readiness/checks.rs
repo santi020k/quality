@@ -394,7 +394,7 @@ fn same_version(local: &str, ci: &str, compare: VersionMatch) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::evidence::tests::{CREATED, REVISION, evidence};
-    use super::super::policy::tests::policy;
+    use super::super::policy::tests::{optional_policy, policy};
     use super::*;
 
     const PASSING: &str = r#"[{"name":"Rust","status":"success"},{"name":"Site","status":"success"},
@@ -507,6 +507,71 @@ mod tests {
         );
         assert!(!report.ok);
         assert!(self::codes(&report).contains(&FindingCode::JobSkipped));
+    }
+
+    #[test]
+    fn release_doctor_ignores_optional_lanes_but_not_the_aggregates_they_block() {
+        let policy = optional_policy();
+        let check = |jobs: &str| {
+            let source = EvidenceSource::Loaded(Box::new(evidence(jobs)));
+            release_doctor(
+                &policy,
+                &DoctorInput {
+                    jobs_only: true,
+                    revision: REVISION,
+                    now_unix: CREATED + 60,
+                    evidence: &source,
+                    local: None,
+                },
+            )
+        };
+        // Optional jobs that are absent, skipped or failed do not block on their own.
+        let ready = check(
+            r#"[{"name":"Build","status":"success"},{"name":"Lint","status":"failure"},
+                {"name":"Aggregate","status":"success"},{"name":"Bench","status":"skipped"}]"#,
+        );
+        assert!(ready.ok, "{}", ready.render_human());
+        assert!(codes(&ready).contains(&FindingCode::OptionalJobFailed));
+        assert!(
+            ready
+                .render_human()
+                .starts_with("quality release doctor: ready")
+        );
+
+        // A required aggregate that an optional failure skipped is still an error.
+        let blocked = check(
+            r#"[{"name":"Build","status":"success"},{"name":"Lint","status":"failure"},
+                {"name":"Aggregate","status":"skipped"}]"#,
+        );
+        assert!(!blocked.ok);
+        assert_eq!(
+            blocked.findings[0].code,
+            FindingCode::JobBlocked,
+            "{}",
+            blocked.render_human()
+        );
+        assert_eq!(blocked.findings[0].severity, Severity::Error);
+
+        // Stale or mismatched evidence still blocks however optional the failures are.
+        let mut stale = evidence(
+            r#"[{"name":"Build","status":"success"},{"name":"Aggregate","status":"success"}]"#,
+        );
+        stale.revision = "f".repeat(40);
+        let source = EvidenceSource::Loaded(Box::new(stale));
+        let report = release_doctor(
+            &policy,
+            &DoctorInput {
+                jobs_only: true,
+                revision: REVISION,
+                now_unix: CREATED + 25 * 3600,
+                evidence: &source,
+                local: None,
+            },
+        );
+        assert!(!report.ok);
+        let codes = codes(&report);
+        assert!(codes.contains(&FindingCode::RevisionMismatch));
+        assert!(codes.contains(&FindingCode::EvidenceStale));
     }
 
     #[test]

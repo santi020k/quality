@@ -34,7 +34,7 @@ Quality displays these commands without executing them.
 ## Policy example
 
 A single object describes one workflow. Use an array for several workflows with distinct paths.
-`needs` names other required jobs in the same workflow. Use `hosted_only` when a local command
+`needs` names other listed jobs in the same workflow. Use `hosted_only` when a local command
 cannot reproduce a job.
 
 ```json
@@ -47,6 +47,34 @@ cannot reproduce a job.
   "environment": [{ "name": "TZ", "value": "UTC" }]
 }
 ```
+
+### Optional jobs
+
+Each workflow needs at least one required job. All listed jobs are required by default.
+Use `"required": false` to give a conditional lane a local command and include it in
+the dependency graph when a required gate already checks the selected lanes. Quality
+validates the names, dependencies and commands for every job.
+
+```json
+{
+  "schema_version": 1,
+  "workflow": { "name": "CI", "path": ".github/workflows/ci.yml", "event": "pull_request" },
+  "jobs": [
+    { "name": "Tests", "rerun": ["pnpm", "test"] },
+    { "name": "Experimental", "rerun": ["pnpm", "test:experimental"], "required": false },
+    { "name": "Gate", "needs": ["Tests", "Experimental"], "hosted_only": true }
+  ]
+}
+```
+
+If the experimental lane fails, `ci diagnose` shows its reproduction command and reports
+an `optional-job-failed` warning. Missing and skipped optional lanes need no action.
+The required gate still needs an explicit success. A failed or skipped gate that depends on
+the failed lane produces a `job-blocked` error, with the lane as the root cause.
+
+`quality ci readiness` generates required jobs only. Add optional jobs by hand after generation.
+
+### Tool and environment parity
 
 Use `major`, `minor` or `exact` for version comparison. Quality probes Node, pnpm, npm, Rust,
 Cargo, Swift, Xcode, Java, Git, Go and Python 3 by name (`node`, `pnpm`, `npm`, `rustc`, `cargo`,
@@ -84,7 +112,8 @@ is unavailable. Without evidence or a PR number it also checks local pins and re
 workflows. Diagnostics can inspect historical evidence without certifying its freshness.
 
 A required job needs an explicit success. Missing, skipped, pending, failed or cancelled jobs
-cannot certify a candidate. Investigate upstream failures first. A dependency relationship is
+cannot certify a candidate. Optional jobs are reported as described in
+[Optional jobs](#optional-jobs). Investigate upstream failures first. A dependency relationship is
 a reason to check the earlier job, not proof that it caused every downstream failure.
 
 The JSON summary contains `schema_version`, `ok` and `workflows` keyed by workflow path.
