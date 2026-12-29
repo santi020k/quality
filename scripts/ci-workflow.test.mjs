@@ -1172,3 +1172,19 @@ for (const config of [ciConfig, platformConfig]) {
     assert.match(Object.values(moved.reasons).join("\n"), /against the same base/);
   });
 }
+
+test("the planner skips the unused store and browser cache hits still install Chromium", () => {
+  const { plan: planner, site } = parse(ciWorkflow).jobs;
+  const setup = planner.steps.find((entry) => entry.uses === "./actions/setup-pnpm");
+  assert.equal(setup.with.install, "false");
+  assert.equal(setup.with.cache, "false");
+  const index = site.steps.findIndex((entry) => entry.name === "Cache Chromium");
+  assert.ok(index >= 0);
+  const cache = site.steps[index];
+  assert.match(cache.with.key, /runner.os.*runner.arch.*pnpm-lock\.yaml/u);
+  assert.equal(cache.with.path, "~/.cache/ms-playwright");
+  const install = site.steps[index + 1];
+  assert.equal(cache.if, install.if);
+  assert.equal(install.if, "contains(fromJSON(needs.plan.outputs.nodes).site, 'site-browser')");
+  assert.match(install.run, /playwright install --with-deps chromium/u);
+});

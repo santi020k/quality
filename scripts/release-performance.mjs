@@ -40,7 +40,19 @@ function jobTime(jobs, name) {
 
 const GOAL = 8 * 60;
 
-function measure(release, site, jobs) {
+// Count overlapping jobs separately. A cancelled job with a runner still consumed time.
+function runnerSeconds(jobs) {
+  let total = 0;
+  for (const job of jobs) {
+    if (job.conclusion === "skipped") continue;
+    const elapsed = seconds(job.started_at, job.completed_at);
+    if (elapsed === null || !job.runner_id) return null;
+    total += elapsed;
+  }
+  return total;
+}
+
+function measure(release, site, jobs, earlier) {
   const published = step(jobs, "Publish to npm", "Publish the packages that npm does not have");
   const installed = step(jobs, "Install the published npm package", "Install @santi020k/quality from npm");
   const deployed = step(jobs, "Deploy site", "Deploy to Cloudflare Workers")?.conclusion === "success";
@@ -49,6 +61,8 @@ function measure(release, site, jobs) {
     complete,
     fullRelease: release.conclusion === "success" && release.run_attempt === 1 && installed?.conclusion === "success",
     times: {
+      "Runner time (all attempts)": earlier === null ? null : runnerSeconds([...earlier, ...jobs]),
+      "Runner time (prior attempts)": earlier === null ? null : runnerSeconds(earlier),
       Release: seconds(release.run_started_at, release.updated_at),
       Deployment: deployed ? seconds(site.run_started_at, site.updated_at) : null,
       "End to end": complete ? seconds(release.run_started_at, site.updated_at) : null,
@@ -109,6 +123,8 @@ function format(release, site, current, history) {
   );
   lines.push(
     "",
+    "Runner time sums overlapping jobs across release and deployment attempts, including failures. It excludes queue time and is not billed usage. Missing data shows as —.",
+    "",
     "npm wait includes scheduling, registry propagation, retries and installation.",
     "",
     "### Slowest jobs",
@@ -131,13 +147,39 @@ export async function report(site, api) {
   const match = source(site);
   if (!match) throw new Error("Missing triggering release identity.");
   const release = await api(`runs/${match[1]}/attempts/${match[2]}`);
-  const jobs = async (run) => {
-    const data = await api(`runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
-    return data.jobs;
+  const jobs = async (run, attempt = run.run_attempt) => {
+    const path = `runs/${run.id}/attempts/${attempt}/jobs?per_page=100`;
+    const data = await api(path);
+    const entries = [...data.jobs];
+    const pages = Math.ceil(data.total_count / 100);
+    if (pages > 10) throw new Error("Too many job pages");
+    const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, index) => api(`${path}&page=${index + 2}`)));
+    for (const next of rest) {
+      if (next.total_count !== data.total_count || !next.jobs.length) throw new Error("Inconsistent job listing");
+      entries.push(...next.jobs);
+    }
+    if (entries.length !== data.total_count || new Set(entries.map((job) => job.id)).size !== entries.length) {
+      throw new Error("Incomplete job listing");
+    }
+    return entries;
   };
+  async function priorAttempts(runs) {
+    try {
+      if (runs.some(({ run_attempt: count }) => !Number.isSafeInteger(count) || count < 1 || count > 10)) return null;
+      const collect = async (run, attempt = 1) => {
+        if (attempt === run.run_attempt) return [];
+        const batch = await jobs(run, attempt);
+        return batch.concat(await collect(run, attempt + 1));
+      };
+      return (await Promise.all(runs.map((run) => collect(run)))).flat();
+    } catch {
+      // Older attempts can expire. Keep the current stage timings.
+      return null;
+    }
+  }
   async function sample(run, deployment) {
     const [first, second] = await Promise.all([jobs(run), jobs(deployment)]);
-    return measure(run, deployment, [...first, ...second]);
+    return measure(run, deployment, [...first, ...second], await priorAttempts([run, deployment]));
   }
   const current = await sample(release, site);
   const list = async (file, filter = "") => {

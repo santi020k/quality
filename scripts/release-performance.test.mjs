@@ -99,7 +99,16 @@ function fixture(current, history = [], deployed = true) {
   }
   return (path) => {
     assert.ok(responses.has(path), path);
-    return Promise.resolve(responses.get(path));
+    const response = responses.get(path);
+    if (!response.jobs) return Promise.resolve(response);
+    const jobs = response.jobs.map((job, index) => ({
+      id: index + 1,
+      runner_id: 1,
+      started_at: time(0),
+      completed_at: time(1),
+      ...job,
+    }));
+    return Promise.resolve({ jobs, total_count: jobs.length });
   };
 }
 
@@ -185,4 +194,27 @@ test("the read-only report runs after deployment and uses the triggering release
   assert.match(metrics, /workflows: \[Deploy Site\]\s+types: \[completed\]/);
   assert.match(metrics, /actions: read/);
   assert.doesNotMatch(metrics, /: write|secrets\.|download-artifact/);
+});
+
+test("runner totals include earlier failed attempts, pagination and concurrent jobs", async () => {
+  const current = pair(10, 90, 2);
+  const api = fixture(current);
+  const previous = "runs/10/attempts/1/jobs?per_page=100";
+  const summary = await report(current.site, (path) => {
+    if (!path.startsWith(previous)) return api(path);
+    const page = path === previous ? 1 : 2;
+    const jobs =
+      page === 1
+        ? Array.from({ length: 100 }, (_, id) => ({ id, runner_id: 1, ...build("test", 1, "failure") }))
+        : [
+            { id: 100, runner_id: 2, ...build("cancelled", 20, "cancelled") },
+            { id: 101, conclusion: "skipped" },
+          ];
+    return Promise.resolve({ jobs, total_count: 102 });
+  });
+  assert.ok(summary.includes("| Runner time (prior attempts) | 2m 0s |"));
+  assert.ok(summary.includes("| Runner time (all attempts) | 2m 57s |"));
+  const missing = await report(current.site, api);
+  assert.ok(missing.includes("| Runner time (all attempts) | — |"));
+  assert.ok(missing.includes("| Release | 1m 30s |"));
 });
