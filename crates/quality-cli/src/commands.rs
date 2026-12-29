@@ -104,6 +104,10 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
         Command::Hooks { command } => {
             let config = workflow::hooks(root)?;
             match command {
+                HooksCommand::ParallelHelper => {
+                    print!("{}", include_str!("../templates/parallel-hooks.mjs"));
+                    Ok(true)
+                }
                 HooksCommand::Install => passed(hooks::install(root, &config)),
                 HooksCommand::Status {
                     format: cli::CiOutputFormat::Json,

@@ -3,6 +3,19 @@ use std::fs;
 use crate::support::{git, initialize_git, isolated_command, quality};
 
 #[test]
+fn exports_parallel_hook_helper() {
+    let temp = tempfile::tempdir().unwrap();
+    initialize_git(temp.path());
+    fs::write(temp.path().join("quality.yml"), "version: 1\n").unwrap();
+    let output = quality(temp.path(), &["hooks", "parallel-helper"]);
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        include_bytes!("../../templates/parallel-hooks.mjs")
+    );
+}
+
+#[test]
 fn push_hook_replays_real_ref_updates_and_only_exports_a_verified_range() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("work");

@@ -1,0 +1,120 @@
+// Quality pre-push helper. Keep this file self-contained for pinned CLI consumers.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { join } from "node:path";
+
+const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+// Groups are barriers. Each member owns its outputs and may finish even if a peer fails.
+export async function parallelChecks(checks, run, jobs = Math.min(2, availableParallelism())) {
+  if (!checks.length || !Number.isSafeInteger(jobs) || jobs < 1) throw new Error("Invalid parallel check group");
+  let next = 0;
+  const results = [];
+  const worker = async () => {
+    if (next < checks.length) {
+      const index = next++;
+      try {
+        const status = await Promise.resolve().then(() => run(checks[index]));
+        results[index] = Number.isInteger(status) && status >= 0 && status < 256 ? status : 1;
+      } catch (error) {
+        process.stderr.write(`${String(error)}\n`);
+        results[index] = 1;
+      }
+      return worker();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(jobs, checks.length) }, worker));
+  return results.find((status) => status !== 0) ?? 0;
+}
+
+const git = (cwd, ...args) =>
+  execFileSync("git", args, {
+    cwd,
+    stdio: ["ignore", "pipe", "ignore"],
+    encoding: "latin1",
+    maxBuffer: 32 * 1024 * 1024,
+  });
+
+// A new branch has no usable comparison base. Never export a synthetic range to affected checks.
+function pushScope(cwd, env, head, record) {
+  if (env.QUALITY_PUSH_BASE || env.QUALITY_PUSH_HEAD) {
+    if (env.QUALITY_PUSH_BASE && env.QUALITY_PUSH_HEAD === head) return ["update", env.QUALITY_PUSH_BASE];
+    return;
+  }
+  const fields = record?.split(" ");
+  if (fields?.length !== 4) return;
+  const [local, tip, remote, base] = fields;
+  if (tip !== head || base !== `${"0".repeat(head.length)}\n` || !remote.startsWith("refs/heads/")) return;
+  if (local !== "HEAD" && !local.startsWith("refs/heads/")) return;
+  git(cwd, "check-ref-format", remote);
+  if (local !== "HEAD" && git(cwd, "symbolic-ref", "HEAD").trim() !== local) return;
+  return ["create", local, remote];
+}
+
+// Include every tracked path by default, including new files, modes, shared scripts and pins.
+// Only explicitly independent directories can be omitted by a source-only check.
+function inputs(cwd, head, independent) {
+  if (!independent.length) return head;
+  const files = git(cwd, "ls-tree", "-rz", head).split("\0");
+  // Links may point into an omitted tree. Keep the exact revision in that case.
+  if (files.some((entry) => entry.startsWith("120000 ") || entry.startsWith("160000 "))) return head;
+  return digest(
+    files.filter((entry) => {
+      const path = entry.slice(entry.indexOf("\t") + 1);
+      return !independent.some((directory) => path.startsWith(`${directory}/`));
+    }),
+  );
+}
+
+export function pushKey({ cwd, env, args, runtime, record, independent = [] }) {
+  if (env.QUALITY_HOOK !== "pre-push") return;
+  try {
+    const head = git(cwd, "rev-parse", "--verify", "HEAD").trim();
+    const scope = pushScope(cwd, env, head, record);
+    if (!scope || git(cwd, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")) return;
+    if (
+      git(cwd, "ls-files", "-v", "-z")
+        .split("\0")
+        .some((entry) => entry && !entry.startsWith("H "))
+    )
+      return;
+    const key = digest([scope, args, runtime(), independent, inputs(cwd, head, independent)]);
+    if (head === git(cwd, "rev-parse", "HEAD").trim()) return { key, head };
+  } catch {
+    // An unavailable tool or unreadable checkout must run live.
+  }
+}
+
+export function cachedCheck({ directory, args, identity, maxAge }, run) {
+  const file = join(directory, digest(args));
+  const before = identity();
+  if (before) {
+    try {
+      const [saved, time] = readFileSync(file, "utf8").split(" ");
+      const age = Date.now() - Number(time);
+      if (saved === before.key && age >= 0 && age < maxAge) {
+        process.stdout.write(`Reusing passed ${args.join(" ")}\n`);
+        return 0;
+      }
+    } catch {
+      // No readable previous pass.
+    }
+  }
+  rmSync(file, { force: true });
+  const save = (status) => {
+    if (status === 0 && before) {
+      const after = identity();
+      if (after?.key === before.key && after.head === before.head) {
+        mkdirSync(directory, { recursive: true });
+        const temporary = `${file}.${process.pid}.tmp`;
+        writeFileSync(temporary, `${before.key} ${Date.now()}`);
+        renameSync(temporary, file);
+      }
+    }
+    return status;
+  };
+  const result = run();
+  return result instanceof Promise ? result.then(save) : save(result);
+}
