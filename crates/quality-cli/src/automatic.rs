@@ -95,12 +95,8 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
     if config::declares_dependency(&manifest, "typescript")
         && project.root.join("tsconfig.json").is_file()
         && !config::declares_dependency(&manifest, "astro")
-        && !config.tasks.contains_key("typecheck")
         && usable_script(&scripts, KINDS[0].2, "typecheck").is_none()
-        && !config
-            .tasks
-            .values()
-            .any(|task| command_line(task).contains("tsc"))
+        && !typescript_covered(config, &scripts)
     {
         let args = config::local_binary_prefix(manager)
             .iter()
@@ -293,6 +289,31 @@ fn insert(
     }
     config.tasks.insert(id.clone(), task);
     added.push(id);
+}
+
+/// Match whole-project compiler commands using the same directory and enabled
+/// checks as other tasks. A task name alone says nothing about its scope.
+fn typescript_covered(config: &Config, scripts: &Scripts) -> bool {
+    ["tsc", "vue-tsc", "npx", "npm", "pnpm", "yarn", "bun"]
+        .into_iter()
+        .any(|command| {
+            let mut args = match command {
+                "tsc" | "vue-tsc" => vec![],
+                "npx" => vec!["tsc"],
+                manager => {
+                    let mut args = config::local_binary_prefix(manager).to_vec();
+                    args.push("tsc");
+                    args
+                }
+            };
+            args.push("--noEmit");
+            let task = TaskConfig {
+                command: command.into(),
+                args: args.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            };
+            covered(config, scripts, &task)
+        })
 }
 
 fn covered(config: &Config, scripts: &Scripts, task: &TaskConfig) -> bool {
@@ -655,12 +676,12 @@ fn selects_other_packages(step: &str) -> bool {
 /// rejects the whole command; safety checks still follow all of its steps.
 fn has_conditional_execution(command: &str) -> bool {
     let sequenced = command.replace("&&", "");
-    sequenced.contains(['|', ';', '\n', '&', '!', '`'])
+    steps(command).any(|step| tokens(step).next() == Some("exec"))
+        || sequenced.contains(['|', ';', '\n', '&', '!', '`'])
         || tokens(command).any(|token| {
             matches!(
                 token,
                 "exit"
-                    | "exec"
                     | "return"
                     | "if"
                     | "then"
@@ -1002,6 +1023,83 @@ mod tests {
         assert_eq!(test.args, ["run", "test"]);
         assert_eq!(test.env.get("CI").map(String::as_str), Some("true"));
         assert!(test.inputs.is_empty() && test.extensions.is_empty());
+    }
+
+    fn typescript_with(tasks: &[(&str, TaskConfig)]) -> (Vec<String>, Config) {
+        let directory = repository(&[
+            (
+                "package.json",
+                r#"{"devDependencies": {"typescript": "6.0.0"}, "scripts": {"verify": "tsc --noEmit && vitest"}}"#,
+            ),
+            ("tsconfig.json", "{}"),
+            ("pnpm-lock.yaml", ""),
+        ]);
+        let mut config = Config::default();
+        for (id, task) in tasks {
+            config.tasks.insert((*id).to_owned(), task.clone());
+        }
+        let added = discover(&Project::discover(directory.path()).unwrap(), &mut config);
+        (added, config)
+    }
+
+    fn command(command: &str, args: &[&str]) -> TaskConfig {
+        task(command, args, None)
+    }
+
+    #[test]
+    fn infers_typescript_unless_an_active_root_task_covers_it() {
+        let disabled = TaskConfig {
+            enabled: false,
+            ..command("tsc", &["--noEmit"])
+        };
+        let elsewhere = TaskConfig {
+            working_directory: Some(PathBuf::from("packages/app")),
+            ..command("pnpm", &["exec", "tsc", "--noEmit"])
+        };
+        let old_typecheck = TaskConfig {
+            enabled: false,
+            ..command("pnpm", &["exec", "tsc", "--noEmit"])
+        };
+        for tasks in [
+            vec![("old-types", disabled)],
+            vec![("app-types", elsewhere)],
+            vec![("tsconfig", command("node", &["scripts/check-tsconfig.js"]))],
+            vec![("typecheck", old_typecheck)],
+            vec![("typecheck", command("node", &["other.js"]))],
+        ] {
+            let (added, config) = typescript_with(&tasks);
+            assert!(added.contains(&"auto-typecheck".to_owned()), "{tasks:?}");
+            assert_eq!(
+                config.tasks["auto-typecheck"].args,
+                ["exec", "tsc", "--noEmit"]
+            );
+        }
+        for tasks in [
+            vec![("types", command("tsc", &["--noEmit"]))],
+            vec![("types", command("pnpm", &["exec", "tsc", "--noEmit"]))],
+            vec![("types", command("node_modules/.bin/tsc", &["--noEmit"]))],
+            vec![("types", command("npx", &["tsc", "--noEmit"]))],
+            vec![(
+                "types",
+                command("npm", &["exec", "--no", "--", "tsc", "--noEmit"]),
+            )],
+            vec![("verify", command("pnpm", &["run", "verify"]))],
+            vec![("typecheck", command("vue-tsc", &["--noEmit"]))],
+        ] {
+            let (added, _) = typescript_with(&tasks);
+            assert!(!added.contains(&"auto-typecheck".to_owned()), "{tasks:?}");
+        }
+        let override_task = TaskConfig {
+            enabled: false,
+            ..command(
+                "pnpm",
+                &["exec", "tsc", "--noEmit", "-p", "tsconfig.app.json"],
+            )
+        };
+        let (added, config) = typescript_with(&[("auto-typecheck", override_task.clone())]);
+        assert!(!added.contains(&"auto-typecheck".to_owned()));
+        assert!(!config.tasks["auto-typecheck"].enabled);
+        assert_eq!(config.tasks["auto-typecheck"].args, override_task.args);
     }
 
     #[test]
