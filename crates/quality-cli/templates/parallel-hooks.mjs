@@ -7,26 +7,156 @@ import { join } from "node:path";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-// Groups are barriers. Each member owns its outputs and may finish even if a peer fails.
-export async function parallelChecks(checks, run, jobs = Math.min(2, availableParallelism())) {
-  if (!checks.length || !Number.isSafeInteger(jobs) || jobs < 1) throw new Error("Invalid parallel check group");
-  let next = 0;
-  const results = [];
-  const worker = async () => {
-    if (next < checks.length) {
-      const index = next++;
-      try {
-        const status = await Promise.resolve().then(() => run(checks[index]));
-        results[index] = Number.isInteger(status) && status >= 0 && status < 256 ? status : 1;
-      } catch (error) {
-        process.stderr.write(`${String(error)}\n`);
-        results[index] = 1;
-      }
-      return worker();
+// An estimate only orders work. A missing, invalid or failing estimate counts as zero.
+const estimated = (estimate, check) => {
+  try {
+    const value = estimate(check);
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const OPTIONS = new Set(["estimate", "name", "resources", "needs"]);
+
+// Resources and prerequisites decide correctness, so unlike estimates they fail closed: any
+// invalid value rejects the whole group before a single check starts.
+const listed = (select, check, index, kind) => {
+  let value;
+  try {
+    value = select(check);
+  } catch (error) {
+    throw new Error(`Invalid parallel check ${kind} for check ${index}: ${String(error)}`, { cause: error });
+  }
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || !item.trim()))
+    throw new Error(`Invalid parallel check ${kind} for check ${index}`);
+  if (new Set(value).size !== value.length) throw new Error(`Duplicate parallel check ${kind} for check ${index}`);
+  return [...value];
+};
+
+function plan(checks, { name, resources, needs }) {
+  for (const [kind, value] of [
+    ["name", name],
+    ["resources", resources],
+    ["needs", needs],
+  ])
+    if (value !== undefined && typeof value !== "function") throw new Error(`Invalid parallel check ${kind}`);
+  if (needs && !name) throw new Error("Parallel check prerequisites require a name function");
+  const labels = checks.map((check, index) => {
+    if (!name) return `check ${index}`;
+    let value;
+    try {
+      value = name(check);
+    } catch (error) {
+      throw new Error(`Invalid parallel check name for check ${index}: ${String(error)}`, { cause: error });
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(jobs, checks.length) }, worker));
-  return results.find((status) => status !== 0) ?? 0;
+    if (typeof value !== "string" || !value.trim()) throw new Error(`Invalid parallel check name for check ${index}`);
+    return value;
+  });
+  /** @type {Map<string, number>} */
+  const indexes = new Map();
+  labels.forEach((label, index) => {
+    if (name && indexes.has(label)) throw new Error(`Duplicate parallel check name ${JSON.stringify(label)}`);
+    indexes.set(label, index);
+  });
+  const held = checks.map((check, index) => (resources ? listed(resources, check, index, "resources") : []));
+  const prerequisites = checks.map((check, index) =>
+    (needs ? listed(needs, check, index, "needs") : []).map((label) => {
+      const prerequisite = indexes.get(label);
+      if (typeof prerequisite !== "number")
+        throw new Error(`Unknown parallel check prerequisite ${JSON.stringify(label)} for ${labels[index]}`);
+      if (prerequisite === index) throw new Error(`Parallel check ${JSON.stringify(label)} requires itself`);
+      return Number(prerequisite);
+    }),
+  );
+  // Kahn's algorithm: anything left unvisited lies on a cycle and could never start.
+  const waiting = prerequisites.map((list) => list.length);
+  const ready = waiting.flatMap((count, index) => (count ? [] : [index]));
+  const children = checks.map(() => []);
+  prerequisites.forEach((list, index) => {
+    for (const parent of list) children[parent].push(index);
+  });
+  for (const parent of ready) {
+    for (const child of children[parent]) if (!--waiting[child]) ready.push(child);
+  }
+  if (ready.length !== checks.length) {
+    const cycle = labels.filter((_, index) => waiting[index]).map((label) => JSON.stringify(label));
+    throw new Error(`Parallel check prerequisites form a cycle: ${cycle.join(", ")}`);
+  }
+  return { labels, held, prerequisites, sequenced: ready };
+}
+
+// Groups are barriers. Each member owns its outputs and may finish even if a peer fails.
+// `estimate` optionally starts the longest checks first. Ties keep declaration order and the
+// returned failure is always the first one in declaration order.
+// `resources` names exclusive devices such as a simulator; checks sharing one never overlap.
+// `needs` lists the `name`s a check waits for. A check whose prerequisite fails is skipped,
+// while every check that does not depend on the failure still runs.
+export async function parallelChecks(checks, run, jobs = Math.min(2, availableParallelism()), options = {}) {
+  if (!Array.isArray(checks) || !checks.length || !Number.isSafeInteger(jobs) || jobs < 1)
+    throw new Error("Invalid parallel check group");
+  if (typeof run !== "function") throw new Error("Invalid parallel check runner");
+  if (!options || typeof options !== "object" || Array.isArray(options))
+    throw new Error("Invalid parallel check options");
+  const unknown = Object.keys(options).filter((key) => !OPTIONS.has(key));
+  if (unknown.length) throw new Error(`Unknown parallel check option ${unknown.join(", ")}`);
+  const { estimate } = options;
+  if (estimate !== undefined && typeof estimate !== "function") throw new Error("Invalid parallel check estimate");
+  const { labels, held, prerequisites, sequenced } = plan(checks, options);
+  const order = checks.map((_, index) => index);
+  if (estimate) {
+    const costs = checks.map((check) => estimated(estimate, check));
+    order.sort((left, right) => costs[right] - costs[left] || left - right);
+  }
+  // pending -> running -> passed | failed, or pending -> blocked when a prerequisite did not pass.
+  const state = checks.map(() => "pending");
+  const results = [];
+  const busy = new Set();
+  let active = 0;
+  await new Promise((resolve, reject) => {
+    const pump = () => {
+      for (const index of sequenced) {
+        if (state[index] !== "pending") continue;
+        const failed = prerequisites[index].find((other) => state[other] === "failed" || state[other] === "blocked");
+        if (failed === undefined) continue;
+        state[index] = "blocked";
+        process.stderr.write(`Skipping ${labels[index]}: prerequisite ${labels[failed]} did not pass\n`);
+      }
+      // Scan in priority order so a check waiting for a device never delays an unrelated one.
+      for (const index of order) {
+        if (active >= jobs) break;
+        if (state[index] !== "pending") continue;
+        if (!prerequisites[index].every((other) => state[other] === "passed")) continue;
+        if (held[index].some((resource) => busy.has(resource))) continue;
+        state[index] = "running";
+        active++;
+        for (const resource of held[index]) busy.add(resource);
+        Promise.resolve()
+          .then(() => run(checks[index]))
+          .then(
+            (status) => (Number.isInteger(status) && status >= 0 && status < 256 ? status : 1),
+            (error) => {
+              process.stderr.write(`${String(error)}\n`);
+              return 1;
+            },
+          )
+          .then((status) => {
+            results[index] = status;
+            state[index] = status === 0 ? "passed" : "failed";
+            for (const resource of held[index]) busy.delete(resource);
+            active--;
+            pump();
+          })
+          .catch(reject);
+      }
+      if (!active) resolve();
+    };
+    pump();
+  });
+  const failure = results.find((status) => status !== undefined && status !== 0);
+  // A skipped check always has a failed ancestor; fail closed if that ever stops holding.
+  return failure ?? (state.every((value) => value === "passed") ? 0 : 1);
 }
 
 const git = (cwd, ...args) =>
@@ -103,9 +233,23 @@ function readIdentity(identity) {
   }
 }
 
-export function cachedCheck({ directory, args, identity, maxAge }, run) {
+// Re-read every dependency before saving. A missing or mixed revision disables reuse.
+function combinedIdentity(identity, dependencies) {
+  const own = readIdentity(identity);
+  if (!own || !Array.isArray(dependencies)) return;
+  if (!dependencies.length) return own;
+  const keys = [own.key];
+  for (const dependency of dependencies) {
+    const evidence = readIdentity(dependency);
+    if (!evidence || evidence.head !== own.head) return;
+    keys.push(evidence.key);
+  }
+  return { head: own.head, key: digest(keys) };
+}
+
+export function cachedCheck({ directory, args, identity, maxAge, dependencies = [] }, run) {
   const file = join(directory, digest(args));
-  const before = readIdentity(identity);
+  const before = combinedIdentity(identity, dependencies);
   if (before) {
     try {
       // Accept only the exact `<key> <decimal milliseconds>` record this helper writes.
@@ -127,7 +271,7 @@ export function cachedCheck({ directory, args, identity, maxAge }, run) {
   }
   const save = (status) => {
     if (status === 0 && before) {
-      const after = readIdentity(identity);
+      const after = combinedIdentity(identity, dependencies);
       if (after?.key === before.key && after.head === before.head) {
         const temporary = `${file}.${process.pid}.tmp`;
         try {
@@ -148,4 +292,60 @@ export function cachedCheck({ directory, args, identity, maxAge }, run) {
   };
   const result = run();
   return result instanceof Promise ? result.then(save) : save(result);
+}
+
+// Opt in only for HTTPS pushes authenticated by the same GitHub CLI account.
+// This read-only probe is never evidence that any validation step has passed.
+export function checkGitHubPush({ repository, workflows }, execute = execFileSync) {
+  if (
+    typeof repository !== "string" ||
+    !/^[\w-]+\/[\w.-]+$/u.test(repository) ||
+    [".", ".."].includes(repository.split("/")[1]) ||
+    typeof workflows !== "boolean"
+  ) {
+    throw new Error("Expected a GitHub owner/repository and an explicit workflows flag");
+  }
+  let response;
+  try {
+    response = execute(
+      "gh",
+      [
+        "api",
+        "--hostname",
+        "github.com",
+        "--include",
+        `repos/${repository}`,
+        "--jq",
+        "[.full_name,.permissions.push] | @tsv",
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15000,
+        stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+      },
+    );
+  } catch {
+    // A subprocess error can contain captured headers. Never propagate it.
+    response = "";
+  }
+  if (!response) {
+    throw new Error("Could not verify GitHub push access. Check gh auth status for github.com.");
+  }
+  const lines = response.trimEnd().split(/\r?\n/u);
+  if (lines.pop()?.toLowerCase() !== `${repository.toLowerCase()}\ttrue`) {
+    throw new Error(`GitHub did not confirm push access to ${repository}`);
+  }
+  if (workflows) {
+    const scopes = lines.filter((line) => /^x-oauth-scopes:/iu.test(line));
+    if (
+      scopes.length !== 1 ||
+      !scopes[0]
+        .split(":")[1]
+        .split(",")
+        .some((scope) => scope.trim() === "workflow")
+    ) {
+      throw new Error("GitHub did not confirm the workflow scope for this HTTPS push.");
+    }
+  }
 }

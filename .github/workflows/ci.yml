@@ -50,6 +50,7 @@ jobs:
         with:
           node-version: 24
           install: "false"
+          cache: "false"
       # Only job conclusions from the Actions API are trusted. A first run, a manual run, the
       # `ci:full` label or an unreadable API runs every job. A failed job always runs again.
       - name: Find reusable jobs
@@ -124,6 +125,13 @@ jobs:
           restore-keys: |
             turbo-${{ runner.os }}-site-
             turbo-${{ runner.os }}-
+      # Still run the installer to verify the browser and provision system dependencies.
+      - name: Cache Chromium
+        if: contains(fromJSON(needs.plan.outputs.nodes).site, 'site-browser')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install Chromium
         if: contains(fromJSON(needs.plan.outputs.nodes).site, 'site-browser')
         run: pnpm --filter @quality/site exec playwright install --with-deps chromium

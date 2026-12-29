@@ -1,5 +1,6 @@
 // Incremental CI job selection. Standalone: Node 20+, no dependencies.
 // Documentation: https://github.com/santi020k/quality/blob/main/docs/incremental-ci.md
+import { execFileSync } from "node:child_process";
 import { appendFile, readFile } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -705,7 +706,7 @@ function propagateNeeds(config, units, decisions) {
 }
 
 // inputs: implicit shared files (the configuration, the workflow and this script).
-export async function plan({ config, context, api, inputs = [] }) {
+export async function plan({ config, context, api, inputs = [], checkout }) {
   if (context.eventName !== "pull_request") {
     return everyJob(config, `The ${context.eventName || "unknown"} event runs every job.`, true, "full-run");
   }
@@ -713,7 +714,7 @@ export async function plan({ config, context, api, inputs = [] }) {
   const label = config.fullLabels.find((name) => context.labels.includes(name));
   if (label) return everyJob(config, `The ${label} label requests a full run.`, true, "full-run");
   try {
-    return await selectJobs({ config, context, api, inputs });
+    return await selectJobs({ config, context, api, inputs, checkout });
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown error";
     return everyJob(
@@ -765,7 +766,7 @@ function succeeded(jobs, names, headSha) {
   });
 }
 
-async function selectJobs({ config, context, api, inputs }) {
+async function selectJobs({ config, context, api, inputs, checkout }) {
   const { repository, headSha, baseSha, headRef, headRepo, number, runId } = context;
   if (!/^[\w.-]+\/[\w.-]+$/u.test(repository) || !/^[\w.-]+\/[\w.-]+$/u.test(headRepo ?? "")) {
     throw new Error("the repository context is incomplete");
@@ -859,7 +860,7 @@ async function selectJobs({ config, context, api, inputs }) {
   await Promise.all(
     Array.from(baselines, async ([key, baseline]) => {
       const unit = byKey.get(key);
-      const comparison = comparisons.get(baseline.sha) ?? changedFiles(api, prefix, baseline.sha, headSha);
+      const comparison = comparisons.get(baseline.sha) ?? changedFiles(api, prefix, baseline.sha, headSha, checkout);
       comparisons.set(baseline.sha, comparison);
       const change = await comparison;
       const short = baseline.sha.slice(0, 7);
@@ -1040,7 +1041,47 @@ function fileNames(comparison) {
   });
 }
 
-async function changedFiles(api, prefix, previous, headSha) {
+// GitHub stops at 300 files. Compare the exact commit trees, never the checkout or
+// the synthetic PR merge. Disabling rename detection includes both ends as separate paths.
+function completeComparison(checkout, previous, headSha, reported) {
+  if (!checkout) return;
+  try {
+    const bytes = execFileSync(
+      "git",
+      [
+        "--no-replace-objects",
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-commit-id",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-relative",
+        "--ignore-submodules=none",
+        previous,
+        headSha,
+        "--",
+      ],
+      {
+        cwd: checkout,
+        env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+        stdio: ["ignore", "pipe", "ignore"],
+        maxBuffer: 8 * 1024 * 1024,
+        timeout: 10000,
+      },
+    );
+    const paths = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes).split("\0");
+    if (paths.pop() !== "" || paths.some((path) => !path || /[\r\n]/u.test(path))) return;
+    const names = new Set(paths);
+    if (reported.every((path) => names.has(path))) return paths;
+  } catch {
+    // Shallow checkouts, missing trees and unreadable paths cannot prove reuse.
+  }
+}
+
+async function changedFiles(api, prefix, previous, headSha, checkout) {
   const head = await api(`${prefix}/compare/${previous}...${headSha}`);
   if (head === null) return { reason: `Cannot compare ${previous.slice(0, 7)} with the head.` };
   if (head?.status !== "ahead" && head?.status !== "identical") {
@@ -1048,6 +1089,8 @@ async function changedFiles(api, prefix, previous, headSha) {
   }
   if (!Array.isArray(head.files)) throw new Error("a commit comparison is unreadable");
   if (head.files.length >= compareFileLimit) {
+    const files = completeComparison(checkout, previous, headSha, fileNames(head));
+    if (files) return { files };
     return { reason: `Too many files changed since ${previous.slice(0, 7)} to compare.` };
   }
   return { files: fileNames(head) };
@@ -1222,7 +1265,7 @@ async function main(argv, env) {
     if (!token) throw new Error("no GitHub token");
     return githubApi(path, { token, baseUrl: env.GITHUB_API_URL || undefined });
   };
-  const result = await plan({ config, context, api, inputs });
+  const result = await plan({ config, context, api, inputs, checkout: process.cwd() });
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `${outputLines(result).join("\n")}\n`);
   const summary = summaryMarkdown(result);
   if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, summary);

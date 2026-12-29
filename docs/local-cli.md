@@ -166,6 +166,53 @@ to set the limit. Keep producers in earlier steps and separate jobs that use
 the same devices, ports or build outputs. A failure drains the group and
 blocks later steps.
 
+To shorten the group's wall time, pass `{estimate}` as the fourth argument, for
+example `parallelChecks(checks, run, 2, {estimate: (check) => check.seconds})`.
+Checks then start longest estimate first. Ties, and estimates that are missing,
+invalid or throw, keep declaration order. Every check still runs, the worker
+limit is unchanged and the returned exit code is still the first failure in
+declaration order.
+
+### Shared devices and prerequisites
+
+The fourth argument also accepts three per-check functions:
+
+- `name(check)` returns a unique, non-empty string for each check.
+- `resources(check)` returns names of exclusive resources, such as
+  `"ios-simulator"` or `"android-emulator"`. Two checks that share a name never
+  run at the same time. Other checks keep filling the free workers.
+- `needs(check)` returns the `name`s that must pass before the check starts.
+  It requires `name`.
+
+`resources` and `needs` may return `undefined` for none.
+
+```js
+const checks = [
+  { name: "build", args: ["build"] },
+  { name: "unit", args: ["test"], needs: ["build"] },
+  { name: "ios", args: ["test:ios"], resources: ["ios-simulator"], needs: ["build"] },
+  { name: "ios-snapshots", args: ["test:snapshots"], resources: ["ios-simulator"] },
+  { name: "android", args: ["test:android"], resources: ["android-emulator"] },
+];
+process.exitCode = await parallelChecks(checks, runCheck, 3, {
+  name: (check) => check.name,
+  resources: (check) => check.resources,
+  needs: (check) => check.needs,
+});
+```
+
+When a prerequisite fails, every check that depends on it, directly or
+indirectly, is skipped with a `Skipping …` line on stderr. Every check that does
+not depend on the failure still runs. The group returns the exit code of the
+first check in declaration order that ran and failed, as before. Ready checks
+start in estimate order, or in declaration order without `estimate`.
+
+Validation fails closed. The group rejects before any check starts in these
+cases: an unknown option, a non-function option, `needs` without `name`, or a
+missing, blank or duplicate name. It also rejects non-string or blank entries,
+duplicate entries, a selector that throws, an unknown or self prerequisite, and
+a prerequisite cycle. Estimates stay advisory and never reject.
+
 For checks that produce no required outputs, wrap the command in
 `cachedCheck({directory, args, identity, maxAge}, run)`. Choose a private ignored
 directory, unique command arguments and an expiry in milliseconds. Define
@@ -177,3 +224,39 @@ and settings as `runtime`. Default reuse requires the same revision. Listing
 unrelated repository directories in `independent` permits reuse when only
 those files change. Include all transitive inputs, including scripts and
 fixtures. Keep audits, release decisions and output preparation live.
+
+### Retrying safely with `cachedCheck`
+
+Retry the whole hook, for example by pushing again, rather than calling a
+failed command again inside the same group. A retry reuses only checks that
+passed on the same identity before their expiry. Failed, skipped and changed
+checks run live. Reuse is safe because of these rules:
+
+- Every check gets its own `args`. Shared `args` share one record, so one check's
+  pass could be reused for the other.
+- Put every input that can change the result in `identity`. That includes the
+  device or emulator image and the OS version, through `runtime`.
+- Do not cache a check whose dependents read its outputs, such as a build. A
+  reused pass produces no outputs, and the dependents would run against stale
+  files. Cache the dependents only.
+- Keep the `maxAge` short for checks that rely on external state, such as
+  simulators. Remove the cache directory to force every check to run live.
+- A cached pass counts as passed for `needs`. Only cache a prerequisite whose
+  dependents need its result and not its files.
+
+Pass `dependencies: [buildIdentity, toolchainIdentity]` to `cachedCheck` to
+bind a result to additional input identities. Each function follows the same
+contract as `identity`. Include every transitive dependency. Missing identities,
+different revisions or changed keys prevent reuse. Scheduling with `needs`
+only orders execution and does not infer cache inputs.
+
+### Check GitHub access before expensive checks
+
+For HTTPS pushes using the same GitHub CLI OAuth account as Git, call
+`checkGitHubPush({repository: "owner/project", workflows: true})` from the
+exported helper before starting the group. Use `false` only when the push
+does not change workflows. The helper reads repository permissions with
+`gh api` and throws if it cannot confirm push access or the requested OAuth
+workflow scope. It never changes credentials or pushes. Branch rules and
+server-side checks still apply. Leave this probe out for SSH, GitHub Apps
+and fine-grained tokens whose permissions cannot be verified this way.
