@@ -58,10 +58,12 @@ fn discover_paths(root: &Path, base: &str, staged_only: bool) -> Result<ChangeSe
         collect_untracked(root, &mut changes).context("could not inspect untracked files")?;
     }
 
-    // A restored file is active again. A directory at the same path must not
-    // turn a deleted source into a recursive formatter argument.
-    changes.deleted.retain(|path| !root.join(path).is_file());
+    // Select every deleted path before restored files leave the deletion set:
+    // `git rm --cached` keeps the file on disk but still stages its removal.
+    // A directory at the same path must not turn a deleted source into a
+    // recursive formatter argument.
     changes.files.extend(changes.deleted.iter().cloned());
+    changes.deleted.retain(|path| !root.join(path).is_file());
     changes.files.extend(changes.linked_inputs.iter().cloned());
 
     Ok(ChangeSet {
@@ -325,6 +327,26 @@ mod tests {
 
         assert_eq!(changes.files, vec![PathBuf::from("eslint.config.js")]);
         assert!(changes.is_deleted(Path::new("eslint.config.js")));
+    }
+
+    #[test]
+    fn staged_selection_keeps_index_removal_of_file_left_on_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        run_git(temp.path(), &["init", "--quiet"]);
+        run_git(
+            temp.path(),
+            &["config", "user.email", "quality@example.test"],
+        );
+        run_git(temp.path(), &["config", "user.name", "Quality Tests"]);
+        std::fs::write(temp.path().join("rules.txt"), "rule\n").unwrap();
+        run_git(temp.path(), &["add", "rules.txt"]);
+        run_git(temp.path(), &["commit", "--quiet", "-m", "initial"]);
+        run_git(temp.path(), &["rm", "--cached", "--quiet", "rules.txt"]);
+
+        let changes = staged(temp.path()).unwrap();
+
+        assert_eq!(changes.files, vec![PathBuf::from("rules.txt")]);
+        assert!(!changes.is_deleted(Path::new("rules.txt")));
     }
 
     // `--root` can point at a subdirectory of a larger Git repository (for

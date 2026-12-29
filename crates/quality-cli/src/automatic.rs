@@ -145,6 +145,9 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
     // Every build that discovery finds, with its ID and the scripts it runs from,
     // so browser tests can depend on whichever task actually runs it.
     let mut builds: Vec<(String, TaskConfig, &Scripts)> = Vec::new();
+    // Member IDs are reserved even when the task is configured or covered, so a
+    // skipped first member never hands its ID (and its override) to another.
+    let mut allocated = BTreeSet::new();
     for (kind, label, names) in KINDS {
         if let Some(script) = usable_script(&scripts, names, kind) {
             let task = script_task(
@@ -168,13 +171,17 @@ fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {
             let Some(script) = usable_script(member, names, kind) else {
                 continue;
             };
+            if leaves_package(member, script) {
+                continue;
+            }
             let base = format!("auto-{kind}-{}", slug(directory));
             let mut id = base.clone();
             let mut ordinal = 1;
-            while added.contains(&id) {
+            while added.contains(&id) || allocated.contains(&id) {
                 ordinal += 1;
                 id = format!("{base}-{ordinal}");
             }
+            allocated.insert(id.clone());
             let name = format!("{label} in {directory} ({manager} run {script})");
             let task = script_task(manager, script, kind, name, Some(PathBuf::from(directory)));
             if kind == "build" {
@@ -477,9 +484,39 @@ fn unsafe_in_members(scripts: &Scripts, members: &[(String, Scripts)], script: &
                 .any(|target| {
                     members.iter().any(|(_, member)| {
                         member.contains_key(target)
-                            && usable_script(member, &[target], "check").is_none()
+                            && (usable_script(member, &[target], "check").is_none()
+                                || leaves_package(member, target))
                     })
                 })
+        })
+}
+
+/// Whether a member script, directly or through the scripts it reaches, may run
+/// outside its own package, such as `cd ../.. && npm run check` or
+/// `pnpm -w run check`. Its own scripts cannot show what runs there, so
+/// skip the script if it could reach the root Quality check.
+fn leaves_package(scripts: &Scripts, script: &str) -> bool {
+    reached_commands(scripts, &run(script))
+        .iter()
+        .flat_map(|command| steps(command))
+        .any(|step| {
+            let words: Vec<&str> = tokens(step).collect();
+            let start = words
+                .iter()
+                .position(|word| !assignment(word))
+                .unwrap_or(words.len());
+            let changes_directory = match &words[start..] {
+                ["cd" | "pushd", rest @ ..] => !matches!(rest, ["."] | ["./"]),
+                ["popd", ..] => true,
+                _ => false,
+            };
+            let workspace_root = words[manager_options(&words)].iter().any(|option| {
+                matches!(
+                    option.split('=').next().unwrap_or_default(),
+                    "-w" | "--workspace-root" | "--top-level" | "--cwd"
+                )
+            });
+            changes_directory || workspace_root || selects_other_packages(step)
         })
 }
 
@@ -1021,6 +1058,78 @@ mod tests {
             Some(Path::new("packages/app"))
         );
         assert_eq!(task.command, PathBuf::from("npm"));
+    }
+
+    #[test]
+    fn member_scripts_that_leave_their_package_are_skipped() {
+        let (added, _) = discovered(&[
+            (
+                "package.json",
+                r#"{"workspaces": ["apps/*"], "scripts": {"check": "quality check"}}"#,
+            ),
+            (
+                "apps/up/package.json",
+                r#"{"scripts": {"test": "cd ../.. && npm run check"}}"#,
+            ),
+            (
+                "apps/nested/package.json",
+                r#"{"scripts": {"test": "npm run unit", "unit": "cd .. && cd .. && npm run check"}}"#,
+            ),
+            (
+                "apps/prefix/package.json",
+                r#"{"scripts": {"test": "npm --prefix ../.. run check"}}"#,
+            ),
+            (
+                "apps/root/package.json",
+                r#"{"scripts": {"test": "pnpm -w run check"}}"#,
+            ),
+            (
+                "apps/here/package.json",
+                r#"{"scripts": {"test": "cd . && node --test"}}"#,
+            ),
+        ]);
+        assert_eq!(added, ["auto-test-apps-here"]);
+    }
+
+    #[test]
+    fn a_skipped_member_keeps_its_id_from_a_member_with_the_same_slug() {
+        let files = [
+            ("package.json", r#"{"workspaces": ["apps/*"]}"#),
+            (
+                "apps/web-app/package.json",
+                r#"{"scripts": {"test": "node --test"}}"#,
+            ),
+            (
+                "apps/web.app/package.json",
+                r#"{"scripts": {"test": "node --test"}}"#,
+            ),
+        ];
+        let (added, _) = discovered(&files);
+        assert_eq!(
+            added,
+            ["auto-test-apps-web-app", "auto-test-apps-web-app-2"]
+        );
+
+        let mut disabled = task("npm", &["run", "test"], Some("apps/web-app"));
+        disabled.enabled = false;
+        let (added, config) = discovered_with(&files, vec![("auto-test-apps-web-app", disabled)]);
+        assert_eq!(added, ["auto-test-apps-web-app-2"]);
+        assert_eq!(
+            config.tasks["auto-test-apps-web-app-2"]
+                .working_directory
+                .as_deref(),
+            Some(Path::new("apps/web.app"))
+        );
+
+        let covering = task("npm", &["run", "test"], Some("apps/web-app"));
+        let (added, config) = discovered_with(&files, vec![("web-test", covering)]);
+        assert_eq!(added, ["auto-test-apps-web-app-2"]);
+        assert_eq!(
+            config.tasks["auto-test-apps-web-app-2"]
+                .working_directory
+                .as_deref(),
+            Some(Path::new("apps/web.app"))
+        );
     }
 
     #[test]
