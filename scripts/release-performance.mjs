@@ -44,7 +44,10 @@ const GOAL = 8 * 60;
 function runnerSeconds(jobs) {
   let total = 0;
   for (const job of jobs) {
-    if (job.conclusion === "skipped" || (job.conclusion === "cancelled" && job.runner_id === null && !job.started_at))
+    if (
+      job.conclusion === "skipped" ||
+      (job.conclusion === "cancelled" && (job.runner_id === null || job.runner_id === 0))
+    )
       continue;
     const elapsed = seconds(job.started_at, job.completed_at);
     if (elapsed === null || !job.runner_id) return null;

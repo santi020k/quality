@@ -229,7 +229,8 @@ test("carried-over jobs count once and cancellations before assignment use no ru
     const data = await api(path);
     if (path.startsWith("runs/10/attempts/2/jobs")) {
       data.jobs.push(original, { id: 502, run_attempt: 2, runner_id: null, started_at: null, conclusion: "cancelled" });
-      data.total_count += 2;
+      data.jobs.push({ id: 503, run_attempt: 2, runner_id: 0, ...build("queued", 0, "cancelled") });
+      data.total_count += 3;
     }
     return data;
   });
