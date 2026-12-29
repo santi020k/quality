@@ -649,10 +649,42 @@ fn selects_other_packages(step: &str) -> bool {
     }) || (manager == "yarn" && words.get(start + 1) == Some(&"workspace"))
 }
 
+/// Whether a step of `command` may be skipped or have its failure ignored, such as
+/// `node verify.cjs || npm test`, `npm test | tee log`, `npm test; true`, a
+/// background `&`, `!`, or `if`/`case`/loops. Without a shell parser, coverage
+/// rejects the whole command; safety checks still follow all of its steps.
+fn has_conditional_execution(command: &str) -> bool {
+    let sequenced = command.replace("&&", "");
+    sequenced.contains(['|', ';', '\n', '&', '!', '`'])
+        || tokens(command).any(|token| {
+            matches!(
+                token,
+                "exit"
+                    | "exec"
+                    | "return"
+                    | "if"
+                    | "then"
+                    | "else"
+                    | "elif"
+                    | "fi"
+                    | "case"
+                    | "esac"
+                    | "while"
+                    | "until"
+                    | "for"
+                    | "do"
+                    | "done"
+            )
+        })
+}
+
 /// The steps of `command` that run in the root package, stopping at a `cd` that
-/// leaves it.
+/// leaves it. Ambiguous commands have no steps that certainly run.
 fn root_steps(command: &str) -> Vec<&str> {
     let mut root = Vec::new();
+    if has_conditional_execution(command) {
+        return root;
+    }
     for step in steps(command) {
         let words: Vec<&str> = tokens(step).collect();
         if let ["cd", rest @ ..] = words.as_slice()
@@ -1561,6 +1593,72 @@ mod tests {
         ));
         let reached = reached_commands(&scripts, &run("verify"));
         assert!(reached.iter().any(|command| command == "node --test"));
+    }
+
+    #[test]
+    fn conditional_or_masked_steps_do_not_cover_but_stay_reachable_for_safety() {
+        let scripts = scripts_of(&serde_json::json!({"scripts": {
+            "test": "node --test",
+            "build": "tsc",
+            "fallback": "node verify.cjs || npm run test",
+            "piped": "npm run test | tee test.log",
+            "masked": "npm run test; true",
+            "early": "exit 0 && npm run test",
+            "newline": "npm run test\ntrue",
+            "background": "npm run test & wait",
+            "negated": "! npm run test",
+            "branch": "if [ -n \"$CI\" ]; then npm run test; fi",
+            "loop": "for i in 1; do npm run test; done",
+            "nested": "npm run fallback",
+            "sequence": "npm test && npm run build",
+        }}));
+        let target = task("npm", &["run", "test"], None);
+        for name in [
+            "fallback",
+            "piped",
+            "masked",
+            "early",
+            "newline",
+            "background",
+            "negated",
+            "branch",
+            "loop",
+            "nested",
+        ] {
+            assert!(
+                !covers(&scripts, &task("npm", &["run", name], None), &target),
+                "{name}"
+            );
+        }
+        let native = task("node", &["--test"], None);
+        assert!(!covers(
+            &scripts,
+            &task("npm", &["run", "piped"], None),
+            &native
+        ));
+        assert!(covers(
+            &scripts,
+            &task("npm", &["run", "sequence"], None),
+            &target
+        ));
+        assert!(covers(
+            &scripts,
+            &task("npm", &["run", "sequence"], None),
+            &task("npm", &["run", "build"], None)
+        ));
+        assert!(covers(&scripts, &target, &target));
+        // Safety traversal still follows every alternative.
+        let reached = reached_commands(&scripts, &run("nested"));
+        assert!(reached.iter().any(|command| command == "node --test"));
+
+        let (added, _) = discovered_with(
+            &[(
+                "package.json",
+                r#"{"scripts": {"verify": "node verify.cjs || npm run test", "test": "node --test"}}"#,
+            )],
+            vec![("repository-check", task("npm", &["run", "verify"], None))],
+        );
+        assert!(added.iter().any(|id| id == "auto-test"), "{added:?}");
     }
 
     #[test]
