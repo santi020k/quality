@@ -3,6 +3,14 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 5.3.0
+
+### Minor Changes
+
+- Check GitHub HTTPS push access before long runs and schedule independent device checks around prerequisites and exclusive resources.
+
+- Schedule independent pre-push checks by estimated duration and use complete local Git comparisons for large incremental CI updates.
+
 ## 5.2.0
 
 ### Minor Changes
