@@ -100,10 +100,11 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
+            target/CACHEDIR.TAG
             target/debug/
-          key: deploy-site-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          key: deploy-site-v2-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            deploy-site-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-
+            deploy-site-v2-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-
       - name: Build Quality
         if: steps.release.outputs.eligible == 'true' && steps.release.outputs.reuse_cli != 'true'
         run: cargo build --locked --package quality

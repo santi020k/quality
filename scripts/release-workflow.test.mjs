@@ -825,7 +825,14 @@ test("only preparation and validation cache dependencies and both remove workspa
   ]) {
     assert.ok(prepare.includes(part), part);
   }
-  assert.match(prepare, /target\/debug\/\n {12}target\/tests\/debug\/\n/);
+  // Cargo refuses to clean a restored target directory without its own tag.
+  for (const dir of ["target", "target/tests"]) {
+    assert.ok(prepare.includes(`            ${dir}/CACHEDIR.TAG\n            ${dir}/debug/\n`));
+  }
+  const key = prepare.match(/^ {10}key: (.+)$/m)?.[1];
+  assert.match(key, /^release-v2-/);
+  const fallback = prepare.match(/restore-keys: \|\n {12}(.+)\n/)?.[1];
+  assert.equal(fallback, key.slice(0, key.lastIndexOf("$")));
   const cleanup = runStep("prepare", "Remove workspace output from the Rust cache");
   assert.match(cleanup, /for dir in target target\/tests/);
   assert.match(cleanup, /cargo clean --locked --target-dir "\$dir" --package quality --package quality-cli/);
