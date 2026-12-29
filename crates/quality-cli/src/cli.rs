@@ -953,6 +953,8 @@ pub struct ExecutionOptions {
 
 #[derive(Debug, Subcommand)]
 pub enum HooksCommand {
+    /// Print the standalone Node module for parallel checks and clean push retries.
+    ParallelHelper,
     /// Install small managed hook launchers for the events in quality.yml.
     Install,
     /// Report whether every configured hook is installed.

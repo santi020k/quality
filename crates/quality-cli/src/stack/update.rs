@@ -15,7 +15,7 @@ use yaml_serde::Value;
 
 use super::{
     Dependency, Frozen, Repository, StackPolicy, Status, Tool, catalog, catalog_version, classify,
-    inspect, matches, numbers, portable, read,
+    inspect, matches, numbers, portable, read, readiness,
 };
 use crate::cli::CiOutputFormat;
 use crate::project::Project;
@@ -145,6 +145,7 @@ impl<'a> Plan<'a> {
         };
         if tool.id == "quality" {
             self.update_pin(tool, recommended, repository)?;
+            self.update_readiness(tool, recommended, &repository.readiness)?;
         }
         self.update_packages(tool, recommended, &packages, repository, policy)?;
         self.update_workflows(tool, recommended, project)
@@ -167,6 +168,47 @@ impl<'a> Plan<'a> {
         if is_outdated(tool, pin) {
             let text = self.text(PIN)?.replacen(pin.as_str(), recommended, 1);
             self.change(PIN, text, &tool.name, pin, recommended);
+        }
+        Ok(())
+    }
+
+    /// Raises the exact Quality versions that `quality-readiness.json` compares with CI.
+    fn update_readiness(
+        &mut self,
+        tool: &Tool,
+        recommended: &str,
+        readiness: &readiness::Readiness,
+    ) -> Result<()> {
+        let file = readiness::FILE;
+        if let Some(problem) = &readiness.problem {
+            self.by_hand.push(format!(
+                "{problem}. Check its exact Quality versions against {recommended}."
+            ));
+            return Ok(());
+        }
+        // Every pin is checked before any is planned, so a newer one changes nothing.
+        for pin in &readiness.pins {
+            let version = &pin.version;
+            ensure!(
+                classify(tool, &readiness::exact(version)) != Status::Newer,
+                "{file} requires quality {version}, which recommends newer versions than \
+                 quality {recommended}; run `quality stack update` with quality {version}"
+            );
+        }
+        for pin in &readiness.pins {
+            let version = &pin.version;
+            if !is_outdated(tool, &readiness::exact(version)) {
+                continue;
+            }
+            let next = same_prefix(version, recommended);
+            let Some(text) = readiness::set(&self.text(file)?, pin, &next) else {
+                let pointer = &pin.pointer;
+                self.by_hand
+                    .push(format!("Set quality to `{next}` at `{pointer}` in {file}."));
+                continue;
+            };
+            self.note_major(tool, base(version), recommended);
+            self.change(file, text, &tool.name, base(version), recommended);
         }
         Ok(())
     }
@@ -957,6 +999,51 @@ fn installer_line() -> &'static Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quality(recommended: &str) -> Tool {
+        let mut tool = catalog()
+            .unwrap()
+            .into_iter()
+            .find(|tool| tool.id == "quality")
+            .unwrap();
+        tool.recommended = Some(recommended.to_owned());
+        tool
+    }
+
+    #[test]
+    fn exact_readiness_pins_follow_the_recommendation() {
+        let directory = tempfile::tempdir().unwrap();
+        let text = "[\n  { \"tools\": [{ \"name\": \"quality\", \"compare\": \"exact\", \"version\": \"v5.1\" }] },\n  { \"note\": \"5.1\", \"tools\": [{ \"name\": \"quality\", \"compare\": \"exact\", \"version\": \"5.2.0\" }] }\n]\n";
+        std::fs::write(directory.path().join(readiness::FILE), text).unwrap();
+        let tool = quality("5.2.0");
+        let mut plan = Plan::new(directory.path());
+        plan.update_readiness(&tool, "5.2.0", &readiness::Readiness::parse(Some(text)))
+            .unwrap();
+        assert!(plan.by_hand.is_empty(), "{:?}", plan.by_hand);
+        assert_eq!(
+            plan.files[readiness::FILE].1,
+            text.replacen("\"v5.1\"", "\"v5.2.0\"", 1)
+        );
+        assert_eq!(plan.updates.len(), 1);
+        assert_eq!(plan.updates[0].from, "5.1");
+    }
+
+    #[test]
+    fn a_newer_or_unclear_readiness_file_changes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let tool = quality("5.2.0");
+        let newer = readiness::Readiness::parse(Some(
+            r#"{ "tools": [{ "name": "quality", "compare": "exact", "version": "5.3" }] }"#,
+        ));
+        let mut plan = Plan::new(directory.path());
+        assert!(plan.update_readiness(&tool, "5.2.0", &newer).is_err());
+        assert!(plan.files.is_empty() && plan.updates.is_empty());
+        let broken = readiness::Readiness::parse(Some("{"));
+        let mut plan = Plan::new(directory.path());
+        plan.update_readiness(&tool, "5.2.0", &broken).unwrap();
+        assert_eq!(plan.by_hand.len(), 1);
+        assert!(plan.files.is_empty() && plan.updates.is_empty());
+    }
 
     #[test]
     fn a_range_keeps_its_operator_and_an_open_range_is_left_alone() {

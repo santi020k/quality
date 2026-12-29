@@ -21,6 +21,8 @@ const AGENT_SELECTION_ID_LIMIT: usize = 40;
 
 const AGENT_RERUN_ID_LIMIT: usize = 240;
 
+const AGENT_RERUN_LIST_LIMIT: usize = 1_000;
+
 pub(super) fn render_agent_run(
     report: &RunReport,
     operation: Operation,
@@ -281,29 +283,39 @@ pub(super) fn render_agent_run(
     let mut rerun_adapters = BTreeSet::new();
     for result in &report.results {
         if !matches!(result.status, Status::Passed) {
-            rerun_adapters.insert(result.tool.split('@').next().unwrap_or(&result.tool));
+            rerun_adapters.insert(crate::runner::adapter_id(&result.tool));
         }
     }
+    // Each rerun keeps the prerequisites the failing adapter waited for in
+    // this run, so `--only build,test` still builds before testing. A list
+    // that cannot be shown whole is omitted rather than truncated.
     let eligible_reruns = rerun_adapters
         .iter()
-        .filter(|adapter| adapter.chars().count() <= AGENT_RERUN_ID_LIMIT)
+        .map(|adapter| report.execution.rerun_adapters(adapter))
+        .filter(|adapters| {
+            let lengths = adapters.iter().map(|adapter| adapter.chars().count());
+            let separators = adapters.len().saturating_sub(1);
+            lengths.clone().all(|length| length <= AGENT_RERUN_ID_LIMIT)
+                && lengths.sum::<usize>() + separators <= AGENT_RERUN_LIST_LIMIT
+        })
         .collect::<Vec<_>>();
     let shown_reruns = eligible_reruns.len().min(remaining_tool_entries);
     if shown_reruns > 0 {
         output.push_str("\n## Focused reruns\n\n");
         let defaults = crate::runner::ExecutionSettings::default();
+        let settings = &report.execution.settings;
         let mut execution = String::new();
-        if report.execution.jobs != defaults.jobs {
-            let _ = write!(execution, " --jobs {}", report.execution.jobs);
+        if settings.jobs != defaults.jobs {
+            let _ = write!(execution, " --jobs {}", settings.jobs);
         }
-        if let Some(timeout_seconds) = report.execution.timeout_seconds {
+        if let Some(timeout_seconds) = settings.timeout_seconds {
             let _ = write!(execution, " --timeout-seconds {timeout_seconds}");
         }
-        if report.execution.max_output_bytes != defaults.max_output_bytes {
+        if settings.max_output_bytes != defaults.max_output_bytes {
             let _ = write!(
                 execution,
                 " --max-output-bytes {}",
-                report.execution.max_output_bytes
+                settings.max_output_bytes
             );
         }
         let thresholds = if matches!(operation, Operation::Check)
@@ -323,7 +335,12 @@ pub(super) fn render_agent_run(
             .and_then(|scope| scope.rerun_base.as_deref())
             .map(|base| format!(" --changed {}", agent_code(base, usize::MAX)))
             .unwrap_or_default();
-        for adapter in eligible_reruns.into_iter().take(shown_reruns) {
+        for adapters in eligible_reruns.into_iter().take(shown_reruns) {
+            let only = adapters
+                .iter()
+                .map(|adapter| agent_code(adapter, AGENT_RERUN_ID_LIMIT))
+                .collect::<Vec<_>>()
+                .join(",");
             let _ = writeln!(
                 output,
                 "- `quality {}{}{}{} --only {}`",
@@ -331,7 +348,7 @@ pub(super) fn render_agent_run(
                 execution,
                 thresholds,
                 changed,
-                agent_code(adapter, AGENT_RERUN_ID_LIMIT)
+                only
             );
         }
         shown_tool_entries += shown_reruns;

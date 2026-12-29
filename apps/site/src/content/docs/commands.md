@@ -762,7 +762,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v5.1.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v5.2.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds
@@ -848,7 +848,8 @@ quality stack update --format json # The changes and what is left, for scripts
 ```
 
 `check` and `list` are offline and change no files. `update` edits manifests, pnpm catalogs,
-`.quality-version`, and workflows, and asks GitHub only for the commit of a release tag. See [the santi020k stack](/stack/) for the
+`.quality-version`, exact Quality pins in `quality-readiness.json`, and workflows.
+It asks GitHub only for the commit of a release tag. See [the santi020k stack](/stack/) for the
 tools, what the check reads, and what each status means.
 
 All commands accept `--root PATH` when the target repository is not the current directory.

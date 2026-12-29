@@ -325,6 +325,61 @@ fn agent_output_preserves_long_adapter_ids_in_rerun_commands() {
 
 #[cfg(unix)]
 #[test]
+fn agent_reruns_keep_the_prerequisites_of_the_selected_graph() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    for (name, code) in [("pass", 0), ("fail", 1)] {
+        let script = temp.path().join(name);
+        fs::write(
+            &script,
+            format!("#!/bin/sh\necho '{name}ed'\nexit {code}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        temp.path().join("quality.yml"),
+        "version: 1\ntools: {}\ntasks:\n  setup:\n    command: ./pass\n  build:\n    command: ./pass\n    depends_on: [setup]\n  test:\n    command: ./fail\n    depends_on: [build]\n  lint:\n    command: ./fail\n  docs:\n    command: ./pass\n",
+    )
+    .unwrap();
+
+    let reruns = |args: &[&str]| {
+        let output = quality(temp.path(), args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| line.starts_with("- `quality check"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+
+    // The whole graph: the failing test needs build, which needs setup;
+    // the unrelated docs and lint tasks stay out of its rerun.
+    assert_eq!(
+        reruns(&["check", "--format", "agent"]),
+        [
+            "- `quality check --only lint`",
+            "- `quality check --only build,setup,test`",
+        ]
+    );
+    // An excluded prerequisite did not run, so its rerun leaves it out too.
+    assert_eq!(
+        reruns(&["check", "--exclude", "setup", "--format", "agent"]),
+        [
+            "- `quality check --only lint`",
+            "- `quality check --only build,test`",
+        ]
+    );
+    // `--only test` ran test alone, and its rerun repeats exactly that.
+    assert_eq!(
+        reruns(&["check", "--only", "test", "--format", "agent"]),
+        ["- `quality check --only test`"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn agent_output_treats_a_silent_failure_as_unstructured() {
     use std::os::unix::fs::PermissionsExt;
 

@@ -30,7 +30,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v5.1.0
+      - uses: santi020k/quality@v5.2.0
         id: quality
         with:
           changed-only: true
@@ -53,9 +53,9 @@ task discovery, set `profile: minimal` in `quality.yml`.
 
 Omitting `version` installs the release that `version-file` names. It defaults
 to `.quality-version` in `working-directory`; when that default file is absent,
-the Action installs its own release, so `santi020k/quality@v5.1.0` installs
+the Action installs its own release, so `santi020k/quality@v5.2.0` installs
 the CLI with that same version. A `version-file` you set must exist. An explicit `version` must be one
-exact release, with or without the `v` prefix (for example `v5.1.0`); prerelease
+exact release, with or without the `v` prefix (for example `v5.2.0`); prerelease
 and build identifiers are supported. Quality 5 no longer accepts `latest`.
 Downloaded and cached exact-version binaries are checked with `quality --version`
 before checks run.
@@ -89,7 +89,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v5.1.0
+- uses: santi020k/quality@v5.2.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -120,7 +120,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v5.1.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v5.2.0 --locked'
 ```
 
 The generated workflow:

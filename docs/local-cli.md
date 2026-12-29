@@ -152,3 +152,28 @@ for pinned projects. Nested Quality commands use the selected release too.
   binary reports on its own, and run the candidate with `--version`.
 - **An npm install outside Git.** Quality cannot confirm that the package was not committed, so
   it uses the cache instead. Initialize the repository or use the cache.
+
+## Parallel pre-push checks
+
+Run `quality hooks parallel-helper > scripts/parallel-hooks.mjs` in a configured
+repository and commit the module. This lets contributors use the same reviewed
+helper with an older pinned CLI. Regenerate and review the diff when upgrading.
+
+In a Node hook step, call `await parallelChecks(checks, run)` with a function
+that resolves to each command's exit code. Return the group's exit code to
+Quality. Two workers at most run by default. Pass a positive third argument
+to set the limit. Keep producers in earlier steps and separate jobs that use
+the same devices, ports or build outputs. A failure drains the group and
+blocks later steps.
+
+For checks that produce no required outputs, wrap the command in
+`cachedCheck({directory, args, identity, maxAge}, run)`. Choose a private ignored
+directory, unique command arguments and an expiry in milliseconds. Define
+`identity` as a function returning
+`pushKey({cwd, env: process.env, args, runtime, record, independent})`.
+Enable `expose_push_range` and pass the original Git stdin string as `record`
+for branch creation. Supply a function returning all relevant tool versions
+and settings as `runtime`. Default reuse requires the same revision. Listing
+unrelated repository directories in `independent` permits reuse when only
+those files change. Include all transitive inputs, including scripts and
+fixtures. Keep audits, release decisions and output preparation live.

@@ -41,15 +41,19 @@ jobs:
         id: rust-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
+          # `cargo clean --target-dir` refuses a directory without its CACHEDIR.TAG, so each tag
+          # is cached with its debug directory. v2 skips the older entries that lack them.
           path: &rust-cache-paths |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
+            target/CACHEDIR.TAG
             target/debug/
+            target/tests/CACHEDIR.TAG
             target/tests/debug/
-          key: release-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          key: release-v2-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            release-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-
+            release-v2-${{ github.job }}-rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-
       - run: cargo build --locked --package quality
       - id: release
         name: Resolve version

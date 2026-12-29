@@ -379,6 +379,7 @@ test("the plan job caches Rust dependencies like the release workflow", () => {
   assert.match(step("plan", "uses: dtolnay/rust-toolchain@"), /id: toolchain\n/);
   const key = restore.match(/^ {10}key: (.+)$/m)?.[1];
   assert.ok(key);
+  assert.match(key, /^deploy-site-v2-/);
   for (const part of [
     "github.job",
     "runner.os",
@@ -394,7 +395,7 @@ test("the plan job caches Rust dependencies like the release workflow", () => {
   assert.equal(fallback, key.slice(0, key.lastIndexOf("$")));
   assert.match(
     restore,
-    /~\/\.cargo\/registry\/index\/\n {12}~\/\.cargo\/registry\/cache\/\n {12}~\/\.cargo\/git\/db\/\n {12}target\/debug\/\n/,
+    /~\/\.cargo\/registry\/index\/\n {12}~\/\.cargo\/registry\/cache\/\n {12}~\/\.cargo\/git\/db\/\n {12}target\/CACHEDIR\.TAG\n {12}target\/debug\/\n/,
   );
 
   // The workspace crates are removed only after the CLI is uploaded, and only then saved.
