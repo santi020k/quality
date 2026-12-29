@@ -73,6 +73,42 @@ test("verified new branches reuse only matching inputs and successful clean runs
   assert.equal(identity(), undefined);
 });
 
+test("a nested working directory keys and checks the whole repository", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-nested-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const root = join(directory, "repo");
+  const cwd = join(root, "app");
+  mkdirSync(join(root, "other"), { recursive: true });
+  mkdirSync(cwd);
+  const git = (...params) => execFileSync("git", params, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "topic");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  const commit = (path, content = path) => {
+    writeFileSync(join(root, path), content);
+    git("add", path);
+    git("commit", "-qm", "change");
+  };
+  commit("shared");
+  commit("app/source");
+  commit("other/file");
+  const args = ["check"];
+  const identity = () => {
+    const head = git("rev-parse", "HEAD");
+    const record = `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(head.length)}\n`;
+    return pushKey({ cwd, env: { QUALITY_HOOK: "pre-push" }, args, runtime: () => 1, record, independent: ["other"] });
+  };
+  const run = (status) => cachedCheck({ directory, args, identity, maxAge: 60000 }, () => status);
+  assert.equal(run(0), 0);
+  commit("other/file", "independent");
+  assert.equal(run(7), 0);
+  commit("shared", "edited");
+  assert.equal(run(7), 7);
+  assert.equal(run(0), 0);
+  git("update-index", "--skip-worktree", "shared");
+  assert.equal(identity(), undefined);
+});
+
 test("parallel retries retain a passing sibling and invalidate failures and changed inputs", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "quality-siblings-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

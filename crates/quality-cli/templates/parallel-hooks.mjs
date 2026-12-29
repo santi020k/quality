@@ -57,7 +57,8 @@ function pushScope(cwd, env, head, record) {
 // Only explicitly independent directories can be omitted by a source-only check.
 function inputs(cwd, head, independent) {
   if (!independent.length) return head;
-  const files = git(cwd, "ls-tree", "-rz", head).split("\0");
+  // A nested working directory must still hash the whole repository with root-relative paths.
+  const files = git(cwd, "ls-tree", "--full-tree", "-rz", head).split("\0");
   // Links may point into an omitted tree. Keep the exact revision in that case.
   if (files.some((entry) => entry.startsWith("120000 ") || entry.startsWith("160000 "))) return head;
   return digest(
@@ -75,7 +76,8 @@ export function pushKey({ cwd, env, args, runtime, record, independent = [] }) {
     const scope = pushScope(cwd, env, head, record);
     if (!scope || git(cwd, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")) return;
     if (
-      git(cwd, "ls-files", "-v", "-z")
+      // `:/` covers every tracked path, even when the hook runs from a nested directory.
+      git(cwd, "ls-files", "-v", "-z", "--", ":/")
         .split("\0")
         .some((entry) => entry && !entry.startsWith("H "))
     )

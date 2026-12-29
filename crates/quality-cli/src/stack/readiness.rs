@@ -107,13 +107,21 @@ fn pins(text: &str) -> Result<Vec<Pin>, String> {
     Ok(pins)
 }
 
-/// The release that an exact pin stands for: `5.1` and `v5` are `5.1.0` and `v5.0.0`.
+/// The release that an exact pin stands for: `5.1` and `v5` are `5.1.0` and `v5.0.0`, and
+/// `5+local` is `5.0.0+local`. Prereleases are kept as written.
 pub(super) fn exact(version: &str) -> String {
     match numbers(version) {
-        Some((parts, false)) if parts.len() < 3 && !version.contains('+') => {
-            let mut full = version.to_owned();
+        Some((parts, false)) if parts.len() < 3 => {
+            let (release, build) = version
+                .split_once('+')
+                .map_or((version, None), |(release, build)| (release, Some(build)));
+            let mut full = release.to_owned();
             for _ in parts.len()..3 {
                 full.push_str(".0");
+            }
+            if let Some(build) = build {
+                full.push('+');
+                full.push_str(build);
             }
             full
         }
@@ -199,6 +207,10 @@ mod tests {
         assert_eq!(exact("v5"), "v5.0.0");
         assert_eq!(exact("5.1.0"), "5.1.0");
         assert_eq!(exact("5.1-rc.1"), "5.1-rc.1");
+        assert_eq!(exact("5+local"), "5.0.0+local");
+        assert_eq!(exact("v5.1+build"), "v5.1.0+build");
+        assert_eq!(exact("5.1.0+build"), "5.1.0+build");
+        assert_eq!(exact("5.1-rc.1+build"), "5.1-rc.1+build");
         assert_eq!(exact("latest"), "latest");
     }
 
