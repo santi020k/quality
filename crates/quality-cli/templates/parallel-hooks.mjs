@@ -117,7 +117,12 @@ export function cachedCheck({ directory, args, identity, maxAge }, run) {
       // No readable previous pass.
     }
   }
-  rmSync(file, { force: true });
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    // A blocked cache path must not prevent the check from running.
+    return run();
+  }
   const save = (status) => {
     if (status === 0 && before) {
       const after = readIdentity(identity);
@@ -128,7 +133,7 @@ export function cachedCheck({ directory, args, identity, maxAge }, run) {
           writeFileSync(temporary, `${before.key} ${Date.now()}`);
           renameSync(temporary, file);
         } catch {
-          // An unwritable cache only loses reuse. It must not turn a pass into a failure.
+          // If saving fails, keep the result of the live check.
           try {
             rmSync(temporary, { force: true });
           } catch {

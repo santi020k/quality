@@ -154,8 +154,13 @@ test("identity and cache write failures keep the live result and skip reuse", as
       .update(JSON.stringify(["check"]))
       .digest("hex"),
   );
+  mkdirSync(file);
+  assert.equal(await run(() => ({ head: "revision", key: "shared" }), 7), 7);
+  assert.equal(await run(() => ({ head: "revision", key: "shared" })), 0);
+  assert.equal(calls, 6);
+  rmSync(file, { recursive: true });
   mkdirSync(`${file}.${process.pid}.tmp`);
   assert.equal(await run(() => ({ head: "revision", key: "shared" })), 0);
   assert.equal(await run(() => ({ head: "revision", key: "shared" })), 0);
-  assert.equal(calls, 6);
+  assert.equal(calls, 8);
 });
