@@ -181,7 +181,16 @@ fn ci_local_reports_failure_timing_and_supports_a_focused_rerun() {
     assert!(stdout.contains("command exited with code 7"));
     assert!(stdout.contains("src/app.ts:4:5 error: broken check [local-rule]"));
     assert!(stdout.contains("quality ci local --hook pre-push --step 1"));
-    assert!(stdout.contains("wall time"));
+    assert!(stdout.contains("Stopped at step 1/2 (Failing check) with exit code 7 after "));
+    assert!(stdout.contains(". One later step did not run.\nRetry only this step: "));
+    assert!(
+        stdout
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .contains("wall time")
+    );
     assert!(!temp.path().join("focused-rerun.txt").exists());
     let report: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(temp.path().join("local-ci.json")).unwrap())

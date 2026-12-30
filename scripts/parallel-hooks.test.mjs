@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -547,6 +547,268 @@ test("retry evidence includes every prerequisite at the same revision before and
   dependency = { head: "a", key: "changed" };
   cachedCheck(config, live);
   assert.equal(runs, 5);
+});
+
+// Runs `action` while collecting what it writes to stdout.
+const stdoutOf = (action) => {
+  const writes = [];
+  const original = process.stdout.write;
+  process.stdout.write = (chunk) => writes.push(String(chunk));
+  try {
+    return { value: action(), writes };
+  } finally {
+    process.stdout.write = original;
+  }
+};
+
+const lineageRepository = (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-lineage-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cwd = join(directory, "repo");
+  mkdirSync(join(cwd, "docs"), { recursive: true });
+  const git = (...params) => execFileSync("git", params, { cwd, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "topic");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  let revision = 0;
+  const commit = (path) => {
+    revision++;
+    writeFileSync(join(cwd, path), `${path} ${revision}`);
+    git("add", path);
+    git("commit", "-qm", "change");
+    return git("rev-parse", "HEAD");
+  };
+  commit("shared");
+  commit("docs/guide.md");
+  // A verified push as Quality presents it: Git's record plus the range Quality exported.
+  const push = (base, extra = {}) => {
+    const head = git("rev-parse", "HEAD");
+    const remote = base ?? "0".repeat(head.length);
+    return {
+      record: `refs/heads/topic ${head} refs/heads/topic ${remote}\n`,
+      env: base
+        ? { QUALITY_HOOK: "pre-push", QUALITY_PUSH_BASE: base, QUALITY_PUSH_HEAD: head, ...extra }
+        : { QUALITY_HOOK: "pre-push", ...extra },
+    };
+  };
+  return { directory, cwd, git, commit, push };
+};
+
+test("lineage reuses an independent pass across successive verified pushes to one branch", (t) => {
+  const { directory, cwd, git, commit, push } = lineageRepository(t);
+  const args = ["lint"];
+  let current = push();
+  const identity = (explain) =>
+    pushKey({ cwd, ...current, args, runtime: () => "node 24", independent: ["docs"], lineage: true, explain });
+  let runs = 0;
+  const run = (status) =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge: 60000, explain: true }, () => {
+        runs++;
+        return status;
+      }),
+    );
+  const first = git("rev-parse", "HEAD");
+  assert.deepEqual(run(0), { value: 0, writes: ["Running lint: no previous pass is recorded\n"] });
+  // The branch now points at `first`. Only an independent file changed in the next push.
+  const second = commit("docs/guide.md");
+  current = push(first);
+  assert.deepEqual(run(7), {
+    value: 0,
+    writes: [`Reusing passed lint: inputs unchanged since verified ${first.slice(0, 12)} on this branch\n`],
+  });
+  // A retry of the same push now matches the moved evidence at this exact commit.
+  assert.deepEqual(run(7).writes, [`Reusing passed lint: same inputs at ${second.slice(0, 12)}\n`]);
+  commit("docs/guide.md");
+  current = push(second);
+  assert.equal(run(7).value, 0);
+  assert.equal(runs, 1);
+  // A later step failed, so the remote still has the same base. Preserve this source pass.
+  commit("docs/guide.md");
+  current = push(second);
+  assert.equal(run(7).value, 0);
+  assert.equal(runs, 1);
+  // A different base that is neither the last verified commit nor its base runs live.
+  commit("docs/guide.md");
+  current = push(first);
+  const stale = run(7);
+  assert.equal(stale.value, 7);
+  assert.match(stale.writes[0], /^Running lint: the last pass was at [0-9a-f]{12}, not this push's base /);
+  // The failure removed the evidence, so the retry runs live too, and then records a pass.
+  assert.deepEqual(run(0).writes, ["Running lint: no previous pass is recorded\n"]);
+  const verified = git("rev-parse", "HEAD");
+  commit("shared");
+  current = push(verified);
+  assert.deepEqual(run(0).writes, ["Running lint: inputs, command or runtime changed since the last pass\n"]);
+  assert.equal(runs, 4);
+});
+
+test("without lineage, a pass never carries over to the next push on the branch", (t) => {
+  const { directory, cwd, git, commit, push } = lineageRepository(t);
+  const args = ["lint"];
+  let current = push();
+  const identity = () => pushKey({ cwd, ...current, args, runtime: () => 1, independent: ["docs"] });
+  let runs = 0;
+  const run = () =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge: 60000 }, () => {
+        runs++;
+        return 0;
+      }),
+    );
+  run();
+  const first = git("rev-parse", "HEAD");
+  commit("docs/guide.md");
+  current = push(first);
+  assert.deepEqual(run().writes, []);
+  // Same push retried: the existing exact reuse and its unchanged line.
+  assert.deepEqual(run().writes, ["Reusing passed lint\n"]);
+  assert.equal(runs, 2);
+});
+
+test("lineage refuses unverified, mismatched and multi-ref pushes and explains why", (t) => {
+  const { cwd, git, commit, push } = lineageRepository(t);
+  const first = git("rev-parse", "HEAD");
+  commit("docs/guide.md");
+  const key = (pushed, record = pushed.record) => {
+    const reasons = [];
+    const value = pushKey({
+      cwd,
+      env: pushed.env,
+      record,
+      args: ["lint"],
+      runtime: () => 1,
+      lineage: true,
+      explain: (reason) => reasons.push(reason),
+    });
+    return { value, reasons };
+  };
+  const verified = push(first);
+  assert.equal(key(verified).value.base, first);
+  assert.equal(key(verified).value.lineage, true);
+  const refused = "the push is not one verified branch creation or fast-forward update of HEAD";
+  const cases = [
+    // Quality did not export this range, or exported another one.
+    { env: { QUALITY_HOOK: "pre-push" }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_BASE: "0".repeat(40) }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_HEAD: first }, record: verified.record },
+    // A creation must not carry a range, and more than one ref never qualifies.
+    { env: { ...push().env, QUALITY_PUSH_BASE: first, QUALITY_PUSH_HEAD: first }, record: push().record },
+    { env: verified.env, record: `${verified.record}${verified.record}` },
+    { env: verified.env, record: verified.record.trimEnd() },
+    { env: verified.env, record: verified.record.replace("refs/heads/topic ", "refs/tags/topic ") },
+  ];
+  for (const pushed of cases) assert.deepEqual(key(pushed), { value: undefined, reasons: [refused] });
+  // A base that is not an ancestor of HEAD never vouches for anything.
+  git("checkout", "-q", "--orphan", "other");
+  const unrelated = commit("shared");
+  git("checkout", "-q", "topic");
+  const forged = push(unrelated);
+  assert.deepEqual(key(forged), { value: undefined, reasons: [refused] });
+  writeFileSync(join(cwd, "untracked"), "dirty");
+  assert.deepEqual(key(verified).reasons, ["the working tree has uncommitted or untracked files"]);
+  rmSync(join(cwd, "untracked"));
+  assert.deepEqual(key({ env: {} }, verified.record).reasons, ["not running in the pre-push hook"]);
+  const options = { cwd, env: verified.env, record: verified.record, args: ["lint"], runtime: () => 1 };
+  assert.throws(() => pushKey({ ...options, lineage: "yes" }), /Invalid push key lineage/);
+  assert.throws(() => pushKey({ ...options, explain: "yes" }), /Invalid push key explain/);
+  assert.throws(() => cachedCheck({ directory: cwd, args: ["lint"], identity: () => undefined, explain: 1 }, () => 0));
+  // A throwing reason sink never changes the result.
+  assert.equal(
+    pushKey({
+      ...options,
+      env: {},
+      lineage: true,
+      explain: () => {
+        throw new Error("sink");
+      },
+    }),
+    undefined,
+  );
+});
+
+test("lineage evidence and plain evidence never satisfy each other", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-lineage-evidence-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["check"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  const head = "a".repeat(40);
+  const base = "b".repeat(40);
+  let calls = 0;
+  const run = (identity) =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge: 60000 }, () => {
+        calls++;
+        return 3;
+      }),
+    ).value;
+  const now = Date.now();
+  writeFileSync(file, `shared ${now}`);
+  assert.equal(
+    run(() => ({ head, base, key: "shared", lineage: true })),
+    3,
+  );
+  writeFileSync(file, `shared ${now} ${base} -`);
+  assert.equal(
+    run(() => ({ head: "revision", key: "shared" })),
+    3,
+  );
+  // Malformed lineage identities are not evidence at all.
+  for (const identity of [
+    { head: "revision", key: "shared", lineage: true },
+    { head, base: "b".repeat(64), key: "shared", lineage: true },
+    { head, base: "short", key: "shared", lineage: true },
+    { head, key: "shared", lineage: "true" },
+  ]) {
+    writeFileSync(file, `shared ${now} ${base} -`);
+    assert.equal(
+      run(() => identity),
+      3,
+      JSON.stringify(identity),
+    );
+  }
+  assert.equal(calls, 6);
+  // The original pass time survives a lineage move, so expiry still counts from the live run.
+  const old = now - 50000;
+  writeFileSync(file, `shared ${old} ${base} -`);
+  assert.equal(
+    run(() => ({ head, base, key: "shared", lineage: true })),
+    0,
+  );
+  assert.equal(readFileSync(file, "utf8"), `shared ${old} ${head} ${base}`);
+  assert.equal(calls, 6);
+});
+
+test("explained plain checks state why they run live", () => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-explain-"));
+  try {
+    const args = ["check"];
+    const missing = stdoutOf(() =>
+      cachedCheck(
+        {
+          directory,
+          args,
+          maxAge: 60000,
+          explain: true,
+          identity: (explain) => pushKey({ cwd: directory, env: {}, args, runtime: () => 1, explain }),
+        },
+        () => 0,
+      ),
+    );
+    assert.deepEqual(missing.writes, ["Running check: no verified identity (not running in the pre-push hook)\n"]);
+    const identity = () => ({ head: "revision", key: "shared" });
+    stdoutOf(() => cachedCheck({ directory, args, identity, maxAge: 60000, explain: true }, () => 0));
+    assert.deepEqual(
+      stdoutOf(() => cachedCheck({ directory, args, identity, maxAge: 60000, explain: true }, () => 0)).writes,
+      ["Reusing passed check: same inputs at this revision\n"],
+    );
+    assert.deepEqual(
+      stdoutOf(() => cachedCheck({ directory, args, identity, maxAge: 0, explain: true }, () => 0)).writes,
+      ["Running check: the previous pass expired\n"],
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("a group retry runs failed and blocked checks while reusing only an independent pass", async (t) => {

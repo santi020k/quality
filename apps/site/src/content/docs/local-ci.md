@@ -68,6 +68,11 @@ Git hook arguments, the rerun uses a `<git-hook-args>` placeholder instead of
 persisting values such as remote URLs; replace it with the original hook
 arguments.
 
+Just above the final wall-time line, a failed run names the step that stopped
+it, its exit code and time, how many later steps did not run and the command to
+retry only that step. Runs of two or more steps also name the slowest step and
+its share of the wall time. JSON reports are unchanged.
+
 Hook steps default to the generic `path:line[:column]` parser. Select a
 structured parser when the command emits that format:
 

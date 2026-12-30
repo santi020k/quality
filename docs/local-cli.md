@@ -263,6 +263,54 @@ contract as `identity`. Include every transitive dependency. Missing identities,
 different revisions or changed keys prevent reuse. Scheduling with `needs`
 only orders execution and does not infer cache inputs.
 
+### Reusing passes across successive pushes with `lineage`
+
+By default a key for a branch update includes the pushed base, so a pass never
+carries over to the next push. For a check that reads the whole tree and never
+the push range, pass `lineage: true` to `pushKey` to reuse its pass on the next
+verified push to the same branch when only `independent` or
+`independentFiles` paths changed.
+
+```js
+const identity = (explain) =>
+  pushKey({ cwd, env: process.env, args, runtime, record, independent: ["docs"], lineage: true, explain });
+const status = await cachedCheck({ directory, args, identity, maxAge: 30 * 60000, explain: true }, run);
+```
+
+A lineage key replaces the push range with the destination branch and keeps
+the command `args`, `runtime`, `independent`, `independentFiles` and every other
+tracked input. It is produced only for one ref in `record`, either a branch
+creation without an exported range, or a fast-forward update whose base and
+head match `QUALITY_PUSH_BASE` and `QUALITY_PUSH_HEAD`, which requires
+`expose_push_range: true`. The helper confirms again that the base is an
+ancestor of `HEAD`. Its identity also carries `lineage: true` and the verified
+`base`.
+
+A lineage pass records the commit it verified and the push base. Reuse requires
+a matching key and an unexpired pass. The new push must have the same base
+(a retry, possibly with an unrelated fix) or start from the recorded commit
+(the next fast-forward push). Reuse moves
+the record to the new commit but keeps the original pass time, so `maxAge` still
+counts from the last live run. A mismatched base, an unverified push or any
+changed shared input runs the check live. Without independent paths the key
+keeps the exact revision, so every new commit runs live.
+
+Keep push-range checks on the default key. If a check selects work dynamically,
+include the complete selection and its comparison revision in `runtime`.
+When either cannot be verified, return `undefined` to run live.
+Put any fixed selection, such as a package filter, in `args`, and
+every setting that changes the result, including environment variables, in
+`runtime`.
+
+With `explain: true`, `cachedCheck` prints one stdout line per check:
+`Running <args>: <reason>` for a live run, such as `no previous pass is
+recorded`, `the previous pass expired` or `inputs, command or runtime changed
+since the last pass`, or `Reusing passed <args>: <reason>`. It passes a reason
+sink to `identity`, and `pushKey({explain})` reports why no key was produced,
+such as `the working tree has uncommitted or untracked files`. Without
+`explain`, only lineage reuse adds its reason to the existing
+`Reusing passed <args>` line. Reasons never change a result.
+
 ### Check GitHub access before expensive checks
 
 For HTTPS pushes using the same GitHub CLI OAuth account as Git, call

@@ -1,0 +1,6 @@
+---
+"quality": minor
+"site": patch
+---
+
+The parallel hook helper can reuse a passing whole-tree check on the next verified push to the same branch when only declared independent files changed (`pushKey({lineage: true})`). With `explain: true`, `cachedCheck` states why each check ran live or was reused. Failed `quality ci local` and hook runs now end with the stopping step, the number of later steps that did not run and a rerun for that step only. Runs of two or more steps also name the slowest step.
