@@ -32,6 +32,7 @@ mod incremental;
 mod local_ci;
 mod migrate;
 mod output;
+mod perf;
 mod pin_resolver;
 mod presets;
 mod process;
