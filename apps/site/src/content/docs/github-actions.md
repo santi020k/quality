@@ -172,8 +172,9 @@ Or call `.github/workflows/reusable-pnpm-ci.yml` directly from a job. The workfl
 reads the pnpm version from `packageManager`, installs frozen dependencies, runs a
 trusted repository command and can install cached Playwright browsers or upload
 failure diagnostics. Repositories without a `packageManager` declaration must pass
-the workflow's `pnpm-version` input; generated callers add a pinned fallback. Use a
-caller matrix to shard browser jobs.
+the workflow's `pnpm-version` input. Generated callers use pnpm 12.31.0 when
+`packageManager` is absent and Node.js 26 when there is no `.node-version` file.
+Use a caller matrix to shard browser jobs.
 
 For a job that builds a single workspace, set `install-filter: "@scope/site..."`
 on the reusable workflow or `setup-pnpm`. The frozen install includes that
@@ -250,7 +251,7 @@ Keep repository-specific commands, conditions, matrices, credentials and deploym
 gates in the consuming workflow:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
+- uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
   with:
     node-version-file: .node-version
 
@@ -284,9 +285,9 @@ reviewed commit, configure the registry without a token, and expose the token on
 to the publishing step:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
+- uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
   with:
-    node-version: 24
+    node-version: 26
     registry-url: https://registry.npmjs.org
 
 - name: Publish package
@@ -456,7 +457,7 @@ problem fails the deployment that caused it:
 - **`og-version`** is the `@santi020k/og` version or range to run, `2` by default.
   The action runs it with `npx`, so the repository does not need it as a dependency.
   The repository's `node_modules` and `.npmrc` do not affect it.
-- **`node-version`** sets up Node.js 24 by default. Leave it empty when an earlier
+- **`node-version`** sets up Node.js 26 by default. Leave it empty when an earlier
   step, such as `setup-pnpm`, has already set up Node.js.
 
 A problem that does not come from a deploy, such as a changed CDN or an expired

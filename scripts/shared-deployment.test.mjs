@@ -23,8 +23,8 @@ test("review is opt-in, read-only, and never runs a pull request checkout", () =
   }
   assert.doesNotMatch(review, /checkout|: write|pull_request_target|run:|secrets: inherit/);
   assert.match(review, /publish-review: "false"/);
-  // This revision is the first with the review exclusion fixes.
-  const pin = "santi020k/quality/actions/review@2c429c2562f2617a80c4b60552097b6f6f292031";
+  // Quality 5.3.0 keeps the review exclusion fixes.
+  const pin = "santi020k/quality/actions/review@f453f04baa50a91d6ba47a37ff853fc64fe1c82a";
   assert.deepEqual(
     [...review.matchAll(/uses: (santi020k\/quality\/actions\/review@\S+)/gu)].map((match) => match[1]),
     [pin],
@@ -41,8 +41,8 @@ test("the reusable title check defaults to the exact Quality release", () => {
 });
 
 test("planning, building and publishing use the reviewed Quality 5 pin resolver", () => {
-  // This revision introduced BOM handling and strict SemVer in setup-quality.
-  const setup = "santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f";
+  // Quality 5.3.0 keeps BOM handling and strict SemVer in setup-quality.
+  const setup = "santi020k/quality/actions/setup-quality@f453f04baa50a91d6ba47a37ff853fc64fe1c82a";
   for (const [name, count] of [
     ["deploy-plan", 1],
     ["deploy", 2],

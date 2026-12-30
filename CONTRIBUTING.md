@@ -1,6 +1,6 @@
 # Contributing
 
-Install Node.js 24 (the CI version) and pnpm 12.31.0. The private development
+Install Node.js 26 (the CI version) and pnpm 12.31.0. The private development
 workspace requires Node.js 22.23.4 or newer. The workspace `rust-toolchain.toml`
 pins Rust 1.101.0 with rustfmt and clippy, so rustup installs it automatically.
 Published crates support Rust 1.88 or newer.

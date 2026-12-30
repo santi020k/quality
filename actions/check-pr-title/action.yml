@@ -12,7 +12,7 @@ inputs:
     default: .quality-version
   node-version:
     description: Node release for npm. Use an empty value to read .nvmrc.
-    default: "24"
+    default: "26"
   rules:
     description: Sparse checkout patterns for the base policy.
     default: |

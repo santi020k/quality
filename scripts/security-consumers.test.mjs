@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 const require = createRequire(import.meta.url);
@@ -44,6 +47,36 @@ test("Astro's SVG optimizer selects elements with the patched selector engine", 
 
   assert.equal(data.match(/style="fill:red"/g)?.length, 2);
   assert.match(data, /<path d="M2 2h5v5z"\/>/);
+});
+
+test("Astro Doctor discovers files in escaped directories with the patched glob", async () => {
+  const siteRequire = createRequire(new URL("../apps/site/package.json", import.meta.url));
+  const { escape: escapeGlob, glob, globSync } = createRequire(siteRequire.resolve("@santi020k/astro-doctor"))("glob");
+  const root = await mkdtemp(join(tmpdir(), "quality-glob-"));
+  try {
+    const project = "[draft] (v1)";
+    const fixtures = [
+      [project, "page.astro"],
+      [join(project, "nested"), "card.astro"],
+      [join(project, "dist"), "built.astro"],
+      // The unescaped pattern would also match this sibling through the [draft] character class.
+      ["d (v1)", "decoy.astro"],
+    ];
+    await Promise.all(
+      fixtures.map(async ([directory, file]) => {
+        await mkdir(join(root, directory), { recursive: true });
+        await writeFile(join(root, directory, file), "---\n---\n");
+      }),
+    );
+    const options = { cwd: root, ignore: ["**/dist/**"], posix: true };
+    const pattern = `${escapeGlob(project)}/**/*.astro`;
+    const expected = [`${project}/nested/card.astro`, `${project}/page.astro`];
+
+    assert.deepEqual((await glob(pattern, options)).sort(), expected);
+    assert.deepEqual(globSync(pattern, options).sort(), expected);
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
 });
 
 test("The Solid lint rules still parse nested markup with the patched HTML parser", async () => {
