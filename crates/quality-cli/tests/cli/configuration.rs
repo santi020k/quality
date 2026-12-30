@@ -2,7 +2,7 @@ use std::fs;
 
 #[cfg(unix)]
 use crate::support::{git, initialize_git};
-use crate::support::{isolated_command, quality};
+use crate::support::{isolated_command, quality, quality_6};
 
 #[test]
 fn configuration_typos_are_rejected_with_a_suggestion() {
@@ -44,7 +44,158 @@ fn custom_tools_cannot_shadow_builtins() {
 
     let output = quality(temp.path(), &["doctor"]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("conflicts with a built-in"));
+    // Quality 6 refuses the whole section before it compares IDs.
+    let expected = if quality_6() {
+        "removed in Quality 6"
+    } else {
+        "conflicts with a built-in"
+    };
+    assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+}
+
+#[test]
+fn quality_5_warns_about_custom_and_way_aliases_on_stderr_only() {
+    if quality_6() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    for (text, warning) in [
+        (
+            "version: 1\ncustom:\n  acme-lint:\n    command: ./acme-lint\n",
+            "`custom` (acme-lint) is deprecated",
+        ),
+        (
+            "version: 1\nextends: santi020k\n",
+            "`extends: santi020k` is deprecated",
+        ),
+    ] {
+        fs::write(&path, text).unwrap();
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(temp.path())
+            .args(["config", "show", "--format", "json"])
+            .env_remove("QUALITY_PREVIEW_V6")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(warning), "{stderr}");
+        assert!(stderr.contains("quality migrate --write"), "{stderr}");
+        // Shown once, and never mixed into the JSON report.
+        assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
+        let _: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    }
+}
+
+#[test]
+fn quality_6_preview_refuses_custom_and_way_aliases_with_guidance() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    // A look-alike repository preset that the alias must not fall back to.
+    fs::create_dir(temp.path().join("quality-presets")).unwrap();
+    fs::write(
+        temp.path().join("quality-presets/santi020k.yml"),
+        "version: 1\n",
+    )
+    .unwrap();
+    for (text, expected) in [
+        (
+            "version: 1\ncustom:\n  acme-lint:\n    command: ./acme-lint\n",
+            "`custom` (acme-lint) was removed in Quality 6",
+        ),
+        (
+            "version: 1\nextends: santi020k\n",
+            "Write `extends: \"@santi020k/way@1\"`",
+        ),
+        (
+            "version: 1\nextends: 'npm:@santi020k/way'\n",
+            "removed alias of the bundled Way v1 policy",
+        ),
+    ] {
+        fs::write(&path, text).unwrap();
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(temp.path())
+            .args(["config", "show"])
+            .env("QUALITY_PREVIEW_V6", "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(stderr.contains("quality migrate --write"), "{stderr}");
+    }
+    // The canonical names keep loading the bundled policy.
+    for name in ["@santi020k/way", "@santi020k/way@1"] {
+        fs::write(&path, format!("version: 1\nextends: '{name}'\n")).unwrap();
+        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(temp.path())
+            .args(["config", "show"])
+            .env("QUALITY_PREVIEW_V6", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+#[test]
+fn migrate_writes_the_canonical_way_pin_and_tasks_under_both_modes() {
+    for preview in [false, true] {
+        if !preview && quality_6() {
+            continue;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("quality.yml");
+        let original = "version: 1\n# Shared policy\nextends: santi020k\n# Company analyzers\ncustom:\n  acme-lint:\n    command: ./acme-lint\n    extensions: [acme]\n    check_args: [scan]\n";
+        fs::write(&path, original).unwrap();
+        let run = |args: &[&str]| {
+            let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
+            command.arg("--root").arg(temp.path()).args(args);
+            if preview {
+                command.env("QUALITY_PREVIEW_V6", "1");
+            } else {
+                command.env_remove("QUALITY_PREVIEW_V6");
+            }
+            command.output().unwrap()
+        };
+        let audit = run(&["migrate", "--format", "json"]);
+        let report: serde_json::Value = serde_json::from_slice(&audit.stdout).unwrap();
+        assert_eq!(report["target_major"], if preview { 6 } else { 5 });
+        let status = |area: &str| {
+            report["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|finding| finding["area"] == area)
+                .map(|finding| finding["status"].clone())
+        };
+        let expected = if preview { "action" } else { "review" };
+        assert_eq!(status("custom"), Some(expected.into()), "{report}");
+        assert_eq!(status("extends"), Some(expected.into()), "{report}");
+        assert_eq!(status("severity").is_some(), !preview, "{report}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        let written = run(&["migrate", "--write", "--format", "json"]);
+        let report: serde_json::Value = serde_json::from_slice(&written.stdout).unwrap();
+        assert_eq!(report["written"].as_array().unwrap().len(), 2, "{report}");
+        let migrated = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            migrated,
+            "version: 1\n# Shared policy\nextends: \"@santi020k/way@1\"\n# Company analyzers\ntasks:\n  acme-lint:\n    file_mode: append\n    command: ./acme-lint\n    extensions: [acme]\n    args: [scan]\n"
+        );
+        let shown = run(&["config", "show", "--format", "json"]);
+        assert!(shown.status.success(), "{shown:?}");
+        assert!(
+            !String::from_utf8_lossy(&shown.stderr).contains("Quality 6 rejects it"),
+            "{shown:?}"
+        );
+        let again = run(&["migrate", "--write", "--format", "json"]);
+        let report: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+        assert!(report["written"].as_array().unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
+    }
 }
 
 #[test]
@@ -204,7 +355,7 @@ fn adapter_selection_filters_all_operations_and_reports_scope() {
     }
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools: {}\ncustom:\n  alpha:\n    command: ./alpha\n    extensions: [acme]\n    check_args: [check]\n    format_check_args: [format-check]\n    format_args: [format]\n    fix_args: [fix]\n  beta:\n    command: ./beta\n    extensions: [acme]\n    check_args: [check]\n    format_check_args: [format-check]\n    format_args: [format]\n    fix_args: [fix]\n",
+        "version: 1\noutput: pretty\ntools: {}\ntasks:\n  alpha:\n    command: ./alpha\n    extensions: [acme]\n    file_mode: append\n    args: [check]\n    format_check_args: [format-check]\n    format_args: [format]\n    fix_args: [fix]\n  beta:\n    command: ./beta\n    extensions: [acme]\n    file_mode: append\n    args: [check]\n    format_check_args: [format-check]\n    format_args: [format]\n    fix_args: [fix]\n",
     )
     .unwrap();
 
@@ -264,7 +415,7 @@ fn external_adapter_supports_detection_changed_files_and_normalization() {
     fs::set_permissions(&fake, permissions).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools: {}\ncustom:\n  acme-lint:\n    name: ACME Lint\n    command: ./acme-lint\n    extensions: [acme]\n    check_args: [scan]\n    parser: generic\n",
+        "version: 1\noutput: pretty\ntools: {}\ntasks:\n  acme-lint:\n    name: ACME Lint\n    command: ./acme-lint\n    extensions: [acme]\n    file_mode: append\n    args: [scan]\n    parser: generic\n",
     )
     .unwrap();
     git(temp.path(), &["add", "."]);
@@ -487,6 +638,12 @@ fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
     ] {
         fs::write(&path, format!("version: 1\nextends: '{name}'\n")).unwrap();
         let result = quality(temp.path(), &["config", "show"]);
+        // Quality 6 refuses the old aliases instead of reading the shadowing package.
+        if quality_6() && !name.starts_with('@') {
+            assert_eq!(result.status.code(), Some(2), "{name}");
+            assert!(String::from_utf8_lossy(&result.stderr).contains("@santi020k/way@1"));
+            continue;
+        }
         assert!(
             result.status.success(),
             "{}",
@@ -513,6 +670,13 @@ fn simplify_can_preview_the_scoped_name_for_the_same_way_policy() {
         temp.path(),
         &["config", "simplify", "--extends", "@santi020k/way"],
     );
+    if quality_6() {
+        // Quality 6 refuses the alias; `quality migrate --write` replaces it.
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("quality migrate --write"));
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        return;
+    }
     assert!(
         result.status.success(),
         "{}",
@@ -853,4 +1017,36 @@ deploy:
     fs::write(path, &short).unwrap();
     assert_eq!(show(), before);
     assert_eq!(preview(), short);
+}
+
+#[test]
+fn refused_migration_preserves_the_file_and_the_json_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    let original = "extends: &way santi020k\ncustom:\n  acme-lint:\n    command: ./acme-lint\n";
+    fs::write(&path, original).unwrap();
+    let output = quality(temp.path(), &["migrate", "--write", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    crate::support::assert_matches_published_schema(
+        &report,
+        include_str!("../../../../apps/site/public/quality-migrate.schema.json"),
+    );
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["ready"], false);
+    assert_eq!(report["written"], serde_json::json!([]));
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["status"] == "action"
+                    && finding["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("No changes written")
+            })
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
 }

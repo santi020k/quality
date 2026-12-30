@@ -135,8 +135,36 @@ export function verifyBinaryVersion(stdout: string, requested: string): string {
  * `--sarif`; an explicitly requested older release still receives the option it knows.
  */
 export function sarifOption(tag: string): "--report" | "--sarif" {
-  const major = /^v?(0|[1-9][0-9]*)\./u.exec(tag)?.[1];
-  return major !== undefined && BigInt(major) < 5n ? "--report" : "--sarif";
+  const major = releaseMajor(tag);
+  return major !== undefined && major < 5n ? "--report" : "--sarif";
+}
+
+function releaseMajor(version: string): bigint | undefined {
+  const major = /^v?(0|[1-9][0-9]*)\./u.exec(version)?.[1];
+  return major === undefined ? undefined : BigInt(major);
+}
+
+/**
+ * Checks a release tag that predates Quality 5 against this Action's own release. Quality 5
+ * Actions still install it and return a deprecation warning; Quality 6 and later Actions refuse
+ * it, so the workflow fails before anything is downloaded. Returns the warning, if any.
+ */
+export function legacyReleaseWarning(tag: string, actionVersion: string): string | undefined {
+  const major = releaseMajor(tag);
+  if (major === undefined || major >= 5n) return undefined;
+  const actionMajor = releaseMajor(actionVersion);
+  if (actionMajor === undefined) throw new Error("this Action's own release version is not an exact release");
+  const release = tag.slice(1);
+  if (actionMajor >= 6n) {
+    throw new Error(
+      `Quality ${release} predates Quality 5, which this Action (Quality ${actionVersion}) requires; ` +
+        "set version or .quality-version to a Quality 5 or later release, or keep the Action at santi020k/quality@v5 until you upgrade",
+    );
+  }
+  return (
+    `Quality ${release} predates Quality 5; Quality 6 Actions refuse it. ` +
+    "Set version or .quality-version to a Quality 5 or later release before moving the Action to v6"
+  );
 }
 
 export function releaseRepository(

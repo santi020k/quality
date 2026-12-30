@@ -31,6 +31,10 @@ The public entry point is the repository-root [action.yml](../../action.yml), no
 It defines the supported inputs, outputs, runtime, and bundled JavaScript entry.
 See the [root guide](../../README.md) for a complete workflow example and release pinning.
 
+The Action compares the CLI release it resolves with its own release from `package.json`.
+A pin before Quality 5 still runs with `--report` and a warning in Quality 5, and fails
+before installation in Quality 6 and later.
+
 ## Source map
 
 | File                           | Responsibility                              |

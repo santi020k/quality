@@ -60,6 +60,13 @@ and build identifiers are supported. Quality 5 no longer accepts `latest`.
 Downloaded and cached exact-version binaries are checked with `quality --version`
 before checks run.
 
+A Quality 5 Action still installs a release before Quality 5 that `version` or
+`version-file` names, passes it `--report` instead of `--sarif`, and warns that
+Quality 6 Actions refuse it. A Quality 6 Action fails before installing anything
+when the pin names a release before Quality 5. Update the pin to a Quality 5 or
+later release before moving the Action to `@v6`, or keep the Action at `@v5`
+until then.
+
 `report-level` and `fail-level` default to `warning`, so warnings appear and fail
 the job, including those from an analyzer that exits successfully. Set
 `fail-level: error` only for an intentional, documented migration period, or
@@ -211,6 +218,11 @@ jobs:
       pull-requests: read
     uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v5.0.0
 ```
+
+`reusable-pr-title.yml` checks the title with the release that its `version` input or the
+base revision's `version-file` names. Only when `version` is empty and the default
+`.quality-version` is absent does it use the Quality release that published the
+workflow, so the pinned commit decides that fallback.
 
 A job from a reusable workflow reports its check as `<caller job> / <called job>`, such as
 `title / Lint PR title`. If branch protection requires the old check names, update the

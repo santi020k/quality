@@ -64,7 +64,17 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
         // reads it directly and verifies the proposed rewrite before saving.
         Command::Deploy {
             command: cli::DeployCommand::Migrate { write },
-        } => deploy::migrate::run(root, write),
+        } => {
+            if crate::v6() {
+                anyhow::bail!(
+                    "`quality deploy migrate` was removed in Quality 6. Run `quality migrate` to preview all conversions before using `quality migrate --write`."
+                );
+            }
+            eprintln!(
+                "warning: `quality deploy migrate` is deprecated. Run `quality migrate` to preview all conversions, including deployment markers."
+            );
+            deploy::migrate::run(root, write)
+        }
         Command::Deploy { command } => deploy::run(root, &config()?, command),
         Command::Init {
             force,

@@ -185,6 +185,9 @@ Concurrent runs receive distinct IDs even when they start in the same millisecon
 Use the full ID from `history` to select a particular run. When you select an older
 head without an explicit base, comparison uses the preceding comparable run.
 
+Quality 6 writes new run files with schema version 2 and reads retained runs of
+versions 1 and 2. `history` and `compare` output stays the same.
+
 ### Check a time budget
 
 To check a known retry against a 15-minute target, read its row as soon as

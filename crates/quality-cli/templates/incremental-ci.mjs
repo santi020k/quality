@@ -1320,6 +1320,11 @@ async function main(argv, env) {
   const raw = JSON.parse(await readFile(options.config, "utf8"));
   const graph = raw?.impact === undefined ? undefined : JSON.parse(await readFile(impactPath(raw.impact), "utf8"));
   const config = loadConfig(raw, graph);
+  if (config.baseFromRunName) {
+    process.stderr.write(
+      "Quality 6 deprecates baseFromRunName. Switch to baseFromPlanStep together with the Record PR base step. See docs/incremental-ci.md.\n",
+    );
+  }
   const event = env.GITHUB_EVENT_PATH ? JSON.parse(await readFile(env.GITHUB_EVENT_PATH, "utf8")) : {};
   const context = pullRequestContext(env, event, { full: options.full });
   const inputs = plannerInputs(process.cwd(), options.config, config.workflow);

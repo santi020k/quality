@@ -41,6 +41,15 @@ also works with your existing tools.
 
 [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 
+## Prepare for Quality 6
+
+On Quality 5.4, run `QUALITY_PREVIEW_V6=1 quality migrate` to audit a project
+before updating its pin. Review the findings, then use `quality migrate --write`
+to convert legacy adapters, bundled Way aliases and supported deployment markers.
+Review `git diff -- quality.yml` and rerun the [audit](docs/migrate.md).
+Quality 6 rejects the old `custom` section and preset aliases. The migration
+command remains available even when the configuration needs conversion.
+
 ## Upgrading from Quality 4
 
 Before changing `.quality-version`, run `quality migrate` with the Quality 5
@@ -159,8 +168,8 @@ published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, 
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
 for more options.
 
-With Rust, install it from crates.io. The `quality` and `quality-cli` crates install
-the same `quality` command, so pick one:
+Install the `quality` crate from crates.io. The `quality-cli` alias is deprecated
+in 5.4 and still provides the same binary.
 
 ```bash
 cargo install quality --locked
@@ -185,7 +194,7 @@ quality preset list      # Compare built-in setup profiles
 quality preset apply recommended --dry-run # Preview language configs and dependencies
 quality preset apply recommended # Generate configs without overwriting existing files
 quality preset apply strict --install # Generate strict configs and install pinned JS tools
-quality migrate         # Preview what upgrading to Quality 5 needs
+quality migrate         # Preview upgrade findings and conversions
 quality migrate --write # Apply the conversions the audit can make
 quality doctor          # Explain what is enabled, installed, or missing
 quality stack check     # Compare santi020k tools and versions with the recommended stack
@@ -623,8 +632,8 @@ The output directory must already exist inside the repository. Pair the file wit
 
 In Quality 5, each `check.revision_url` needs a `revision_file` or an explicit
 `external_revision: true` for a marker served by your platform. Preview old shell
-steps with `quality deploy migrate`, then run `quality deploy migrate --write` to
-convert recognized steps. [Migrate custom steps by hand](apps/site/src/content/docs/deployments.md#migrate-revision-checks-to-quality-5).
+steps with `quality migrate`, then run `quality migrate --write` to
+convert recognized steps in Quality 5.4 or later. [Migrate custom steps by hand](apps/site/src/content/docs/deployments.md#migrate-revision-checks-to-quality-5).
 
 A failed target stays pending until it succeeds. See the
 [deployments guide](https://quality.santi020k.com/deployments/).

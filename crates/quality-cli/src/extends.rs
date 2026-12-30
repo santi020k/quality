@@ -7,6 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use yaml_serde::{Mapping, Value};
 
+use crate::config::Legacy;
+
 /// A preset is configuration, so anything larger is not one.
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -45,22 +47,55 @@ pub(crate) fn reference(local: &Value) -> Result<Option<String>> {
 }
 
 /// quality.yml with its preset merged underneath, and the preset, when it names one.
-pub(crate) fn resolve(root: &Path, mut local: Value) -> Result<(Value, Option<Inherited>)> {
+pub(crate) fn resolve(root: &Path, local: Value) -> Result<(Value, Option<Inherited>)> {
+    resolve_with(root, local, Legacy::runtime())
+}
+
+/// [`resolve`] with an explicit policy for the deprecated Way aliases.
+pub(crate) fn resolve_with(
+    root: &Path,
+    mut local: Value,
+    legacy: Legacy,
+) -> Result<(Value, Option<Inherited>)> {
     crate::compact::expand(&mut local)?;
     let Some(reference) = reference(&local)? else {
         return Ok((local, None));
     };
-    let inherited = load(root, &reference)?;
+    let inherited = load_with(root, &reference, legacy)?;
     let mut merged = inherited.base.clone();
     merge(&mut merged, local);
     Ok((merged, Some(inherited)))
 }
 
+/// The canonical name of the bundled Way v1 policy that `quality migrate` writes.
+pub(crate) const CANONICAL_WAY: &str = "@santi020k/way@1";
+
+/// Original spellings of the bundled Way v1 policy. Quality 5.4 accepts them with a warning,
+/// and Quality 6 rejects them. They never resolve to a repository file or an installed package.
+pub(crate) const LEGACY_WAY_ALIASES: [&str; 3] = ["santi020k", "santi020k@1", "npm:@santi020k/way"];
+
 /// Names for the bundled Way v1 policy, including the original aliases.
 pub(crate) fn is_bundled(reference: &str) -> bool {
-    matches!(
-        reference,
-        "@santi020k/way" | "@santi020k/way@1" | "santi020k" | "santi020k@1" | "npm:@santi020k/way"
+    matches!(reference, "@santi020k/way" | CANONICAL_WAY) || is_legacy_alias(reference)
+}
+
+/// Whether `reference` is a deprecated alias of the bundled Way v1 policy.
+pub(crate) fn is_legacy_alias(reference: &str) -> bool {
+    LEGACY_WAY_ALIASES.contains(&reference)
+}
+
+/// The deprecation warning for a Way alias, shown by Quality 5.
+pub(crate) fn alias_warning(reference: &str) -> String {
+    format!(
+        "`extends: {reference}` is deprecated and Quality 6 rejects it. Write `extends: \"{CANONICAL_WAY}\"` for the same bundled Way v1 policy, or run `quality migrate --write`."
+    )
+}
+
+/// The error for a Way alias under Quality 6. It names the replacement and never falls back to
+/// a repository preset or an installed package with a similar name.
+pub(crate) fn alias_error(reference: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "`extends: {reference}` is a removed alias of the bundled Way v1 policy. Write `extends: \"{CANONICAL_WAY}\"` (or `@santi020k/way`) to keep the same checks, or run `quality migrate --write`; Quality does not resolve the old name to another preset."
     )
 }
 
@@ -109,8 +144,22 @@ pub(crate) fn same_preset(left: &str, right: &str) -> Result<bool> {
     Ok(matches!((package(left)?, package(right)?), (Some(a), Some(b)) if a == b))
 }
 
-/// Reads and checks the preset that `reference` names.
+/// Reads and checks the preset that `reference` names. Quality 5 warns about a deprecated Way
+/// alias and Quality 6 rejects it.
 pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
+    load_with(root, reference, Legacy::runtime())
+}
+
+/// [`load`] with an explicit policy for the deprecated Way aliases. `quality migrate` reads
+/// them with [`Legacy::Accept`], so it can convert them on any release.
+pub(crate) fn load_with(root: &Path, reference: &str, legacy: Legacy) -> Result<Inherited> {
+    if is_legacy_alias(reference) {
+        match legacy {
+            Legacy::Accept => {}
+            Legacy::Warn => crate::config::warn_deprecated(&alias_warning(reference)),
+            Legacy::Reject => return Err(alias_error(reference)),
+        }
+    }
     let installed = package(reference)?;
     let (source, cached, text) = match reference {
         name if is_bundled(name) => (
@@ -461,5 +510,51 @@ mod tests {
         );
         fs::write(root.join("presets/nested.yml"), "extends: santi020k\n").unwrap();
         assert!(load(root, "presets/nested.yml").is_err());
+    }
+
+    #[test]
+    fn legacy_way_aliases_are_accepted_or_rejected_but_never_resolved_elsewhere() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        // Look-alike presets that an alias must never fall back to.
+        fs::create_dir_all(root.join("quality-presets")).unwrap();
+        fs::write(
+            root.join("quality-presets/santi020k.yml"),
+            "version: 1\ntools: {eslint: {enabled: false}}\n",
+        )
+        .unwrap();
+        let shadow = root.join("node_modules/@santi020k/way");
+        fs::create_dir_all(&shadow).unwrap();
+        fs::write(shadow.join("quality.yml"), "version: 1\n").unwrap();
+
+        let bundled = load_with(root, CANONICAL_WAY, Legacy::Reject).unwrap().base;
+        assert_eq!(
+            load_with(root, "@santi020k/way", Legacy::Reject)
+                .unwrap()
+                .base,
+            bundled
+        );
+        for alias in LEGACY_WAY_ALIASES {
+            assert!(is_bundled(alias) && is_legacy_alias(alias), "{alias}");
+            for legacy in [Legacy::Accept, Legacy::Warn] {
+                let inherited = load_with(root, alias, legacy).unwrap();
+                assert_eq!(inherited.base, bundled, "{alias}");
+                assert!(inherited.source.is_none(), "{alias}");
+            }
+            let error = load_with(root, alias, Legacy::Reject)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(CANONICAL_WAY), "{error}");
+            assert!(error.contains("quality migrate --write"), "{error}");
+            assert!(alias_warning(alias).contains("Quality 6 rejects it"));
+        }
+        for name in ["@santi020k/way", CANONICAL_WAY] {
+            assert!(is_bundled(name) && !is_legacy_alias(name));
+        }
+        let local = yaml("version: 1\nextends: santi020k@1\n");
+        assert!(resolve_with(root, local.clone(), Legacy::Reject).is_err());
+        let (merged, inherited) = resolve_with(root, local, Legacy::Accept).unwrap();
+        assert_eq!(inherited.unwrap().reference, "santi020k@1");
+        assert!(merged["tasks"]["pawl"].is_mapping());
     }
 }

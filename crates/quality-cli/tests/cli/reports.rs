@@ -36,18 +36,18 @@ fn agent_run_shares_one_bounded_tool_budget() {
     let mut permissions = fs::metadata(&fake).unwrap().permissions();
     permissions.set_mode(0o755);
     fs::set_permissions(&fake, permissions).unwrap();
-    let mut config = String::from("version: 1\noutput: pretty\ntools: {}\ncustom:\n");
+    let mut config = String::from("version: 1\noutput: pretty\ntools: {}\ntasks:\n");
     for index in 0..30 {
         writeln!(
             config,
-            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    required: false\n    extensions: [acme]"
+            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    required: false\n    extensions: [acme]\n    file_mode: append"
         )
         .unwrap();
     }
     for index in 0..30 {
         writeln!(
             config,
-            "  z-failing-{index:02}:\n    command: {}\n    extensions: [acme]",
+            "  z-failing-{index:02}:\n    command: {}\n    extensions: [acme]\n    file_mode: append",
             fake.display()
         )
         .unwrap();
@@ -303,7 +303,7 @@ fn agent_output_preserves_long_adapter_ids_in_rerun_commands() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools: {{}}\ncustom:\n  {adapter}:\n    command: {}\n    extensions: [acme]\n  {overlong_adapter}:\n    command: {}\n    extensions: [acme]\n",
+            "version: 1\noutput: pretty\ntools: {{}}\ntasks:\n  {adapter}:\n    command: {}\n    extensions: [acme]\n    file_mode: append\n  {overlong_adapter}:\n    command: {}\n    extensions: [acme]\n    file_mode: append\n",
             fake.display(),
             fake.display()
         ),
@@ -393,7 +393,7 @@ fn agent_output_treats_a_silent_failure_as_unstructured() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools: {{}}\ncustom:\n  silent-lint:\n    command: {}\n    extensions: [acme]\n",
+            "version: 1\noutput: pretty\ntools: {{}}\ntasks:\n  silent-lint:\n    command: {}\n    extensions: [acme]\n    file_mode: append\n",
             fake.display()
         ),
     )

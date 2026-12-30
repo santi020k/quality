@@ -30,7 +30,7 @@ fn check_preview_does_not_execute_repository_tasks() {
 #[test]
 fn check_preview_explains_selection_and_configuration() {
     let temp = tempfile::tempdir().unwrap();
-    fs::write(temp.path().join("quality.yml"), "version: 1\ntools:\n  eslint:\n    enabled: false\n  cargo-fmt:\n    enabled: true\n    check: false\ntasks:\n  selected:\n    command: missing-check\n  excluded:\n    command: missing-check\n  other:\n    command: missing-check\ncustom:\n  disabled:\n    command: missing-check\n    enabled: false\n").unwrap();
+    fs::write(temp.path().join("quality.yml"), "version: 1\ntools:\n  eslint:\n    enabled: false\n  cargo-fmt:\n    enabled: true\n    check: false\ntasks:\n  selected:\n    command: missing-check\n  excluded:\n    command: missing-check\n  other:\n    command: missing-check\n  disabled:\n    command: missing-check\n    file_mode: append\n    enabled: false\n").unwrap();
     let output = quality(
         temp.path(),
         &[
@@ -128,7 +128,7 @@ fn check_preview_preserves_workspace_and_custom_arguments() {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir_all(temp.path().join("apps/api")).unwrap();
     fs::write(temp.path().join("apps/api/input.ts"), "export {};\n").unwrap();
-    fs::write(temp.path().join("quality.yml"), "version: 1\ntools:\n  eslint:\n    enabled: true\n    working_directory: apps/api\n    command: missing-eslint\n    check_args: [scan, 'argument with spaces']\ncustom:\n  api-lint:\n    command: missing-custom\n    working_directory: apps/api\n    extensions: [ts]\n    check_args: [scan]\n    file_mode: append\n").unwrap();
+    fs::write(temp.path().join("quality.yml"), "version: 1\ntools:\n  eslint:\n    enabled: true\n    working_directory: apps/api\n    command: missing-eslint\n    check_args: [scan, 'argument with spaces']\ntasks:\n  api-lint:\n    command: missing-custom\n    working_directory: apps/api\n    extensions: [ts]\n    args: [scan]\n    file_mode: append\n").unwrap();
     initialize_git(temp.path());
     git(temp.path(), &["add", "."]);
     git(temp.path(), &["commit", "--quiet", "-m", "Initial fixture"]);
