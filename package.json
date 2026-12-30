@@ -44,8 +44,8 @@
     "stack:update": "node scripts/stack-update.mjs --write",
     "test": "turbo run test && pnpm playground:verify",
     "test:site": "pnpm --filter @quality/site test:browser",
-    "validate": "pnpm run check:analyzers && pnpm run test && pnpm run build && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist",
-    "validate:release": "pnpm run check:analyzers && pnpm run test && turbo run build --filter='!@quality/cli' && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist"
+    "validate": "pnpm run check:analyzers && pnpm run test && turbo run build --filter='!@quality/action' && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist",
+    "validate:release": "pnpm run check:analyzers && pnpm run test && turbo run build --filter='!@quality/action' --filter='!@quality/cli' && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
