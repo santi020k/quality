@@ -94,7 +94,10 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             let project = project()?;
             let mut config = workflow::resolve(&project, false)?;
             config.hooks = workflow::hooks(root)?.hooks;
-            let report = runner::doctor(&project, &config);
+            let mut report = runner::doctor(&project, &config);
+            if crate::v6() {
+                report.deployment_findings = deploy::audit::inspect(root, &config)?;
+            }
             let format = format.unwrap_or(if term::terminal().agent.is_some() {
                 cli::DoctorFormat::Agent
             } else {
@@ -345,6 +348,28 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
     if args.strict {
         args.report_level = cli::Severity::Info;
         args.fail_level = cli::Severity::Info;
+    }
+    if crate::v6() {
+        let findings = deploy::audit::inspect(root, &config)?;
+        if args.dry_run || args.explain {
+            // A plan has no diagnostic records. Keep its existing error contract.
+            deploy::audit::enforce(&findings)?;
+        } else if !findings.is_empty() {
+            let report = runner::RunReport::deployment_failure(
+                findings,
+                execution_settings(args.execution, args.require_checks),
+            );
+            present_run(
+                root,
+                &report,
+                runner::Operation::Check,
+                resolve_format(args.format, &config),
+                args.report,
+                args.report_level,
+                args.fail_level,
+            )?;
+            return Ok(false);
+        }
     }
     let mut adapters = prepare_selection(&config, args.adapters)?;
     let changes = if args.quick
