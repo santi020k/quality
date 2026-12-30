@@ -35,6 +35,7 @@ release:
           file: crates/quality-cli-alias/Cargo.toml
         - { replace_all: "v{version}", file: README.md }
         - { pattern: 'QUALITY_DEFAULT_VERSION: "{version}"', file: .github/workflows/reusable-pnpm-ci.yml }
+        - { pattern: 'const released = "{version}";', file: .github/workflows/reusable-pr-title.yml }
         - { replace_all: "(?:install\\.sh|sh -s --) v{version}", file: install.sh }
         - { pattern: 'QUALITY_VERSION = "v{version}"', file: install.ps1 }
         - { replace_all: "--tag v{version}", file: apps/site/src/content/docs/commands.md }
@@ -47,6 +48,7 @@ release:
         - [crates/quality-cli, crates/quality-cli-alias, packages/action]
         - [actions, action.yml, install.sh, install.ps1, npm, scripts/npm-packages.mjs]
         - [.github/workflows/reusable-pnpm-ci.yml, .github/workflows/reusable-quality-review.yml]
+        - .github/workflows/reusable-pr-title.yml
         - [.github/workflows/reusable-deploy-plan.yml, .github/workflows/reusable-deploy.yml]
       changelog: CHANGELOG.md
       tag: { name: "v{version}", title: "Quality {version}", major: true }

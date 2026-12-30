@@ -310,7 +310,8 @@ for (const path of [".github/workflows/reusable-pnpm-ci.yml", ".github/workflows
   });
 }
 
-test("the reusable PR title workflow keeps to Quality 5 only when the default pin is absent", async (t) => {
+test("the reusable PR title workflow uses its own release only when the default pin is absent", async (t) => {
+  const { version: released } = JSON.parse(await readFile("crates/quality-cli/package.json", "utf8"));
   const { script } = await workflowStep(".github/workflows/reusable-pr-title.yml", "Resolve the Quality release");
   const directory = await mkdtemp(join(tmpdir(), "quality-title-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -324,8 +325,10 @@ test("the reusable PR title workflow keeps to Quality 5 only when the default pi
     });
     return { status: result.status, written: readFileSync(output, "utf8") };
   };
-  assert.deepEqual(run(""), { status: 0, written: "package=@santi020k/quality@5\nversion=\n" });
+  assert.deepEqual(run(""), { status: 0, written: `package=@santi020k/quality@${released}\nversion=${released}\n` });
   assert.deepEqual(run("v5.0.1"), { status: 0, written: "package=@santi020k/quality@5.0.1\nversion=5.0.1\n" });
+  writeFileSync(join(directory, ".quality-version"), "5.0.2\n");
+  assert.deepEqual(run(""), { status: 0, written: "package=@santi020k/quality@5.0.2\nversion=5.0.2\n" });
   const workflow = await readFile(".github/workflows/reusable-pr-title.yml", "utf8");
   assert.match(workflow, /if \[\[ "\$installed" != "quality \$QUALITY_VERSION" \]\]; then/u);
 });

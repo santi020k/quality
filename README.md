@@ -35,11 +35,18 @@ also works with your existing tools.
 [Issues](https://github.com/santi020k/quality/issues) ·
 [Contributing](CONTRIBUTING.md)
 
-> This branch documents Quality 5. Before using a versioned example, check
+> This branch documents Quality 6. Before using a versioned example, check
 > [published releases](https://github.com/santi020k/quality/releases) for the
 > matching tag. For an earlier version, open the README at that release’s tag.
 
 [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
+
+## Upgrading from Quality 5
+
+Run `quality deploy audit` with the Quality 6 binary before changing your pin.
+Move repeated source checks into required CI. [Quality 6](docs/quality-6.md)
+explains which checks stay local, when CI takes over and how deployments reuse
+verified output. These defaults apply without a preview flag or a job map.
 
 ## Upgrading from Quality 4
 

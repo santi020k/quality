@@ -17,6 +17,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
   Compare local hook runs with a time budget using `quality ci history --hook pre-push --budget-seconds 900`. Only complete passing runs count. Runs that reach or exceed the limit show the slowest step and its share of elapsed time.
 
+- Profile checks with `quality perf check`, review earlier runs with `quality perf history` and compare timings with `quality perf compare`. Inspect the working tree with `quality snapshot` and see which paths trigger full validation with `quality impact audit`. Checks that share inputs can now reuse file discovery and hashing during cache planning.
+
 - Show how to reproduce failed conditional CI jobs without requiring skipped lanes. Named parallel hooks now report failed checks together. Source checks can reuse a pass across edits to explicitly unrelated files.
 
 ## 5.3.0

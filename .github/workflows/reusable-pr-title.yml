@@ -12,7 +12,7 @@ on:
         default: ""
         type: string
       version-file:
-        description: Repository-relative file in the base revision that names the release when version is empty. Only when the default .quality-version is absent does the newest Quality 5 release check the title.
+        description: Repository-relative file in the base revision that names the release when version is empty. If the default .quality-version is missing, use this workflow's release.
         default: .quality-version
         type: string
       skip-label:
@@ -126,9 +126,10 @@ jobs:
                 version = check(file, text, "without a v prefix or leading zeros");
               }
             }
-            // Without a pin, this workflow keeps to the Quality major it belongs to.
-            appendFileSync(GITHUB_OUTPUT, "package=@santi020k/quality@" + (version ?? "5") + "\n");
-            appendFileSync(GITHUB_OUTPUT, "version=" + (version ?? "") + "\n");
+            // The release planner updates the fallback together with the CLI.
+            const released = "6.0.0";
+            appendFileSync(GITHUB_OUTPUT, "package=@santi020k/quality@" + (version ?? released) + "\n");
+            appendFileSync(GITHUB_OUTPUT, "version=" + (version ?? released) + "\n");
           '
       - name: Validate pull request title
         shell: bash
