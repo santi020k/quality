@@ -82,12 +82,17 @@ To weight the audit with measured durations, supply the JSON console report from
 full impact run on the same graph. Store it outside the checkout. The report can contain task
 output and command arguments. Use it only in a trusted environment.
 
+In a clean checkout, use `--results` without `--cache` to request fresh measurements even
+when [Quality 6](quality-6.md) can reuse earlier passes. Pass the JSON printed to standard
+output to the audit. The separate `results.json` file is for `quality impact verify`.
+
 ```sh
-quality impact audit --last 50 --timings /path/to/full-run.json
+sample=$(mktemp -d)
+quality impact run --full --results "$sample/results.json" --format json > "$sample/full-run.json"
+quality impact audit --last 50 --timings "$sample/full-run.json"
 ```
 
-Capture the sample with `quality impact run --full --format json`. The audit requires one
-uncached passing result per node. It sums the sample durations of the nodes selected for each
-commit and reports the difference from running every node every time. Concurrent work overlaps,
-so the difference estimates aggregate task time. It does not predict elapsed time or authorize
-skipping future validation.
+The audit requires one uncached passing result per node. It sums the sample durations of the
+nodes selected for each commit and reports the difference from running every node every time.
+Concurrent work overlaps, so the difference estimates aggregate task time. It does not predict
+elapsed time or authorize skipping future validation.
