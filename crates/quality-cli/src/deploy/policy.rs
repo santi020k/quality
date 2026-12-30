@@ -179,6 +179,13 @@ pub(super) fn validates(root: &Path, program: &str, args: &[String]) -> Result<b
     Ok(problems.validation)
 }
 
+/// The package lifecycle can publish a project without a Quality deploy target.
+pub(super) fn root_deploy_validates(root: &Path) -> Result<bool> {
+    let mut problems = Problems::default();
+    problems.follow(root, None, vec!["deploy".to_owned()])?;
+    Ok(problems.validation)
+}
+
 #[derive(Default)]
 struct Problems {
     validation: bool,

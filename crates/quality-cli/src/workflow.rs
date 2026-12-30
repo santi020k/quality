@@ -1,4 +1,7 @@
 //! Resolve defaults in memory. Commands which edit YAML must always see the original policy.
+mod ownership;
+
+pub(crate) use ownership::ci_steps;
 use std::path::Path;
 
 use anyhow::Result;
@@ -55,6 +58,12 @@ pub(crate) fn preview(project: &Project, mut config: Config) -> Result<()> {
 
 pub(crate) fn hooks(root: &Path) -> Result<Config> {
     let mut config = Config::load_or_default(root)?;
+    if config.profile.is_none()
+        && !root.join("quality.yml").exists()
+        && root.join(".github/workflows/quality.yml").is_file()
+    {
+        config.profile = Some(Recommended);
+    }
     if config.profile.is_some() {
         for (event, hook) in config::detect_repository_hooks(&Project::discover(root)?) {
             config.hooks.entry(event).or_insert(hook);

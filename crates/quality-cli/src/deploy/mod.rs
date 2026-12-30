@@ -153,11 +153,8 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             jobs,
             format,
         } => {
-            // Quality 5 allowed a separate build to refresh tracked files. In 6,
-            // a prebuilt deployment must also match its checkout.
-            if !skip_build || crate::v6() {
-                require_commit(root)?;
-            }
+            // Prebuilt deployments must also match the checkout.
+            require_commit(root)?;
             let (planner, plan) = make_plan(root, settings, repository, &selection, None)?;
             let json = matches!(format, CiOutputFormat::Json);
             let log = run::Log::for_format(format);

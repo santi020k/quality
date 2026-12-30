@@ -5,7 +5,7 @@ on:
     inputs:
       command:
         description: Trusted repository command to execute after dependency installation.
-        required: true
+        default: quality check --full --require-checks
         type: string
       pull-request-command:
         description: Trusted command that replaces command on pull_request events, such as quality check --changed "$QUALITY_BASE_REF". Needs fetch-depth 0.
@@ -45,7 +45,7 @@ on:
         type: string
       cache-save:
         description: When to save the pnpm dependency cache. Use always, or default-branch to make other refs restore-only.
-        default: always
+        default: default-branch
         type: string
       task-cache-path:
         description: Optional task-output cache path, such as .turbo/cache. Leave empty to disable.
@@ -61,11 +61,11 @@ on:
         type: string
       task-cache-save:
         description: When to save the task-output cache. Use always, or default-branch to make other refs restore-only.
-        default: always
+        default: default-branch
         type: string
       quality-cache:
         description: Restore the Quality result cache so unchanged tasks with declared inputs are reused.
-        default: false
+        default: true
         type: boolean
       quality-cache-path:
         description: Absolute or checkout-relative Quality cache directory. Leave empty to use .quality/cache under working-directory.
@@ -81,7 +81,7 @@ on:
         type: string
       fetch-depth:
         description: Git history depth. Use zero when the command performs change detection.
-        default: 1
+        default: 0
         type: number
       runner:
         description: GitHub-hosted runner label.
@@ -312,13 +312,21 @@ jobs:
 
       - name: Resolve the Quality release
         id: quality-release
-        if: inputs.version != '' || inputs.version-file != ''
+        if: inputs.version != '' || inputs.version-file != '' || inputs.command == 'quality check --full --require-checks'
         working-directory: ${{ inputs.working-directory }}
         env:
           QUALITY_VERSION: ${{ inputs.version }}
           QUALITY_VERSION_FILE: ${{ inputs.version-file }}
+          QUALITY_DEFAULT_VERSION: "5.3.0"
         shell: bash
         run: |
+          if [[ -z "$QUALITY_VERSION" && -z "$QUALITY_VERSION_FILE" ]]; then
+            if [[ -f .quality-version ]]; then
+              export QUALITY_VERSION_FILE=.quality-version
+            else
+              export QUALITY_VERSION="$QUALITY_DEFAULT_VERSION"
+            fi
+          fi
           # Reads the release the way setup-quality and the CLI read .quality-version. One byte
           # order mark is removed, Rust's whitespace is trimmed, and major, minor and patch fit in 64 bits.
           node --input-type=commonjs -e '
@@ -423,6 +431,9 @@ jobs:
           RESOLVED_QUALITY_CACHE_DIR: ${{ steps.quality-cache-path.outputs.path }}
         shell: bash
         run: |
+          if [[ -n "$QUALITY_BASE_REF" && "$QUALITY_CI_COMMAND" == 'quality check --full --require-checks' && -z "$QUALITY_PR_BASE_SHA" ]]; then
+            QUALITY_CI_COMMAND='quality check --changed "$QUALITY_BASE_REF" --require-checks'
+          fi
           if [[ -n "$QUALITY_PR_BASE_SHA" ]]; then
             export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"
           fi

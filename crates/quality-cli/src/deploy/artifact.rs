@@ -21,7 +21,7 @@ pub(super) fn reuse_site(
     selected: &BTreeSet<String>,
     head: &str,
 ) -> Result<bool> {
-    if !crate::v6() || env::var_os("QUALITY_ARTIFACT_DIGEST").is_none() {
+    if env::var_os("QUALITY_ARTIFACT_DIGEST").is_none() {
         return Ok(false);
     }
     let id = selected

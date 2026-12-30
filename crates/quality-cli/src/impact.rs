@@ -273,7 +273,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<bool> {
                 require_checks: false,
                 // Release evidence stays fresh unless the caller explicitly requested
                 // commit-bound reuse. Ordinary retries reuse input-bound passes by default.
-                cache: cache || (crate::v6() && results_path.is_none()),
+                cache: cache || results_path.is_none(),
             };
             let artifacts: Vec<PathBuf> = [plan_path.as_ref(), results_path.as_ref()]
                 .into_iter()

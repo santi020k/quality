@@ -34,6 +34,7 @@ release:
         - pattern: '^quality = \{ path = "\.\./quality-cli", version = "={version}" \}$'
           file: crates/quality-cli-alias/Cargo.toml
         - { replace_all: "v{version}", file: README.md }
+        - { pattern: 'QUALITY_DEFAULT_VERSION: "{version}"', file: .github/workflows/reusable-pnpm-ci.yml }
         - { replace_all: "(?:install\\.sh|sh -s --) v{version}", file: install.sh }
         - { pattern: 'QUALITY_VERSION = "v{version}"', file: install.ps1 }
         - { replace_all: "--tag v{version}", file: apps/site/src/content/docs/commands.md }

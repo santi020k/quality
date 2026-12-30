@@ -591,7 +591,6 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
         let run = |args: &[&str]| {
             let mut cmd = remote.prepare(&["run", "--force", "--format", "json"]);
             cmd.args(args)
-                .env("QUALITY_PREVIEW_V6", "1")
                 .env("GITHUB_SHA", &sha)
                 .env("GITHUB_RUN_ID", "42")
                 .env("QUALITY_ARTIFACT_DIGEST", digest);
@@ -1432,7 +1431,6 @@ deploy:
         &["doctor"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_quality"))
-            .env("QUALITY_PREVIEW_V6", "1")
             .arg("--root")
             .arg(root)
             .args(args)
@@ -1523,7 +1521,6 @@ fn v6_prevents_hidden_quality_runs_from_deploy_scripts() {
             .arg("--root")
             .arg(temp.path())
             .args(args)
-            .env("QUALITY_PREVIEW_V6", "1")
             .env("QUALITY_DEPLOY_REVISION", "a".repeat(40))
             .output()
             .unwrap();
@@ -1532,4 +1529,32 @@ fn v6_prevents_hidden_quality_runs_from_deploy_scripts() {
             "{args:?}"
         );
     }
+}
+
+#[test]
+fn deploy_policy_protects_plain_package_scripts_without_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"deploy":"pnpm run bundle && wrangler deploy","bundle":"pnpm test && vite build"}}"#,
+    );
+    let audit = command(root, &["audit", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(audit.status.code(), Some(1), "{audit:?}");
+    let report: Value = serde_json::from_slice(&audit.stdout).unwrap();
+    assert!(
+        report["findings"][0]
+            .as_str()
+            .unwrap()
+            .contains("package.json")
+    );
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"deploy":"wrangler deploy && pnpm run test:smoke"}}"#,
+    );
+    assert!(command(root, &["audit"]).output().unwrap().status.success());
 }

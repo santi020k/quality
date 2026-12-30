@@ -727,10 +727,10 @@ pub struct GithubWorkflowOptions {
     /// Command CI should run to install quality (for example, a pinned Cargo --git command).
     #[arg(long, value_name = "COMMAND", conflicts_with = "shared_ref")]
     pub install: Option<String>,
-    /// Version tag or immutable commit for the shared santi020k/quality pnpm workflow.
+    /// Shared pnpm workflow tag or commit. Defaults to the running version for pnpm projects.
     #[arg(long, value_name = "REF", conflicts_with = "install")]
     pub shared_ref: Option<String>,
-    /// Trusted repository command for shared CI. Quality 6 defaults to quality check --require-checks.
+    /// Trusted repository command for shared CI. Defaults to quality check --full --require-checks.
     #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
     pub command: Option<String>,
     /// Trusted command for pull requests. Other events use --command.

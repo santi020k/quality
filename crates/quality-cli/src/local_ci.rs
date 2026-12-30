@@ -12,11 +12,12 @@ use crate::diagnostics::Diagnostic;
 
 mod history;
 mod pre_push;
+mod reuse;
 mod step;
 mod workflows;
 
 pub use history::{print_comparison, print_history, print_history_run, retain_report};
-use step::{HookRepository, StepEnvironment, execute_step, skipped_step, step_name};
+use step::{HookRepository, StepEnvironment, execute_step, reused_step, skipped_step, step_name};
 pub use workflows::{plan, print_plan};
 
 /// `quality ci local` reports. Version 2 requires `ok` in the public JSON.
@@ -126,6 +127,15 @@ pub fn execute(
         input: pre_push::HookInput::prepare(hook_name, hook, &mode)?,
         repository: HookRepository::from_environment(root),
     };
+    let ci_steps = if hook_name == "pre-push"
+        && matches!(mode, RunMode::Hook)
+        && environment.input.pushes_checkout(root)
+    {
+        crate::workflow::ci_steps(root, hook)
+    } else {
+        Default::default()
+    };
+    let reuse = reuse::Reuse::prepare(root, config, hook_name, &mode, &environment.input);
 
     for (index, step) in hook.steps.iter().enumerate() {
         let number = index + 1;
@@ -136,6 +146,33 @@ pub fn execute(
                 hook_name,
                 step.pass_hook_args && !hook_args.is_empty(),
             ));
+            continue;
+        }
+        if ci_steps.contains(&index) {
+            let mut delegated = skipped_step(number, step, hook_name, false);
+            delegated.output = format!(
+                "CI runs `{}` after push. Deployment policy passed locally.",
+                delegated.command
+            );
+            if show_progress {
+                eprintln!("quality: {}", delegated.output);
+            }
+            results.push(delegated);
+            continue;
+        }
+        let key = reuse
+            .as_ref()
+            .and_then(|reuse| Some((reuse, reuse.key(step, hook_args)?)));
+        if let Some(age_ms) = key.as_ref().and_then(|(reuse, key)| reuse.lookup(key)) {
+            if show_progress {
+                eprintln!(
+                    "Reusing step {number}/{}: {} (passed {}s ago on this commit)",
+                    hook.steps.len(),
+                    step_name(step),
+                    age_ms / 1000
+                );
+            }
+            results.push(reused_step(number, step, hook_name, age_ms));
             continue;
         }
         if show_progress {
@@ -154,15 +191,19 @@ pub fn execute(
             max_output_bytes,
             &environment,
         );
+        if let Some((reuse, key)) = &key {
+            reuse.settle(key, step, hook_args, &result);
+        }
         failed = result.status == LocalCiStatus::Failed;
         results.push(result);
     }
 
     let status = if failed {
         LocalCiStatus::Failed
-    } else if results
-        .iter()
-        .all(|result| result.status == LocalCiStatus::Skipped)
+    } else if ci_steps.is_empty()
+        && results
+            .iter()
+            .all(|result| result.status == LocalCiStatus::Skipped)
     {
         LocalCiStatus::Skipped
     } else {

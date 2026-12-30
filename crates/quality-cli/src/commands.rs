@@ -44,9 +44,7 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
     }
     let config = || Config::load_or_default(root);
     let project = || Project::discover(root);
-    if crate::v6() {
-        deploy::audit::preflight(root, &command)?;
-    }
+    deploy::audit::preflight(root, &command)?;
     match command {
         Command::Stack { command } => stack::run(root, command),
         Command::Migrate { format, write, .. } => crate::migrate::run(root, format, write),
@@ -123,7 +121,12 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
                 } => hooks::json_status(root, &config),
                 HooksCommand::Status { .. } => passed(hooks::status(root, &config)),
                 HooksCommand::Uninstall => passed(hooks::uninstall(root, &config)),
-                HooksCommand::Run { event, args } => run_hook(root, &config, &event, &args),
+                HooksCommand::Run { event, args } => {
+                    if event == "pre-push" {
+                        deploy::audit::require_clean(root, &config)?;
+                    }
+                    run_hook(root, &config, &event, &args)
+                }
             }
         }
         Command::Instructions { write: true, .. } => passed(write_instructions(root)),

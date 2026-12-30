@@ -196,8 +196,8 @@ test("shared pnpm automation restores caches without letting other refs save the
 
   assert.match(action, /^ {2}task-cache-save:\n {4}description: .+\n {4}default: always$/m);
   assert.match(action, /^ {2}quality-cache:\n {4}description: .+\n {4}default: "false"$/m);
-  assert.match(reusableWorkflow, /^ {6}task-cache-save:\n {8}description: .+\n {8}default: always$/m);
-  assert.match(reusableWorkflow, /^ {6}quality-cache:\n {8}description: .+\n {8}default: false$/m);
+  assert.match(reusableWorkflow, /^ {6}task-cache-save:\n {8}description: .+\n {8}default: default-branch$/m);
+  assert.match(reusableWorkflow, /^ {6}quality-cache:\n {8}description: .+\n {8}default: true$/m);
   for (const output of ["quality-cache-hit", "playwright-version", "playwright-cache-hit"]) {
     assert.match(action, new RegExp(`^  ${output}:$`, "m"));
   }
@@ -227,7 +227,18 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   );
   assert.ok(reusableWorkflow.includes('export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"'));
   // setup-quality-action.test.mjs runs the resolver against the shared one.
-  assert.match(reusableWorkflow, /if: inputs\.version != '' \|\| inputs\.version-file != ''\n/);
+  assert.ok(
+    reusableWorkflow.includes(
+      "if: inputs.version != '' || inputs.version-file != '' || inputs.command == 'quality check --full --require-checks'",
+    ),
+  );
+  assert.match(
+    reusableWorkflow,
+    /^ {6}command:\n {8}description: .+\n {8}default: quality check --full --require-checks$/m,
+  );
+  assert.match(reusableWorkflow, /^ {6}fetch-depth:\n {8}description: .+\n {8}default: 0$/m);
+  assert.ok(reusableWorkflow.includes("export QUALITY_VERSION_FILE=.quality-version"));
+  assert.ok(reusableWorkflow.includes('export QUALITY_VERSION="$QUALITY_DEFAULT_VERSION"'));
   assert.match(reusableWorkflow, /if: steps\.quality-release\.outputs\.version != '' && runner\.os != 'Windows'/);
   assert.match(reusableWorkflow, /installed="\$\("\$HOME\/\.local\/bin\/quality" --version\)"/);
   const windowsInstall = reusableWorkflow.split("- name: Install quality on Windows\n")[1]?.split("- name:")[0];
@@ -503,9 +514,12 @@ test("shared pnpm automation can save the pnpm store only on the default branch"
   const prefix = `pnpm-store-\${{ runner.os }}-\${{ runner.arch }}-`;
   const key = `${prefix}\${{ hashFiles(inputs.cache-dependency-path) }}`;
 
-  // The default keeps actions/setup-node saving the store on every ref, as before.
+  // The standalone action saves on every ref. Shared CI only saves on the default branch.
   assert.match(action, /^ {2}cache-save:\n {4}description: .+\n {4}default: always$/m);
-  assert.match(reusableWorkflow, /^ {6}cache-save:\n {8}description: .+\n {8}default: always\n {8}type: string$/m);
+  assert.match(
+    reusableWorkflow,
+    /^ {6}cache-save:\n {8}description: .+\n {8}default: default-branch\n {8}type: string$/m,
+  );
 
   // With default-branch, actions/setup-node must not cache: it would save the store from every ref.
   const actionNodeSteps = action
