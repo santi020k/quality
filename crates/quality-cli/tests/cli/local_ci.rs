@@ -261,7 +261,14 @@ fn ci_history_shows_and_compares_metadata_only_runs() {
     .unwrap();
 
     assert!(quality(temp.path(), &["ci", "local"]).status.success());
-    assert!(quality(temp.path(), &["ci", "local"]).status.success());
+    let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .arg("--root")
+        .arg(temp.path())
+        .args(["ci", "local"])
+        .env("QUALITY_PREVIEW_V6", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 
     let history = quality(
         temp.path(),
@@ -285,10 +292,20 @@ fn ci_history_shows_and_compares_metadata_only_runs() {
     let id = entries["runs"][0]["id"].as_str().unwrap();
     let retained: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join(format!("{id}.json"))).unwrap()).unwrap();
-    assert_eq!(retained["schema_version"], 1);
-    assert!(retained.get("ok").is_none());
+    if !crate::support::quality_6() {
+        let previous = entries["runs"][1]["id"].as_str().unwrap();
+        let legacy: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join(format!("{previous}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(legacy["schema_version"], 1);
+        assert!(legacy.get("ok").is_none());
+    }
+    assert_eq!(retained["schema_version"], 2);
+    assert_eq!(retained["ok"], true);
+    assert!(!retained.to_string().contains("private command output"));
     let latest: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join("latest.json")).unwrap()).unwrap();
+    assert_eq!(latest, retained);
     assert_eq!(latest["schema_version"], 2);
     assert_eq!(latest["ok"], true);
 

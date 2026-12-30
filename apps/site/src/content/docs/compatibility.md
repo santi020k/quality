@@ -18,6 +18,8 @@ Other reports, including `check --dry-run`, keep version 1. A version 1 report c
 
 `ci show` reads retained version 1 runs and prints version 2 JSON without
 rewriting the saved files. The history list and comparisons stay at version 1.
+Quality 6 writes new private run files with schema version 2 and reads versions
+1 and 2. The history list and comparison output stay the same.
 For other saved Quality 4 reports, use the schema from the producing release and
 read the original outcome fields. Published schemas validate the exact current producer
 contract. Forward-compatible report readers should validate the fields they
@@ -121,5 +123,9 @@ repository gate. Keep the previous binary and configuration available. To
 
 For a 4.x repository, run `quality migrate` with the Quality 5 binary
 and follow [Upgrade to Quality 5](/upgrading-to-quality-5/).
+Quality 5.4 stays compatible with 5.x configurations and warns about features
+that Quality 6 removes. To prepare, run `quality migrate` with 5.4 and follow
+[Prepare for Quality 6](/commands/#prepare-for-quality-6). The Quality 6 root
+Action requires CLI 5.0.0 or later.
 To move from 3.x, follow [Upgrade to Quality 4](/upgrading-to-quality-4/). From
 2.x, start with [Upgrade to Quality 3](/upgrading-to-quality-3/).

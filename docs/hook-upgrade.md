@@ -38,6 +38,20 @@ quality hooks status
 `hooks status` shows a warning for each launcher written by an older release, with the
 advice to run `quality hooks install`. The old launcher still runs, so the status still passes.
 
+## Reinstall launchers before Quality 6
+
+Some launchers written by older releases rely on `GIT_EXEC_PATH` to run Git.
+Replace them before you move to Quality 6. Run the same two commands with
+Quality 5.4 or later in each clone:
+
+```sh
+quality hooks install
+quality hooks status
+```
+
+See [Prepare for Quality 6](migrate.md#prepare-for-quality-6) for the other
+changes in that release.
+
 ## How the new launcher picks a binary
 
 The launcher contains no absolute paths. It keeps working after you upgrade or move

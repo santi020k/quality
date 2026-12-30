@@ -31,11 +31,12 @@ test("review is opt-in, read-only, and never runs a pull request checkout", () =
   );
 });
 
-test("the reusable title check defaults to the package's npm major", () => {
+test("the reusable title check defaults to the exact Quality release", () => {
   const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const major = version.split(".")[0];
   const title = workflow("pr-title");
-  assert.ok(title.includes(`"package=@santi020k/quality@" + (version ?? "${major}")`));
+  assert.ok(title.includes(`const released = "${version}";`));
+  assert.ok(title.includes('"package=@santi020k/quality@" + (version ?? released)'));
+  assert.ok(title.includes('"version=" + (version ?? released)'));
   assert.match(title, /if \(file !== "\.quality-version"\)/u);
 });
 

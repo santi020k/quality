@@ -69,9 +69,11 @@ quality impact run --full
 ```
 
 `--plan` and `--results` write the files `quality impact verify` reads, with one
-`passed`, `failed`, or `skipped` record per selected node. Quality 5 enables reuse
-with `--cache`. The [Quality 6 preview](quality-6.md) enables it by default for
-runs without `--results`. A node that declares `inputs` reuses a clean pass while those inputs, every
+`passed`, `failed`, or `skipped` record per selected node. Quality 5 uses the cache
+only with `--cache`. Quality 6 and the [5.4 preview](quality-6.md) enable reuse by
+default for runs without `--results`. Use `--no-cache` for a fresh run that also
+skips cache writes.
+With reuse enabled, a node that declares `inputs` reuses a clean pass while those inputs, every
 global input, the impact configuration, and the repository's lockfiles and
 runtime pins are unchanged. `always` nodes and nodes without inputs run every
 time, and a cached node runs again whenever a node that depends on it must run.

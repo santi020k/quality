@@ -80,9 +80,11 @@ pub fn retain_report(
             step.command = command_display(configured, &[]);
         }
     }
-    // Keep the private run files readable by Quality 4 when switching branches.
-    // Only the public latest.json and ci show output include the version 2 outcome.
-    retained.schema_version = LEGACY_REPORT_SCHEMA_VERSION;
+    // Quality 5 keeps private files readable by Quality 4 across branch switches.
+    // Quality 6 stores the same sanitized outcome as latest.json.
+    if !crate::v6() {
+        retained.schema_version = LEGACY_REPORT_SCHEMA_VERSION;
+    }
     let run_path = write_history_report(&directory, &retained)?;
     retained.schema_version = REPORT_SCHEMA_VERSION;
     write_report(&retained, &directory.join("latest.json"))?;
@@ -390,7 +392,11 @@ fn read_history_in(directory: &Path, hook: Option<&str>) -> Result<Vec<StoredRun
 }
 
 fn write_history_report(directory: &Path, report: &LocalCiReport) -> Result<PathBuf> {
-    let serialized = serde_json::to_vec_pretty(report)?;
+    let serialized = if report.schema_version == LEGACY_REPORT_SCHEMA_VERSION {
+        serde_json::to_vec_pretty(report)?
+    } else {
+        serde_json::to_vec_pretty(&report.outcome())?
+    };
     let mut temporary = tempfile::NamedTempFile::new_in(directory).with_context(|| {
         format!(
             "could not create temporary history in {}",

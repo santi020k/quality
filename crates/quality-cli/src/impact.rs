@@ -253,6 +253,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<bool> {
             full,
             execution,
             cache,
+            no_cache,
             plan: plan_path,
             results: results_path,
             format,
@@ -276,9 +277,9 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<bool> {
                 timeout_seconds: execution.timeout_seconds.map(std::num::NonZeroU64::get),
                 max_output_bytes: execution.max_output_bytes.get(),
                 require_checks: false,
-                // Release evidence stays fresh unless the caller explicitly requested
-                // commit-bound reuse. Ordinary retries reuse input-bound passes by default.
-                cache: cache || (crate::v6() && results_path.is_none()),
+                // A result file binds release evidence to a commit. Reuse for that
+                // mode always requires the caller to opt in.
+                cache: cache || (!no_cache && crate::v6() && results_path.is_none()),
             };
             let artifacts: Vec<PathBuf> = [plan_path.as_ref(), results_path.as_ref()]
                 .into_iter()

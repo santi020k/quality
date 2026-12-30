@@ -1,13 +1,13 @@
 # quality-cli
 
-Installs the `quality` command, the same as the
-[`quality`](https://crates.io/crates/quality) crate:
+This alias is deprecated as of Quality 5.4. Existing installs still work.
+Use [`quality`](https://crates.io/crates/quality) for new installs and upgrades.
 
 ```bash
-cargo install quality-cli --locked
+cargo install quality --locked
 ```
 
-Or download the release binary with `cargo binstall quality-cli`. Install only one of the two
+Or download the release binary with `cargo binstall quality`. Install only one of the two
 crates, because both provide `quality`.
 
 Quality runs one deterministic code-quality workflow for multi-platform projects. Read the

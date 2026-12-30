@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 use super::settings::{DeployStep, Target};
-use crate::config::Config;
+use crate::config::{Config, Legacy};
 
 const VARIABLE: &str = "QUALITY_DEPLOY_REVISION";
 
@@ -28,7 +28,9 @@ pub fn run(root: &Path, write: bool) -> Result<bool> {
         );
         return Ok(false);
     }
-    Config::from_text(&report.text, &path).context("cannot migrate an invalid configuration")?;
+    // Other legacy settings stay as they are; `quality migrate` converts them.
+    Config::from_text_with(&report.text, &path, Legacy::Accept)
+        .context("cannot migrate an invalid configuration")?;
     if write && report.text != text {
         anyhow::ensure!(
             !path.is_symlink(),
@@ -41,7 +43,8 @@ pub fn run(root: &Path, write: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// What the conversion would do, for `quality migrate --dry-run`. Nothing is written.
+/// What the conversion would do, for `quality migrate`, which also applies it with `--write`.
+/// Nothing is written here.
 pub(crate) struct Preview {
     /// The converted text, or the original when nothing converts.
     pub text: String,
@@ -99,7 +102,7 @@ impl Report {
         out.push_str(match (self.changes.is_empty(), write) {
             (true, _) => "No legacy revision steps to convert.\n",
             (false, true) => "Updated quality.yml.\n",
-            (false, false) => "Preview only. Run `quality deploy migrate --write` to apply it.\n",
+            (false, false) => "Preview only. Run `quality migrate --write` to apply it.\n",
         });
         out
     }

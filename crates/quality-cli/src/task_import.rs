@@ -563,8 +563,13 @@ pub fn apply(root: &Path, mut config: Config, plan: &ImportPlan, force: bool) ->
     let existing = fs::read_to_string(&path).unwrap_or_default();
     let expected = serde_json::to_value(&config)?;
     let edited = edit_tasks_block(&existing, &removed, &plan.tasks).filter(|text| {
-        // Compare effective configurations: `config` includes what `extends` gives.
+        // Compare effective configurations: `config` includes what `extends` gives, and the
+        // tasks that a Quality 5 `custom` section still in the file loads as.
         Config::parse_effective(text, root)
+            .and_then(|mut parsed| {
+                parsed.absorb_legacy_custom()?;
+                Ok(parsed)
+            })
             .ok()
             .and_then(|parsed| serde_json::to_value(parsed).ok())
             .is_some_and(|parsed| parsed == expected)

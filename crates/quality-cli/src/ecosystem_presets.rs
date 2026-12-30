@@ -524,8 +524,8 @@ pub(crate) fn report(root: &Path) -> Result<PresetReport> {
     Ok(report_config(&Config::load_or_default(root)?))
 }
 
-/// One line for each suggestion, for `quality doctor`, after the upgrade step for a
-/// Quality 4 `custom` section.
+/// One line for each suggestion, for `quality doctor`, after the upgrade steps for a
+/// Quality 4 `custom` section and a deprecated Way alias in `extends`.
 pub(crate) fn doctor_hints(config: &Config) -> Vec<String> {
     let legacy = (!config.migrated_custom.is_empty()).then(|| {
         format!(
@@ -533,8 +533,20 @@ pub(crate) fn doctor_hints(config: &Config) -> Vec<String> {
             config.migrated_custom.len()
         )
     });
+    let alias = config
+        .inherited
+        .as_ref()
+        .map(|inherited| inherited.reference.as_str())
+        .filter(|reference| crate::extends::is_legacy_alias(reference))
+        .map(|reference| {
+            format!(
+                "`extends: {reference}` is deprecated and will be removed in Quality 6. Run `quality migrate --write` to write `extends: \"{}\"`, the same bundled Way v1 policy.",
+                crate::extends::CANONICAL_WAY
+            )
+        });
     legacy
         .into_iter()
+        .chain(alias)
         .chain(suggestions(config).iter().map(|suggestion| {
             format!(
                 "Review {} for `uses: {}` with `quality tasks presets`.",
@@ -996,6 +1008,31 @@ mod tests {
         assert_eq!(report.suggestions[0].overrides, ["name"]);
         assert_eq!(report.suggestions[1].overrides, ["name"]);
         assert_eq!(doctor_hints(&config).len(), 2);
+    }
+
+    #[test]
+    fn doctor_names_the_canonical_way_pin_for_a_deprecated_alias() {
+        let load = |text: &str| {
+            Config::from_text_with(
+                text,
+                Path::new("quality.yml"),
+                crate::config::Legacy::Accept,
+            )
+            .unwrap()
+        };
+        let hints = doctor_hints(&load("version: 1\nextends: santi020k@1\n"));
+        assert!(
+            hints
+                .iter()
+                .any(|hint| hint.contains("`extends: santi020k@1`")
+                    && hint.contains("\"@santi020k/way@1\"")),
+            "{hints:?}"
+        );
+        let hints = doctor_hints(&load("version: 1\nextends: '@santi020k/way@1'\n"));
+        assert!(
+            !hints.iter().any(|hint| hint.contains("extends")),
+            "{hints:?}"
+        );
     }
 
     #[test]
