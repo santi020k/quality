@@ -79,7 +79,7 @@ and keep user-supplied text out of the suffix. Runs without a matching base run 
 
 #### Readable run names
 
-With Quality 5.4 or later, set `"baseFromPlanStep": true` and remove `baseFromRunName`.
+With Quality 6 or later, set `"baseFromPlanStep": true` and remove `baseFromRunName`.
 Give the planning job the display name `Plan`. Its first step records the exact event
 base for later runs. The run list can then show the purpose and pull request number.
 
