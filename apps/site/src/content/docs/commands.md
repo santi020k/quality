@@ -6,8 +6,9 @@ description: Every Quality CLI command, from init and check to hooks, release, a
 
 ## `quality migrate`
 
-Run `quality migrate` with Quality 5 before changing a 4.x pin.
-The audit checks the pin, configuration, custom adapters, deploy markers, Knip,
+Run `quality migrate` with Quality 6 before changing a 5.x pin, or with
+Quality 5 before changing a 4.x pin. The audit checks the pin, configuration,
+custom adapters, deploy markers, Knip,
 incremental CI, managed hook launchers, root npm dependencies and scripts,
 and `santi020k/quality` workflow pins and inputs. It previews by default and
 works even with an invalid pin. Use `quality migrate --write` to convert
@@ -27,7 +28,8 @@ Migrations such as `quality migrate` and
 by default, such as `quality init` and `quality preset apply`, take `--dry-run`
 for a preview.
 
-Follow [Upgrade to Quality 5](/upgrading-to-quality-5/) to apply the changes.
+For step-by-step instructions, see [Upgrade to Quality 6](/upgrading-to-quality-6/).
+For a 4.x pin, start with [Upgrade to Quality 5](/upgrading-to-quality-5/).
 
 ### Prepare for Quality 6
 
@@ -50,7 +52,8 @@ quality migrate --format json
 quality migrate --write
 ```
 
-Check your configuration with the [Quality 6 schema](/quality-v6.schema.json).
+Check your configuration with the [`quality.yml` schema](/quality.schema.json),
+also published as [`quality-v6.schema.json`](/quality-v6.schema.json).
 Quality 6 rejects `custom` and the old aliases in normal commands.
 `quality migrate` still reads them to convert the file. `"@santi020k/way"` and
 `"@santi020k/way@1"` keep working. `quality deploy migrate` is removed in
@@ -472,7 +475,7 @@ untracked `node_modules/.bin/quality`, the per-user version cache and then
 `PATH` entries outside the checkout. If no exact match exists, it prefers
 a newer release. See [pinning the CLI](/local-ci/#pin-the-project-cli).
 `quality hooks status` warns about launchers written by an older release. Run
-`quality hooks install` once with Quality 5 to update them; it reports each one as
+`quality hooks install` once with the current release to update them; it reports each one as
 `Updated` and removes a leftover managed `pre-pull` launcher, which Git never runs.
 Launchers that rely on `GIT_EXEC_PATH` need the same reinstall before
 [Quality 6](#prepare-for-quality-6).
@@ -780,8 +783,8 @@ failed GitHub requests exit `2`. `quality check` never runs any of these command
 Supporting commands:
 
 ```bash
-quality deploy migrate                   # Preview revision marker conversions for Quality 5
-quality deploy migrate --write           # Convert recognized steps to revision_file
+quality migrate                          # Preview revision marker conversions
+quality migrate --write                  # Convert recognized steps to revision_file
 quality deploy artifact create dist      # Bind a built site to this revision and run
 quality deploy artifact verify dist      # Verify it before deploying in another job
 quality deploy history today.jsonl       # Summarize phase timings and repeated work

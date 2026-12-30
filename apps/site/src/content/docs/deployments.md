@@ -188,18 +188,19 @@ Every target with `check.revision_url` must say who supplies the commit. Use
 `revision_file` for a static marker in the published output. Targets that only check
 `urls` need no change.
 
-Run these commands with Quality 5 from the repository root. If the project pins a
-version in `.quality-version`, update the pin and the CLI used in CI together.
+Run these commands with the Quality 6 binary before updating the project pin.
+The migration also checks legacy adapters and Way aliases. Review the complete
+diff before continuing.
 
 ```bash
-quality deploy migrate          # Preview proposed changes to quality.yml
-quality deploy migrate --write  # Convert recognized marker steps
+quality migrate
+quality migrate --write
 git diff -- quality.yml
-quality doctor
+quality deploy audit
 ```
 
-With Quality 6, `quality migrate` and `quality migrate --write` handle the same
-conversion. `quality deploy migrate` is removed in Quality 6. See [Prepare for Quality 6](/commands/#prepare-for-quality-6).
+If your scripts still call the Quality 5 command `quality deploy migrate`,
+replace it with `quality migrate`. See [Upgrade to Quality 6](/upgrading-to-quality-6/).
 
 The migration recognizes standalone shell commands that write the revision JSON with
 `printf` or `echo`. It never runs the commands or deploys the site. Review custom

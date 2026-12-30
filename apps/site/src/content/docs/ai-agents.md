@@ -23,7 +23,7 @@ Exit code 1 means there is work left. Inspect the findings before applying chang
 To audit a 5.x project for Quality 6, run
 `quality migrate --format json` with the Quality 6 binary before updating the pin
 to `6.0.0`. The audit targets Quality 6 even when the pin names a 5.x release. See
-[Prepare for Quality 6](/commands/#prepare-for-quality-6).
+[Upgrade to Quality 6](/upgrading-to-quality-6/).
 
 ## Choose a command
 

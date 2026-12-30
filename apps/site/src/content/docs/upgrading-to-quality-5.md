@@ -38,7 +38,7 @@ Use the report to decide which steps apply to your repository.
 - [Review worker limits](#review-worker-limits) on shared machines.
 
 With the Quality 6 binary, the same audit also lists what Quality 6 removes.
-See [Prepare for Quality 6](/commands/#prepare-for-quality-6).
+See [Upgrade to Quality 6](/upgrading-to-quality-6/).
 
 ## Change the version
 

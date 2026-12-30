@@ -6,12 +6,12 @@ description: Install Quality and run the first repository check.
 
 ## Install Quality
 
-These examples target Quality 5. Unpinned installs use the latest published
+These examples target Quality 6. Unpinned installs use the latest published
 release. Check [available releases](https://github.com/santi020k/quality/releases)
 before pinning a version, then run `quality --version` to verify the installation.
-If your project still uses 4.x, follow the [upgrade guide](/upgrading-to-quality-5/)
-before changing its pin. To get ready for Quality 6, see
-[Prepare for Quality 6](/commands/#prepare-for-quality-6).
+To move a 5.x project to 6.0.0, see
+[Upgrade to Quality 6](/upgrading-to-quality-6/). If your project still
+uses 4.x, follow the [upgrade guide](/upgrading-to-quality-5/) first.
 
 Quality is one native binary for Apple Silicon and Intel macOS, ARM64 and
 x86-64 Linux with glibc, and x86-64 Windows. Install it with
@@ -134,13 +134,13 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-On a mismatch, Quality 5 looks for the exact version locally. It checks the
+On a mismatch, Quality looks for the exact version locally. It checks the
 project’s npm install, then the per-user cache. It never downloads a missing
 version. See [Pin the project CLI](/local-ci/#pin-the-project-cli) for the
 lookup controls and fallback rules. A nested project selected with `--root`
 needs its own pin.
 
-Quality 5 validates the pin using the same rules as release versions. Remove
+Quality 5 and later validate the pin using the same rules as release versions. Remove
 leading zeros from version numbers and numeric prerelease identifiers. For
 example, change `05.0.0-rc.01` to `5.0.0-rc.1`. The major, minor, and patch
 numbers must each fit in an unsigned 64-bit integer. If the release includes

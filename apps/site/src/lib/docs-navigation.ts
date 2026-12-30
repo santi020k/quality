@@ -29,6 +29,7 @@ export const docsGroups: readonly DocsGroup[] = [
       { label: "Changed files & baselines", slug: "changed-files-and-baselines" },
       { label: "Releases", slug: "releases" },
       { label: "Deployments", slug: "deployments" },
+      { label: "Upgrade to Quality 6", slug: "upgrading-to-quality-6" },
       { label: "Upgrade to Quality 5", slug: "upgrading-to-quality-5" },
       { label: "Upgrade to Quality 4", slug: "upgrading-to-quality-4" },
       { label: "Upgrade to Quality 3", slug: "upgrading-to-quality-3" },

@@ -380,6 +380,26 @@
         "TechArticle"
       ],
       "title": "Upgrade to Quality 5"
+    },
+    "/upgrading-to-quality-6/": {
+      "alt": "Upgrade to Quality 6 — Quality by santi020k",
+      "description": "Upgrade from Quality 5 to 6. Preview the migration, convert legacy configuration, audit deployments, update CI and hooks, and roll back if needed.",
+      "images": [
+        {
+          "format": "webp",
+          "height": 630,
+          "output": "upgrading-to-quality-6.webp",
+          "primary": true,
+          "url": "/og/pages/upgrading-to-quality-6.webp?v=a56696c16747",
+          "version": "a56696c16747",
+          "width": 1200
+        }
+      ],
+      "pathname": "/upgrading-to-quality-6/",
+      "schemaTypes": [
+        "TechArticle"
+      ],
+      "title": "Upgrade to Quality 6"
     }
   },
   "version": 1

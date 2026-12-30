@@ -60,12 +60,9 @@ and build identifiers are supported. Quality 5 no longer accepts `latest`.
 Downloaded and cached exact-version binaries are checked with `quality --version`
 before checks run.
 
-A Quality 5 Action still installs a release before Quality 5 that `version` or
-`version-file` names, passes it `--report` instead of `--sarif`, and warns that
-Quality 6 Actions refuse it. A Quality 6 Action fails before installing anything
-when the pin names a release before Quality 5. Update the pin to a Quality 5 or
-later release before moving the Action to `@v6`, or keep the Action at `@v5`
-until then.
+The Quality 6 root Action requires CLI 5 or later. A pin below 5 fails before
+the Action downloads or runs a binary. Upgrade the pin before moving the Action
+to `@v6`, or stay on `@v5` until then. See [Upgrade to Quality 6](/upgrading-to-quality-6/).
 
 `report-level` and `fail-level` default to `warning`, so warnings appear and fail
 the job, including those from an analyzer that exits successfully. Set
@@ -429,7 +426,7 @@ macOS, and Windows runners, and its `version` output names the release.
 
 Every Action and reusable workflow that installs Quality, including the root
 Action, `setup-quality`, `check-pr-title` and the reusable workflows, takes the
-same `version` and `version-file` inputs and reads the pin as Quality 5 does. A
+same `version` and `version-file` inputs and reads the pin as the CLI does. A
 `v` prefix or leading zeros in the file, such as `v5.0.0` or `05.0.0-rc.01`, fail
 the job before Quality is installed. You can keep the `v` prefix when setting
 `version` explicitly.

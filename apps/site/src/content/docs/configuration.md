@@ -44,7 +44,7 @@ Use `"@santi020k/way@1"` to pin version 1. The aliases `santi020k`,
 `santi020k@1` and `npm:@santi020k/way` still work in Quality 5. Quality 6
 rejects them. Run `quality migrate --write` to
 replace them with `"@santi020k/way@1"`. See
-[Prepare for Quality 6](/commands/#prepare-for-quality-6).
+[Upgrade to Quality 6](/upgrading-to-quality-6/).
 It requires Actionlint and Tilde, adds the Pawl task, validates commit messages
 and checks whitespace before a pull. It leaves build order, release gates and
 deployments to each repository. Use `quality stack check` to check required tools.

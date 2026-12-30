@@ -43,17 +43,15 @@ also works with your existing tools.
 
 ## Upgrading from Quality 5
 
-Run `quality deploy audit` with the Quality 6 binary before changing your pin.
-Move repeated source checks into required CI. [Quality 6](docs/quality-6.md)
-explains which checks stay local, when CI takes over and how deployments reuse
-verified output. These defaults apply without a preview flag or a job map.
+Run `quality migrate` with the Quality 6 binary before updating your pin.
+Review the findings and use `quality migrate --write` to convert `custom`
+adapters, old Way aliases and supported deployment markers together. Review
+`git diff -- quality.yml`, then run `quality deploy audit` to identify repeated
+checks in deployment jobs.
 
-Run `quality migrate` with Quality 6 to audit a project
-before updating its pin. Review the findings, then use `quality migrate --write`
-to convert legacy adapters, bundled Way aliases and supported deployment markers.
-Review `git diff -- quality.yml` and rerun the [audit](docs/migrate.md).
-Quality 6 rejects the old `custom` section and preset aliases. The migration
-command remains available even when the configuration needs conversion.
+Follow the [Quality 6 upgrade guide](apps/site/src/content/docs/upgrading-to-quality-6.md)
+to update pins, workflows and managed hooks. [Run checks once](docs/quality-6.md)
+explains when CI takes over and how deployments reuse verified output.
 
 ## Upgrading from Quality 4
 
@@ -79,7 +77,8 @@ to update your configuration, report flags, workflow pins and Git hooks.
 
 The Action installs the exact release in `.quality-version` from its
 `working-directory`, or its own release when that file is absent. Set `version`
-to an exact release, such as `5.0.0`, or `version-file` to read another file.
+to an exact release, such as `6.0.0`, or `version-file` to read another file.
+The Quality 6 Action requires CLI 5.0.0 or later.
 It verifies the downloaded release checksum, adds pull-request annotations, writes a job summary, and produces SARIF for GitHub code scanning.
 Warnings and errors are shown and fail the job by default.
 
@@ -822,6 +821,7 @@ playground workflow automatically.
 
 | Resource                                                                      | Use it for                                              |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------- |
+| [Upgrade to Quality 6](https://quality.santi020k.com/upgrading-to-quality-6/) | Moving a repository from Quality 5.x to 6.0.            |
 | [Upgrade to Quality 5](https://quality.santi020k.com/upgrading-to-quality-5/) | Moving a repository from Quality 4.x to 5.0.            |
 | [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/) | Moving a repository from Quality 3.x to 4.0.            |
 | [Releases](https://quality.santi020k.com/releases/)                           | Versioning, tagging, and publishing packages.           |

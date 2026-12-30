@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { auditBuiltSite } from "@santi020k/site/verify";
+import configSchema from "../public/quality.schema.json" with { type: "json" };
 import { docsItems } from "../src/lib/docs-navigation";
 
 declare global {
@@ -102,6 +103,14 @@ test("the build sends its security, caching, and canonical headers", async ({ re
   expect((await headers("/install.sh"))["content-type"]).toBe("text/plain; charset=utf-8");
 });
 
+test("both configuration schema URLs serve the checked-in Quality 6 policy", async ({ request }) => {
+  for (const path of ["/quality.schema.json", "/quality-v6.schema.json"]) {
+    const response = await request.get(path);
+    expect(response.ok()).toBe(true);
+    expect(await response.json()).toEqual({ ...configSchema, $id: new URL(path, configSchema.$id).href });
+  }
+});
+
 test("wide guide tables have named keyboard scroll regions", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 760 });
   await page.goto("/stack/");
@@ -119,13 +128,13 @@ test("wide guide tables have named keyboard scroll regions", async ({ page }) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("the homepage links directly to the Quality 5 upgrade guide", async ({ page }) => {
+test("the homepage links directly to the Quality 6 upgrade guide", async ({ page }) => {
   await page.goto("/");
-  const upgrade = page.getByRole("main").getByRole("link", { name: "Upgrade to Quality 5", exact: true });
+  const upgrade = page.getByRole("main").getByRole("link", { name: "Upgrade to Quality 6", exact: true });
   await expect(upgrade).toBeInViewport({ ratio: 1 });
   await upgrade.click();
-  await expect(page).toHaveURL(/\/upgrading-to-quality-5\/$/);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Upgrade to Quality 5");
+  await expect(page).toHaveURL(/\/upgrading-to-quality-6\/$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Upgrade to Quality 6");
 });
 
 test("the header names the product once and the headline carries the message", async ({ page }) => {
@@ -358,7 +367,7 @@ test("site search opens from the keyboard and follows a section result", async (
   const field = dialog.getByRole("searchbox", { name: "Search guides" });
   await expect(field).toBeFocused();
   await field.fill("upgrade");
-  await expect(dialog.getByRole("link").first()).toHaveAttribute("href", /\/upgrading-to-quality-5\/$/);
+  await expect(dialog.getByRole("link").first()).toHaveAttribute("href", /\/upgrading-to-quality-6\/$/);
   await field.fill("pawl integration");
   const result = dialog.getByRole("link", { name: /^Pawl integration/ });
   await expect(result).toBeVisible();
