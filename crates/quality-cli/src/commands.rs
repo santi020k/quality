@@ -43,6 +43,11 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
         Command::Migrate { format, write, .. } => crate::migrate::run(root, format, write),
         Command::Repositories { command } => repositories::run(root, command),
         Command::Impact { command } => impact::run(root, command),
+        Command::Perf {
+            command: cli::PerfCommand::Check(args),
+        } => perf_check(root, &args),
+        Command::Perf { command } => crate::perf::run(root, command),
+        Command::Snapshot { format } => passed(cache::snapshot(root, format)),
         Command::Cache { command } => passed(cache::run(root, &config()?.cache, command)),
         Command::Commit { command } => commit::run(root, config()?.commit.as_ref(), command),
         Command::Release { command } => release::run(root, config()?.release.as_ref(), command),
@@ -326,9 +331,59 @@ fn prerequisites<'a>(config: &Config, roots: impl IntoIterator<Item = &'a str>) 
     found
 }
 
-fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
+fn check(root: &Path, args: CheckArgs) -> Result<bool> {
+    let Some((report, args, format)) = run_check(root, args, None)? else {
+        return Ok(true);
+    };
+    present_run(
+        root,
+        &report,
+        runner::Operation::Check,
+        format,
+        args.report,
+        args.report_level,
+        args.fail_level,
+    )?;
+    Ok(!report.failed_at(args.fail_level))
+}
+
+/// Profiles the same check `quality check` runs, with the same strictness and failures.
+fn perf_check(root: &Path, args: &cli::PerfCheckArgs) -> Result<bool> {
+    let session = crate::perf::Session::begin();
+    let live = match args.format {
+        cli::CiOutputFormat::Pretty => cli::OutputFormat::Pretty,
+        cli::CiOutputFormat::Json => cli::OutputFormat::Json,
+    };
+    let (report, check, _) =
+        run_check(root, args.check_args(), Some(live))?.context("a profiled check always runs")?;
+    crate::perf::finish_check(
+        root,
+        session,
+        &report,
+        !report.failed_at(check.fail_level),
+        crate::perf::CheckOptions {
+            quick: check.quick,
+            strict: check.strict,
+            budget: args.budget,
+            retain: !args.no_history,
+            threshold_percent: args.threshold,
+        },
+        args.format,
+    )
+}
+
+/// Resolves and runs a check. `None` means a plan was printed instead. `format` overrides
+/// the configured report format, which decides whether live progress is drawn.
+fn run_check(
+    root: &Path,
+    mut args: CheckArgs,
+    format: Option<cli::OutputFormat>,
+) -> Result<Option<(runner::RunReport, CheckArgs, cli::OutputFormat)>> {
+    let timer = std::time::Instant::now();
     let project = Project::discover(root)?;
     let (mut config, added) = workflow::resolve_with_ids(&project, args.quick)?;
+    crate::perf::phase("discover", timer.elapsed());
+    let timer = std::time::Instant::now();
     if config.profile == Some(cli::PresetProfile::Strict) {
         args.strict = true;
         args.require_checks |= !args.quick;
@@ -337,7 +392,7 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
         args.report_level = cli::Severity::Info;
         args.fail_level = cli::Severity::Info;
     }
-    let mut adapters = prepare_selection(&config, args.adapters)?;
+    let mut adapters = prepare_selection(&config, std::mem::take(&mut args.adapters))?;
     let changes = if args.quick
         && args.changed.is_none()
         && env::var_os(hooks::HOOK_VARIABLE).is_some_and(|event| event == "pre-commit")
@@ -358,6 +413,7 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
         args.full,
         changes.as_ref(),
     );
+    crate::perf::phase("select", timer.elapsed());
     if args.github_output || matches!(args.format, Some(cli::OutputFormat::Json)) && args.dry_run {
         runner::write_check_plan(
             &project,
@@ -368,7 +424,7 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
             !args.no_cache,
             args.github_output,
         )?;
-        return Ok(true);
+        return Ok(None);
     }
     if args.dry_run && !matches!(args.format, None | Some(cli::OutputFormat::Pretty)) {
         anyhow::bail!("`--dry-run` prints text, or JSON with `--format json`");
@@ -383,12 +439,15 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
             args.explain,
             !args.no_cache,
         )?;
-        return Ok(true);
+        return Ok(None);
     }
-    let format = resolve_format(args.format, &config);
+    let format = format.unwrap_or_else(|| resolve_format(args.format, &config));
+    args.no_cache |= !config.cache.enabled;
+    let timer = std::time::Instant::now();
     let baseline_path = config.baseline_path(root);
     let settled = baseline::settlement(&baseline_path)?;
     let has_baseline = baseline_path.exists();
+    crate::perf::phase("baseline", timer.elapsed());
     for note in crate::environment::worktrees(root) {
         eprintln!("quality: {note}");
     }
@@ -413,20 +472,13 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
     );
     drop(live);
     let mut report = report?;
+    let timer = std::time::Instant::now();
     baseline::apply(&mut report, &baseline_path)?;
+    crate::perf::phase("baseline", timer.elapsed());
     if args.strict {
         report.enforce_strict();
     }
-    present_run(
-        root,
-        &report,
-        runner::Operation::Check,
-        format,
-        args.report,
-        args.report_level,
-        args.fail_level,
-    )?;
-    Ok(!report.failed_at(args.fail_level))
+    Ok(Some((report, args, format)))
 }
 
 fn format(root: &Path, args: FormatArgs) -> Result<bool> {
