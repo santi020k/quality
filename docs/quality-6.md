@@ -16,6 +16,13 @@ depend on that gate. A retry can then run the failed job and keep the successful
 Keep release approval, registry checks, fresh security audits, credentials, smoke tests
 and live revision checks in their existing trusted jobs.
 
+A single GitHub Actions job can validate pull requests and publish pushes.
+For example, guard the validation step with `if: github.event_name == 'pull_request'`
+and the publish step with `if: github.event_name == 'push'`. The audit checks each
+validation step against every publisher in the job. It recognizes simple comparisons
+with stable values such as the event name or ref. When it cannot rule out overlap,
+keep the steps in separate jobs.
+
 Quality checks deploy steps, package deploy scripts, `release.before_publish` and GitHub
 Actions jobs with direct publication commands. It flags common validation commands in
 those places and a second build of a package that Turbo already builds for deployment.
@@ -62,7 +69,16 @@ produce files on every run. A cached pass cannot restore build output. Use
 Explicit `--cache` selects the separate commit-bound cache. Release validation and
 flakiness measurements stay fresh.
 
+If a selected node must produce files, list them in `outputs` in
+[`quality-impact.json`](impact-pipelines.md). For example, add
+`"outputs": ["dist/bundle.txt"]` to a bundle node. Quality runs the command on
+each selected build and checks that the file exists before running dependents.
+
 ## Reuse a static site in a deployment
+
+Commit changes to tracked files before `quality deploy run`, even with
+`--skip-build`. Both staged and unstaged edits stop deployment. Keep generated
+artifacts in untracked or ignored paths.
 
 Have the trusted build job run `quality deploy artifact create apps/site/dist` on the
 tested site and pass the digest as a job output. Restore the complete directory by
