@@ -318,6 +318,12 @@ head match `QUALITY_PUSH_BASE` and `QUALITY_PUSH_HEAD`, which requires
 ancestor of `HEAD`. Its identity also carries `lineage: true` and the verified
 `base`.
 
+The exported `verifiedPushBranch(cwd, env, record)` returns the destination
+branch, such as `refs/heads/topic`, only for that verified fast-forward update
+in the pre-push hook, and `undefined` otherwise, including for a branch
+creation. Use it to share captures across local branch names. It is not proof
+of clean inputs by itself, so keep a `pushKey` or `inputs` identity alongside.
+
 A lineage pass records the commit it verified and the push base. Reuse requires
 a matching key and an unexpired pass. The new push must have the same base
 (a retry, possibly with an unrelated fix) or start from the recorded commit

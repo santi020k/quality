@@ -271,6 +271,18 @@ function lineageScope(cwd, env, head, record) {
   return [["lineage", remote], base];
 }
 
+// Names the destination branch of one verified fast-forward update of HEAD. It is not proof of
+// clean inputs by itself, so pair it with `pushKey` or another verified source identity.
+export function verifiedPushBranch(cwd, env, record) {
+  if (env.QUALITY_HOOK !== "pre-push" || !env.QUALITY_PUSH_BASE) return;
+  try {
+    const head = git(cwd, "rev-parse", "--verify", "HEAD").trim();
+    return lineageScope(cwd, env, head, record)?.[0][1];
+  } catch {
+    // Only share captures across local branch names after verifying Git's update.
+  }
+}
+
 export function pushKey({
   cwd,
   env,

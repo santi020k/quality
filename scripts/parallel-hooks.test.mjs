@@ -5,7 +5,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { cachedCheck, inputs, parallelChecks, pushKey } from "../crates/quality-cli/templates/parallel-hooks.mjs";
+import {
+  cachedCheck,
+  inputs,
+  parallelChecks,
+  pushKey,
+  verifiedPushBranch,
+} from "../crates/quality-cli/templates/parallel-hooks.mjs";
 
 test("bounded groups drain after failure and return the first failure in declaration order", async () => {
   let active = 0;
@@ -725,6 +731,49 @@ test("lineage refuses unverified, mismatched and multi-ref pushes and explains w
     }),
     undefined,
   );
+});
+
+test("verifiedPushBranch names only the branch of one verified fast-forward update", (t) => {
+  const { directory, cwd, git, commit, push } = lineageRepository(t);
+  const first = git("rev-parse", "HEAD");
+  commit("docs/guide.md");
+  const verified = push(first);
+  assert.equal(verifiedPushBranch(cwd, verified.env, verified.record), "refs/heads/topic");
+  const destination = (ref) => verified.record.replace(" refs/heads/topic ", ` ${ref} `);
+  assert.equal(verifiedPushBranch(cwd, verified.env, destination("refs/heads/release/v1")), "refs/heads/release/v1");
+  // A pushed branch name says nothing about the working tree, which stays pushKey's job.
+  writeFileSync(join(cwd, "untracked"), "dirty");
+  assert.equal(verifiedPushBranch(cwd, verified.env, verified.record), "refs/heads/topic");
+  rmSync(join(cwd, "untracked"));
+  const created = push();
+  git("checkout", "-q", "--orphan", "other");
+  const unrelated = commit("shared");
+  git("checkout", "-q", "topic");
+  const forged = push(unrelated);
+  const cases = [
+    // Wrong or missing hook.
+    { env: { ...verified.env, QUALITY_HOOK: "pre-commit" }, record: verified.record },
+    { env: { ...verified.env, QUALITY_HOOK: undefined }, record: verified.record },
+    // Missing, empty or mismatched exported range.
+    { env: { QUALITY_HOOK: "pre-push" }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_BASE: "" }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_BASE: "0".repeat(40) }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_HEAD: first }, record: verified.record },
+    // A branch creation has no verified base, even with a stray range.
+    { env: created.env, record: created.record },
+    { env: { ...created.env, QUALITY_PUSH_BASE: first, QUALITY_PUSH_HEAD: first }, record: created.record },
+    // Multiple refs, a malformed record or a non-branch destination.
+    { env: verified.env, record: `${verified.record}${verified.record}` },
+    { env: verified.env, record: verified.record.trimEnd() },
+    { env: verified.env, record: undefined },
+    { env: verified.env, record: destination("refs/tags/topic") },
+    { env: verified.env, record: destination("refs/heads/broken..name") },
+    // A base that is not an ancestor of HEAD.
+    { env: forged.env, record: forged.record },
+  ];
+  for (const { env, record } of cases) assert.equal(verifiedPushBranch(cwd, env, record), undefined);
+  // An unreadable checkout fails closed instead of throwing.
+  assert.equal(verifiedPushBranch(join(directory, "missing"), verified.env, verified.record), undefined);
 });
 
 test("lineage evidence and plain evidence never satisfy each other", (t) => {
