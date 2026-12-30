@@ -59,6 +59,9 @@ test("deployment credentials are scoped to publication after artifact and revisi
   const plan = workflow("deploy-plan");
   assert.match(plan, /github.ref == 'refs\/heads\/main'/);
   assert.match(plan, /deployments: read/);
+  assert.match(plan, /fetch-depth: 0/);
+  assert.ok(plan.includes(`filter: \${{ github.event.repository.visibility == 'public' && 'blob:none' || '' }}`));
+  assert.match(plan, /persist-credentials: false/);
   assert.doesNotMatch(plan, /: write|secrets\./);
   const deploy = workflow("deploy");
   const [before, publish] = deploy.split("      - name: Publish,");

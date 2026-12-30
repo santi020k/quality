@@ -55,6 +55,8 @@ jobs:
           ref: ${{ github.sha }}
           # The last deployed commit can be many commits back.
           fetch-depth: 0
+          # Public repositories can fetch older manifests on demand after checkout drops credentials.
+          filter: ${{ github.event.repository.visibility == 'public' && 'blob:none' || '' }}
           persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7

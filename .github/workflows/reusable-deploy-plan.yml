@@ -33,6 +33,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # Public repositories can fetch older manifests on demand after checkout drops credentials.
+          filter: ${{ github.event.repository.visibility == 'public' && 'blob:none' || '' }}
           persist-credentials: false
       - name: Install Quality
         uses: santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f # Quality 5 pin resolver

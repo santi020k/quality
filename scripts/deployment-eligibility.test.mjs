@@ -213,6 +213,8 @@ test("the plan selects the site from its inputs, and the deploy job only carries
     positions.join(),
   );
   assert.match(plan, /fetch-depth: 0/);
+  assert.ok(plan.includes(`filter: \${{ github.event.repository.visibility == 'public' && 'blob:none' || '' }}`));
+  assert.match(plan, /persist-credentials: false/);
   assert.match(plan, /deploy: \$\{\{ steps\.plan\.outputs\.site \}\}/);
   assert.equal(plan.match(/if: steps\.release\.outputs\.eligible == 'true'/g)?.length, 7);
   assert.match(plan, /if \[ "\$FORCE" = true \]; then\n {12}args\+=\(--force\)/);
