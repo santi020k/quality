@@ -23,6 +23,12 @@ use wait_timeout::ChildExt;
 use crate::config::CacheConfig;
 use crate::tools::Invocation;
 
+mod snapshot;
+pub(crate) use snapshot::snapshot;
+
+/// The pathspec that lists every tracked and unignored file.
+const WHOLE_TREE: &str = "**";
+
 /// Overrides the configured cache directory, for example to share one CI path.
 pub const DIRECTORY_VARIABLE: &str = "QUALITY_CACHE_DIR";
 /// Extra key material for inputs Quality cannot see, such as a runtime version.
@@ -88,7 +94,7 @@ const PINNED_FILES: &[&str] = &[
 ];
 
 /// What makes one invocation cacheable.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct CacheSpec {
     /// Git pathspecs relative to the project root.
     pub inputs: Vec<String>,
@@ -262,6 +268,21 @@ impl TaskCache {
 
     /// Computes the invocation's key, or explains why it cannot be cached.
     pub fn key(&self, invocation: &Invocation, dependency_keys: &[String]) -> Result<String> {
+        let (spec, workspace) = self.scope(invocation)?;
+        let listed = self.listed_inputs(&spec.inputs)?;
+        let whole = self.listed_inputs(&[WHOLE_TREE.to_owned()])?;
+        let inputs = self
+            .selected_files(spec, &workspace, listed, &whole)?
+            .into_iter()
+            .map(|path| -> Result<_> { Ok((self.inspect(&path)?, path)) })
+            .collect::<Result<Vec<_>>>()?;
+        let digests = self.hash_files(&regular_paths(&inputs))?;
+        self.finish_key(invocation, &workspace, dependency_keys, &inputs, &digests)
+    }
+
+    /// The invocation's inputs and its directory relative to the root, which
+    /// must not pass through a link.
+    fn scope<'a>(&self, invocation: &'a Invocation) -> Result<(&'a CacheSpec, PathBuf)> {
         let spec = invocation
             .cache
             .as_ref()
@@ -281,12 +302,23 @@ impl TaskCache {
                 workspace.display()
             );
         }
-        let mut files = self.listed_inputs(&spec.inputs)?;
+        Ok((spec, workspace.to_path_buf()))
+    }
+
+    /// Adds configuration files and pins to the files Git `listed` for the
+    /// inputs, given the `whole` tree listing, and rejects linked scopes.
+    fn selected_files(
+        &self,
+        spec: &CacheSpec,
+        workspace: &Path,
+        mut files: BTreeSet<String>,
+        whole: &BTreeSet<String>,
+    ) -> Result<BTreeSet<String>> {
         // Git does not enumerate descendants of symlinks or submodules. Inspect
         // directories that overlap each pattern's literal prefix to avoid missing inputs.
         let prefixes = input_prefixes(&spec.inputs);
-        for path in self.listed_inputs(&["**".to_owned()])? {
-            let candidate = Path::new(&path);
+        for path in whole {
+            let candidate = Path::new(path);
             if crate::tools::configured_path(candidate, &spec.config_files) {
                 files.insert(path.clone());
             }
@@ -313,7 +345,46 @@ impl TaskCache {
             }
         }
         self.reject_unlisted_symlinks(&spec.inputs, &prefixes, &files)?;
+        Ok(files)
+    }
 
+    /// Whether a selected file is deleted or a regular file, refusing links
+    /// and other entries such as submodules.
+    fn inspect(&self, path: &str) -> Result<Input> {
+        match fs::symlink_metadata(self.root.join(path)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Input::Deleted),
+            Err(error) => Err(error).with_context(|| format!("could not inspect input {path}")),
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                bail!("input {path} is a symlink; run without caching linked inputs")
+            }
+            Ok(metadata) if metadata.is_file() => {
+                #[cfg(unix)]
+                let mode = {
+                    use std::os::unix::fs::PermissionsExt;
+                    Some(metadata.permissions().mode() & 0o777)
+                };
+                #[cfg(not(unix))]
+                let mode = None;
+                Ok(Input::File(mode))
+            }
+            Ok(_) => bail!("input {path} is not a regular file (for example, a submodule)"),
+        }
+    }
+
+    /// Hashes the manifest of an invocation whose inputs are inspected and
+    /// whose regular files have `digests`, in order.
+    fn finish_key(
+        &self,
+        invocation: &Invocation,
+        workspace: &Path,
+        dependency_keys: &[String],
+        inputs: &[(Input, String)],
+        digests: &[String],
+    ) -> Result<String> {
+        let spec = invocation
+            .cache
+            .as_ref()
+            .context("the invocation declares no inputs")?;
         let mut manifest = String::new();
         let mut field = |name: &str, value: &str| {
             manifest.push_str(name);
@@ -344,32 +415,19 @@ impl TaskCache {
             field("evidence", "commit-bound");
         }
 
-        let mut regular = Vec::new();
-        for path in &files {
-            let absolute = self.root.join(path);
-            match fs::symlink_metadata(&absolute) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    field("deleted", path);
-                }
-                Err(error) => {
-                    return Err(error).with_context(|| format!("could not inspect input {path}"));
-                }
-                Ok(metadata) if metadata.file_type().is_symlink() => {
-                    bail!("input {path} is a symlink; run without caching linked inputs");
-                }
-                Ok(metadata) if metadata.is_file() => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        field("mode", &(metadata.permissions().mode() & 0o777).to_string());
-                    }
-                    regular.push(path.as_str());
-                }
-                Ok(_) => bail!("input {path} is not a regular file (for example, a submodule)"),
+        for (input, path) in inputs {
+            match input {
+                Input::Deleted => field("deleted", path),
+                Input::File(Some(mode)) => field("mode", &mode.to_string()),
+                Input::File(None) => {}
             }
         }
-        let digests = self.hash_files(&regular)?;
-        for (path, digest) in regular.iter().zip(&digests) {
+        let regular = regular_paths(inputs);
+        ensure!(
+            regular.len() == digests.len(),
+            "Git returned unexpected input digests"
+        );
+        for (path, digest) in regular.iter().zip(digests) {
             field("file", &format!("{path}\0{digest}"));
         }
         self.hash_bytes(manifest.as_bytes())
@@ -513,13 +571,7 @@ impl TaskCache {
         let root = std::path::absolute(&self.root)?;
         let mut list = Vec::new();
         for path in paths {
-            let absolute = root.join(path);
-            let name = absolute.to_str().context("cache paths must be UTF-8")?;
-            ensure!(
-                !name.contains(['\n', '\r']),
-                "input path {name:?} cannot be hashed safely"
-            );
-            list.extend_from_slice(name.as_bytes());
+            list.extend_from_slice(hash_name(&root, path)?.as_bytes());
             list.push(b'\n');
         }
         let output =
@@ -562,6 +614,33 @@ impl TaskCache {
         );
         String::from_utf8(output.stdout).context("Git returned non-UTF-8 digests")
     }
+}
+
+/// The absolute name Git hashes for a project-relative path.
+fn hash_name(root: &Path, path: &str) -> Result<String> {
+    let absolute = root.join(path);
+    let name = absolute.to_str().context("cache paths must be UTF-8")?;
+    ensure!(
+        !name.contains(['\n', '\r']),
+        "input path {name:?} cannot be hashed safely"
+    );
+    Ok(name.to_owned())
+}
+
+/// What a key records about one selected file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Input {
+    Deleted,
+    /// A regular file and, where the platform has them, its permission bits.
+    File(Option<u32>),
+}
+
+fn regular_paths(inputs: &[(Input, String)]) -> Vec<&str> {
+    inputs
+        .iter()
+        .filter(|(input, _)| matches!(input, Input::File(_)))
+        .map(|(_, path)| path.as_str())
+        .collect()
 }
 
 fn start_hash_writer(

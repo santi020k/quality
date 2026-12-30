@@ -1526,6 +1526,7 @@ fn v6_prevents_hidden_quality_runs_from_deploy_scripts() {
     let temp = tempfile::tempdir().unwrap();
     for args in [
         &["check"][..],
+        &["perf", "check"],
         &["ci", "local"],
         &["impact", "run", "--full"],
     ] {

@@ -755,6 +755,7 @@ pub fn execute(
         .filter(|_| matches!(operation, Operation::Check))
         .map(|directory| TaskCache::new(&project.root, directory));
     let prerequisites = prerequisite_graph(&invocations);
+    crate::perf::phase("prepare_tasks", started.elapsed());
     let execution = run_invocations(&project.root, invocations, failures, settings, cache);
     let mut report = RunReport::new(execution.results, scope, settings);
     report.execution.prerequisites = prerequisites;
@@ -856,10 +857,12 @@ pub(crate) fn run_invocations(
         settles,
     } = failures;
     let present: BTreeSet<String> = invocations.iter().map(|item| item.id.clone()).collect();
+    crate::perf::plan(&invocations, &present);
     let mut hits = cache
         .as_ref()
-        .map(|cache| plan_cache(root, cache, &invocations, &present))
+        .map(|cache| plan_cache(root, cache, &invocations))
         .unwrap_or_default();
+    let execution_start = Instant::now();
     let cache = cache.map(Arc::new);
     crate::progress::plan(
         invocations
@@ -948,12 +951,17 @@ pub(crate) fn run_invocations(
                     let invocation = waiting.remove(index);
                     passed.insert(invocation.id.clone());
                     passed_keys.insert(invocation.id.clone(), key);
+                    crate::perf::finish(&invocation.id);
                     crate::progress::finished(&invocation.id, true, 0, true);
                     results.push(cached_result(invocation, &entry));
                     progressed = true;
-                } else if running >= workers {
-                    index += 1;
                 } else {
+                    // A ready task may spend several scheduling passes waiting for a worker.
+                    crate::perf::ready(&waiting[index].id);
+                    if running >= workers {
+                        index += 1;
+                        continue;
+                    }
                     let invocation = waiting.remove(index);
                     let dependency_keys = invocation.cache.as_ref().and_then(|_| {
                         invocation
@@ -962,6 +970,7 @@ pub(crate) fn run_invocations(
                             .map(|id| passed_keys.get(id).cloned())
                             .collect()
                     });
+                    crate::perf::start(&invocation.id);
                     crate::progress::started(&invocation.id);
                     match job_sender.send((invocation, dependency_keys)) {
                         Ok(()) => running += 1,
@@ -987,6 +996,7 @@ pub(crate) fn run_invocations(
             break;
         };
         running -= 1;
+        crate::perf::finish(&result.tool);
         let settled = settle(&mut result, fail_level, strict_results, settles);
         if matches!(result.status, Status::Missing) {
             crate::progress::skipped(&result.tool);
@@ -1036,6 +1046,7 @@ pub(crate) fn run_invocations(
     }));
     results.sort_by(|left, right| left.tool.cmp(&right.tool));
     skipped.sort_by(|left, right| left.tool.cmp(&right.tool));
+    crate::perf::phase("workers", execution_start.elapsed());
     Execution { results, skipped }
 }
 
@@ -1083,47 +1094,21 @@ fn plan_cache(
     root: &std::path::Path,
     cache: &TaskCache,
     invocations: &[Invocation],
-    present: &BTreeSet<String>,
 ) -> BTreeMap<String, (String, CacheEntry)> {
-    let mut keys: BTreeMap<String, String> = BTreeMap::new();
-    let mut settled: BTreeSet<&str> = BTreeSet::new();
-    while settled.len() < invocations.len() {
-        let mut progressed = false;
-        for invocation in invocations {
-            if settled.contains(invocation.id.as_str())
-                || !invocation.depends_on.iter().all(|dependency| {
-                    !present.contains(dependency) || settled.contains(dependency.as_str())
-                })
-            {
-                continue;
-            }
-            settled.insert(&invocation.id);
-            progressed = true;
-            // A dependency outside this run was not verified, so the result is not reusable.
-            let dependency_keys: Option<Vec<String>> = invocation
-                .depends_on
-                .iter()
-                .map(|dependency| keys.get(dependency).cloned())
-                .collect();
-            if let (Some(_), Some(dependency_keys)) = (&invocation.cache, dependency_keys) {
-                match cache.key(invocation, &dependency_keys) {
-                    Ok(key) => {
-                        keys.insert(invocation.id.clone(), key);
-                    }
-                    Err(error) => crate::progress::note(&format!(
-                        "Note: `{}` is not cached this run: {error:#}",
-                        invocation.id
-                    )),
-                }
-            }
-        }
-        if !progressed {
-            break;
-        }
-    }
+    let keys = cache.planning_keys(invocations);
+    let lookup = Instant::now();
     let mut hits: BTreeMap<String, (String, CacheEntry)> = keys
         .into_iter()
         .filter_map(|(id, key)| {
+            let key = match key {
+                Ok(key) => key,
+                Err(error) => {
+                    crate::progress::note(&format!(
+                        "Note: `{id}` is not cached this run: {error:#}"
+                    ));
+                    return None;
+                }
+            };
             let entry = cache.lookup(&key, &id)?;
             Some((id, (key, entry)))
         })
@@ -1163,6 +1148,7 @@ fn plan_cache(
             hits.remove(id);
         }
     }
+    crate::perf::phase("cache_lookup", lookup.elapsed());
     hits
 }
 

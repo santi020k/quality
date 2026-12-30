@@ -13,22 +13,28 @@ use crate::config::Config;
 
 pub(crate) fn preflight(root: &Path, command: &Command) -> Result<()> {
     // A custom deploy script can hide a nested Quality invocation from static inspection.
-    let validation = matches!(
+    let check = matches!(
         command,
         Command::Check(_)
-            | Command::Ci {
-                command: CiCommand::Local { .. }
-            }
-            | Command::Impact {
-                command: crate::cli::ImpactCommand::Run { .. }
+            | Command::Perf {
+                command: crate::cli::PerfCommand::Check(_)
             }
     );
+    let validation = check
+        || matches!(
+            command,
+            Command::Ci {
+                command: CiCommand::Local { .. }
+            } | Command::Impact {
+                command: crate::cli::ImpactCommand::Run { .. }
+            }
+        );
     if validation && std::env::var_os("QUALITY_DEPLOY_REVISION").is_some() {
         bail!("move source validation to CI before deployment and publish its verified output");
     }
     // Check and doctor inspect their resolved configuration and include policy
     // findings in their own reports. The recursion guard above still applies.
-    if matches!(command, Command::Check(_)) {
+    if check {
         return Ok(());
     }
     if !validation

@@ -116,7 +116,9 @@ fn classify<'a>(mut words: &[&'a str]) -> Command<'a> {
     if let Some(args) = quality_args(words) {
         return match args {
             ["check", ..] if !args.contains(&"--dry-run") => Command::Validate,
-            ["ci", "local", ..] | ["impact", "run", ..] => Command::Validate,
+            ["ci", "local", ..] | ["impact", "run", ..] | ["perf", "check", ..] => {
+                Command::Validate
+            }
             ["deploy", "run", ..] | ["release", "publish", ..] => publish,
             _ => Command::Other,
         };
@@ -371,6 +373,7 @@ mod tests {
             "quality --root . check",
             "\"$RUNNER_TEMP/quality\" --root=app check --changed",
             "./target/debug/quality ci local",
+            "./target/debug/quality perf check --quick",
             "'.\\target\\debug\\quality.exe' impact run --full",
         ] {
             assert!(validation_command(script), "{script}");

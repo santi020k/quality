@@ -872,6 +872,7 @@ deploy:
     assert_eq!(result["level"], "error");
     assert_eq!(result["message"]["text"], diagnostic["message"]);
 
+    run(&["perf", "check", "--format", "json", "--no-history"]);
     let doctor = run(&["doctor", "--format", "json"]);
     assert_matches_published_schema(
         &doctor,
