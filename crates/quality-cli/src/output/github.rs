@@ -123,6 +123,21 @@ pub(super) fn write_github_summary(
     if let Some(scope) = &report.scope {
         write_selection_summary(&mut file, scope)?;
     }
+    if let Some(validation) = &report.validation {
+        for disabled in validation
+            .disabled
+            .iter()
+            .filter(|item| item.newly_disabled == Some(true))
+        {
+            let reason = disabled
+                .reason
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace('`', "'");
+            writeln!(file, "**Newly disabled** `{}` — `{reason}`\n", disabled.id)?;
+        }
+    }
     writeln!(file, "| Adapter | Result | Findings | Duration |")?;
     writeln!(file, "| --- | --- | ---: | ---: |")?;
     // Slowest first: the top rows are where the run spends its time.

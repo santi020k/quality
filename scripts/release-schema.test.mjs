@@ -107,7 +107,18 @@ test("replace_all accepts a file or files and excludes conflicting selectors", (
 
 test("compact tasks follow the same schema with or without a base policy", () => {
   for (const base of [{}, { extends: "team" }]) {
-    assert.equal(validateConfig({ ...base, tasks: { verify: ["make", "test"], "auto-cargo-test": "off" } }), true);
+    const disabled = { enabled: false, reason: "The workspace runs these tests." };
+    assert.equal(validateConfig({ ...base, tasks: { verify: ["make", "test"], "auto-cargo-test": disabled } }), true);
+    assert.equal(validateConfig({ ...base, tools: { eslint: disabled } }), true);
+    for (const task of [
+      "off",
+      { enabled: false },
+      { enabled: false, reason: "  " },
+      { command: "make", reason: "unused" },
+    ]) {
+      assert.equal(validateConfig({ ...base, tasks: { verify: task } }), false);
+      assert.equal(validateConfig({ ...base, tools: { eslint: task } }), false);
+    }
     for (const verify of [[], [true], "make test", false, ["make", 1]]) {
       assert.equal(validateConfig({ ...base, tasks: { verify } }), false);
     }

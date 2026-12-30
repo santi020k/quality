@@ -30,7 +30,7 @@ fn check_preview_does_not_execute_repository_tasks() {
 #[test]
 fn check_preview_explains_selection_and_configuration() {
     let temp = tempfile::tempdir().unwrap();
-    fs::write(temp.path().join("quality.yml"), "version: 1\ntools:\n  eslint:\n    enabled: false\n  cargo-fmt:\n    enabled: true\n    check: false\ntasks:\n  selected:\n    command: missing-check\n  excluded:\n    command: missing-check\n  other:\n    command: missing-check\n  disabled:\n    command: missing-check\n    file_mode: append\n    enabled: false\n").unwrap();
+    fs::write(temp.path().join("quality.yml"), "version: 1\ntools:\n  eslint:\n    enabled: false\n    reason: The selected task lints instead.\n  cargo-fmt:\n    enabled: true\n    check: false\ntasks:\n  selected:\n    command: missing-check\n  excluded:\n    command: missing-check\n  other:\n    command: missing-check\n  disabled:\n    command: missing-check\n    file_mode: append\n    enabled: false\n    reason: Kept to show a disabled task.\n").unwrap();
     let output = quality(
         temp.path(),
         &[

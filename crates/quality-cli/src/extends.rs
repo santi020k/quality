@@ -63,8 +63,31 @@ pub(crate) fn resolve_with(
     };
     let inherited = load_with(root, &reference, legacy)?;
     let mut merged = inherited.base.clone();
-    merge(&mut merged, local);
+    merge_policy(&mut merged, local);
     Ok((merged, Some(inherited)))
+}
+
+/// [`merge`] for a whole quality.yml. A local `enabled: true` without its own `reason` turns an
+/// inherited task or tool back on, so the preset's reason for disabling it no longer applies.
+pub(crate) fn merge_policy(base: &mut Value, local: Value) {
+    let mut enabled = Vec::new();
+    for section in ["tasks", "tools"] {
+        let entries = local.get(section).and_then(Value::as_mapping);
+        for (id, entry) in entries.into_iter().flatten() {
+            if entry.get("enabled") == Some(&Value::Bool(true)) && entry.get("reason").is_none() {
+                enabled.push((section, id.clone()));
+            }
+        }
+    }
+    merge(base, local);
+    for (section, id) in enabled {
+        let entry = base
+            .get_mut(section)
+            .and_then(|entries| entries.get_mut(&id));
+        if let Some(entry) = entry.and_then(Value::as_mapping_mut) {
+            entry.shift_remove("reason");
+        }
+    }
 }
 
 /// The canonical name of the bundled Way v1 policy that `quality migrate` writes.
@@ -507,7 +530,7 @@ mod tests {
         fs::create_dir_all(root.join("quality-presets")).unwrap();
         fs::write(
             root.join("quality-presets/santi020k.yml"),
-            "version: 1\ntools: {eslint: {enabled: false}}\n",
+            "version: 1\ntools: {eslint: {enabled: false, reason: A look-alike that aliases skip.}}\n",
         )
         .unwrap();
         let shadow = root.join("node_modules/@santi020k/way");
@@ -543,5 +566,20 @@ mod tests {
         let (merged, inherited) = resolve_with(root, local, Legacy::Accept).unwrap();
         assert_eq!(inherited.unwrap().reference, "santi020k@1");
         assert!(merged["tasks"]["pawl"].is_mapping());
+    }
+
+    #[test]
+    fn turning_an_inherited_opt_out_back_on_drops_its_reason() {
+        let mut base = yaml(
+            "tools:\n  eslint: {enabled: false, reason: Pawl lints it.}\n  tsc: {enabled: false, reason: Builds type-check.}\ntasks:\n  e2e: {enabled: false, reason: Runs nightly.}\n",
+        );
+        let local = yaml(
+            "tools:\n  eslint: {enabled: true}\n  tsc: {required: false}\ntasks:\n  e2e: {enabled: true, reason: Kept.}\n",
+        );
+        merge_policy(&mut base, local);
+        assert_eq!(base["tools"]["eslint"], yaml("enabled: true"));
+        assert_eq!(base["tools"]["tsc"]["reason"], yaml("Builds type-check."));
+        // A local reason is kept, so validation still reports the contradiction.
+        assert_eq!(base["tasks"]["e2e"]["reason"], yaml("Kept."));
     }
 }

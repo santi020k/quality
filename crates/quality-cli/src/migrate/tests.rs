@@ -313,7 +313,10 @@ fn verification_refuses_results_that_change_the_configuration_or_keep_legacy_set
     assert!(reason.contains("same configuration at tasks"), "{reason}");
     let legacy = plan_for(LEGACY_CUSTOM, LEGACY_CUSTOM);
     let reason = verify(&legacy, path).unwrap_err();
-    assert!(reason.contains("legacy setting"), "{reason}");
+    assert!(
+        reason.contains("invalid for Quality 6") && reason.contains("custom"),
+        "{reason}"
+    );
     assert!(verify(&plan_for(LEGACY_CUSTOM, "version: 1\ntasks:\n  acme-lint:\n    file_mode: append\n    command: ./acme-lint\n    extensions: [acme]\n    args: [scan]\n"), path).is_ok());
 }
 
@@ -513,7 +516,7 @@ fn checks_the_knip_version_the_adapter_needs() {
     write(
         root,
         "quality.yml",
-        "version: 1\ntools:\n  knip:\n    enabled: false\n",
+        "version: 1\ntools:\n  knip:\n    enabled: false\n    reason: Unused exports are reviewed by hand.\n",
     );
     assert_eq!(knip(root).status, Status::Ready);
     assert_eq!(lowest(">= 5.64.0 < 6").unwrap().minor, 64);

@@ -9,6 +9,41 @@ and 2 if the audit cannot run.
 Quality 6 uses these defaults on every run. No environment switch, opt-in policy,
 cache declaration or per-project job map is needed.
 
+## Review the defaults before upgrading
+
+Automatic checks run the repository's own scripts. Upgrade only repositories
+you trust, and run `quality migrate` first. It lists the checks a
+`quality.yml` without `profile` gains, runs none of them, and flags every
+disabled check without a reason.
+
+- A policy without `profile` runs as `recommended`. Set `profile: minimal` to
+  opt out of automatic checks.
+- `enabled: false` needs a `reason` that is not blank, for tasks and tools.
+  Quality refuses the `off` shorthand. `check: false` and `required: false` are
+  unchanged. `quality migrate --write` never writes a reason.
+- With a `stack` section, `auto-stack` runs `quality stack check`. With a
+  `release` section, `auto-release` runs `quality release sync --check`, or
+  `quality release check` on a `release/*` branch.
+- With `quality-impact.json`, a regular `quality check` plans the affected CI
+  nodes, including uncommitted edits. It runs none of them.
+- `--quick` and `profile: minimal` skip discovery.
+- Run `quality hooks install` to add default hooks. A policy that already lists
+  hooks without a profile keeps exactly those events.
+
+## Set up and hand off
+
+`quality init --dry-run` previews the policy, the `.quality-version` pin, the
+managed `AGENTS.md` section and the Git hooks. `quality init --setup` applies
+them all. Leave parts out with `--skip policy,pin,instructions,hooks`. Plain
+`quality init` writes only `quality.yml`. Setup preserves unmanaged hooks and instructions.
+
+People and coding agents follow the same policy. Run `quality check` before
+handoff. Its report shows whether the run was complete, quick, narrowed, empty
+or incomplete, the next command to run, disabled checks with their reasons and
+the planned CI impact. JSON reports carry the same data in `validation`.
+A regular `quality check` can be complete. A run narrowed with `--changed`,
+`--only` or `--exclude` is always partial.
+
 ## Where checks run
 
 | Stage      | Responsibility                                                                                                |

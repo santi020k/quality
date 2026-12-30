@@ -458,7 +458,7 @@ fn automatic_policy_is_small_and_upgrades_preserve_local_settings() {
     assert!(preview.status.success(), "{preview:?}");
     assert_eq!(preview.stdout, b"version: 1\nprofile: recommended\n");
     assert!(!path.exists());
-    let original = "# project choices\nversion: 1\ntools:\n  eslint: {enabled: false}\n";
+    let original = "# project choices\nversion: 1\ntools:\n  eslint: {enabled: false, reason: The test script lints.}\n";
     fs::write(&path, original).unwrap();
     fs::write(
         root.join("package.json"),
@@ -471,8 +471,8 @@ fn automatic_policy_is_small_and_upgrades_preserve_local_settings() {
         String::from_utf8(result.stdout).unwrap()
     };
     let check = ["check", "--dry-run"];
-    assert!(!plan(&check).contains("run test"));
-    assert!(plan(&["doctor", "--format", "json"]).contains("init --upgrade"));
+    assert!(plan(&check).contains("run test"));
+    assert!(!plan(&["doctor", "--format", "json"]).contains("init --upgrade"));
     let preview = plan(&["init", "--upgrade"]);
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     assert_eq!(preview, format!("{original}profile: recommended\n"));
@@ -535,7 +535,9 @@ fn profiles_control_task_discovery_and_explicit_opt_outs() {
     for profile in ["minimal", "strict", "recommended"] {
         fs::write(
             root.join("quality.yml"),
-            format!("version: 1\nprofile: {profile}\ntasks:\n  auto-build: {{enabled: false}}\n"),
+            format!(
+                "version: 1\nprofile: {profile}\ntasks:\n  auto-build: {{enabled: false, reason: Builds run in CI.}}\n"
+            ),
         )
         .unwrap();
         let out = quality(root, &["check", "--dry-run"]);

@@ -121,6 +121,9 @@ pub struct ToolConfig {
     pub requires_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Why the tool is turned off. Required, and must not be blank, when `enabled` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Participate in `quality check`. Formatting and fixes remain available when false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<bool>,
@@ -290,6 +293,9 @@ pub struct TaskConfig {
     /// Set to false to keep the task in quality.yml without running it.
     #[serde(default = "enabled_by_default", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Why the task is turned off. Required, and must not be blank, when `enabled` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Makes the task file-scoped. `append` passes the changed files to the command,
     /// `project` runs it on the whole project when one of them changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,6 +338,7 @@ impl Default for TaskConfig {
             inputs: Vec::new(),
             cache: None,
             enabled: true,
+            reason: None,
             file_mode: None,
             format_check_args: None,
             format_args: None,
@@ -394,6 +401,27 @@ fn enabled_by_default() -> bool {
     true
 }
 
+fn undocumented(disabled: bool, reason: Option<&str>) -> bool {
+    disabled && reason.is_none_or(|reason| reason.trim().is_empty())
+}
+
+/// Checks the documented reason Quality 6 requires for a disabled task or built-in tool.
+/// `section` is `tasks` or `tools`.
+fn validate_reason(section: &str, id: &str, disabled: bool, reason: Option<&str>) -> Result<()> {
+    let kind = section.trim_end_matches('s');
+    if undocumented(disabled, reason) {
+        anyhow::bail!(
+            "{kind} `{id}` is disabled without a reason; document why with `{section}.{id}: {{ enabled: false, reason: \"…\" }}` (the `off` shorthand cannot carry one), or remove `enabled: false` to run it"
+        );
+    }
+    if !disabled && reason.is_some() {
+        anyhow::bail!(
+            "{kind} `{id}` has a `reason` but is enabled; `reason` documents `enabled: false`, so remove it or disable the {kind}"
+        );
+    }
+    Ok(())
+}
+
 // A missing section, an empty mapping, and an invalid null must stay distinct.
 fn read_custom<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -454,7 +482,39 @@ impl Config {
         config.absorb_legacy_custom_with(legacy)?;
         config.link_artifacts()?;
         config.validate()?;
+        // Quality 5 policies and historical revisions may disable checks without a reason.
+        if legacy == Legacy::Reject {
+            config.validate_opt_outs()?;
+        }
         Ok(config)
+    }
+
+    /// Requires a reason for every disabled task and built-in tool. This runs on the resolved
+    /// configuration, so a reason inherited through `extends` or `uses` counts.
+    pub(crate) fn validate_opt_outs(&self) -> Result<()> {
+        for (id, task) in &self.tasks {
+            validate_reason("tasks", id, !task.enabled, task.reason.as_deref())?;
+        }
+        for (id, tool) in &self.tools {
+            let disabled = tool.enabled == Some(false);
+            validate_reason("tools", id, disabled, tool.reason.as_deref())?;
+        }
+        Ok(())
+    }
+
+    /// Disabled tasks and built-in tools without a reason, as `tasks.<id>` or `tools.<id>`.
+    pub(crate) fn undocumented_opt_outs(&self) -> Vec<String> {
+        let tasks = self
+            .tasks
+            .iter()
+            .filter(|(_, task)| undocumented(!task.enabled, task.reason.as_deref()))
+            .map(|(id, _)| format!("tasks.{id}"));
+        let tools = self
+            .tools
+            .iter()
+            .filter(|(_, tool)| undocumented(tool.enabled == Some(false), tool.reason.as_deref()))
+            .map(|(id, _)| format!("tools.{id}"));
+        tasks.chain(tools).collect()
     }
 
     /// Loads each Quality 4 `custom` adapter as the task that runs the same command, so a
@@ -605,7 +665,7 @@ impl Config {
             Some(&inherited.reference),
         );
         let mut merged = inherited.base.clone();
-        crate::extends::merge(&mut merged, layer.clone());
+        crate::extends::merge_policy(&mut merged, layer.clone());
         let mut reloaded = Self::from_value(merged)?;
         reloaded.link_artifacts()?;
         let expected = serde_json::to_value(self)?;
@@ -732,7 +792,7 @@ impl Config {
                 && self.tools.get(id).and_then(|tool| tool.enabled) != Some(false)
             {
                 anyhow::bail!(
-                    "task `{id}` has the same ID as the built-in `{id}` adapter; rename the task, for example to `{id}-task`, or set `tools.{id}.enabled: false` so the task replaces the adapter"
+                    "task `{id}` has the same ID as the built-in `{id}` adapter; rename the task, for example to `{id}-task`, or set `tools.{id}: {{ enabled: false, reason: \"…\" }}` so the task replaces the adapter"
                 );
             }
             validate_custom_id(id, "task")?;
@@ -1077,6 +1137,7 @@ pub fn merge_preset_text_with_gate(
             (*id).to_owned(),
             ToolConfig {
                 enabled: Some(false),
+                reason: Some("The preset checks spelling with another adapter.".to_owned()),
                 ..ToolConfig::default()
             },
         );
@@ -1084,6 +1145,7 @@ pub fn merge_preset_text_with_gate(
     for id in selected.enabled {
         let mut tool = config.tools.get(id).cloned().unwrap_or_default();
         tool.enabled = Some(true);
+        tool.reason = None;
         tool.required = Some(true);
         if !config.tools.contains_key(id) && canonical_script_detected {
             tool.check = Some(false);
@@ -1846,6 +1908,7 @@ output: json
 tools:
   cspell: &policy
     enabled: false
+    reason: Spelling and linting run in the editor.
     required: true
   eslint: *policy
 tasks:
@@ -2026,6 +2089,44 @@ hooks:
             let text = format!("version: 1\nextends: '{name}'\n");
             assert!(Config::from_text_with(&text, path, Legacy::Reject).is_ok());
         }
+    }
+
+    #[test]
+    fn disabled_tools_and_tasks_need_a_reason_except_for_historical_reads() {
+        let path = Path::new("quality.yml");
+        for (text, message) in [
+            (
+                "tools:\n  eslint: off\n",
+                "tool `eslint` is disabled without a reason",
+            ),
+            (
+                "tools:\n  eslint: {enabled: false, reason: ' '}\n",
+                "tools.eslint: {",
+            ),
+            (
+                "tasks:\n  lint: off\n",
+                "task `lint` is disabled without a reason",
+            ),
+            (
+                "tools:\n  eslint: {reason: Covered by Pawl.}\n",
+                "tool `eslint` has a `reason`",
+            ),
+        ] {
+            let text = format!("version: 1\n{text}");
+            let error = format!("{:#}", Config::from_text(&text, path).unwrap_err());
+            assert!(error.contains(message), "{message}: {error}");
+            assert!(
+                Config::from_text_with(&text, path, Legacy::Accept).is_ok(),
+                "{text}"
+            );
+        }
+        let documented = "version: 1\ntools:\n  eslint: {enabled: false, reason: Pawl lints the JavaScript.}\n  biome: {required: false, check: false}\ntasks:\n  lint: {enabled: false, reason: The editor runs it.}\n";
+        let config = Config::from_text(documented, path).unwrap();
+        assert_eq!(
+            config.tool("eslint").reason.as_deref(),
+            Some("Pawl lints the JavaScript.")
+        );
+        assert_eq!(config.tool("biome").check, Some(false));
     }
 
     #[test]

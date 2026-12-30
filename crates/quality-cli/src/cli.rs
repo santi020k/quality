@@ -39,13 +39,22 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Prepare automatic checks or preview an upgrade to an existing configuration.
+    ///
+    /// `--dry-run` also previews the recommended setup: quality.yml, the `.quality-version`
+    /// pin, the managed AGENTS.md section and Git hooks. `--setup` applies it.
     Init {
-        /// Add automatic checks to an existing policy. Preview unless --write is set.
-        #[arg(long, conflicts_with_all = ["force", "install", "expanded", "gate"])]
+        /// Record a profile in an existing policy. Preview unless --write is set.
+        #[arg(long, conflicts_with_all = ["force", "install", "expanded", "gate", "setup", "skip"])]
         upgrade: bool,
         /// Save the reviewed upgrade.
         #[arg(long, requires = "upgrade", conflicts_with = "dry_run")]
         write: bool,
+        /// Apply the reviewed setup. Stops before writing anything when a part conflicts.
+        #[arg(long, conflicts_with_all = ["install", "write"])]
+        setup: bool,
+        /// Leave parts out of the setup, comma-separated.
+        #[arg(long, value_enum, value_delimiter = ',', conflicts_with = "install")]
+        skip: Vec<SetupPart>,
         /// Write the detected tool settings explicitly.
         #[arg(long, conflicts_with = "install")]
         expanded: bool,
@@ -1048,6 +1057,19 @@ pub enum PresetCommand {
         #[arg(long)]
         install: bool,
     },
+}
+
+/// A part of the setup that `quality init --setup` applies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum SetupPart {
+    /// The recommended quality.yml.
+    Policy,
+    /// The `.quality-version` pin.
+    Pin,
+    /// The managed Quality section of AGENTS.md.
+    Instructions,
+    /// Managed Git hook launchers.
+    Hooks,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, ValueEnum)]

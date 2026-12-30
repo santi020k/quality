@@ -189,7 +189,10 @@ fn stack_check_covers_a_repository_without_javascript() {
     assert_eq!(tilde["found"][0]["source"], "tilde.toml");
 
     for (tools, status) in [
-        ("tools:\n  tilde:\n    enabled: false\n", "missing"),
+        (
+            "tools:\n  tilde:\n    enabled: false\n    reason: Spelling is reviewed by hand.\n",
+            "missing",
+        ),
         ("tools:\n  tilde:\n    enabled: true\n", "unknown"),
         (
             "tasks:\n  spelling:\n    command: tilde\n    args: [check]\n",

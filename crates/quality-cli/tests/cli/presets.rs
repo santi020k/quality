@@ -151,7 +151,7 @@ fn presets_replace_the_eslint_files_they_generated_before() {
         ("eslint.config.mjs", "outdated\n"),
         (
             "quality.yml",
-            "version: 1\ntools:\n  eslint: { enabled: true, required: true }\n  biome: { enabled: false }\ntasks:\n  pawl: { command: make, args: [pawl] }\n",
+            "version: 1\ntools:\n  eslint: { enabled: true, required: true }\n  biome: { enabled: false, reason: Pawl formats the JavaScript. }\ntasks:\n  pawl: { command: make, args: [pawl] }\n",
         ),
         (
             ".quality-preset.json",
@@ -178,6 +178,10 @@ fn presets_replace_the_eslint_files_they_generated_before() {
             .unwrap();
     assert!(config["tools"].get("eslint").is_none());
     assert_eq!(config["tools"]["biome"]["enabled"], false);
+    assert_eq!(
+        config["tools"]["biome"]["reason"],
+        "Pawl formats the JavaScript."
+    );
     // Its own task stays too.
     assert_eq!(config["tasks"]["pawl"]["command"], "make");
 }
@@ -282,6 +286,11 @@ fn preset_updates_leave_one_spelling_adapter_when_tilde_arrives() {
             let config: serde_json::Value = yaml_serde::from_str(&config).unwrap();
             assert_eq!(config["tools"]["tilde"]["enabled"], true);
             assert_eq!(config["tools"][adapter]["enabled"], false, "{adapter}");
+            assert_eq!(
+                config["tools"][adapter]["reason"],
+                "The preset checks spelling with another adapter.",
+                "{adapter}"
+            );
         }
     }
 }

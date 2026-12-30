@@ -90,6 +90,8 @@ test("the daily check keeps all required analyzers and runs each workspace gate 
     "actionlint",
     "astro-check@apps/site",
     "astro-doctor",
+    "auto-release",
+    "auto-stack",
     "cargo-clippy",
     "cargo-fmt",
     "pawl",

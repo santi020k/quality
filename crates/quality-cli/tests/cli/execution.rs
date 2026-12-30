@@ -285,13 +285,16 @@ fn a_task_replaces_a_disabled_adapter_with_the_same_id() {
     let refused = quality(temp.path(), &["check"]);
     assert_eq!(refused.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("set `tools.knip.enabled: false`"),
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("set `tools.knip: { enabled: false, reason: \"…\" }`"),
         "{refused:?}"
     );
 
     fs::write(
         temp.path().join("quality.yml"),
-        format!("version: 1\ntools:\n  knip:\n    enabled: false\n{task}"),
+        format!(
+            "version: 1\ntools:\n  knip:\n    enabled: false\n    reason: The knip task replaces the adapter.\n{task}"
+        ),
     )
     .unwrap();
     let output = quality(temp.path(), &["check", "--format", "json"]);

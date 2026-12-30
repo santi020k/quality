@@ -5,10 +5,12 @@ profile: strict
 stack:
   required: [quality, pawl, commitprompt, tilde, astro-doctor, og]
 tasks:
-  # Turbo already runs Cargo through the CLI workspace, with the lockfile
-  # enforced and a separate target directory for the integration tests.
-  auto-cargo-test: off
-  auto-cargo-build: off
+  auto-cargo-test:
+    enabled: false
+    reason: Turbo already runs Cargo tests through the CLI workspace, with the lockfile enforced and a separate target directory for the integration tests.
+  auto-cargo-build:
+    enabled: false
+    reason: Turbo already builds the CLI workspace with the lockfile enforced.
   contracts: { extensions: [mjs, json, yml, yaml, toml], run: [pnpm, run, check:versions] }
   astro-doctor:
     uses: astro-doctor

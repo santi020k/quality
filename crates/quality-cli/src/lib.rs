@@ -31,6 +31,7 @@ mod impact;
 mod incremental;
 mod local_ci;
 mod migrate;
+mod onboarding;
 mod output;
 mod perf;
 mod pin_resolver;

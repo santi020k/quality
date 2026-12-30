@@ -41,6 +41,15 @@ pub(crate) fn run_json(report: &RunReport, fail_level: Severity) -> Result<Strin
     ))?)
 }
 
+/// The validation section of a `quality check` report, or nothing for other commands.
+fn validation_text(report: &RunReport, markdown: bool) -> String {
+    report
+        .validation
+        .as_ref()
+        .map(|validation| crate::runner::validation::render(validation, markdown))
+        .unwrap_or_default()
+}
+
 /// The JSON that `quality doctor --format json` prints.
 pub(crate) fn doctor_json(report: &DoctorReport) -> Result<String> {
     Ok(serde_json::to_string_pretty(&Outcome::new(
@@ -59,6 +68,7 @@ pub fn print_run(
 ) -> Result<()> {
     match format {
         OutputFormat::Pretty => {
+            print!("{}", validation_text(report, false));
             if crate::term::terminal().rich {
                 print_rich_run(report, report_level, fail_level, root);
             } else {

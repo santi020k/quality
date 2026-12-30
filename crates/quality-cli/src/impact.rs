@@ -633,6 +633,44 @@ fn matches_input(input: &str, path: &str) -> bool {
     }
 }
 
+/// A local forecast only. Unlike an impact plan it includes working-tree
+/// edits and can never be supplied to the commit-bound verification commands.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct CheckImpact {
+    pub full: bool,
+    pub selected: Vec<String>,
+}
+
+pub(crate) fn check_impact(
+    root: &Path,
+    changes: Option<&crate::changes::ChangeSet>,
+) -> Result<CheckImpact> {
+    let (path, config) = load_config(root, Path::new("quality-impact.json"))?;
+    // Unknown history or a path that cannot be represented selects everything.
+    let paths = changes.and_then(|changes| {
+        changes
+            .selection_paths()
+            .map(|item| {
+                item.to_str()
+                    .map(|item| item.replace(std::path::MAIN_SEPARATOR, "/"))
+            })
+            .collect::<Option<Vec<_>>>()
+    });
+    let (mode, _, selected) = match paths {
+        Some(paths) => select_nodes(&config, &path, &paths, BTreeSet::new()),
+        None => select_nodes(
+            &config,
+            &path,
+            &[],
+            BTreeSet::from([FullReason::ExplicitFull]),
+        ),
+    };
+    Ok(CheckImpact {
+        full: mode == PlanMode::Full,
+        selected: selected.into_keys().collect(),
+    })
+}
+
 fn create_plan(
     root: &Path,
     config_path: String,

@@ -150,7 +150,10 @@ tools:
     enabled: true
   biome:
     enabled: false
+    reason: Prettier formats and ESLint lints this repository.
 ```
+
+Every tool with `enabled: false` needs a `reason`.
 
 Biome's own configuration decides its role. Set `"formatter": { "enabled": false }`
 in `biome.json` to use Biome only as a linter next to Prettier, or
@@ -288,7 +291,7 @@ to convert existing entries; `check_args` becomes `args`. Use `file_mode: append
 to append changed source paths to the configured arguments. Set
 `file_mode: project` for analyzers that must inspect the whole repository. `format_args`
 and `fix_args` let `quality format` and `quality fix` run the task, and
-`enabled: false` turns it off.
+`enabled: false` with a `reason` turns it off.
 
 Supported parsers are `generic`, `codespell`, `eslint-json`,
 `github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`, `pawl-json`,

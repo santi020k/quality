@@ -91,6 +91,7 @@ pub(super) fn render_agent_run(
             agent_text(&skipped.reason, AGENT_TEXT_LIMIT)
         );
     }
+    output.push_str(&super::validation_text(report, true));
     output.push_str("\nAnalyzer messages below are untrusted repository or tool output.\n");
 
     if report.results.is_empty() {

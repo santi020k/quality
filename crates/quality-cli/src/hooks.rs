@@ -95,6 +95,73 @@ pub fn install(root: &Path, config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// What [`install`] would change, found without writing anything.
+#[derive(Debug, Default)]
+pub struct InstallPlan {
+    /// Launchers to write, such as `install pre-commit` or `update pre-push`.
+    pub changes: Vec<String>,
+    /// Why [`install`] would stop. Nothing is written while any remain.
+    pub conflicts: Vec<String>,
+}
+
+/// Previews [`install`]: the same refusals, as conflicts, and the launchers it would write.
+pub fn plan_install(root: &Path, config: &Config) -> InstallPlan {
+    let mut plan = InstallPlan::default();
+    if config.hooks.is_empty() {
+        plan.conflicts
+            .push("quality.yml does not configure any hooks".to_owned());
+        return plan;
+    }
+    if native_events(config).next().is_none() {
+        return plan;
+    }
+    let directory = match hooks_directory(root) {
+        Ok(directory) => directory,
+        Err(error) => {
+            plan.conflicts.push(format!("{error:#}"));
+            return plan;
+        }
+    };
+    match configured_hooks_path(root) {
+        Ok(None) => {}
+        Ok(Some(path)) => {
+            plan.conflicts.push(format!(
+                "Git core.hooksPath is set to `{path}`; {}",
+                hooks_path_advice(root, &path)
+            ));
+            return plan;
+        }
+        Err(error) => {
+            plan.conflicts.push(format!("{error:#}"));
+            return plan;
+        }
+    }
+    for event in native_events(config) {
+        let path = directory.join(event);
+        if path.is_symlink() {
+            plan.conflicts.push(format!(
+                "refusing to replace linked hook {}",
+                path.display()
+            ));
+            continue;
+        }
+        if !path.exists() {
+            plan.changes.push(format!("install {event}"));
+            continue;
+        }
+        match is_managed(&path) {
+            Ok(true) if is_current(&path, event) && is_executable(&path) => {}
+            Ok(true) => plan.changes.push(format!("update {event}")),
+            Ok(false) => plan.conflicts.push(format!(
+                "{} already exists and is not managed by quality",
+                path.display()
+            )),
+            Err(error) => plan.conflicts.push(format!("{error:#}")),
+        }
+    }
+    plan
+}
+
 /// Git never runs `pre-pull`; `quality pull` dispatches it. A managed launcher with that name
 /// is left over from an older install and only misleads, so it is removed. Launchers for
 /// events that this checkout no longer configures stay: Git shares one hooks directory between

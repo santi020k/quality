@@ -240,7 +240,7 @@ fn verify(plan: &Plan, path: &Path) -> Result<(), String> {
         );
     }
     let actual = load(&plan.text, Legacy::Reject).map_err(|error| {
-        format!("the converted quality.yml would still need a legacy setting: {error:#}")
+        format!("the converted quality.yml is invalid for Quality 6: {error:#}")
     })?;
     if actual != expected {
         let mut paths = Vec::new();
@@ -484,7 +484,17 @@ fn configuration(root: &Path) -> Vec<Finding> {
     if plan.deploy.manual.is_empty() {
         // Legacy settings are reported below; this checks everything else.
         findings.push(
-            match Config::from_text_with(&plan.text, &path, Legacy::Accept) {
+            match Config::from_text_with(&plan.text, &path, Legacy::Accept).and_then(|config| {
+                if config.undocumented_opt_outs().is_empty() {
+                    config.validate_opt_outs()?;
+                }
+                Ok(config)
+            }) {
+                Ok(config) if !config.undocumented_opt_outs().is_empty() => Finding::review(
+                    "config",
+                    "The policy has undocumented opt-outs.",
+                    "Review the disabled checks listed below.",
+                ),
                 Ok(_) if !plan.pending() => Finding::ready(
                     "config",
                     format!("quality.yml is valid for Quality {TARGET_MAJOR}."),
@@ -511,6 +521,7 @@ fn configuration(root: &Path) -> Vec<Finding> {
     }
     findings.extend(legacy_custom(&plan.custom));
     findings.extend(legacy_way(&plan.way));
+    findings.extend(defaults::audit(root, &plan.text));
     if plan.deploy.targets.is_empty() && plan.deploy.manual.is_empty() {
         findings.push(Finding::ready(
             "deploy",
@@ -1135,6 +1146,7 @@ fn bundled_planner(config: &Value, graph: &Value) -> Result<Option<String>, Stri
 }
 
 mod custom;
+mod defaults;
 mod flags;
 mod package;
 mod way;

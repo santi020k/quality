@@ -1212,8 +1212,8 @@ fn an_installed_launcher_skips_a_hook_the_checkout_does_not_configure() {
         "{script}"
     );
 
-    // As in a worktree of an older branch, quality.yml no longer configures the event.
-    fs::write(root.join("quality.yml"), "version: 1\n").unwrap();
+    // An older branch with no policy must ignore a launcher shared across worktrees.
+    fs::remove_file(root.join("quality.yml")).unwrap();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_quality"))
         .parent()
         .unwrap();

@@ -568,7 +568,7 @@ fn installed_presets_merge_offline_and_report_the_exact_source() {
 }
 
 #[test]
-fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
+fn versioned_way_snapshot_is_offline_and_defaults_to_recommended() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("quality.yml");
     let shadow = temp.path().join("node_modules/@santi020k/way");
@@ -597,7 +597,7 @@ fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
         );
         let value: yaml_serde::Value = yaml_serde::from_slice(&result.stdout).unwrap();
         assert_eq!(value["stack"]["required"].as_sequence().unwrap().len(), 7);
-        assert!(value["profile"].is_null());
+        assert_eq!(value["profile"], "recommended");
         assert_eq!(value["tasks"]["pawl"]["command"], "pnpm");
         assert_eq!(value["hooks"]["pre-pull"]["steps"][0]["command"], "git");
         if let Some(before) = previous.replace(value.clone()) {
@@ -650,13 +650,14 @@ fn compact_workflow_round_trip_preserves_gates_and_literal_arguments() {
 version: 1
 tools:
   actionlint: {enabled: true, required: true}
+  knip: {enabled: false, reason: Exports are public API.}
 tasks:
   verify:
     command: pnpm
     args: [run, verify, '--', 'a,b', 'x:y', 'true', '1', '', '$HOME']
     required: true
     parser: generic
-  skip: {enabled: false}
+  skip: {enabled: false, reason: Verify already runs it.}
   build:
     command: pnpm
     args: [run, build]
@@ -723,8 +724,9 @@ deploy:
     let short = preview();
     for snippet in [
         "actionlint: required",
+        "knip: {enabled: false, reason: Exports are public API.}",
         "verify: [pnpm, run, verify",
-        "skip: off",
+        "skip: {enabled: false, reason: Verify already runs it.}",
         "- [make, publish]",
         "- [pnpm, install, --lockfile-only]",
         "- run:\n        - make",

@@ -19,10 +19,12 @@
 `quality` is one fast, predictable code-quality workflow for repositories that
 contain Rust, Swift, Android/Kotlin, Python, JavaScript, and Astro projects. It does not replace the
 ecosystem's best analyzers. It detects, runs, and explains them through one CLI.
-In a trusted project without `quality.yml`, run `quality check` to discover
-type checks, tests and builds. Preview the commands with `quality check --dry-run`.
-For an existing policy, run `quality init --upgrade` to review additions and
-`quality init --upgrade --write` to enable them. [Pawl](https://pawl.santi020k.com) is the linting and
+In a trusted project, `quality check` discovers type checks, tests and builds
+unless `quality.yml` sets `profile: minimal`. Preview the commands with
+`quality check --dry-run`. Preview the full setup with `quality init --dry-run`
+and apply it with `quality init --setup`. People and coding agents run the same
+policy, and `quality check` before handoff reports whether the validation was
+complete. [Pawl](https://pawl.santi020k.com) is the linting and
 formatting companion that the JavaScript presets set up, and it replaces the earlier
 ESLint Config packages ([migrate](https://pawl.santi020k.com/guide/migrate/)). Quality
 also works with your existing tools.
@@ -44,8 +46,12 @@ also works with your existing tools.
 ## Upgrading from Quality 5
 
 Run `quality migrate` with the Quality 6 binary before updating your pin.
-Review the findings and use `quality migrate --write` to convert `custom`
-adapters, old Way aliases and supported deployment markers together. Review
+A `quality.yml` without `profile` now runs as `recommended`, so the audit lists
+the automatic checks it gains without running them. Review those commands and
+upgrade only repositories you trust. Add `profile: minimal` to opt out. Every
+`enabled: false` now needs a `reason`, and the audit flags each one that lacks
+it. Use `quality migrate --write` to convert `custom` adapters, old Way aliases
+and supported deployment markers together. It never writes a reason. Review
 `git diff -- quality.yml`, then run `quality deploy audit` to identify repeated
 checks in deployment jobs.
 
@@ -104,7 +110,7 @@ problems. See [Inspect production metadata](apps/site/src/content/docs/github-ac
 $ quality init
 Created quality.yml
 Run `quality check`. Preview additional analyzers with `quality preset apply recommended --dry-run`.
-Optional: `quality hooks install` for Git and `quality instructions --write` for coding agents.
+Optional: `quality init --dry-run` previews the pin, agent instructions and Git hooks; `quality init --setup` applies them.
 
 $ quality doctor
 Project: /work/mobile-app
@@ -190,8 +196,9 @@ cargo install --path crates/quality-cli
 Then run these commands from any repository:
 
 ```bash
-quality init            # Save the recommended profile and existing gates
-quality init --dry-run  # Preview adoption without writing quality.yml
+quality init            # Write quality.yml with the existing gates
+quality init --dry-run  # Preview the policy, pin, AGENTS.md section and hooks
+quality init --setup    # Apply them all, or leave parts out with --skip
 quality init --gate fast # Prefer the repository's fast local gate
 quality init --gate full # Prefer the repository's complete gate
 quality preset list      # Compare built-in setup profiles
@@ -489,7 +496,8 @@ Quality 5 replaces the `custom` section with tasks; `quality migrate --write`
 converts existing entries. With `file_mode: append`, changed source paths are
 appended to the configured arguments. Set `file_mode: project` to run the command
 against the whole project. `format_args` and `fix_args` let `quality format` and
-`quality fix` run the task, and `enabled: false` turns it off without removing it.
+`quality fix` run the task, and `enabled: false` with a `reason` turns it off
+without removing it.
 Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
 `github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`,
 `typos-json`, and `tilde-json`. Generic diagnostics use the familiar format:
@@ -525,8 +533,11 @@ such as an analyzer configuration, dependency, or package script. Merely
 containing JavaScript or Swift files does not opt a repository into ESLint,
 Prettier, SwiftLint, or SwiftFormat.
 
-Use `quality init --dry-run` to review the complete generated policy before
-writing or replacing `quality.yml`.
+Use `quality init --dry-run` to review the generated policy and the rest of the
+setup before writing anything. `quality init --setup` writes `quality.yml`, the
+`.quality-version` pin and the managed `AGENTS.md` section, and installs the Git
+hooks. Leave parts out with `--skip policy,pin,instructions,hooks`. Setup preserves
+unmanaged hooks and instructions and keeps the existing policy by default.
 
 When the root package defines `verify:quality`, `verify`, `validate`, `check`,
 `pre-push`, or `prepush`, initialization imports the first matching script as
@@ -576,9 +587,11 @@ tools:
     check_args: [detekt]
   ktlint:
     enabled: false
+    reason: detekt runs the Kotlin style rules.
 ```
 
-Set `required: false` to keep a locally optional tool from failing the run.
+Every tool or task with `enabled: false` needs a `reason`. Set
+`required: false` to keep a locally optional tool from failing the run.
 
 Repository-defined `tasks` preserve canonical gates such as type-checking,
 package validation, tests, or builds. Tasks run during `quality check`, support

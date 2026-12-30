@@ -329,6 +329,7 @@ fn replaceable_wrapper(task: &TaskConfig, manager: &str, script: &str) -> bool {
         // Display-only metadata does not change what the gate runs.
         name: _,
         install_hint: _,
+        reason: _,
         command,
         args,
         working_directory: _,
@@ -1815,7 +1816,7 @@ mod tests {
             "format_check_args: [run, verify, --check]",
             "fix_args: [run, verify, --fix]",
             "file_mode: project",
-            "enabled: false",
+            "enabled: false\n    reason: Tests run in the workspace",
             "env: {CI: '1'}",
             "outputs: [reports/gate.json]",
             "requires_files: [reports/input.json]",

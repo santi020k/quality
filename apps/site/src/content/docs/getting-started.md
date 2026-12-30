@@ -154,40 +154,39 @@ Quality can run the tests, builds, type checks and lint scripts that a
 repository already declares. Only use automatic checks in repositories you
 trust, because they run the repository's own scripts and build tools.
 
-Without a `quality.yml`, `quality check` uses the `recommended` profile and
-finds these checks on its own.
+Quality uses the `recommended` profile unless `quality.yml` sets another one.
+It finds these checks on its own, with or without a `quality.yml`.
 
 ```bash
 quality check --dry-run   # preview the discovered commands
 quality check             # run them
 ```
 
-For an existing policy, preview the additional checks before opting in.
-
-```bash
-quality init --upgrade           # preview the change
-quality init --upgrade --write   # add profile: recommended
-```
-
-Use `quality check --quick` for a fast editing loop and `quality check --full`
-for the complete project. See [profiles and automatic
-checks](/configuration/#profiles-and-automatic-checks).
+Set `profile: minimal` to skip script discovery. Turn off one check
+with `enabled: false` and a `reason`. Use `quality check --quick` for a fast
+editing loop and `quality check --full` for the complete project. See [profiles
+and automatic checks](/configuration/#profiles-and-automatic-checks).
 
 ## Initialize a repository
 
-To save the profile for your team, run `quality init`. Use `quality init --expanded`
-to list detected tools explicitly. To also generate analyzer configuration and
-install the recommended dependencies in a new project, preview the changes first.
+Preview the complete setup first. It covers `quality.yml`, the
+`.quality-version` pin, the managed section of `AGENTS.md` and the Git hooks.
 
 ```bash
-quality init --install --dry-run
-quality init --install
+quality init --dry-run                # preview every part
+quality init --setup                  # apply every part
+quality init --setup --skip hooks     # apply all but the hooks
 quality check
 ```
 
-Git hooks and coding agent instructions are optional. Review `quality ci plan`
-and `quality instructions` before running `quality hooks install` or
-`quality instructions --write`.
+Plain `quality init` writes only `quality.yml`. Use `quality init --expanded`
+to list detected tools explicitly. Setup keeps your existing policy by default and updates only
+managed instructions and hooks. To also generate analyzer configuration and install the
+recommended dependencies, preview with `quality init --install --dry-run`
+and then run `quality init --install`.
+
+People and coding agents follow the same policy. Run `quality check` before
+handoff and confirm the report says the validation is complete.
 
 Use `minimal` for essential checks or `strict` for tighter limits and
 warning-free policies. Presets generate ordinary ecosystem configuration
@@ -195,10 +194,7 @@ files; checks remain deterministic and use repository-local tools.
 The generated `.quality-preset.json` lets future releases safely preview and
 apply catalog upgrades with `quality preset update`.
 
-Preview the generated policy without writing a file with `quality init
---dry-run`.
-
-`quality init` creates a minimal `quality.yml`. ESLint, Prettier, SwiftLint,
+`quality init` creates a short `quality.yml`. ESLint, Prettier, SwiftLint,
 and SwiftFormat require evidence that the repository intends to use them, such
 as configuration, a dependency, or a package script; language files alone do
 not enable them.

@@ -13,6 +13,12 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
   The root Action requires CLI 5 or later and writes reports with `--sarif`. Local CI writes version 2 run files and still reads version 1. Use `quality impact run --no-cache` for a fresh run.
 
+- Quality 6 turns on recommended checks by default. A `quality.yml` without `profile` now runs as `recommended`, and `profile: minimal` opts out. Automatic checks run repository scripts, so run `quality migrate` first in repositories you trust. It lists the new commands without running them and flags each disabled check without a reason. Every `enabled: false` on a task or tool now needs a `reason` that is not blank, and the `off` shorthand is refused. `check: false` and `required: false` are unchanged. `quality migrate --write` never writes a reason.
+
+  Run `quality hooks install` to add the default hooks. Older policies with an explicit hook list and no profile keep those events. `quality init --dry-run` previews the policy, the `.quality-version` pin, the managed `AGENTS.md` section and the Git hooks. `quality init --setup` applies them, and `--skip` leaves parts out. Plain `quality init` writes only the policy, and setup preserves unmanaged hooks and instructions. A configured `stack` adds `auto-stack`, and a configured `release` adds `auto-release`. With `quality-impact.json`, a regular check plans the affected CI nodes, including uncommitted edits, without running them.
+
+  Check reports for people, agents and JSON now say whether the run was complete, quick, narrowed, empty or incomplete, name the next command and list disabled checks with their reasons. People and agents follow the same policy. Run `quality check` before handoff and confirm the validation is complete.
+
 ### Minor Changes
 
 - Use `quality perf release` to measure a pre-push hook, CI and publication together. The report counts overlapping jobs once, shows queue times and identifies the longest jobs and their slowest steps. It reads the files you supply and can enforce a time budget on passing runs for one commit.

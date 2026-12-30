@@ -20,8 +20,10 @@ use crate::project::Project;
 use crate::tools::{self, Invocation};
 
 mod resources;
+pub(crate) mod validation;
 
 use resources::Allocation;
+use validation::Validation;
 
 /// The first bytes of one stream.
 #[derive(Clone, Default)]
@@ -147,6 +149,8 @@ pub struct RunReport {
     pub results: Vec<ToolResult>,
     pub summary: RunSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub validation: Option<Validation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<RunScope>,
     #[serde(default)]
     pub suppressed: usize,
@@ -250,6 +254,7 @@ impl RunReport {
             schema_version: OK_REPORT_SCHEMA_VERSION,
             results,
             summary: RunSummary::default(),
+            validation: None,
             scope,
             suppressed: 0,
             skipped: Vec::new(),

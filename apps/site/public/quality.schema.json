@@ -42,7 +42,8 @@
       "not": { "enum": ["santi020k", "santi020k@1", "npm:@santi020k/way"] }
     },
     "profile": {
-      "description": "Discover repository checks at runtime. Omit to keep existing explicit task selection.",
+      "description": "Discover repository checks at runtime. Use minimal to opt out.",
+      "default": "recommended",
       "enum": ["minimal", "recommended", "strict"]
     },
     "output": {
@@ -148,7 +149,7 @@
         "$ref": "#/$defs/adapterId"
       },
       "additionalProperties": {
-        "oneOf": [{ "$ref": "#/$defs/task" }, { "$ref": "#/$defs/run" }, { "const": "off" }]
+        "oneOf": [{ "$ref": "#/$defs/task" }, { "$ref": "#/$defs/run" }]
       },
       "default": {}
     },
@@ -352,12 +353,14 @@
       "default": "generic"
     },
     "builtInTool": {
-      "oneOf": [{ "enum": ["required", "reported", "off"] }, { "$ref": "#/$defs/toolOptions" }]
+      "oneOf": [{ "enum": ["required", "reported"] }, { "$ref": "#/$defs/toolOptions" }]
     },
     "toolOptions": {
       "type": "object",
       "additionalProperties": false,
+      "allOf": [{ "$ref": "#/$defs/documentedException" }],
       "properties": {
+        "reason": { "$ref": "#/$defs/exceptionReason" },
         "depends_on": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
         "requires_files": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
         "enabled": {
@@ -580,8 +583,20 @@
         "every": ["pattern"]
       }
     },
+    "exceptionReason": {
+      "description": "Why this check is disabled. Required when enabled is false.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "documentedException": {
+      "type": "object",
+      "if": { "required": ["enabled"], "properties": { "enabled": { "const": false } } },
+      "then": { "required": ["reason"] },
+      "else": { "not": { "required": ["reason"] } }
+    },
     "task": {
       "type": "object",
+      "allOf": [{ "$ref": "#/$defs/documentedException" }],
       "additionalProperties": false,
       "not": { "required": ["run"], "anyOf": [{ "required": ["command"] }, { "required": ["args"] }] },
       "properties": {
@@ -650,6 +665,7 @@
           "description": "Set to false to disable result reuse without changing task selection. Setting it to true requires at least one input.",
           "type": "boolean"
         },
+        "reason": { "$ref": "#/$defs/exceptionReason" },
         "enabled": {
           "description": "Set to false to keep the task in quality.yml without running it.",
           "type": "boolean",

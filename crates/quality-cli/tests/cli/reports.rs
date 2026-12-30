@@ -10,7 +10,7 @@ fn agent_output_explains_an_optional_missing_tool() {
     fs::write(temp.path().join("App.swift"), "struct App {}\n").unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    required: false\n    command: definitely-not-a-real-tool\n  swiftformat:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    required: false\n    command: definitely-not-a-real-tool\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
     )
     .unwrap();
 
@@ -70,7 +70,7 @@ fn missing_required_tool_is_included_in_sarif() {
     fs::write(temp.path().join("App.swift"), "struct App {}\n").unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: definitely-not-a-real-tool\n  swiftformat:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: definitely-not-a-real-tool\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
     )
     .unwrap();
 
@@ -161,7 +161,7 @@ fn check_normalizes_a_tool_failure_to_json_and_sarif() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )
@@ -229,7 +229,7 @@ fn agent_output_bounds_diagnostics_and_reports_omissions() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )
@@ -266,7 +266,7 @@ fn agent_output_disambiguates_truncated_file_paths() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )
@@ -427,7 +427,7 @@ fn agent_output_does_not_count_execution_diagnostics_as_omitted() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )
@@ -463,7 +463,7 @@ fn agent_output_prioritizes_environment_markers_over_synthesized_diagnostics() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )
@@ -496,7 +496,7 @@ fn github_output_annotates_findings_and_writes_a_report() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )
@@ -542,7 +542,7 @@ fn severity_levels_separate_reporting_from_failure_and_write_a_summary() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )
@@ -593,7 +593,7 @@ fn agent_rerun_preserves_changed_scope() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )

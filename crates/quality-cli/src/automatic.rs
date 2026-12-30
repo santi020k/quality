@@ -65,7 +65,54 @@ pub(crate) fn discover(project: &Project, config: &mut Config) -> Vec<String> {
     let mut added = Vec::new();
     javascript(project, config, &mut added);
     native(&project.root, config, &mut added);
+    repository_checks(&project.root, config, &mut added);
     added
+}
+
+/// Use the running CLI for read-only checks so a different global installation
+/// cannot change their behavior. These commands do not enter task discovery.
+fn repository_checks(root: &Path, config: &mut Config, added: &mut Vec<String>) {
+    let stack = config.stack.is_some();
+    let release = config.release.is_some();
+    if !stack && !release {
+        return;
+    }
+    let scripts = read_manifest(&root.join("package.json"))
+        .map(|manifest| scripts_of(&manifest))
+        .unwrap_or_default();
+    let mut check = |id: &str, name: &str, args: &[&str]| {
+        let mut task = TaskConfig {
+            name: Some(name.to_owned()),
+            command: "quality".into(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            ..TaskConfig::default()
+        };
+        if !config.tasks.contains_key(id) && !covered(config, &scripts, &task) {
+            if let Ok(executable) = std::env::current_exe() {
+                task.command = executable;
+            }
+            config.tasks.insert(id.to_owned(), task);
+            added.push(id.to_owned());
+        }
+    };
+    if stack {
+        check("auto-stack", "Tool versions", &["stack", "check"]);
+    }
+    if release {
+        // Ordinary development can have pending changes. Only a release branch
+        // must already have consumed them and prepared the final release notes.
+        let releasing = crate::git::output(root, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .is_ok_and(|branch| branch.status.success() && branch.stdout.starts_with(b"release/"));
+        if releasing {
+            check("auto-release", "Release readiness", &["release", "check"]);
+        } else {
+            check(
+                "auto-release",
+                "Release versions",
+                &["release", "sync", "--check"],
+            );
+        }
+    }
 }
 
 fn javascript(project: &Project, config: &mut Config, added: &mut Vec<String>) {

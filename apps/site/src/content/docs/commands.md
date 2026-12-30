@@ -8,7 +8,7 @@ description: Every Quality CLI command, from init and check to hooks, release, a
 
 Run `quality migrate` with Quality 6 before changing a 5.x pin, or with
 Quality 5 before changing a 4.x pin. The audit checks the pin, configuration,
-custom adapters, deploy markers, Knip,
+custom adapters, new automatic checks, disabled checks, deploy markers, Knip,
 incremental CI, managed hook launchers, root npm dependencies and scripts,
 and `santi020k/quality` workflow pins and inputs. It previews by default and
 works even with an invalid pin. Use `quality migrate --write` to convert
@@ -42,7 +42,13 @@ following conversions.
   `"@santi020k/way@1"`.
 - Shell steps that write a deploy revision marker become `revision_file`.
 
-The first two appear as `action` findings and block the upgrade. If any
+The audit also lists the automatic checks that a `quality.yml` without
+`profile` gains in Quality 6, with their commands, and runs none of them. It
+flags each check with `enabled: false` or `off` and no reason. `--write` never
+fills in a reason.
+
+The first two conversions and missing reasons appear as `action` findings and
+block the upgrade. If any
 conversion needs a manual edit, `--write` leaves the whole file unchanged.
 Make that edit first and rerun the command. The audit runs even while the pin
 still names a 5.x release.
@@ -77,8 +83,22 @@ the next steps toward parallel, cached runs.
 Otherwise, a root `typecheck` or `type-check` script becomes a change-aware
 task.
 
-Use `quality init --dry-run` to print the generated policy without creating or
-replacing `quality.yml`.
+Plain `quality init` writes only `quality.yml`. Preview or apply the complete
+setup with these commands.
+
+```bash
+quality init --dry-run                      # preview every part, write nothing
+quality init --setup                        # apply every part
+quality init --setup --skip pin,hooks       # leave out selected parts
+```
+
+The setup has four parts. `policy` is `quality.yml`, `pin` is
+`.quality-version`, `instructions` is the managed section of `AGENTS.md` and
+`hooks` installs the Git hooks. `--skip` takes a comma-separated list of parts.
+`--dry-run` prints the policy on standard output and the other details on
+standard error. `--setup` checks every part first and writes nothing when one
+would overwrite unmanaged instructions or hooks. It preserves an existing
+policy unless you pass `--force` and refuses to replace a different pin.
 
 Choose the canonical repository gate explicitly when a project exposes both a
 fast local workflow and a complete release workflow:
@@ -88,19 +108,21 @@ quality init --gate fast
 quality init --gate full
 ```
 
-Add [automatic checks](/configuration/#profiles-and-automatic-checks) to an
-existing `quality.yml`:
+A `quality.yml` without `profile` already runs the
+[automatic checks](/configuration/#profiles-and-automatic-checks). Record the
+profile explicitly with these commands.
 
 ```bash
 quality init --upgrade                              # print the result and the discovered checks
 quality init --upgrade --write                      # save profile: recommended
-quality init --upgrade --profile strict --write     # save another profile
+quality init --upgrade --profile minimal --write    # opt out of automatic checks
 ```
 
 `--upgrade` previews by default and leaves the rest of the file as written. It
 adds a root `profile` key when the file has none. When the file already sets a
 profile, `--profile` must match it. `--write` requires `--upgrade`, and
-`--upgrade` conflicts with `--force`, `--install`, `--expanded`, and `--gate`.
+`--upgrade` conflicts with `--force`, `--install`, `--expanded`, `--gate`,
+`--setup` and `--skip`.
 
 ## `quality preset`
 
@@ -194,7 +216,7 @@ Prettier show as run by Pawl rather than not detected.
 
 Run all applicable analyzers concurrently and normalize their diagnostics.
 
-With a `profile`, or without a `quality.yml`, the run also includes
+Unless `quality.yml` sets `profile: minimal`, the run also includes
 [automatic checks](/configuration/#profiles-and-automatic-checks) and picks its
 scope from the branch:
 
@@ -205,7 +227,29 @@ quality check --full    # the entire project
 ```
 
 `--full` conflicts with `--quick` and `--changed`. Automatic checks run the
-repository's scripts, so use them only in repositories you trust.
+repository's scripts, so use them only in repositories you trust. With
+`quality-impact.json`, the report also lists the CI nodes your change affects.
+Quality plans them and runs none.
+
+Human, agent and JSON check reports include a validation section. It tells you whether the run
+covered the whole applicable gate.
+
+| Coverage     | Meaning                                                                     |
+| ------------ | --------------------------------------------------------------------------- |
+| `complete`   | Every applicable check ran and produced a result                            |
+| `quick`      | `--quick` left out tests and builds                                         |
+| `narrowed`   | An explicit filter limited the run or `--fail-level error` allowed warnings |
+| `empty`      | No check ran                                                                |
+| `incomplete` | A check failed, was missing, did not start or had truncated output          |
+
+A regular `quality check` follows the automatic scope and can be complete.
+A run you narrow yourself is always partial. The report suggests a next step,
+usually `quality check` or `quality doctor`. The section also lists
+disabled checks with their reasons and marks those disabled since the comparison
+base when Quality can read it. JSON reports carry the same data in `validation`,
+with `complete`, `coverage`, `reasons`, `next_command`, `disabled`,
+`comparison_base` and `impact`. Run `quality check` before handoff and confirm
+it is complete.
 
 Preview the exact invocation inputs without starting analyzers:
 
@@ -465,7 +509,7 @@ quality hooks status --format json
 quality hooks uninstall
 ```
 
-When `quality.yml` sets `profile`, Quality adds `pre-commit` running
+By default, Quality adds `pre-commit` running
 `quality check --quick` and `pre-push` running `quality check --full` for
 events that `hooks` does not configure. See [default
 hooks](/configuration/#default-hooks).

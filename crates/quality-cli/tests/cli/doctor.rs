@@ -104,7 +104,7 @@ fn doctor_resolves_relative_commands_from_the_project_root() {
     fs::set_permissions(&fake, permissions).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: ./tools/swiftlint\n  swiftformat:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: ./tools/swiftlint\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
     )
     .unwrap();
 

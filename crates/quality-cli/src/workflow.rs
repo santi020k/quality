@@ -16,31 +16,28 @@ pub(crate) fn resolve(project: &Project, quick: bool) -> Result<Config> {
 
 pub(crate) fn resolve_with_ids(project: &Project, quick: bool) -> Result<(Config, Vec<String>)> {
     let mut config = Config::load_or_default(&project.root)?;
-    if !project.root.join("quality.yml").exists() {
-        config.profile = Some(Recommended);
-    }
+    // Quality 6 is opt-out: a policy without `profile` behaves as `recommended`.
+    // An explicit `profile: minimal` still turns automatic discovery off.
     let added = expand(project, &mut config, quick)?;
     Ok((config, added))
 }
 
-fn expand(project: &Project, config: &mut Config, quick: bool) -> Result<Vec<String>> {
+pub(crate) fn expand(project: &Project, config: &mut Config, quick: bool) -> Result<Vec<String>> {
     let mut added = Vec::new();
-    if let Some(profile) = config.profile {
-        if profile != Minimal && !quick {
-            added = automatic::discover(project, config);
-        }
-        if tools::detects_pawl(project)
-            && !config.tasks.contains_key("pawl")
-            && !config::tasks_run_pawl(project, &config.tasks)
-        {
-            config.tasks.insert(
-                "pawl".into(),
-                config::pawl_task(config::project_package_manager(project)),
-            );
-            added.push("pawl".into());
-        }
-        config.validate()?;
+    if *config.profile.get_or_insert(Recommended) != Minimal && !quick {
+        added = automatic::discover(project, config);
     }
+    if tools::detects_pawl(project)
+        && !config.tasks.contains_key("pawl")
+        && !config::tasks_run_pawl(project, &config.tasks)
+    {
+        config.tasks.insert(
+            "pawl".into(),
+            config::pawl_task(config::project_package_manager(project)),
+        );
+        added.push("pawl".into());
+    }
+    config.validate()?;
     Ok(added)
 }
 
@@ -61,60 +58,51 @@ pub(crate) fn hooks(root: &Path) -> Result<Config> {
 }
 
 pub(crate) fn with_repository_hooks(root: &Path, mut config: Config) -> Result<Config> {
+    // An existing explicit list of events in a legacy policy is intentional.
+    // A shared launcher must also stay dormant in an unconfigured checkout.
     if config.profile.is_none()
-        && !root.join("quality.yml").exists()
-        && root.join(".github/workflows/quality.yml").is_file()
+        && (!config.hooks.is_empty()
+            || (!root.join("quality.yml").is_file()
+                && !root.join(".github/workflows/quality.yml").is_file()))
     {
-        config.profile = Some(Recommended);
+        return Ok(config);
     }
-    if config.profile.is_some() {
-        for (event, hook) in config::detect_repository_hooks(&Project::discover(root)?) {
-            config.hooks.entry(event).or_insert(hook);
-        }
-        for (event, args) in [
-            ("pre-commit", &["check", "--quick"][..]),
-            ("pre-push", &["check", "--full"]),
-        ] {
-            config
-                .hooks
-                .entry(event.into())
-                .or_insert_with(|| HookConfig {
-                    expose_push_range: false,
-                    steps: vec![HookStepConfig {
-                        name: Some(format!("Quality {event}")),
-                        command: "quality".into(),
-                        args: args.iter().map(|s| s.to_string()).collect(),
-                        working_directory: None,
-                        env: Default::default(),
-                        pass_hook_args: false,
-                        covers: Vec::new(),
-                        parser: Default::default(),
-                    }],
-                });
-        }
+    for (event, hook) in config::detect_repository_hooks(&Project::discover(root)?) {
+        config.hooks.entry(event).or_insert(hook);
+    }
+    for (event, args) in [
+        ("pre-commit", &["check", "--quick"][..]),
+        ("pre-push", &["check", "--full"]),
+    ] {
+        config
+            .hooks
+            .entry(event.into())
+            .or_insert_with(|| HookConfig {
+                expose_push_range: false,
+                steps: vec![HookStepConfig {
+                    name: Some(format!("Quality {event}")),
+                    command: "quality".into(),
+                    args: args.iter().map(|s| s.to_string()).collect(),
+                    working_directory: None,
+                    env: Default::default(),
+                    pass_hook_args: false,
+                    covers: Vec::new(),
+                    parser: Default::default(),
+                }],
+            });
     }
     Ok(config)
 }
 
 pub(crate) fn recommendations(project: &Project, config: &Config) -> Vec<String> {
     let mut hints = vec![];
-    if config.profile.is_none() {
-        let mut preview = config.clone();
-        let tasks = automatic::discover(project, &mut preview);
-        if !tasks.is_empty() {
-            hints.push(format!(
-                "Preview automatic checks for {} with `quality init --upgrade`.",
-                tasks.join(", ")
-            ));
-        }
-    }
-    if let Some(profile) = config.profile
-        && !project.root.join(".quality-preset.json").exists()
+    let profile = config.profile.unwrap_or(Recommended);
+    if !project.root.join(".quality-preset.json").exists()
         && !crate::presets::detect_ecosystems(project).is_empty()
     {
         hints.push(format!("Preview analyzer configuration and dependencies with `quality preset apply {profile} --dry-run`."));
     }
-    if !project.root.join("AGENTS.md").exists() && config.profile.is_some() {
+    if !project.root.join("AGENTS.md").exists() {
         hints.push("Preview instructions for coding agents with `quality instructions`.".into());
     }
     hints
@@ -184,7 +172,7 @@ pub(crate) fn upgrade(root: &Path, profile: Option<PresetProfile>, write: bool) 
         if text != source {
             crate::atomic::write(&path, text.as_bytes())?;
         }
-        println!("Automatic checks enabled. Preview commands with `quality check --dry-run`.");
+        println!("Saved the {selected} profile. Preview commands with `quality check --dry-run`.");
     } else {
         print!("{text}");
         eprintln!(
