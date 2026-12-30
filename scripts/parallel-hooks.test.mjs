@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { cachedCheck, parallelChecks, pushKey } from "../crates/quality-cli/templates/parallel-hooks.mjs";
+import { cachedCheck, inputs, parallelChecks, pushKey } from "../crates/quality-cli/templates/parallel-hooks.mjs";
 
 test("bounded groups drain after failure and return the first failure in declaration order", async () => {
   let active = 0;
@@ -893,6 +893,226 @@ test("lineage handoff keeps the passTime of the original live run", (t) => {
   assert.equal(run(), 0);
   assert.equal(readFileSync(file, "utf8"), `shared ${old} ${third} ${second}`);
   assert.equal(calls, 0);
+});
+
+test("onReuse verifies each hit before its original pass time carries forward", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-on-reuse-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["screenshots"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  t.mock.method(Date, "now", () => 1700000000000);
+  const old = Date.now() - 30000;
+  const plain = { head: "revision", key: "shared" };
+  let current = plain;
+  let calls = [];
+  const check = (onReuse) =>
+    stdoutOf(() =>
+      cachedCheck(
+        {
+          directory,
+          args,
+          identity: () => current,
+          maxAge: 60000,
+          onReuse,
+          passTime: () => {
+            calls.push("passTime");
+            return old;
+          },
+        },
+        () => {
+          calls.push("run");
+          return 0;
+        },
+      ),
+    ).value;
+  // A verified hit calls only this, with no arguments, after the record has been removed.
+  const verify =
+    (produce = () => 0) =>
+    (...params) => {
+      calls.push(`onReuse(${params.length})`);
+      assert.throws(() => readFileSync(file));
+      return produce();
+    };
+  assert.equal(check(verify()), 0);
+  assert.deepEqual(calls, ["run", "passTime"]);
+  calls = [];
+  assert.equal(check(verify()), 0);
+  assert.equal(await check(verify(() => Promise.resolve(0))), 0);
+  assert.deepEqual(calls, ["onReuse(0)", "onReuse(0)"]);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old}`);
+  // Failures, throws, rejections and changed identities leave no evidence, so the next check runs live.
+  const mismatch = new Error("mismatch");
+  const checkFailure = async (produce, expected) => {
+    calls = [];
+    let result;
+    try {
+      result = await check(verify(produce));
+    } catch (error) {
+      result = error;
+    }
+    assert.equal(result, expected);
+    assert.throws(() => readFileSync(file));
+    current = plain;
+    assert.equal(check(verify()), 0);
+    assert.deepEqual(calls, ["onReuse(0)", "run", "passTime"]);
+  };
+  await checkFailure(() => 4, 4);
+  await checkFailure(() => {
+    throw mismatch;
+  }, mismatch);
+  await checkFailure(() => Promise.resolve(4), 4);
+  await checkFailure(() => Promise.reject(mismatch), mismatch);
+  await checkFailure(() => {
+    current = { ...plain, key: "later" };
+    return 0;
+  }, 0);
+  // Lineage evidence moves to the new commit only after a successful verification.
+  const [first, second] = ["a", "b"].map((digit) => digit.repeat(40));
+  current = { head: second, base: first, key: "shared", lineage: true };
+  calls = [];
+  writeFileSync(file, `shared ${old} ${first} -`);
+  assert.equal(check(verify(() => 4)), 4);
+  assert.throws(() => readFileSync(file));
+  writeFileSync(file, `shared ${old} ${first} -`);
+  assert.equal(await check(verify(() => Promise.resolve(0))), 0);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old} ${second} ${first}`);
+  assert.deepEqual(calls, ["onReuse(0)", "onReuse(0)"]);
+  assert.throws(
+    () => cachedCheck({ directory, args, identity: () => current, maxAge: 60000, onReuse: 0 }, () => 0),
+    /onReuse/,
+  );
+});
+
+test("only an explicit null maxAge keeps verified evidence without expiry", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-no-expiry-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["check"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  let now = 1700000000000;
+  t.mock.method(Date, "now", () => now);
+  let key = "shared";
+  let identity = () => ({ head: "revision", key });
+  let runs = 0;
+  const run = (maxAge, status = 7, extra = {}) =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge, explain: true, ...extra }, () => {
+        runs++;
+        return status;
+      }),
+    );
+  const reused = ["Reusing passed check: same inputs at this revision\n"];
+  const expired = ["Running check: the previous pass expired\n"];
+  const invalid = ["Running check: the previous pass has an invalid timestamp\n"];
+  // Old evidence: a pass from a year ago is reused only with an explicit null window.
+  assert.equal(run(null, 0).value, 0);
+  const passed = now;
+  assert.equal(readFileSync(file, "utf8"), `shared ${passed}`);
+  now += 365 * 24 * 3600000;
+  assert.deepEqual(run(null), { value: 0, writes: reused });
+  assert.equal(readFileSync(file, "utf8"), `shared ${passed}`);
+  assert.equal(runs, 1);
+  // Changed inputs still run live, whatever the window.
+  key = "changed";
+  assert.deepEqual(run(null).writes, ["Running check: inputs, command or runtime changed since the last pass\n"]);
+  assert.equal(runs, 2);
+  assert.throws(() => readFileSync(file));
+  key = "shared";
+  // Numeric windows keep their exact boundary, including an infinite one.
+  writeFileSync(file, `shared ${now - 59999}`);
+  assert.deepEqual(run(60000), { value: 0, writes: reused });
+  writeFileSync(file, `shared ${now - 60000}`);
+  assert.deepEqual(run(60000), { value: 7, writes: expired });
+  writeFileSync(file, `shared ${passed}`);
+  assert.deepEqual(run(Number.POSITIVE_INFINITY), { value: 0, writes: reused });
+  // An omitted or zero window never reuses, as before.
+  for (const maxAge of [undefined, 0]) {
+    writeFileSync(file, `shared ${now}`);
+    assert.deepEqual(run(maxAge), { value: 7, writes: expired }, String(maxAge));
+  }
+  assert.equal(runs, 5);
+  // Zero, future and out-of-range times are never evidence, even without expiry.
+  for (const time of ["0", "0000000000000000", String(now + 1), "9999999999999999"])
+    for (const maxAge of [null, Number.POSITIVE_INFINITY]) {
+      writeFileSync(file, `shared ${time}`);
+      assert.deepEqual(run(maxAge), { value: 7, writes: invalid }, `${time} ${maxAge}`);
+    }
+  assert.equal(runs, 13);
+  writeFileSync(file, `shared ${now}`);
+  assert.deepEqual(run(null), { value: 0, writes: reused });
+  // passTime is still validated when no expiry applies.
+  for (const passTime of [() => 0, () => now + 1, () => Number.MAX_SAFE_INTEGER + 1, () => now - 0.5]) {
+    rmSync(file, { force: true });
+    assert.equal(run(null, 0, { passTime }).value, 0);
+    assert.throws(() => readFileSync(file));
+  }
+  assert.equal(run(null, 0, { passTime: () => 1 }).value, 0);
+  assert.equal(readFileSync(file, "utf8"), "shared 1");
+  // An unavailable identity fails closed: it runs live, removes the record and saves nothing.
+  identity = () => {
+    throw new Error("identity unavailable");
+  };
+  assert.deepEqual(run(null), { value: 7, writes: ["Running check: no verified identity\n"] });
+  assert.equal(run(null, 0).value, 0);
+  assert.throws(() => readFileSync(file));
+});
+
+test("an explicit null maxAge keeps lineage reuse bound to the verified branch", (t) => {
+  const { directory, cwd, git, commit, push } = lineageRepository(t);
+  const args = ["lint"];
+  let now = 1700000000000;
+  t.mock.method(Date, "now", () => now);
+  let current = push();
+  let runtime = () => "node 24";
+  const identity = (explain) =>
+    pushKey({ cwd, ...current, args, runtime, independent: ["docs"], lineage: true, explain });
+  let runs = 0;
+  const run = (status = 7, maxAge = null) =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge, explain: true }, () => {
+        runs++;
+        return status;
+      }),
+    );
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  const first = git("rev-parse", "HEAD");
+  assert.equal(run(0).value, 0);
+  const passed = now;
+  now += 365 * 24 * 3600000;
+  const second = commit("docs/guide.md");
+  assert.equal(inputs(cwd, first, ["docs"], []), inputs(cwd, second, ["docs"], []));
+  assert.notEqual(inputs(cwd, first, [], []), inputs(cwd, second, [], []));
+  current = push(first);
+  assert.deepEqual(run().writes, [
+    `Reusing passed lint: inputs unchanged since verified ${first.slice(0, 12)} on this branch\n`,
+  ]);
+  // The move keeps the original pass time instead of renewing it.
+  assert.equal(readFileSync(file, "utf8").split(" ")[1], String(passed));
+  assert.equal(runs, 1);
+  // A numeric window still expires the same lineage record.
+  const record = readFileSync(file, "utf8");
+  commit("docs/guide.md");
+  current = push(second);
+  assert.deepEqual(run(7, 60000).writes, ["Running lint: the previous pass expired\n"]);
+  writeFileSync(file, record);
+  assert.equal(run().value, 0);
+  assert.equal(runs, 2);
+  // A push from an unrelated base runs live even without expiry.
+  commit("docs/guide.md");
+  current = push(first);
+  assert.match(run().writes[0], /^Running lint: the last pass was at [0-9a-f]{12}, not this push's base /);
+  assert.equal(run(0).value, 0);
+  // A changed shared input runs live.
+  const verified = git("rev-parse", "HEAD");
+  commit("shared");
+  current = push(verified);
+  assert.deepEqual(run().writes, ["Running lint: inputs, command or runtime changed since the last pass\n"]);
+  assert.equal(run(0).value, 0);
+  assert.equal(runs, 6);
+  // An unknown runtime gives no identity, so the check runs live and saves nothing.
+  runtime = () => undefined;
+  assert.deepEqual(run().writes, ["Running lint: no verified identity (the runtime version is unknown)\n"]);
+  assert.equal(run(0).value, 0);
+  assert.throws(() => readFileSync(file));
 });
 
 test("explained plain checks state why they run live", () => {

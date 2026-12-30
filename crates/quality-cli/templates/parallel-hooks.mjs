@@ -198,7 +198,7 @@ function pushScope(cwd, env, head, record) {
 
 // Include every tracked path by default, including new files, modes, shared scripts and pins.
 // Only explicitly independent directories and exact files can be omitted by a source-only check.
-function inputs(cwd, head, independent, independentFiles) {
+export function inputs(cwd, head, independent, independentFiles) {
   if (!independent.length && !independentFiles.length) return head;
   // A nested working directory must still hash the whole repository with root-relative paths.
   const files = git(cwd, "ls-tree", "--full-tree", "-rz", head).split("\0");
@@ -377,8 +377,13 @@ function previousPass(file, before, maxAge) {
     : /^(\S+) (\d{1,16})$/.exec(content);
   if (!match) return { reason: "the previous record is not valid evidence" };
   if (match[1] !== before.key) return { reason: "inputs, command or runtime changed since the last pass" };
-  const age = Date.now() - Number(match[2]);
-  if (!(age >= 0 && age < maxAge)) return { reason: "the previous pass expired" };
+  // Only an explicit `null` window keeps verified evidence without expiry. A record from the
+  // future or outside the safe integer range is never evidence, whatever the window.
+  const time = Number(match[2]);
+  const now = Date.now();
+  if (!Number.isSafeInteger(time) || time <= 0 || time > now)
+    return { reason: "the previous pass has an invalid timestamp" };
+  if (maxAge !== null && !(now - time < maxAge)) return { reason: "the previous pass expired" };
   if (!before.lineage) return { time: match[2], reason: "same inputs at this revision" };
   const passed = match[3];
   const previousBase = match[4] === "-" ? undefined : match[4];
@@ -414,22 +419,26 @@ function writeEvidence(directory, file, content) {
 }
 
 // `passTime` dates the evidence when the live check began from older inputs, such as a reused
-// capture. Without a valid, past and unexpired time, nothing is saved.
+// capture. Without a valid, past and unexpired time, nothing is saved. A `null` `maxAge` still
+// requires a valid, past time.
 function evidenceTime(passTime, maxAge) {
-  if (passTime === undefined) return Date.now();
   let time;
   try {
-    time = passTime();
+    time = passTime === undefined ? Date.now() : passTime();
   } catch {
     return;
   }
   const now = Date.now();
-  return Number.isSafeInteger(time) && time >= 0 && time <= now && now - time < maxAge ? time : undefined;
+  if (Number.isSafeInteger(time) && time > 0 && time <= now && (maxAge === null || now - time < maxAge)) return time;
 }
 
-export function cachedCheck({ directory, args, identity, maxAge, dependencies = [], explain = false, passTime }, run) {
+export function cachedCheck(
+  { directory, args, identity, maxAge, dependencies = [], explain = false, passTime, onReuse },
+  run,
+) {
   if (typeof explain !== "boolean") throw new Error("Invalid cached check explain");
   if (passTime !== undefined && typeof passTime !== "function") throw new Error("Invalid cached check passTime");
+  if (onReuse !== undefined && typeof onReuse !== "function") throw new Error("Invalid cached check onReuse");
   const file = join(directory, digest(args));
   const label = args.join(" ");
   let noted;
@@ -439,22 +448,26 @@ export function cachedCheck({ directory, args, identity, maxAge, dependencies = 
       }
     : undefined;
   const before = combinedIdentity(identity, dependencies, note);
+  let reused;
   let reason = `no verified identity${noted ? ` (${noted})` : ""}`;
   if (before) {
     const previous = previousPass(file, before, maxAge);
     if (previous.time) {
       // Lineage reuse moves the evidence to this commit but keeps the original pass time, so
       // `maxAge` still counts from the last live run and a chain of reuses never extends it.
-      if (previous.passed)
+      if (!onReuse && previous.passed)
         writeEvidence(directory, file, `${before.key} ${previous.time} ${before.head} ${before.base ?? "-"}`);
       process.stdout.write(
         explain || previous.passed ? `Reusing passed ${label}: ${previous.reason}\n` : `Reusing passed ${label}\n`,
       );
-      return 0;
+      if (!onReuse) return 0;
+      // Some consumers still need to check the reused output against current references.
+      // Remove the record first. Only a successful comparison may carry its original time forward.
+      reused = previous.time;
     }
     reason = previous.reason;
   }
-  if (explain) process.stdout.write(`Running ${label}: ${reason}\n`);
+  if (explain && !reused) process.stdout.write(`Running ${label}: ${reason}\n`);
   try {
     rmSync(file, { force: true });
   } catch {
@@ -466,7 +479,7 @@ export function cachedCheck({ directory, args, identity, maxAge, dependencies = 
       const after = combinedIdentity(identity, dependencies);
       const time =
         after?.key === before.key && after.head === before.head && after.base === before.base
-          ? evidenceTime(passTime, maxAge)
+          ? evidenceTime(reused ? () => Number(reused) : passTime, maxAge)
           : undefined;
       if (time !== undefined)
         writeEvidence(
@@ -477,7 +490,7 @@ export function cachedCheck({ directory, args, identity, maxAge, dependencies = 
     }
     return status;
   };
-  const result = run();
+  const result = reused ? onReuse() : run();
   return result instanceof Promise ? result.then(save) : save(result);
 }
 

@@ -254,6 +254,12 @@ checks run live. Reuse is safe because of these rules:
   files. Cache the dependents only.
 - Keep the `maxAge` short for checks that rely on external state, such as
   simulators. Remove the cache directory to force every check to run live.
+- A pass is reused only while it is younger than a numeric `maxAge`. Pass
+  `maxAge: null` explicitly to reuse verified evidence without expiry, for
+  checks whose result depends only on the keyed inputs. Any other value keeps
+  its existing behavior, and an omitted `maxAge` never reuses. A record with a
+  zero, future or out-of-range time is never reused, whatever the window, and
+  an unavailable identity always runs live.
 - A cached pass counts as passed for `needs`. Only cache a prerequisite whose
   dependents need its result and not its files.
 
@@ -261,8 +267,22 @@ When a live check verifies older evidence, such as screenshots that Lumen's
 retry reused, pass `passTime: () => capturedAt` in milliseconds. `cachedCheck`
 calls it only after a live pass whose identities did not change, and records
 that time instead of now, so `maxAge` counts from the oldest input. A throwing
-callback or a time that is not a whole number, is in the future or has already
-expired saves nothing and keeps the live result. Reuse never calls it.
+callback or a time that is not a positive whole number, is in the future or has
+already expired saves nothing and keeps the live result. With `maxAge: null` the
+time must still be valid and in the past. Reuse never calls it.
+
+When reused evidence must still be checked against current references, such
+as Lumen comparing reused screenshots, pass
+`cachedCheck({directory, args, identity, maxAge, onReuse}, run)`. A miss calls
+only `run()`. A verified hit calls only `onReuse()`, with no arguments, instead
+of returning 0 directly. The helper removes the record before calling it, and
+saves it again only when the callback returns status 0, directly or through a
+Promise, and the identities still match. The saved record keeps the original
+pass time, so `maxAge` still counts from the last live run, and `passTime` is
+never called on a hit. A non-zero status, a throw, a rejected Promise or a
+changed identity leaves no record, so the next check runs live. Lineage
+evidence moves to the new commit only after the callback succeeds. Without
+`onReuse`, a hit returns 0 as before.
 
 Pass `dependencies: [buildIdentity, toolchainIdentity]` to `cachedCheck` to
 bind a result to additional input identities. Each function follows the same
@@ -283,6 +303,11 @@ const identity = (explain) =>
   pushKey({ cwd, env: process.env, args, runtime, record, independent: ["docs"], lineage: true, explain });
 const status = await cachedCheck({ directory, args, identity, maxAge: 30 * 60000, explain: true }, run);
 ```
+
+The exported `inputs(cwd, head, independent, independentFiles)` computes the
+same tracked source identity for other local checks. Supply a verified commit
+and reviewed exclusions. It does not check the working tree, runtime, branch
+or push range. Keep using `pushKey` for push verification.
 
 A lineage key replaces the push range with the destination branch and keeps
 the command `args`, `runtime`, `independent`, `independentFiles` and every other
@@ -311,8 +336,8 @@ every setting that changes the result, including environment variables, in
 
 With `explain: true`, `cachedCheck` prints one stdout line per check:
 `Running <args>: <reason>` for a live run, such as `no previous pass is
-recorded`, `the previous pass expired` or `inputs, command or runtime changed
-since the last pass`, or `Reusing passed <args>: <reason>`. It passes a reason
+recorded`, `the previous pass expired`, `the previous pass has an invalid
+timestamp` or `inputs, command or runtime changed since the last pass`, or `Reusing passed <args>: <reason>`. It passes a reason
 sink to `identity`, and `pushKey({explain})` reports why no key was produced,
 such as `the working tree has uncommitted or untracked files`. Without
 `explain`, only lineage reuse adds its reason to the existing
