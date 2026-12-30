@@ -57,7 +57,10 @@ pub(crate) fn preview(project: &Project, mut config: Config) -> Result<()> {
 }
 
 pub(crate) fn hooks(root: &Path) -> Result<Config> {
-    let mut config = Config::load_or_default(root)?;
+    with_repository_hooks(root, Config::load_or_default(root)?)
+}
+
+pub(crate) fn with_repository_hooks(root: &Path, mut config: Config) -> Result<Config> {
     if config.profile.is_none()
         && !root.join("quality.yml").exists()
         && root.join(".github/workflows/quality.yml").is_file()

@@ -198,6 +198,9 @@ git diff -- quality.yml
 quality doctor
 ```
 
+With Quality 6, `quality migrate` and `quality migrate --write` handle the same
+conversion. `quality deploy migrate` is removed in Quality 6. See [Prepare for Quality 6](/commands/#prepare-for-quality-6).
+
 The migration recognizes standalone shell commands that write the revision JSON with
 `printf` or `echo`. It never runs the commands or deploys the site. Review custom
 scripts, computed paths and commands joined with `&&` by hand. If any marker needs

@@ -74,7 +74,7 @@ impl LocalCiReport {
     }
 
     /// The public JSON form: the report with `ok`, which is true exactly when the run passed.
-    /// Retained history keeps the plain report; reading ignores `ok`, so either form loads.
+    /// Reading ignores `ok`, so retained runs from either schema version load.
     fn outcome(&self) -> crate::output::Outcome<'_, Self> {
         crate::output::Outcome::new(self.passed(), self)
     }

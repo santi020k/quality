@@ -1,5 +1,6 @@
 # Run checks once with Quality 6
 
+Use the [migration guide](migrate.md#prepare-for-quality-6) to update existing configurations.
 Run `quality deploy audit` in an existing project before upgrading. It reads the checkout
 without executing a project script, contacting GitHub or changing the pin. Add
 `--format json` for the list of findings. Exit codes are 0 for no findings, 1 for findings
@@ -76,7 +77,8 @@ Run `quality impact run --full` twice. The second run can reuse clean passes for
 with declared inputs. Changes to those inputs, global inputs, the graph, dependencies,
 lockfiles or runtime pins invalidate reuse. Failed checks, nodes without inputs and
 `always: true` nodes run again. Use `always: true` for live checks and tasks that must
-produce files on every run. A cached pass cannot restore build output.
+produce files on every run. A cached pass cannot restore build output. Use
+`--no-cache` to skip reading and writing the cache for one run.
 
 `quality impact run --results results.json` still requires fresh evidence by default.
 Explicit `--cache` selects the separate commit-bound cache. Release validation and

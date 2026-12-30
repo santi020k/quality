@@ -31,8 +31,12 @@ pub struct Config {
     pub hooks: BTreeMap<String, HookConfig>,
     /// Quality 4 `custom` adapters. Loading quality.yml turns each one into a task with
     /// `file_mode`, and `quality migrate --write` rewrites the file the same way.
-    #[serde(rename = "custom", skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) legacy_custom: BTreeMap<String, LegacyCustomTool>,
+    #[serde(
+        rename = "custom",
+        deserialize_with = "read_custom",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) legacy_custom: Option<BTreeMap<String, LegacyCustomTool>>,
     /// The tasks that came from a Quality 4 `custom` section, for upgrade guidance.
     #[serde(skip)]
     pub(crate) migrated_custom: Vec<String>,
@@ -100,7 +104,7 @@ impl Default for Config {
             tools: BTreeMap::new(),
             tasks: BTreeMap::new(),
             hooks: BTreeMap::new(),
-            legacy_custom: BTreeMap::new(),
+            legacy_custom: None,
             migrated_custom: Vec::new(),
             cache: CacheConfig::default(),
             commit: None,
@@ -394,6 +398,65 @@ fn enabled_by_default() -> bool {
     true
 }
 
+// A missing section, an empty mapping, and an invalid null must stay distinct.
+fn read_custom<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, LegacyCustomTool>>, D::Error> {
+    BTreeMap::deserialize(deserializer).map(Some)
+}
+
+/// How loading treats the Quality 4 spellings that Quality 6 removes: a `custom` section and
+/// the `santi020k`, `santi020k@1` and `npm:@santi020k/way` aliases for the bundled Way policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Legacy {
+    /// Accept them and print one deprecation warning on stderr. Quality 5 does this.
+    Warn,
+    /// Refuse them with guidance. Quality 6 does this.
+    Reject,
+    /// Accept them silently. `quality migrate` reads them this way to convert them.
+    Accept,
+}
+
+impl Legacy {
+    /// What the running release does with them.
+    pub(crate) fn runtime() -> Self {
+        if crate::v6() {
+            Self::Reject
+        } else {
+            Self::Warn
+        }
+    }
+}
+
+/// Prints a deprecation warning on stderr, once per process for each message. Standard output
+/// is left alone, so JSON and SARIF reports stay valid.
+pub(crate) fn warn_deprecated(message: &str) {
+    static SHOWN: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    let first = match SHOWN.lock() {
+        Ok(mut shown) => shown.insert(message.to_owned()),
+        Err(_) => true,
+    };
+    if first {
+        eprintln!("warning: {message}");
+    }
+}
+
+/// The deprecation warning for `custom` adapters, shown by Quality 5.
+pub(crate) fn custom_warning(ids: &[String]) -> String {
+    format!(
+        "`custom` ({}) is deprecated and Quality 6 rejects it. Quality 5 runs each entry as a task with `file_mode`; run `quality migrate --write` to move them into `tasks` with the same IDs.",
+        ids.join(", ")
+    )
+}
+
+/// The error for `custom` adapters under Quality 6.
+fn custom_error(ids: &[String]) -> anyhow::Error {
+    anyhow::anyhow!(
+        "`custom` ({}) was removed in Quality 6. Run `quality migrate --write` to move each entry into `tasks` with the same ID, or move it by hand: rename `check_args` to `args` and add `file_mode: append` unless the entry sets `file_mode`.",
+        ids.join(", ")
+    )
+}
+
 impl Config {
     pub fn load_or_default(root: &Path) -> Result<Self> {
         let path = root.join("quality.yml");
@@ -406,12 +469,18 @@ impl Config {
     }
 
     /// Loads quality.yml text read from `path`, expanding presets and validating the result.
+    /// Quality 5 warns about the spellings Quality 6 removes, and Quality 6 rejects them.
     pub(crate) fn from_text(text: &str, path: &Path) -> Result<Self> {
+        Self::from_text_with(text, path, Legacy::runtime())
+    }
+
+    /// [`Config::from_text`] with an explicit policy for removed spellings.
+    pub(crate) fn from_text_with(text: &str, path: &Path, legacy: Legacy) -> Result<Self> {
         let root = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut config = Self::parse_effective(text, root)
+        let mut config = Self::parse_effective_with(text, root, legacy)
             .with_context(|| format!("invalid configuration in {}", path.display()))?;
         if config.version != 1 {
             anyhow::bail!(
@@ -419,7 +488,7 @@ impl Config {
                 config.version
             );
         }
-        config.absorb_legacy_custom()?;
+        config.absorb_legacy_custom_with(legacy)?;
         config.link_artifacts()?;
         config.validate()?;
         Ok(config)
@@ -428,8 +497,33 @@ impl Config {
     /// Loads each Quality 4 `custom` adapter as the task that runs the same command, so a
     /// repository keeps working until `quality migrate --write` rewrites quality.yml.
     pub(crate) fn absorb_legacy_custom(&mut self) -> Result<()> {
+        self.absorb_legacy_custom_with(Legacy::Accept)
+    }
+
+    /// [`Config::absorb_legacy_custom`], warning about or rejecting the section as `legacy` says.
+    /// A rejected section is never dropped, so no check is lost silently.
+    fn absorb_legacy_custom_with(&mut self, legacy: Legacy) -> Result<()> {
+        let Some(custom) = &self.legacy_custom else {
+            return Ok(());
+        };
+        if custom.is_empty() {
+            let message = "Remove the empty `custom` section. Quality 6 no longer accepts it.";
+            match legacy {
+                Legacy::Reject => anyhow::bail!("{message}"),
+                Legacy::Warn => warn_deprecated(message),
+                Legacy::Accept => {}
+            }
+            self.legacy_custom = None;
+            return Ok(());
+        }
+        let ids: Vec<String> = custom.keys().cloned().collect();
+        match legacy {
+            Legacy::Reject => return Err(custom_error(&ids)),
+            Legacy::Warn => warn_deprecated(&custom_warning(&ids)),
+            Legacy::Accept => {}
+        }
         self.validate_legacy_custom()?;
-        for (id, tool) in std::mem::take(&mut self.legacy_custom) {
+        for (id, tool) in self.legacy_custom.take().into_iter().flatten() {
             self.tasks.insert(id.clone(), tool.into_task());
             self.migrated_custom.push(id);
         }
@@ -442,7 +536,7 @@ impl Config {
             .into_iter()
             .map(|tool| tool.id)
             .collect();
-        for (id, tool) in &self.legacy_custom {
+        for (id, tool) in self.legacy_custom.iter().flatten() {
             if supported.contains(&id.as_str()) {
                 anyhow::bail!(
                     "custom tool `{id}` conflicts with a built-in tool; configure the built-in under `tools` instead"
@@ -484,7 +578,13 @@ impl Config {
 
     /// Deserializes quality.yml text with its `extends` preset merged underneath, without
     /// validating it. Text without `extends` parses exactly like [`Config::parse_yaml`].
+    /// A deprecated Way alias in `extends` warns under Quality 5 and fails under Quality 6.
     pub(crate) fn parse_effective(text: &str, root: &Path) -> Result<Self> {
+        Self::parse_effective_with(text, root, Legacy::runtime())
+    }
+
+    /// [`Config::parse_effective`] with an explicit policy for the deprecated Way aliases.
+    pub(crate) fn parse_effective_with(text: &str, root: &Path, legacy: Legacy) -> Result<Self> {
         if !text.contains("extends") {
             return Self::parse_yaml(text);
         }
@@ -492,7 +592,7 @@ impl Config {
         let Ok(local) = yaml_serde::from_str::<yaml_serde::Value>(text) else {
             return Self::parse_yaml(text);
         };
-        let (merged, inherited) = crate::extends::resolve(root, local)?;
+        let (merged, inherited) = crate::extends::resolve_with(root, local, legacy)?;
         let Some(inherited) = inherited else {
             return Self::parse_yaml(text);
         };
@@ -615,7 +715,7 @@ impl Config {
             .into_iter()
             .map(|tool| tool.id.to_owned())
             .chain(self.tasks.keys().cloned())
-            .chain(self.legacy_custom.keys().cloned())
+            .chain(self.legacy_custom.iter().flat_map(BTreeMap::keys).cloned())
             .collect();
         for id in ids {
             if supported.contains(id) {
@@ -1867,7 +1967,8 @@ hooks:
             ),
         ] {
             fs::write(&path, text).unwrap();
-            let error = Config::load_or_default(directory.path()).unwrap_err();
+            // `custom` is accepted explicitly, so this runs the same way on Quality 6.
+            let error = Config::from_text_with(text, &path, Legacy::Accept).unwrap_err();
             assert!(
                 format!("{error:#}").contains(&format!(
                     "max_output_bytes for `{id}` must be greater than zero"
@@ -1880,8 +1981,10 @@ hooks:
     #[test]
     fn legacy_custom_adapters_load_as_file_scoped_tasks() {
         let text = "version: 1\ncustom:\n  acme:\n    name: ACME\n    command: ./acme\n    enabled: false\n    required: false\n    extensions: [acme]\n    config_files: [acme.toml]\n    parser: github-annotations\n    check_args: [scan]\n    format_check_args: [verify]\n    format_args: [format]\n    fix_args: [fix]\n    install_hint: Install ACME.\n    timeout_seconds: 30\n    max_output_bytes: 100\n";
-        let config = Config::from_text(text, Path::new("quality.yml")).unwrap();
-        assert!(config.legacy_custom.is_empty());
+        let load =
+            |text: &str| Config::from_text_with(text, Path::new("quality.yml"), Legacy::Warn);
+        let config = load(text).unwrap();
+        assert!(config.legacy_custom.is_none());
         assert_eq!(config.migrated_custom, ["acme"]);
         let expected: TaskConfig = yaml_serde::from_str(
             "name: ACME\ncommand: ./acme\nenabled: false\nrequired: false\nextensions: [acme]\nconfig_files: [acme.toml]\nparser: github-annotations\nargs: [scan]\nfile_mode: append\nformat_check_args: [verify]\nformat_args: [format]\nfix_args: [fix]\ninstall_hint: Install ACME.\ntimeout_seconds: 30\nmax_output_bytes: 100\n",
@@ -1896,7 +1999,7 @@ hooks:
         );
 
         let project = "version: 1\ncustom:\n  scan:\n    command: scan\n    file_mode: project\n";
-        let config = Config::from_text(project, Path::new("quality.yml")).unwrap();
+        let config = load(project).unwrap();
         assert_eq!(config.tasks["scan"].file_mode, Some(FileMode::Project));
         assert!(config.tasks["scan"].enabled);
 
@@ -1914,8 +2017,49 @@ hooks:
                 "custom tool `scan` must define a non-empty command",
             ),
         ] {
-            let error = Config::from_text(text, Path::new("quality.yml")).unwrap_err();
+            let error = load(text).unwrap_err();
             assert!(format!("{error:#}").contains(message), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn quality_6_rejects_custom_and_way_aliases_with_guidance() {
+        let path = Path::new("quality.yml");
+        let custom = "version: 1\ncustom:\n  acme-lint:\n    command: ./acme-lint\n";
+        let error = format!(
+            "{:#}",
+            Config::from_text_with(custom, path, Legacy::Reject).unwrap_err()
+        );
+        for expected in [
+            "acme-lint",
+            "removed in Quality 6",
+            "quality migrate --write",
+        ] {
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        for legacy in [Legacy::Warn, Legacy::Accept] {
+            let config = Config::from_text_with(custom, path, legacy).unwrap();
+            assert_eq!(config.migrated_custom, ["acme-lint"]);
+            assert!(config.tasks.contains_key("acme-lint"));
+        }
+        assert!(custom_warning(&["acme-lint".to_owned()]).contains("Quality 6 rejects it"));
+
+        for alias in crate::extends::LEGACY_WAY_ALIASES {
+            let text = format!("version: 1\nextends: '{alias}'\n");
+            let error = format!(
+                "{:#}",
+                Config::from_text_with(&text, path, Legacy::Reject).unwrap_err()
+            );
+            assert!(
+                error.contains(crate::extends::CANONICAL_WAY),
+                "{alias}: {error}"
+            );
+            let accepted = Config::from_text_with(&text, path, Legacy::Warn).unwrap();
+            assert!(accepted.tasks.contains_key("pawl"), "{alias}");
+        }
+        for name in ["@santi020k/way", crate::extends::CANONICAL_WAY] {
+            let text = format!("version: 1\nextends: '{name}'\n");
+            assert!(Config::from_text_with(&text, path, Legacy::Reject).is_ok());
         }
     }
 

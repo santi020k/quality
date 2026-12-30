@@ -60,6 +60,13 @@ and build identifiers are supported. Quality 5 no longer accepts `latest`.
 Downloaded and cached exact-version binaries are checked with `quality --version`
 before checks run.
 
+A Quality 5 Action still installs a release before Quality 5 that `version` or
+`version-file` names, passes it `--report` instead of `--sarif`, and warns that
+Quality 6 Actions refuse it. A Quality 6 Action fails before installing anything
+when the pin names a release before Quality 5. Update the pin to a Quality 5 or
+later release before moving the Action to `@v6`, or keep the Action at `@v5`
+until then.
+
 `report-level` and `fail-level` default to `warning`, so warnings appear and fail
 the job, including those from an analyzer that exits successfully. Set
 `fail-level: error` only for an intentional, documented migration period, or
@@ -161,7 +168,7 @@ quality ci github \
 The generated caller fetches full Git history and passes `version`, read
 from `.quality-version` or else the running Quality release, so CI installs the
 same Quality that hooks and contributors run. A commit `--shared-ref` gets the
-release as a comment beside it, such as `@<sha> # v5.0.0`, which
+release as a comment beside it, such as `@<sha> # v6.0.0`, which
 [`quality stack check`](/stack/) reads. For the PR command the shared workflow sets `TURBO_SCM_BASE` to the event's base commit and `TURBO_SCM_HEAD` to the checked-out merge commit. Pushes to main and merge-queue checks run the full command. The cache option restores `.turbo/cache`, keys it on the root `turbo.json` or `turbo.jsonc`, and saves it on the default branch. Adjust the generated path if your workspace sets a custom Turbo cache directory. [Turborepo affected runs](https://turborepo.dev/docs/reference/run#--affected)
 
 Or call `.github/workflows/reusable-pnpm-ci.yml` directly from a job. The workflow
@@ -209,8 +216,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v5.0.0
+    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v6.0.0
 ```
+
+`reusable-pr-title.yml` checks the title with the release that its `version` input or the
+base revision's `version-file` names. Only when `version` is empty and the default
+`.quality-version` is absent does it use the Quality release that published the
+workflow, so the pinned commit decides that fallback.
 
 A job from a reusable workflow reports its check as `<caller job> / <called job>`, such as
 `title / Lint PR title`. If branch protection requires the old check names, update the
@@ -225,7 +237,7 @@ jobs:
       actions: read
       contents: read
       security-events: write
-    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v5.0.0
+    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v6.0.0
     with:
       languages: '["javascript-typescript", "actions"]'
 ```
@@ -373,7 +385,7 @@ jobs:
   `fetch-depth: 0` makes that history available.
 - **`version`** or **`version-file`** installs that exact release on Linux,
   macOS, or Windows after verifying the archive checksum. `version` takes one
-  exact release, such as `5.0.0`, and wins over the file. Leave both empty when
+  exact release, such as `6.0.0`, and wins over the file. Leave both empty when
   the repository installs Quality itself. They replace the Quality 4
   `quality-version` input.
 
@@ -412,7 +424,7 @@ release that `.quality-version` pins, so the version lives in one file:
 
 The action downloads the release for the runner, checks its SHA-256 checksum, and
 fails unless `quality --version` reports that release. A prerelease pin, such as
-`5.0.0-rc.1`, installs that prerelease. Set `version: 5.0.0` to install another release, or `version-file` to read another file. It runs on Linux,
+`5.0.0-rc.1`, installs that prerelease. Set `version: 6.0.0` to install another release, or `version-file` to read another file. It runs on Linux,
 macOS, and Windows runners, and its `version` output names the release.
 
 Every Action and reusable workflow that installs Quality, including the root

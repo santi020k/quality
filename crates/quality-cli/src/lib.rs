@@ -59,6 +59,14 @@ use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{Cli, Command, InstructionsFormat};
 
+/// Compatibility for the versioned configuration, migration and history formats.
+fn v6() -> bool {
+    env!("CARGO_PKG_VERSION_MAJOR")
+        .parse::<u64>()
+        .expect("Cargo major version")
+        >= 6
+}
+
 /// Runs the `quality` command with the arguments of this process, then exits with its status.
 ///
 /// This is the library's only public item. It lets the `quality-cli` crate install the same

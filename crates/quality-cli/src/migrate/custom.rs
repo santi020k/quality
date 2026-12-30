@@ -11,7 +11,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::config::Config;
+use crate::config::{Config, Legacy};
 
 /// What the conversion would do.
 #[derive(Debug, PartialEq)]
@@ -33,23 +33,37 @@ pub(super) fn convert(text: &str) -> Result<Outcome> {
     convert_at(text, Path::new("quality.yml"))
 }
 
+/// The IDs in a `custom` section, read without validation, so a file that does not load yet
+/// still reports them. `None` when the text does not parse.
+pub(super) fn ids(text: &str) -> Option<Vec<String>> {
+    let legacy = Config::parse_yaml(text).ok()?;
+    Some(legacy.legacy_custom?.into_keys().collect())
+}
+
 /// Plans the conversion of the quality.yml text read from `path`, which locates `extends`.
+/// Legacy spellings are read the same way on every release, so Quality 6 can convert them too.
 pub(super) fn convert_at(text: &str, path: &Path) -> Result<Outcome> {
     let legacy = Config::parse_yaml(text)?;
-    if legacy.legacy_custom.is_empty() {
+    let Some(custom) = legacy.legacy_custom else {
         return Ok(Outcome::Absent);
+    };
+    let ids: Vec<String> = custom.into_keys().collect();
+    if ids.is_empty() {
+        return Ok(Outcome::Manual {
+            ids,
+            reason: "remove the empty `custom` section".to_owned(),
+        });
     }
-    let ids: Vec<String> = legacy.legacy_custom.keys().cloned().collect();
-    let expected = serde_json::to_value(Config::from_text(text, path)?)?;
+    let load = |text: &str| Config::from_text_with(text, path, Legacy::Accept);
+    let expected = serde_json::to_value(load(text)?)?;
     let Some(edited) = edit(text, &ids) else {
         return Ok(Outcome::Manual {
             ids,
             reason: "`custom` uses a layout that cannot be edited safely (flow style, tabs, quoted keys, anchors, or a `tasks` section that is not a block)".to_owned(),
         });
     };
-    let equivalent = Config::parse_yaml(&edited)
-        .is_ok_and(|parsed| parsed.legacy_custom.is_empty())
-        && Config::from_text(&edited, path)
+    let equivalent = Config::parse_yaml(&edited).is_ok_and(|parsed| parsed.legacy_custom.is_none())
+        && load(&edited)
             .ok()
             .and_then(|config| serde_json::to_value(config).ok())
             .is_some_and(|value| value == expected);
@@ -289,7 +303,9 @@ hooks:
         args: [check]
 "
         );
-        let config = Config::from_text(&text, Path::new("quality.yml")).unwrap();
+        // The result loads on Quality 6, which rejects `custom`.
+        let config =
+            Config::from_text_with(&text, Path::new("quality.yml"), Legacy::Reject).unwrap();
         assert!(config.migrated_custom.is_empty());
         assert_eq!(config.tasks["acme-lint"].args, ["scan"]);
         assert_eq!(convert(&text).unwrap(), Outcome::Absent);

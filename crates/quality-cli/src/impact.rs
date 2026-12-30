@@ -249,6 +249,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<bool> {
             full,
             execution,
             cache,
+            no_cache,
             plan: plan_path,
             results: results_path,
             format,
@@ -274,7 +275,7 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<bool> {
                 require_checks: false,
                 // Release evidence stays fresh unless the caller explicitly requested
                 // commit-bound reuse. Ordinary retries reuse input-bound passes by default.
-                cache: cache || results_path.is_none(),
+                cache: cache || (!no_cache && results_path.is_none()),
             };
             let artifacts: Vec<PathBuf> = [plan_path.as_ref(), results_path.as_ref()]
                 .into_iter()

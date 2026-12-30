@@ -37,6 +37,13 @@ pub fn empty_quality_home() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("empty-quality-home")
 }
 
+/// The major version of the binary determines which compatibility assertions apply.
+pub fn quality_6() -> bool {
+    env!("CARGO_PKG_VERSION_MAJOR")
+        .parse::<u64>()
+        .is_ok_and(|major| major >= 6)
+}
+
 pub fn quality(root: &std::path::Path, args: &[&str]) -> Output {
     isolated_command(env!("CARGO_BIN_EXE_quality"))
         .arg("--root")

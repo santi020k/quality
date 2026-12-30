@@ -246,7 +246,7 @@ fn staged_addition_removed_from_disk_only_selects_project_checks() {
     repository.write("existing.ts", "export {};\n");
     repository.write(
         "quality.yml",
-        "version: 1\ntasks:\n  project-check:\n    command: echo\n    extensions: [ts]\ncustom:\n  file-check:\n    command: echo\n    extensions: [ts]\n    file_mode: append\n",
+        "version: 1\ntasks:\n  project-check:\n    command: echo\n    extensions: [ts]\n  file-check:\n    command: echo\n    extensions: [ts]\n    file_mode: append\n",
     );
     repository.commit();
     repository.write("new.ts", "export {};\n");

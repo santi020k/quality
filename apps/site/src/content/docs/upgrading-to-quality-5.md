@@ -37,6 +37,9 @@ Use the report to decide which steps apply to your repository.
   workflows import planner scripts.
 - [Review worker limits](#review-worker-limits) on shared machines.
 
+With the Quality 6 binary, the same audit also lists what Quality 6 removes.
+See [Prepare for Quality 6](/commands/#prepare-for-quality-6).
+
 ## Change the version
 
 Update `.quality-version`, the Action and its `version` input, reusable workflows
@@ -115,7 +118,8 @@ Rename `quality-version` to `version`. The reusable pnpm workflow skips the
 installation when both inputs are empty. Set `version-file: .quality-version`
 there to use the project pin. The other integrations read this file by default.
 For the reusable PR title workflow, replace `quality-range` with an exact
-`version` or a pin. Without either, it uses the latest release of Quality 5.
+`version` or a pin. Without either, the workflow uses its own release from
+Quality 6. Quality 5 workflows use the latest Quality 5 release.
 
 For example, a repository with a pin can simplify its title check.
 
@@ -193,12 +197,12 @@ missing analyzer or a truncated result.
 ## Move `custom` adapters to tasks
 
 The `custom` section is deprecated. All Quality 5 releases will read it.
-Quality 6 will remove it. Run `quality migrate --write` to move to `tasks`. Tasks now accept the
+Quality 6 removes it. Run `quality migrate --write` to move to `tasks`. Tasks now accept the
 fields that only external adapters had: `enabled`, `file_mode`, `format_args` and
 `fix_args`. `quality migrate --write` converts each `custom` entry to a task with
 the same ID. `check_args` becomes `args`, and the conversion writes `file_mode`
 explicitly to preserve the old default of `append`. Quality 5 also translates
-legacy entries in memory until you migrate the file.
+legacy entries in memory until you migrate the file. Quality 6 rejects them outside `quality migrate`.
 
 ```yaml
 # Quality 4
@@ -261,6 +265,9 @@ quality deploy migrate
 quality deploy migrate --write
 git diff -- quality.yml
 ```
+
+With Quality 6, `quality migrate --write` converts the same steps.
+`quality deploy migrate` is removed in Quality 6.
 
 Follow [Migrate revision checks to Quality 5](/deployments/#migrate-revision-checks-to-quality-5)
 for the steps the migration cannot convert.

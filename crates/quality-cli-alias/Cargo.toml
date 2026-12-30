@@ -5,7 +5,7 @@ name = "quality-cli"
 version = "6.0.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Installs the quality command: one fast code-quality workflow for multi-platform projects"
+description = "Deprecated alias for the quality command. Install the quality crate instead."
 license = "MIT"
 readme = "README.md"
 keywords = ["lint", "swift", "kotlin", "android", "ci"]
@@ -27,6 +27,9 @@ pkg-fmt = "zip"
 [[bin]]
 name = "quality"
 path = "src/main.rs"
+
+[badges]
+maintenance = { status = "deprecated" }
 
 [dependencies]
 quality = { path = "../quality-cli", version = "=6.0.0" }

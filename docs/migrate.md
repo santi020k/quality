@@ -1,8 +1,13 @@
-# Audit a Quality 4 to 5 upgrade
+# Audit a Quality upgrade
 
 `quality migrate` lists what a repository needs before it moves to Quality 5.
+To audit a repository for Quality 6, run the same command with the new binary. See
+[Prepare for Quality 6](#prepare-for-quality-6).
+
 The default preview runs offline and leaves repository files untouched. Add
-`--write` to convert `custom` adapters to `tasks`. The JSON report includes
+`--write` to apply the safe conversions. Quality 5 converts `custom`
+adapters to `tasks`. Quality 6 also rewrites old Way aliases and recognized
+deploy marker shell steps. The JSON report includes
 `written`, an array of changed files and descriptions. A second run on the
 converted configuration leaves the file untouched.
 
@@ -13,7 +18,7 @@ quality migrate --write
 git diff -- quality.yml
 ```
 
-Like `quality deploy migrate` and `quality baseline migrate`, a migration
+Like `quality baseline migrate`, a migration
 previews unless you pass `--write`. Commands that write by default, such as
 `quality init` or `quality preset apply`, keep `--dry-run` for a preview.
 
@@ -26,7 +31,7 @@ Each finding has one status:
 | Status   | Meaning                                                |
 | -------- | ------------------------------------------------------ |
 | `ready`  | Nothing to do in this area.                            |
-| `review` | The audit could not decide. Confirm by hand.           |
+| `review` | Nonblocking advice. Read the suggested next step.      |
 | `action` | Change this before upgrading. The `fix` line says how. |
 
 The `severity` review never blocks an upgrade. Quality 5 shows and
@@ -39,7 +44,7 @@ upgrade, run `quality check`. Use `--fail-level error` to allow warnings or
 | Area             | Check                                                                                                                                                                   |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pin`            | `.quality-version` parses as a release version. Leading zeros and a `v` prefix are refused, with the corrected pin when one exists. A Quality 4 pin requires an update. |
-| `config`         | `quality.yml` passes Quality 5 validation, after the `custom` conversion of `--write` and the deploy conversion of `quality deploy migrate --write`.                    |
+| `config`         | `quality.yml` passes Quality 5 validation after the conversions of `--write`. In Quality 5, the deploy conversion comes from `quality deploy migrate --write`.          |
 | `deploy`         | Each target with `check.revision_url` declares `revision_file` or `external_revision: true`. Uses the same conversion as `quality deploy migrate`.                      |
 | `knip`           | When the default Knip adapter is in use, the installed Knip, or the range in `package.json`, is 5.64.0 or later. Custom `check_args` skip this check.                   |
 | `incremental-ci` | `.github/incremental-ci.json` passes the bundled planner's validation, and no workflow runs a copied planner script.                                                    |
@@ -58,7 +63,7 @@ data only. Without Node.js, this check reports `review`.
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
 | Invalid pin                                | Write the corrected pin it shows, for example `printf '%s\n' 5.0.0-rc.1 > .quality-version`.                              |
 | Quality 4 pin                              | Update the pin, the Action `version` input and install commands in one change.                                            |
-| Shell step writes the revision marker      | Run `quality deploy migrate --write`, then review `git diff -- quality.yml`.                                              |
+| Shell step writes the revision marker      | Run `quality migrate --write` with Quality 6, or `quality deploy migrate --write` with Quality 5. Review the diff.        |
 | `custom` adapter                           | Run `quality migrate --write` to move it to `tasks`, then review `git diff -- quality.yml`.                               |
 | Target the deploy migration cannot convert | Set `revision_file` to the file served at `check.revision_url`, or `external_revision: true` when the platform serves it. |
 | Knip older than 5.64.0                     | Upgrade Knip, for example `npm install --save-dev knip@^5.64.0`.                                                          |
@@ -99,8 +104,8 @@ Quality 5 Actions and reusable workflows that install the CLI share two inputs:
 usually defaults to `.quality-version`. In the reusable pnpm workflow, set
 `version-file: .quality-version` explicitly. Leaving both inputs empty skips
 installation. Replace `quality-range` in reusable PR title calls with an exact
-`version` or a pin. Without either, that workflow uses the latest release of
-Quality 5. The version inputs `latest`, `v5`, `5.0`
+`version` or a pin. Without either, the workflow uses its own release
+from Quality 6. Quality 5 workflows use the latest Quality 5 release. The version inputs `latest`, `v5`, `5.0`
 and `05.0.0` fail. When `version` is empty and the default file is absent, the
 root Action installs its own release. Empty values and expressions are not
 reported.
@@ -116,7 +121,7 @@ The audit leaves these files untouched.
 ### Convert `custom` adapters
 
 Quality 5 supports the deprecated `custom` section throughout the 5.x series.
-Quality 6 will remove it. `quality migrate --write` rewrites each `custom` entry as a task with the same ID.
+Quality 6 removes it. `quality migrate --write` rewrites each `custom` entry as a task with the same ID.
 `check_args` becomes `args`, and `name`, `command`, `working_directory`,
 `enabled`, `required`, `extensions`, `config_files`, `file_mode`, `parser`,
 `format_args`, `fix_args`, `timeout_seconds` and `max_output_bytes` keep their
@@ -155,3 +160,69 @@ Update the pin before running other Quality 5 commands. After fixing the
 configuration, [reinstall the hooks](hook-upgrade.md) and rerun the audit. Then run
 `quality doctor` and `quality check`. Test incremental CI decisions with
 `quality ci incremental test --fixtures <file>`.
+
+## Prepare for Quality 6
+
+Quality 6 rejects `custom` and the older Way aliases. Run the audit with the
+Quality 6 binary before updating your pin to `6.0.0`.
+
+```bash
+quality migrate
+quality migrate --write
+git diff -- quality.yml
+```
+
+The audit marks `custom` and the old Way aliases as `action`. `--write` checks the
+combined result and changes `quality.yml` in a single write. If one conversion
+needs manual edits, the whole file stays unchanged. Follow the guidance in
+the report, then run the command again. Update any scripts or workflow steps
+that call `quality deploy migrate` separately. Preview the broader set of
+changes before using `quality migrate --write` in automation.
+
+| Quality 5                                                   | Quality 6                        | How to move                                                                 |
+| ----------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------- |
+| `custom` adapters                                           | `tasks`                          | `quality migrate --write`                                                   |
+| `extends: santi020k`, `santi020k@1` or `npm:@santi020k/way` | `extends: "@santi020k/way@1"`    | `quality migrate --write`                                                   |
+| Shell step that writes the deploy revision marker           | `revision_file`                  | `quality migrate --write` for recognized steps. Convert the others by hand. |
+| `quality deploy migrate`                                    | `quality migrate`                | Removed in Quality 6. Update scripts that call it.                          |
+| `cargo install quality-cli`                                 | `cargo install quality --locked` | The alias is deprecated and still installs Quality. Update install scripts. |
+| `baseFromRunName` in incremental CI                         | `baseFromPlanStep`               | Preferred in 6. `baseFromRunName` keeps working and is deprecated.          |
+
+### Audit before updating the pin
+
+The Quality 6 binary audits a repository even while the pin still names a 5.x
+release.
+
+```bash
+quality migrate --format json
+```
+
+Only `--write` changes `quality.yml`. The pin stays unchanged. The audit
+also checks for pre-6 pins in dependencies and workflows. An older pin keeps the
+audit at exit code 1 even after the configuration has been converted. Update the
+pin to `6.0.0` after the conversions. Quality 6 always runs the new behavior.
+
+### What changes in Quality 6
+
+Run `quality deploy audit` after converting your configuration. The
+[deployment preview](quality-6.md) explains how to move repeated source checks
+out of deployment jobs and reuse verified builds.
+
+- Normal commands reject the `custom` section and the aliases `santi020k`,
+  `santi020k@1` and `npm:@santi020k/way`. `quality migrate` still reads them, so
+  you can convert a repository after the upgrade. `"@santi020k/way"` and
+  `"@santi020k/way@1"` keep working.
+- Hook launchers from older releases that rely on `GIT_EXEC_PATH` need a
+  reinstall. Run `quality hooks install`, then `quality hooks status`. See
+  [Upgrading Git hooks](hook-upgrade.md#reinstall-launchers-before-quality-6).
+- Local CI history writes new private run files with schema version 2 and reads
+  versions 1 and 2. `quality ci history` and `quality ci compare` output stays
+  the same.
+- `quality impact run` reuses clean passes with unchanged inputs by default.
+  Use `--no-cache` to run fresh checks. Runs with `--results` still require
+  `--cache` for reuse.
+- The root Action requires Quality CLI 5.0.0 or later. Update `version` inputs
+  and pins that name Quality 4.
+- For incremental CI, follow
+  [Readable run names](incremental-ci.md#readable-run-names) to move from
+  `baseFromRunName` to `baseFromPlanStep`.

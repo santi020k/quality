@@ -120,7 +120,7 @@ pub enum Command {
         #[command(subcommand)]
         command: StackCommand,
     },
-    /// Preview the upgrade to Quality 5, or apply safe configuration changes.
+    /// Audit the upgrade to this major release or apply safe configuration changes.
     Migrate {
         /// Preview only (the default).
         #[arg(long, conflicts_with = "write")]
@@ -690,8 +690,8 @@ pub enum DeployCommand {
         #[arg(short, long, value_name = "COUNT")]
         jobs: Option<NonZeroUsize>,
     },
-    /// Convert shell steps that write QUALITY_DEPLOY_REVISION to `revision_file`.
-    /// Shows the changes without writing them unless --write is given.
+    /// Deprecated. Use `quality migrate` to preview revision markers and other upgrades.
+    #[command(hide = crate::v6())]
     Migrate {
         /// Write the converted quality.yml.
         #[arg(long)]
@@ -809,6 +809,9 @@ pub enum ImpactCommand {
         /// Quality 6 enables reuse by default for runs without --results.
         #[arg(long)]
         cache: bool,
+        /// Run fresh checks without reading or populating the impact cache.
+        #[arg(long, conflicts_with = "cache")]
+        no_cache: bool,
         /// Write the executed plan for `quality impact verify`.
         #[arg(long, value_name = "PATH")]
         plan: Option<PathBuf>,

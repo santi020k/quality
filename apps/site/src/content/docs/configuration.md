@@ -40,8 +40,11 @@ profile: recommended
 Quality includes the [Way preset](https://github.com/santi020k/quality/blob/main/crates/quality-cli/templates/santi020k-v1.yml)
 for the seven-tool stack. This name always uses the policy compiled into Quality,
 even if the Way agent installer is present in `node_modules`. Quote the name because YAML reserves the leading `@`.
-Use `@santi020k/way@1` to pin version 1. The aliases `santi020k` and
-`santi020k@1` also work.
+Use `"@santi020k/way@1"` to pin version 1. The aliases `santi020k`,
+`santi020k@1` and `npm:@santi020k/way` still work in Quality 5. Quality 6
+rejects them. Run `quality migrate --write` to
+replace them with `"@santi020k/way@1"`. See
+[Prepare for Quality 6](/commands/#prepare-for-quality-6).
 It requires Actionlint and Tilde, adds the Pawl task, validates commit messages
 and checks whitespace before a pull. It leaves build order, release gates and
 deployments to each repository. Use `quality stack check` to check required tools.
@@ -95,6 +98,8 @@ extends: "@team/quality-preset"
 Quote scoped names in YAML. Both `"@team/quality-preset"` and
 `"npm:@team/quality-preset"` read `node_modules/@team/quality-preset/quality.yml`.
 Quality reserves `@santi020k/way` for its bundled policy, even with the prefix.
+The prefixed form `npm:@santi020k/way` is one of the old aliases that Quality 6
+rejects.
 
 Use `npm:team-preset` for an unscoped package. A bare `team-preset` selects
 `quality-presets/team-preset.yml` in the repository. Paths ending in `.yml`
@@ -376,7 +381,8 @@ Tasks run concurrently with built-in adapters. Set
 the task. A task with none of these filters stays selected on every run.
 
 Tasks also replace the Quality 4 `custom` section for external analyzers. Run
-`quality migrate --write` to convert existing entries. Besides `args` for
+`quality migrate --write` to convert existing entries. Quality 5 still reads
+`custom`, and Quality 6 rejects it. Besides `args` for
 `quality check`, a task accepts:
 
 - `enabled`: set to `false` to keep the task in `quality.yml` without running it.
