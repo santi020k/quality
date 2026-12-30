@@ -1477,6 +1477,96 @@ fn v6_allows_separate_validation_and_keeps_live_checks_and_dry_runs() {
 }
 
 #[test]
+fn v6_audit_ignores_validation_that_cannot_run_with_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let findings = |check: &str, publish: &str, extra: &str| {
+        write(
+            root,
+            ".github/workflows/ci.yml",
+            &format!(
+                "jobs:
+  ci:
+    steps:
+      - if: {check}
+        run: quality check
+      - if: {publish}
+        run: npm publish
+{extra}"
+            ),
+        );
+        let out = command(root, &["audit", "--format", "json"])
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.success(), report["ok"] == true, "{out:?}");
+        report["findings"].as_array().unwrap().len()
+    };
+    let pull = "github.event_name == 'pull_request'";
+    let push = "github.event_name == 'push'";
+    assert_eq!(findings(pull, push, ""), 0);
+    assert_eq!(findings(&format!("\"${{{{ {pull} }}}}\""), push, ""), 0);
+    assert_eq!(findings("\"github.event_name != 'push'\"", push, ""), 0);
+    assert_eq!(findings(pull, "false", ""), 0);
+    assert_eq!(findings(pull, "\"github.event_name == 'PUSH'\"", ""), 0);
+
+    assert_eq!(findings(push, "\"github.event_name == 'PUSH'\"", ""), 1);
+    assert_eq!(findings(pull, &format!("\"{push} || always()\""), ""), 1);
+    assert_eq!(
+        findings("\"env.KIND == 'a'\"", "\"env.KIND == 'b'\"", ""),
+        1
+    );
+    assert_eq!(findings(pull, &format!("\"({push})\""), ""), 1);
+    assert_eq!(findings(pull, push, "      - run: npm publish\n"), 1);
+    assert_eq!(
+        findings(
+            pull,
+            push,
+            &format!("      - if: {pull}\n        run: npm publish\n")
+        ),
+        1
+    );
+}
+
+#[test]
+fn v6_prebuilt_runs_reject_tracked_edits_before_publishing() {
+    let temp = fixture();
+    let root = temp.path();
+    let fake = root.join(".git");
+    let run = || {
+        command(
+            root,
+            &[
+                "run",
+                "--force",
+                "--skip-build",
+                "--no-record",
+                "--target",
+                "docs",
+            ],
+        )
+        .env("QUALITY_PREVIEW_V6", "1")
+        .env("FAKE", &fake)
+        .output()
+        .unwrap()
+    };
+    write(root, "README.md", "unstaged\n");
+    assert!(error(&run()).contains("commit or stash"));
+    git(root, &["add", "README.md"]);
+    assert!(error(&run()).contains("commit or stash"));
+    assert!(!fake.join("calls").exists());
+
+    git(root, &["commit", "--quiet", "--message", "Update README"]);
+    write(root, "dist/index.html", "built\n");
+    let output = run();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(fake.join("calls")).unwrap(),
+        "step docs\n"
+    );
+}
+
+#[test]
 fn v6_audit_follows_package_scripts_once_and_respects_the_build_owner() {
     let temp = fixture();
     let root = temp.path();

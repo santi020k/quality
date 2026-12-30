@@ -7,9 +7,12 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+use self::condition::Guard;
 use super::policy;
 use crate::cli::{CiCommand, CiOutputFormat, Command, DeployCommand, ReleaseCommand};
 use crate::config::Config;
+
+mod condition;
 
 pub(crate) fn preflight(root: &Path, command: &Command) -> Result<()> {
     // A custom deploy script can hide a nested Quality invocation from static inspection.
@@ -116,16 +119,25 @@ fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
             let Some(steps) = data["steps"].as_array() else {
                 continue;
             };
-            // A separate CI job can legitimately test the artifact before it is handed off.
-            if !steps
+            // A validation step is safe only if it cannot run with any publisher in this job.
+            let publishers: Vec<Guard<'_>> = steps
                 .iter()
-                .filter_map(|step| step["run"].as_str())
-                .any(policy::publishes)
-            {
+                .filter(|step| step["run"].as_str().is_some_and(policy::publishes))
+                .map(condition::guard)
+                .filter(|guard| !matches!(guard, Guard::Never))
+                .collect();
+            if publishers.is_empty() {
                 continue;
             }
             for (index, step) in steps.iter().enumerate() {
-                if step["run"].as_str().is_some_and(policy::validation_command) {
+                if !step["run"].as_str().is_some_and(policy::validation_command) {
+                    continue;
+                }
+                let guard = condition::guard(step);
+                if publishers
+                    .iter()
+                    .any(|publisher| !condition::exclusive(&guard, publisher))
+                {
                     findings.push(format!("{file} job `{job}` step {} runs source validation alongside publication. Move it to a required CI job and reuse the verified build.", index + 1));
                 }
             }
