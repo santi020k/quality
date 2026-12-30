@@ -117,6 +117,10 @@ jobs:
     if: fromJSON(needs.plan.outputs.jobs).site
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+      TURBO_TEAM: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TEAM || '' }}
+      TURBO_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TOKEN || '' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -128,9 +132,10 @@ jobs:
         with:
           node-version: 24
       - name: Restore Turborepo cache
+        if: env.TURBO_TOKEN == '' || env.TURBO_TEAM == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .turbo
+          path: .turbo/cache
           key: turbo-${{ runner.os }}-site-${{ github.sha }}
           restore-keys: |
             turbo-${{ runner.os }}-site-
@@ -159,6 +164,10 @@ jobs:
     if: fromJSON(needs.plan.outputs.jobs).action
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+      TURBO_TEAM: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TEAM || '' }}
+      TURBO_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TOKEN || '' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -170,9 +179,10 @@ jobs:
         with:
           node-version: 24
       - name: Restore Turborepo cache
+        if: env.TURBO_TOKEN == '' || env.TURBO_TEAM == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .turbo
+          path: .turbo/cache
           key: turbo-${{ runner.os }}-action-${{ github.sha }}
           restore-keys: |
             turbo-${{ runner.os }}-action-
@@ -191,6 +201,10 @@ jobs:
     if: fromJSON(needs.plan.outputs.jobs).rust
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+      TURBO_TEAM: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TEAM || '' }}
+      TURBO_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TOKEN || '' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -216,9 +230,10 @@ jobs:
           key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
       - name: Restore Turborepo cache
+        if: env.TURBO_TOKEN == '' || env.TURBO_TEAM == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .turbo
+          path: .turbo/cache
           key: turbo-${{ runner.os }}-rust-${{ github.sha }}
           restore-keys: |
             turbo-${{ runner.os }}-rust-
@@ -299,6 +314,10 @@ jobs:
     timeout-minutes: 30
     outputs:
       review-artifact: ${{ steps.findings.outputs.artifact-id }}
+    env:
+      TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+      TURBO_TEAM: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TEAM || '' }}
+      TURBO_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TOKEN || '' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -327,9 +346,10 @@ jobs:
           key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
       - name: Restore Turborepo cache
+        if: env.TURBO_TOKEN == '' || env.TURBO_TEAM == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .turbo
+          path: .turbo/cache
           key: turbo-${{ runner.os }}-analyzers-${{ github.sha }}
           restore-keys: |
             turbo-${{ runner.os }}-analyzers-

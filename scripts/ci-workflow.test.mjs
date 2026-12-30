@@ -482,7 +482,22 @@ test("PR workflows keep least privilege, pinned actions and caches", () => {
     for (const [id, job] of Object.entries(jobs)) {
       assert.equal(/actions: read/.test(job), id === "plan", `${path} ${id}`);
       assert.doesNotMatch(job, /github\.token/, `${path} ${id}`);
-      assert.equal(/secrets\./.test(job), id === "review", `${path} ${id}`);
+      if (path === ciPath && ["site", "action", "rust", "analyzers"].includes(id)) {
+        // PRs retain the local fallback. Only a manual run of main receives cache credentials.
+        const secretLines = job
+          .split("\n")
+          .filter((line) => line.includes("secrets."))
+          .map((line) => line.trim());
+        assert.deepEqual(
+          secretLines,
+          ["TEAM", "TOKEN"].map(
+            (key) =>
+              `TURBO_${key}: \${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_${key} || '' }}`,
+          ),
+        );
+      } else {
+        assert.equal(/secrets\./.test(job), id === "review", `${path} ${id}`);
+      }
       assert.equal(/: write/.test(job), id === "review", `${path} ${id}`);
       for (const checkout of job.matchAll(/uses: actions\/checkout@.*\n(?: {8}.*\n)*/g)) {
         assert.match(checkout[0], /persist-credentials: false/, `${path} ${id}`);

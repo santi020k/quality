@@ -1,4 +1,6 @@
 {
+  "cacheMaxAge": "7d",
+  "cacheMaxSize": "500MB",
   "$schema": "https://turborepo.dev/schema.json",
   "globalDependencies": [
     "quality-impact.json",
