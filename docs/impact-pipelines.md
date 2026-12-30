@@ -52,6 +52,9 @@ configured graph. Malformed configuration and dependency cycles fail planning.
 Keep the configuration and planner implementation in global inputs. Ignoring a
 path is an explicit assertion that it cannot affect any configured check.
 
+Use [`quality impact audit --last 50`](check-performance.md#find-broad-validation-rules)
+to see which global or unclassified paths trigger full validation in recent history.
+
 ## Execute and verify
 
 `quality impact plan` never executes commands. `quality impact run` computes

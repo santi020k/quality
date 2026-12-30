@@ -17,6 +17,7 @@ use crate::git::isolated_command;
 use crate::runner::{ExecutionSettings, RunReport};
 use crate::tools::Invocation;
 
+mod audit;
 pub(crate) mod validation;
 
 /// The version of impact policies, plans, and results, which `impact verify` reads.
@@ -365,6 +366,12 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<bool> {
                 return Ok(false);
             }
         }
+        ImpactCommand::Audit {
+            config,
+            last,
+            timings,
+            format,
+        } => audit::run(root, &config, last, timings.as_deref(), format)?,
     }
     Ok(true)
 }
@@ -635,8 +642,65 @@ fn create_plan(
     full: bool,
 ) -> Result<ImpactPlan> {
     config.validate()?;
-    let (source, changed_paths, mut reasons) = discover(root, base, head, comparison, full);
-    let mut selections: BTreeMap<String, BTreeSet<SelectionReason>> = BTreeMap::new();
+    let (source, changed_paths, reasons) = discover(root, base, head, comparison, full);
+    let (mode, reasons, selections) = select_nodes(&config, &config_path, &changed_paths, reasons);
+    let selected_ids = selections.keys().cloned().collect();
+    let batches = batches(&config, &selected_ids)?;
+    let selected = selections
+        .into_iter()
+        .map(|(id, reasons)| {
+            let node = &config.nodes[&id];
+            PlannedNode {
+                id: id.clone(),
+                command: node.command.clone(),
+                args: node.args.clone(),
+                working_directory: node.working_directory.clone(),
+                depends_on: node.depends_on.clone(),
+                reasons: reasons.into_iter().collect(),
+            }
+        })
+        .collect();
+    let skipped = config
+        .nodes
+        .keys()
+        .filter(|id| !selected_ids.contains(*id))
+        .map(|id| SkippedNode {
+            id: id.clone(),
+            reason: "No changed input, affected dependency, or selected dependent".to_owned(),
+        })
+        .collect();
+    let mut plan = ImpactPlan {
+        schema_version: SCHEMA_VERSION,
+        quality_version: env!("CARGO_PKG_VERSION").to_owned(),
+        plan_id: String::new(),
+        config_path,
+        config,
+        source,
+        full_requested: full,
+        mode,
+        changed_paths,
+        reasons: reasons.into_iter().collect(),
+        selected,
+        skipped,
+        batches,
+    };
+    plan.plan_id = plan_identity(root, &plan)?;
+    Ok(plan)
+}
+
+/// The selected nodes and their reasons.
+type Selections = BTreeMap<String, BTreeSet<SelectionReason>>;
+
+/// Classifies `changed_paths` under `config` and selects the nodes they affect, on top
+/// of the full-run `reasons` already found. `impact plan` and `impact audit` share this,
+/// so a replayed commit follows exactly the rules of a real plan.
+fn select_nodes(
+    config: &ImpactConfig,
+    config_path: &str,
+    changed_paths: &[String],
+    mut reasons: BTreeSet<FullReason>,
+) -> (PlanMode, BTreeSet<FullReason>, Selections) {
+    let mut selections: Selections = BTreeMap::new();
     for (id, node) in &config.nodes {
         if node.always {
             selections
@@ -645,8 +709,8 @@ fn create_plan(
                 .insert(SelectionReason::Always);
         }
     }
-    for path in &changed_paths {
-        if path == &config_path {
+    for path in changed_paths {
+        if path == config_path {
             reasons.insert(FullReason::PolicyChanged);
         }
         let global = config
@@ -668,7 +732,7 @@ fn create_plan(
         }
         if !classified
             && !global
-            && path != &config_path
+            && path != config_path
             && !config
                 .ignored_inputs
                 .iter()
@@ -733,48 +797,7 @@ fn create_plan(
             }
         }
     }
-    let selected_ids = selections.keys().cloned().collect();
-    let batches = batches(&config, &selected_ids)?;
-    let selected = selections
-        .into_iter()
-        .map(|(id, reasons)| {
-            let node = &config.nodes[&id];
-            PlannedNode {
-                id: id.clone(),
-                command: node.command.clone(),
-                args: node.args.clone(),
-                working_directory: node.working_directory.clone(),
-                depends_on: node.depends_on.clone(),
-                reasons: reasons.into_iter().collect(),
-            }
-        })
-        .collect();
-    let skipped = config
-        .nodes
-        .keys()
-        .filter(|id| !selected_ids.contains(*id))
-        .map(|id| SkippedNode {
-            id: id.clone(),
-            reason: "No changed input, affected dependency, or selected dependent".to_owned(),
-        })
-        .collect();
-    let mut plan = ImpactPlan {
-        schema_version: SCHEMA_VERSION,
-        quality_version: env!("CARGO_PKG_VERSION").to_owned(),
-        plan_id: String::new(),
-        config_path,
-        config,
-        source,
-        full_requested: full,
-        mode,
-        changed_paths,
-        reasons: reasons.into_iter().collect(),
-        selected,
-        skipped,
-        batches,
-    };
-    plan.plan_id = plan_identity(root, &plan)?;
-    Ok(plan)
+    (mode, reasons, selections)
 }
 
 fn batches(config: &ImpactConfig, selected: &BTreeSet<String>) -> Result<Vec<Vec<String>>> {
@@ -863,9 +886,17 @@ fn discover(
 }
 
 pub(crate) fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<String>> {
-    let output = git(
-        root,
-        &[
+    changed_paths_with(isolated_command(root), base, head)
+}
+
+/// [`changed_paths`] through a prepared Git command, such as one that may not fetch.
+fn changed_paths_with(
+    mut git: std::process::Command,
+    base: &str,
+    head: &str,
+) -> Result<Vec<String>> {
+    let output = git
+        .args([
             "diff",
             "--relative",
             "--name-only",
@@ -877,8 +908,9 @@ pub(crate) fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<S
             head,
             "--",
             ".",
-        ],
-    )?;
+        ])
+        .output()
+        .context("could not run Git")?;
     ensure!(output.status.success(), "Git comparison failed");
     let mut paths = BTreeSet::new();
     for path in output
@@ -886,16 +918,21 @@ pub(crate) fn changed_paths(root: &Path, base: &str, head: &str) -> Result<Vec<S
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
     {
-        let path = String::from_utf8(path.to_vec()).context("Git returned a non-UTF-8 path")?;
-        // Git paths may contain literal glob characters; only their relative
-        // structure matters here, not the stricter configuration matcher syntax.
-        ensure!(
-            !path.starts_with('/') && path.split('/').all(|part| !matches!(part, "" | "." | "..")),
-            "Git returned an invalid relative path"
-        );
-        paths.insert(path);
+        paths.insert(git_relative_path(path)?);
     }
     Ok(paths.into_iter().collect())
+}
+
+/// One NUL-separated path from Git output, relative to the project root.
+fn git_relative_path(raw: &[u8]) -> Result<String> {
+    let path = String::from_utf8(raw.to_vec()).context("Git returned a non-UTF-8 path")?;
+    // Git paths may contain literal glob characters; only their relative
+    // structure matters here, not the stricter configuration matcher syntax.
+    ensure!(
+        !path.starts_with('/') && path.split('/').all(|part| !matches!(part, "" | "." | "..")),
+        "Git returned an invalid relative path"
+    );
+    Ok(path)
 }
 
 pub(crate) fn resolve_revision(root: &Path, revision: &str) -> Result<String> {
