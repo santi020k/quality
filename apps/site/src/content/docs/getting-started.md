@@ -10,7 +10,8 @@ These examples target Quality 5. Unpinned installs use the latest published
 release. Check [available releases](https://github.com/santi020k/quality/releases)
 before pinning a version, then run `quality --version` to verify the installation.
 If your project still uses 4.x, follow the [upgrade guide](/upgrading-to-quality-5/)
-before changing its pin.
+before changing its pin. To get ready for Quality 6, see
+[Prepare for Quality 6](/commands/#prepare-for-quality-6).
 
 Quality is one native binary for Apple Silicon and Intel macOS, ARM64 and
 x86-64 Linux with glibc, and x86-64 Windows. Install it with
@@ -95,8 +96,8 @@ Open a new PowerShell window and run `quality --version` to verify the installat
 
 ### With Cargo
 
-The `quality` crate on crates.io builds the same command. `quality-cli` is
-an alias that installs it too, so install only one of them:
+The `quality` crate on crates.io builds the command. The `quality-cli` alias
+is deprecated and still installs it. Install the `quality` crate:
 
 ```bash
 cargo install quality --locked
