@@ -11,9 +11,11 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 ### Minor Changes
 
+- Use `quality perf release` to measure a pre-push hook, CI and publication together. The report counts overlapping jobs once, shows queue times and identifies the longest jobs and their slowest steps. It reads the files you supply and can enforce a time budget on passing runs for one commit.
+
 - Give GitHub Actions readable names, flag unnamed steps during migration and show linked short commit IDs. Incremental CI can now verify the base in a planning step and keep run titles free of hashes.
 
-- Declare required build files with `outputs` in `quality-impact.json`. Quality runs these nodes whenever selected and fails them if a declared file is missing, even when the command exits successfully.
+- Declare required build files with `outputs` in `quality-impact.json`. Quality runs these nodes whenever selected and fails them if a declared file is missing, even when the command exits successfully. The incremental CI planner also validates output paths and rejects multiple producers for the same file.
 
 - The parallel hook helper can reuse a passing whole-tree check on the next verified push to the same branch when only declared independent files changed (`pushKey({lineage: true})`). `verifiedPushBranch(cwd, env, record)` returns the destination branch of that verified fast-forward update so captures can be shared across local branch names, but it is not proof of clean inputs by itself. With `explain: true`, `cachedCheck` states why each check ran live or was reused. `passTime` dates a fresh pass from older evidence, such as reused screenshots, so `maxAge` and lineage reuse never make old inputs look newer. An optional `onReuse` callback verifies each reused pass against current references before it counts. Only a status of 0 keeps the original pass time, and only then does lineage evidence move to the new commit. Pass `maxAge: null` to reuse verified evidence without expiry. Numeric windows keep their behavior, and records with a zero, future or out-of-range time are never reused. Failed `quality ci local` and hook runs now end with the stopping step, the number of later steps that did not run and a rerun for that step only. Runs of two or more steps also name the slowest step.
 
@@ -28,6 +30,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 - Show how to reproduce failed conditional CI jobs without requiring skipped lanes. Named parallel hooks now report failed checks together. Source checks can reuse a pass across edits to explicitly unrelated files.
 
 ### Patch Changes
+
+- The shared deployment planner now fetches historical files on demand for public repositories. It keeps the complete commit history for comparisons with the last deployment. Private repositories retain the full checkout.
 
 - `quality deploy audit` now allows validation on pull requests and publication on pushes in the same job when their step conditions are mutually exclusive. The audit still flags validation if any publisher could run with it.
 
