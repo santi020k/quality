@@ -1612,7 +1612,6 @@ fn v6_prebuilt_runs_reject_tracked_edits_before_publishing() {
                 "docs",
             ],
         )
-        .env("QUALITY_PREVIEW_V6", "1")
         .env("FAKE", &fake)
         .output()
         .unwrap()

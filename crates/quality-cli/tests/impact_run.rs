@@ -317,7 +317,6 @@ fn impact_cache_rechecks_inputs_generated_by_prerequisites() {
 fn v6_full_run(root: &Path) -> Output {
     isolated_command(env!("CARGO_BIN_EXE_quality"))
         .env("QUALITY_AGENT", "0")
-        .env("QUALITY_PREVIEW_V6", "1")
         .env_remove("GITHUB_ACTIONS")
         .env_remove("QUALITY_CACHE_DIR")
         .env_remove("QUALITY_CACHE_SALT")
