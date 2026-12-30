@@ -25,7 +25,7 @@
         "properties": { "file": { "type": "string" }, "message": { "type": "string" } }
       }
     },
-    "target_major": { "type": "integer", "minimum": 5 },
+    "target_major": { "const": 6 },
     "ready": {
       "description": "True when no finding has status action.",
       "type": "boolean"

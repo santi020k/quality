@@ -291,14 +291,13 @@ fn ci_history_shows_and_compares_metadata_only_runs() {
     let id = entries["runs"][0]["id"].as_str().unwrap();
     let retained: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join(format!("{id}.json"))).unwrap()).unwrap();
-    if !crate::support::quality_6() {
-        let previous = entries["runs"][1]["id"].as_str().unwrap();
-        let legacy: serde_json::Value =
-            serde_json::from_slice(&fs::read(directory.join(format!("{previous}.json"))).unwrap())
-                .unwrap();
-        assert_eq!(legacy["schema_version"], 1);
-        assert!(legacy.get("ok").is_none());
-    }
+    // Every new run is written in report schema 2; Quality 6 never writes schema 1.
+    let previous = entries["runs"][1]["id"].as_str().unwrap();
+    let previous: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join(format!("{previous}.json"))).unwrap())
+            .unwrap();
+    assert_eq!(previous["schema_version"], 2);
+    assert_eq!(previous["ok"], true);
     assert_eq!(retained["schema_version"], 2);
     assert_eq!(retained["ok"], true);
     assert!(!retained.to_string().contains("private command output"));
@@ -326,6 +325,24 @@ fn ci_history_shows_and_compares_metadata_only_runs() {
     assert_matches_published_schema(
         &comparison,
         include_str!("../../../../apps/site/public/quality-local-ci-comparison.schema.json"),
+    );
+
+    // A run that Quality 5 retained in report schema 1 is still read and shown as schema 2,
+    // and the file on disk is left as it was.
+    let legacy = r#"{"schema_version":1,"hook":"pre-push","started_at_unix_ms":1,"duration_ms":4,"status":"passed","steps":[]}"#;
+    fs::write(directory.join("run-1.json"), legacy).unwrap();
+    let shown = quality(temp.path(), &["ci", "show", "run-1", "--format", "json"]);
+    assert!(
+        shown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["ok"], true);
+    assert_eq!(
+        fs::read_to_string(directory.join("run-1.json")).unwrap(),
+        legacy
     );
 }
 

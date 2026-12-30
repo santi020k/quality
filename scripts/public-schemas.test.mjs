@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import Ajv2020 from "ajv/dist/2020.js";
+import { parse } from "yaml";
 
 const repository = fileURLToPath(new URL("../", import.meta.url));
 const names = {
@@ -160,7 +161,7 @@ const migrate = {
   ok: false,
   dry_run: true,
   written: [],
-  target_major: 5,
+  target_major: 6,
   ready: false,
   findings: [
     { area: "pin", status: "ready", message: "Pinned." },
@@ -203,6 +204,7 @@ test("new public schemas accept complete fixtures and enforce the outcome contra
   contract("flaky", flaky);
   contract("deployHistory", deployHistory);
   contract("migrate", migrate);
+  invalid("migrate", { ...migrate, target_major: 5 }, "wrong migration target");
   contract("taskPresets", taskPresets);
   valid("taskPresets", { ...taskPresets, applied: [suggestion], skipped: [] });
   contract("checkPlan", checkPlan);
@@ -343,15 +345,29 @@ test("CLI JSON reports conform to their public schemas", () => {
     conforms("report", "check");
     conforms("checkPlan", "check", "--dry-run");
     conforms("taskPresets", "tasks", "presets");
-    writeFileSync(join(root, "quality.yml"), "version: 1\ncustom:\n  example:\n    command: ./lint\n");
+    const config = join(root, "quality.yml");
+    const legacy = "version: 1\nextends: santi020k@1 # shared\ncustom:\n  example:\n    command: ./lint\n";
+    writeFileSync(config, legacy);
     const migration = conforms("migrate", "migrate");
     assert.equal(migration.dry_run, true);
     assert.equal(migration.target_major, 6);
     assert.equal(migration.ok, false);
     assert.ok(migration.findings.some(({ area, status }) => area === "custom" && status === "action"));
     assert.ok(!migration.findings.some(({ area }) => area === "severity"));
-    writeFileSync(join(root, "quality.yml"), "version: 1\n");
+    assert.equal(readFileSync(config, "utf8"), legacy);
     writeFileSync(join(root, "package.json"), "{}");
+    const converted = conforms("migrate", "migrate", "--write");
+    assert.equal(converted.ok, true);
+    assert.equal(converted.written.length, 2);
+    const yaml = readFileSync(config, "utf8");
+    assert.deepEqual(parse(yaml), {
+      version: 1,
+      extends: "@santi020k/way@1",
+      tasks: { example: { command: "./lint", file_mode: "append" } },
+    });
+    assert.match(yaml, /# shared/u);
+    assert.deepEqual(conforms("migrate", "migrate", "--write").written, []);
+    assert.equal(readFileSync(config, "utf8"), yaml);
     assert.equal(conforms("migrate", "migrate").ok, true);
     const history = [
       { revision: commit, environment: "linux", suite: "unit", test: "parses", attempt: "1", status: "failed" },

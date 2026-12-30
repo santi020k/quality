@@ -1136,27 +1136,40 @@ fn migrate_recovers_a_legacy_config_before_normal_validation() {
         "{reason}"
     );
 
-    let removed = command(root.path(), &["migrate", "--write"])
-        .output()
-        .unwrap();
-    assert_eq!(removed.status.code(), Some(2), "{removed:?}");
-    assert!(error(&removed).contains("quality migrate"));
-    assert_eq!(fs::read_to_string(&file).unwrap(), source);
-    if env!("CARGO_PKG_VERSION_MAJOR") != "5" {
-        return;
+    // A pin must not hand this removed command to an older binary that can still write.
+    let pin = root.path().join(".quality-version");
+    fs::write(&pin, "5.3.0\n").unwrap();
+    for args in [&["migrate"][..], &["migrate", "--write"]] {
+        let removed = command(root.path(), args).output().unwrap();
+        assert_eq!(removed.status.code(), Some(2), "{removed:?}");
+        let reason = error(&removed);
+        assert!(reason.contains("removed in Quality 6"), "{reason}");
+        assert!(reason.contains("quality migrate --write"), "{reason}");
+        assert!(!reason.contains("deprecated"), "{reason}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
     }
-    let preview = command(root.path(), &["migrate"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&preview.stderr).contains("deprecated"));
-    assert!(preview.status.success(), "{preview:?}");
-    assert!(String::from_utf8_lossy(&preview.stdout).contains("docs"));
-    assert_eq!(fs::read_to_string(&file).unwrap(), source);
-    let apply = || {
-        command(root.path(), &["migrate", "--write"])
+
+    // `quality migrate` previews and then converts the same markers.
+    let migrate = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
+            .arg("--root")
+            .arg(root.path())
+            .arg("migrate")
+            .args(args)
             .output()
             .unwrap()
     };
-    let first = apply();
-    assert!(first.status.success(), "{first:?}");
+    let preview = migrate(&["--format", "json"]);
+    let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(report["dry_run"], true, "{report}");
+    assert_eq!(report["target_major"], 6, "{report}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    let first = migrate(&["--write", "--format", "json"]);
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first.status.code(), Some(1), "{report}");
+    assert_eq!(fs::read_to_string(&pin).unwrap(), "5.3.0\n");
+    assert_eq!(report["written"].as_array().unwrap().len(), 1, "{report}");
     let migrated = fs::read_to_string(&file).unwrap();
     assert!(migrated.contains("# Preserve the workspace build and upload order."));
     let mut expected: Value = yaml_serde::from_str(source).unwrap();
@@ -1165,7 +1178,10 @@ fn migrate_recovers_a_legacy_config_before_normal_validation() {
     docs["revision_file"] = "apps/docs/dist/release.json".into();
     docs["revision_before_step"] = 2.into();
     assert_eq!(yaml_serde::from_str::<Value>(&migrated).unwrap(), expected);
-    assert!(apply().status.success());
+    // A second write has nothing left to convert.
+    let again = migrate(&["--write", "--format", "json"]);
+    let report: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert!(report["written"].as_array().unwrap().is_empty(), "{report}");
     assert_eq!(fs::read_to_string(file).unwrap(), migrated);
 }
 

@@ -11,16 +11,16 @@ const MARKER: &str = "# Managed by quality. Do not edit.";
 pub const HOOK_VARIABLE: &str = "QUALITY_HOOK";
 
 /// Whether Git runs `quality hooks run <event>` through a managed launcher. A launcher
-/// sets [`HOOK_VARIABLE`] to its event. Only 5.x accepts Git's general
-/// `GIT_EXEC_PATH` marker for launchers installed by Quality 4.1 or earlier.
+/// sets [`HOOK_VARIABLE`] to its event. Git's general `GIT_EXEC_PATH` marker is not enough:
+/// a launcher installed by Quality 4.1 or earlier only sets that one, so it gets guidance.
 pub fn launched_by_git(event: &str) -> bool {
     match std::env::var_os(HOOK_VARIABLE) {
         Some(launched) => launched == event,
         None if std::env::var_os("GIT_EXEC_PATH").is_some() => {
             eprintln!(
-                "quality: relying on GIT_EXEC_PATH is deprecated. Run `quality hooks install` to update managed launchers or set QUALITY_HOOK={event} in your launcher."
+                "quality: this hook launcher does not set {HOOK_VARIABLE}, which Quality 6 requires. Run `quality hooks install` to update managed launchers or set {HOOK_VARIABLE}={event} in your launcher."
             );
-            !crate::v6()
+            false
         }
         None => false,
     }

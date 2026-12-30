@@ -150,10 +150,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         fs::write(
             directory.path().join("package.json"),
-            r#"{"devDependencies": {"@santi020k/quality": "^5.4.0"}}"#,
+            r#"{"devDependencies": {"@santi020k/quality": "^5.3.0"}}"#,
         )
         .unwrap();
-        assert_eq!(audit(directory.path(), "5.4.0", 5)[0].status, Status::Ready);
+        assert_eq!(audit(directory.path(), "5.3.0", 5)[0].status, Status::Ready);
         let findings = audit(directory.path(), "6.0.0", 6);
         assert_eq!(findings[0].status, Status::Action);
         assert!(findings[0].message.contains("older than Quality 6"));

@@ -48,10 +48,10 @@ pub(crate) fn reference(local: &Value) -> Result<Option<String>> {
 
 /// quality.yml with its preset merged underneath, and the preset, when it names one.
 pub(crate) fn resolve(root: &Path, local: Value) -> Result<(Value, Option<Inherited>)> {
-    resolve_with(root, local, Legacy::runtime())
+    resolve_with(root, local, Legacy::Reject)
 }
 
-/// [`resolve`] with an explicit policy for the deprecated Way aliases.
+/// [`resolve`] with an explicit policy for the removed Way aliases.
 pub(crate) fn resolve_with(
     root: &Path,
     mut local: Value,
@@ -78,16 +78,9 @@ pub(crate) fn is_bundled(reference: &str) -> bool {
     matches!(reference, "@santi020k/way" | CANONICAL_WAY) || is_legacy_alias(reference)
 }
 
-/// Whether `reference` is a deprecated alias of the bundled Way v1 policy.
+/// Whether `reference` is a removed alias of the bundled Way v1 policy.
 pub(crate) fn is_legacy_alias(reference: &str) -> bool {
     LEGACY_WAY_ALIASES.contains(&reference)
-}
-
-/// The deprecation warning for a Way alias, shown by Quality 5.
-pub(crate) fn alias_warning(reference: &str) -> String {
-    format!(
-        "`extends: {reference}` is deprecated and Quality 6 rejects it. Write `extends: \"{CANONICAL_WAY}\"` for the same bundled Way v1 policy, or run `quality migrate --write`."
-    )
 }
 
 /// The error for a Way alias under Quality 6. It names the replacement and never falls back to
@@ -143,21 +136,16 @@ pub(crate) fn same_preset(left: &str, right: &str) -> Result<bool> {
     Ok(matches!((package(left)?, package(right)?), (Some(a), Some(b)) if a == b))
 }
 
-/// Reads and checks the preset that `reference` names. Quality 5 warns about a deprecated Way
-/// alias and Quality 6 rejects it.
+/// Reads and checks the preset that `reference` names. A removed Way alias is rejected.
 pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
-    load_with(root, reference, Legacy::runtime())
+    load_with(root, reference, Legacy::Reject)
 }
 
-/// [`load`] with an explicit policy for the deprecated Way aliases. `quality migrate` reads
-/// them with [`Legacy::Accept`], so it can convert them on any release.
+/// [`load`] with an explicit policy for the removed Way aliases. `quality migrate` and reads of
+/// historical revisions use [`Legacy::Accept`], so old input can still be converted.
 pub(crate) fn load_with(root: &Path, reference: &str, legacy: Legacy) -> Result<Inherited> {
-    if is_legacy_alias(reference) {
-        match legacy {
-            Legacy::Accept => {}
-            Legacy::Warn => crate::config::warn_deprecated(&alias_warning(reference)),
-            Legacy::Reject => return Err(alias_error(reference)),
-        }
+    if is_legacy_alias(reference) && legacy == Legacy::Reject {
+        return Err(alias_error(reference));
     }
     let installed = package(reference)?;
     let (source, cached, text) = match reference {
@@ -218,7 +206,7 @@ pub(crate) fn load_with(root: &Path, reference: &str, legacy: Legacy) -> Result<
     );
     ensure!(
         !mapping.contains_key("custom"),
-        "{shown} uses the deprecated `custom` section; a preset defines `tasks` instead"
+        "{shown} uses the removed `custom` section. Define preset checks under `tasks`."
     );
     ensure!(
         installed.is_none() || !mapping.contains_key("deploy"),
@@ -535,17 +523,17 @@ mod tests {
         );
         for alias in LEGACY_WAY_ALIASES {
             assert!(is_bundled(alias) && is_legacy_alias(alias), "{alias}");
-            for legacy in [Legacy::Accept, Legacy::Warn] {
-                let inherited = load_with(root, alias, legacy).unwrap();
-                assert_eq!(inherited.base, bundled, "{alias}");
-                assert!(inherited.source.is_none(), "{alias}");
+            let inherited = load_with(root, alias, Legacy::Accept).unwrap();
+            assert_eq!(inherited.base, bundled, "{alias}");
+            assert!(inherited.source.is_none(), "{alias}");
+            for error in [
+                load_with(root, alias, Legacy::Reject).unwrap_err(),
+                load(root, alias).unwrap_err(),
+            ] {
+                let error = error.to_string();
+                assert!(error.contains(CANONICAL_WAY), "{error}");
+                assert!(error.contains("quality migrate --write"), "{error}");
             }
-            let error = load_with(root, alias, Legacy::Reject)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains(CANONICAL_WAY), "{error}");
-            assert!(error.contains("quality migrate --write"), "{error}");
-            assert!(alias_warning(alias).contains("Quality 6 rejects it"));
         }
         for name in ["@santi020k/way", CANONICAL_WAY] {
             assert!(is_bundled(name) && !is_legacy_alias(name));

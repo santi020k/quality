@@ -195,7 +195,6 @@ fn plan_tasks(
     let initial = if !package_scripts_only && named && steps.len() > 1 && !config.tasks.is_empty() {
         plan_steps(
             project,
-            config,
             scripts,
             &manager,
             steps.iter().cloned().map(|step| vec![step]),
@@ -234,7 +233,7 @@ fn plan_tasks(
             "`{consumer}` depends on `{replaced}`; importing would replace that prerequisite. Update the dependency before importing `{script}`."
         );
     }
-    let tasks = plan_steps(project, config, scripts, &manager, stages, options)?;
+    let tasks = plan_steps(project, scripts, &manager, stages, options)?;
     let inlined = inlined_tasks(config, &initial, &tasks)?;
     Ok(ImportPlan {
         script,
@@ -248,7 +247,6 @@ fn plan_tasks(
 
 fn plan_steps(
     project: &Project,
-    config: &Config,
     scripts: &Scripts,
     manager: &str,
     stages: impl IntoIterator<Item = Stage>,
@@ -257,7 +255,6 @@ fn plan_steps(
     let mut reserved: BTreeSet<String> = crate::tools::catalog()
         .into_iter()
         .map(|tool| tool.id.to_owned())
-        .chain(config.migrated_custom.iter().cloned())
         .collect();
 
     let mut tasks: Vec<PlannedTask> = Vec::new();
@@ -563,13 +560,8 @@ pub fn apply(root: &Path, mut config: Config, plan: &ImportPlan, force: bool) ->
     let existing = fs::read_to_string(&path).unwrap_or_default();
     let expected = serde_json::to_value(&config)?;
     let edited = edit_tasks_block(&existing, &removed, &plan.tasks).filter(|text| {
-        // Compare effective configurations: `config` includes what `extends` gives, and the
-        // tasks that a Quality 5 `custom` section still in the file loads as.
+        // Compare effective configurations: `config` includes what `extends` gives.
         Config::parse_effective(text, root)
-            .and_then(|mut parsed| {
-                parsed.absorb_legacy_custom()?;
-                Ok(parsed)
-            })
             .ok()
             .and_then(|parsed| serde_json::to_value(parsed).ok())
             .is_some_and(|parsed| parsed == expected)

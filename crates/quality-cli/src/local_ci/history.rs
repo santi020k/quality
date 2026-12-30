@@ -80,13 +80,10 @@ pub fn retain_report(
             step.command = command_display(configured, &[]);
         }
     }
-    // Quality 5 keeps private files readable by Quality 4 across branch switches.
-    // Quality 6 stores the same sanitized outcome as latest.json.
-    if !crate::v6() {
-        retained.schema_version = LEGACY_REPORT_SCHEMA_VERSION;
-    }
-    let run_path = write_history_report(&directory, &retained)?;
+    // Each run stores the same sanitized outcome as latest.json. Runs retained by Quality 4
+    // and 5 in report schema 1 are still read below.
     retained.schema_version = REPORT_SCHEMA_VERSION;
+    let run_path = write_history_report(&directory, &retained)?;
     write_report(&retained, &directory.join("latest.json"))?;
     prune_history(&directory)?;
     Ok(Some(run_path))
@@ -392,11 +389,7 @@ fn read_history_in(directory: &Path, hook: Option<&str>) -> Result<Vec<StoredRun
 }
 
 fn write_history_report(directory: &Path, report: &LocalCiReport) -> Result<PathBuf> {
-    let serialized = if report.schema_version == LEGACY_REPORT_SCHEMA_VERSION {
-        serde_json::to_vec_pretty(report)?
-    } else {
-        serde_json::to_vec_pretty(&report.outcome())?
-    };
+    let serialized = serde_json::to_vec_pretty(&report.outcome())?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory).with_context(|| {
         format!(
             "could not create temporary history in {}",
@@ -1147,6 +1140,12 @@ mod tests {
                 .unwrap()
                 .contains(r#""schema_version":1"#)
         );
+        // New runs are only written in the current report schema.
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(temporary.path().join("run-2.json")).unwrap())
+                .unwrap();
+        assert_eq!(written["schema_version"], REPORT_SCHEMA_VERSION);
+        assert_eq!(written["ok"], true);
         fs::write(temporary.path().join("run-3.json"), unsupported).unwrap();
         assert!(read_history_in(temporary.path(), None).is_err());
     }

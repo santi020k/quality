@@ -1132,15 +1132,18 @@ fn a_hook_that_quality_yml_does_not_configure_is_skipped_with_a_note() {
         "{stderr}"
     );
 
-    // A launcher from Quality 4.1 or another hook manager runs under Git alone.
+    // A launcher from Quality 4.1 or another hook manager runs under Git alone. It is no
+    // longer treated as a managed launcher, and the guidance names the fix.
     let output = hook(
         "pre-commit",
         &[("GIT_EXEC_PATH", "/usr/libexec/git-core")],
         &[],
     );
-    let v6 = crate::support::quality_6();
-    assert_eq!(output.status.success(), !v6, "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("quality hooks install"));
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("quality hooks install"), "{stderr}");
+    assert!(stderr.contains("QUALITY_HOOK=pre-commit"), "{stderr}");
+    assert!(!stderr.contains("deprecated"), "{stderr}");
 
     let old = hook("pre-commit", &[("GIT_EXEC_PATH", "/git")], &[]);
     assert_eq!(old.status.code(), Some(2), "{old:?}");

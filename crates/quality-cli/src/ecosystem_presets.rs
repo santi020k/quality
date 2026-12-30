@@ -524,35 +524,17 @@ pub(crate) fn report(root: &Path) -> Result<PresetReport> {
     Ok(report_config(&Config::load_or_default(root)?))
 }
 
-/// One line for each suggestion, for `quality doctor`, after the upgrade steps for a
-/// Quality 4 `custom` section and a deprecated Way alias in `extends`.
+/// One line for each suggestion, for `quality doctor`. A `custom` section or a removed Way alias
+/// never gets here: loading refuses it with guidance to run `quality migrate`.
 pub(crate) fn doctor_hints(config: &Config) -> Vec<String> {
-    let legacy = (!config.migrated_custom.is_empty()).then(|| {
-        format!(
-            "`custom` is deprecated and will be removed in Quality 6. Run `quality migrate --write` to move {} entries from `custom` into `tasks` with `file_mode`.",
-            config.migrated_custom.len()
-        )
-    });
-    let alias = config
-        .inherited
-        .as_ref()
-        .map(|inherited| inherited.reference.as_str())
-        .filter(|reference| crate::extends::is_legacy_alias(reference))
-        .map(|reference| {
-            format!(
-                "`extends: {reference}` is deprecated and will be removed in Quality 6. Run `quality migrate --write` to write `extends: \"{}\"`, the same bundled Way v1 policy.",
-                crate::extends::CANONICAL_WAY
-            )
-        });
-    legacy
-        .into_iter()
-        .chain(alias)
-        .chain(suggestions(config).iter().map(|suggestion| {
+    suggestions(config)
+        .iter()
+        .map(|suggestion| {
             format!(
                 "Review {} for `uses: {}` with `quality tasks presets`.",
                 suggestion.location, suggestion.preset
             )
-        }))
+        })
         .collect()
 }
 
@@ -1011,24 +993,15 @@ mod tests {
     }
 
     #[test]
-    fn doctor_names_the_canonical_way_pin_for_a_deprecated_alias() {
-        let load = |text: &str| {
-            Config::from_text_with(
-                text,
-                Path::new("quality.yml"),
-                crate::config::Legacy::Accept,
-            )
-            .unwrap()
-        };
-        let hints = doctor_hints(&load("version: 1\nextends: santi020k@1\n"));
+    fn doctor_has_no_alias_hint_because_loading_refuses_removed_aliases() {
+        let path = Path::new("quality.yml");
+        let error = Config::from_text("version: 1\nextends: santi020k@1\n", path).unwrap_err();
         assert!(
-            hints
-                .iter()
-                .any(|hint| hint.contains("`extends: santi020k@1`")
-                    && hint.contains("\"@santi020k/way@1\"")),
-            "{hints:?}"
+            format!("{error:#}").contains("quality migrate --write"),
+            "{error:#}"
         );
-        let hints = doctor_hints(&load("version: 1\nextends: '@santi020k/way@1'\n"));
+        let config = Config::from_text("version: 1\nextends: '@santi020k/way@1'\n", path).unwrap();
+        let hints = doctor_hints(&config);
         assert!(
             !hints.iter().any(|hint| hint.contains("extends")),
             "{hints:?}"

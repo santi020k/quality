@@ -18,40 +18,23 @@ fn node_available() -> bool {
 }
 
 #[test]
-fn severity_review_does_not_block_an_empty_repository() {
-    let directory = tempfile::tempdir().unwrap();
-    let findings = audit(directory.path(), 5);
-    let severity = area(&findings, "severity");
-    assert_eq!(severity.len(), 1);
-    assert_eq!(severity[0].status, Status::Review);
-    assert!(severity[0].message.contains("warnings"));
-    assert!(severity[0].message.contains("exits with 0"));
-    let fix = severity[0].fix.as_deref().unwrap();
-    assert!(fix.contains("--fail-level error"));
-    assert!(fix.contains("--strict"));
-    assert!(render(&findings, None, 5).contains("Nothing blocks the upgrade"));
-}
-
-#[test]
 fn quality_6_targets_6_without_the_quality_5_severity_review() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let findings = audit(root, 6);
+    let findings = audit(root);
     assert!(area(&findings, "severity").is_empty(), "{findings:?}");
-    let text = render(&findings, None, 6);
+    let text = render(&findings, None);
     assert!(text.starts_with("Quality 6 migration audit"), "{text}");
     assert!(text.contains("Ready for Quality 6"), "{text}");
-    assert!(target_version(6).starts_with("6."));
-    assert_eq!(target_major(true), 6);
-    assert_eq!(target_major(false), 5);
+    assert!(TARGET_VERSION.starts_with("6."));
+    assert_eq!(TARGET_MAJOR, 6);
 
-    write(root, ".quality-version", "5.4.0\n");
-    assert_eq!(pin(root, 5).status, Status::Ready);
-    let finding = pin(root, 6);
+    write(root, ".quality-version", "5.3.0\n");
+    let finding = pin(root);
     assert_eq!(finding.status, Status::Action);
     assert!(finding.fix.as_deref().unwrap().contains("Quality 6"));
     write(root, ".quality-version", "6.0.0\n");
-    assert_eq!(pin(root, 6).status, Status::Ready);
+    assert_eq!(pin(root).status, Status::Ready);
 }
 
 const LEGACY_CUSTOM: &str = "\
@@ -70,12 +53,13 @@ fn previews_custom_adapters_and_moves_them_on_write() {
     let root = directory.path();
     write(root, "quality.yml", LEGACY_CUSTOM);
 
-    let findings = configuration(root, 5);
+    let findings = configuration(root);
     let custom = area(&findings, "custom");
     assert_eq!(custom.len(), 1, "{findings:?}");
-    assert_eq!(custom[0].status, Status::Review);
+    // Quality 6 refuses the section, so its preview blocks the upgrade.
+    assert_eq!(custom[0].status, Status::Action);
     assert!(custom[0].message.contains("acme-lint"));
-    assert!(custom[0].message.contains("removed in Quality 6"));
+    assert!(custom[0].message.contains("Quality 6 removed `custom`"));
     assert!(
         custom[0]
             .fix
@@ -84,12 +68,8 @@ fn previews_custom_adapters_and_moves_them_on_write() {
             .contains("quality migrate --write")
     );
     assert_eq!(area(&findings, "config")[0].status, Status::Ready);
-    // Quality 6 refuses the same section, so its preview blocks the upgrade.
-    let blocking = configuration(root, 6);
-    assert_eq!(area(&blocking, "custom")[0].status, Status::Action);
-    assert!(!run_for(root, AdoptionFormat::Json, false, 6).unwrap());
-
-    assert!(run_for(root, AdoptionFormat::Json, false, 5).unwrap());
+    // A preview fails and writes nothing.
+    assert!(!run(root, AdoptionFormat::Json, false).unwrap());
     assert_eq!(
         fs::read_to_string(root.join("quality.yml")).unwrap(),
         LEGACY_CUSTOM
@@ -104,13 +84,12 @@ fn previews_custom_adapters_and_moves_them_on_write() {
         migrated,
         "version: 1\n# Company analyzers\ntasks:\n  acme-lint:\n    file_mode: append\n    command: ./acme-lint\n    extensions: [acme]\n    args: [scan]\n"
     );
-    assert!(area(&configuration(root, 5), "custom").is_empty());
-    assert!(area(&configuration(root, 6), "custom").is_empty());
-    assert!(render(&audit(root, 5), Some(&applied), 5).contains("Updated quality.yml"));
+    assert!(area(&configuration(root), "custom").is_empty());
+    assert!(render(&audit(root), Some(&applied)).contains("Updated quality.yml"));
     // A converted file has nothing left to write.
     let again = apply(root).unwrap();
     assert!(again.written.is_empty() && again.refused.is_none());
-    assert!(run_for(root, AdoptionFormat::Json, true, 5).unwrap());
+    assert!(run(root, AdoptionFormat::Json, true).unwrap());
     assert_eq!(
         fs::read_to_string(root.join("quality.yml")).unwrap(),
         migrated
@@ -123,12 +102,12 @@ fn leaves_unsafe_custom_layouts_and_invalid_files_alone() {
     let root = directory.path();
     let flow = "version: 1\ncustom:\n  acme-lint: {command: ./acme-lint, check_args: [scan]}\n";
     write(root, "quality.yml", flow);
-    let custom = area(&configuration(root, 5), "custom")
+    let custom = area(&configuration(root), "custom")
         .into_iter()
         .map(|finding| (finding.status, finding.fix.clone()))
         .collect::<Vec<_>>();
     assert_eq!(custom.len(), 1);
-    assert_eq!(custom[0].0, Status::Review);
+    assert_eq!(custom[0].0, Status::Action);
     assert!(
         custom[0]
             .1
@@ -138,10 +117,6 @@ fn leaves_unsafe_custom_layouts_and_invalid_files_alone() {
     );
     assert!(apply(root).unwrap().written.is_empty());
     assert_eq!(fs::read_to_string(root.join("quality.yml")).unwrap(), flow);
-    assert_eq!(
-        area(&configuration(root, 6), "custom")[0].status,
-        Status::Action
-    );
 
     let shadowing = "version: 1\ncustom:\n  swiftlint:\n    command: custom-lint\n";
     write(root, "quality.yml", shadowing);
@@ -150,7 +125,7 @@ fn leaves_unsafe_custom_layouts_and_invalid_files_alone() {
         fs::read_to_string(root.join("quality.yml")).unwrap(),
         shadowing
     );
-    let findings = configuration(root, 5);
+    let findings = configuration(root);
     assert_eq!(area(&findings, "config")[0].status, Status::Action);
     // The section is still named, because Quality 6 refuses it either way.
     let custom = area(&findings, "custom");
@@ -177,21 +152,19 @@ fn previews_way_aliases_and_replaces_them_on_write() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "quality.yml", LEGACY_WAY);
-    for (major, status) in [(5, Status::Review), (6, Status::Action)] {
-        let findings = configuration(root, major);
-        let way = area(&findings, "extends");
-        assert_eq!(way.len(), 1, "{findings:?}");
-        assert_eq!(way[0].status, status);
-        assert!(way[0].message.contains("`extends: santi020k@1`"));
-        assert!(
-            way[0]
-                .fix
-                .as_deref()
-                .unwrap()
-                .contains("\"@santi020k/way@1\"")
-        );
-        assert_eq!(area(&findings, "config")[0].status, Status::Ready);
-    }
+    let findings = configuration(root);
+    let way = area(&findings, "extends");
+    assert_eq!(way.len(), 1, "{findings:?}");
+    assert_eq!(way[0].status, Status::Action);
+    assert!(way[0].message.contains("`extends: santi020k@1`"));
+    assert!(
+        way[0]
+            .fix
+            .as_deref()
+            .unwrap()
+            .contains("\"@santi020k/way@1\"")
+    );
+    assert_eq!(area(&findings, "config")[0].status, Status::Ready);
     assert_eq!(
         fs::read_to_string(root.join("quality.yml")).unwrap(),
         LEGACY_WAY
@@ -211,7 +184,7 @@ fn previews_way_aliases_and_replaces_them_on_write() {
     let after = Config::from_text_with(&migrated, &path, Legacy::Reject).unwrap();
     let before = Config::from_text_with(LEGACY_WAY, &path, Legacy::Accept).unwrap();
     assert_eq!(after.tasks, before.tasks);
-    assert!(area(&configuration(root, 6), "extends").is_empty());
+    assert!(area(&configuration(root), "extends").is_empty());
     assert!(apply(root).unwrap().written.is_empty());
 }
 
@@ -242,7 +215,7 @@ deploy:
         revision_url: https://example.com/release.json
 "#;
     write(root, "quality.yml", legacy);
-    let findings = configuration(root, 6);
+    let findings = configuration(root);
     for name in ["custom", "extends", "deploy"] {
         assert_eq!(area(&findings, name)[0].status, Status::Action, "{name}");
     }
@@ -277,7 +250,7 @@ deploy:
     let config = Config::from_text_with(&migrated, &path, Legacy::Reject).unwrap();
     assert_eq!(config.tasks["acme-lint"].args, ["scan"]);
     assert!(config.tasks.contains_key("pawl"));
-    let findings = configuration(root, 6);
+    let findings = configuration(root);
     for name in ["custom", "extends"] {
         assert!(area(&findings, name).is_empty(), "{name}: {findings:?}");
     }
@@ -307,14 +280,14 @@ fn refuses_mixed_migrations_that_leave_a_manual_step() {
         assert!(reason.contains(manual), "{reason}");
         assert!(reason.contains("partially migrated"), "{reason}");
         assert_eq!(fs::read_to_string(root.join("quality.yml")).unwrap(), text);
-        assert!(render(&audit(root, 5), Some(&applied), 5).contains("No changes written"));
-        // A refused write fails, even when Quality 5 only asks for review.
-        assert!(!run_for(root, AdoptionFormat::Json, true, 5).unwrap());
+        assert!(render(&audit(root), Some(&applied)).contains("No changes written"));
+        // A refused write fails and leaves the file as it was.
+        assert!(!run(root, AdoptionFormat::Json, true).unwrap());
         assert_eq!(fs::read_to_string(root.join("quality.yml")).unwrap(), text);
     }
-    let findings = configuration(root, 5);
+    let findings = configuration(root);
     let alias = area(&findings, "extends");
-    assert_eq!(alias[0].status, Status::Review);
+    assert_eq!(alias[0].status, Status::Action);
     assert!(
         alias[0]
             .message
@@ -351,14 +324,14 @@ fn quality_6_converts_legacy_input_even_on_a_quality_5_pin() {
     write(root, ".quality-version", "5.3.0\n");
     write(root, "quality.yml", LEGACY_CUSTOM);
     // The pin still blocks Quality 6, but the conversion does not depend on it.
-    assert!(!run_for(root, AdoptionFormat::Json, true, 6).unwrap());
+    assert!(!run(root, AdoptionFormat::Json, true).unwrap());
     let migrated = fs::read_to_string(root.join("quality.yml")).unwrap();
     assert!(
         migrated.contains("tasks:\n  acme-lint:\n    file_mode: append"),
         "{migrated}"
     );
-    assert_eq!(pin(root, 6).status, Status::Action);
-    assert!(area(&configuration(root, 6), "custom").is_empty());
+    assert_eq!(pin(root).status, Status::Action);
+    assert!(area(&configuration(root), "custom").is_empty());
 }
 
 #[test]
@@ -366,7 +339,7 @@ fn reports_invalid_and_old_pins_before_enforcement() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, ".quality-version", "05.0.0-rc.01\n");
-    let finding = pin(root, 5);
+    let finding = pin(root);
     assert_eq!(finding.status, Status::Action);
     assert!(
         finding.message.contains("Write `5.0.0-rc.1` instead"),
@@ -375,13 +348,13 @@ fn reports_invalid_and_old_pins_before_enforcement() {
     );
 
     write(root, ".quality-version", "4.2.0\n");
-    let finding = pin(root, 5);
+    let finding = pin(root);
     assert_eq!(finding.status, Status::Action);
     assert!(finding.message.contains("4.2.0"));
     assert!(finding.fix.unwrap().contains("> .quality-version"));
 
-    write(root, ".quality-version", "5.0.0\n");
-    assert_eq!(pin(root, 5).status, Status::Ready);
+    write(root, ".quality-version", "6.0.0\n");
+    assert_eq!(pin(root).status, Status::Ready);
 }
 
 #[test]
@@ -403,7 +376,7 @@ deploy:
         revision_url: https://example.com/release.json
 "#;
     write(root, "quality.yml", legacy);
-    let findings = configuration(root, 5);
+    let findings = configuration(root);
     let deploy = area(&findings, "deploy");
     assert_eq!(deploy.len(), 1);
     assert_eq!(deploy[0].status, Status::Action);
@@ -429,7 +402,7 @@ deploy:
     );
     assert!(!migrated.contains("printf"), "{migrated}");
     assert_eq!(
-        area(&configuration(root, 6), "deploy")[0].status,
+        area(&configuration(root), "deploy")[0].status,
         Status::Ready
     );
     assert!(apply(root).unwrap().written.is_empty());
@@ -440,7 +413,7 @@ deploy:
         "quality.yml",
         "version: 1\ndeploy:\n  targets:\n    api:\n      package: api\n      check: {revision_url: https://example.org/current}\n",
     );
-    let findings = configuration(root, 5);
+    let findings = configuration(root);
     assert_eq!(area(&findings, "config")[0].status, Status::Review);
     let deploy = area(&findings, "deploy");
     assert_eq!(deploy[0].status, Status::Action);
@@ -451,7 +424,7 @@ deploy:
     );
 
     write(root, "quality.yml", "version: 1\nunknown: true\n");
-    let findings = configuration(root, 5);
+    let findings = configuration(root);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].status, Status::Action);
 }
@@ -634,8 +607,7 @@ fn the_audit_never_writes() {
     let legacy = "version: 1\ndeploy:\n  targets:\n    api:\n      package: api\n      check: {revision_url: https://example.org/current}\n";
     write(root, "quality.yml", legacy);
     write(root, ".quality-version", "v4.0.0\n");
-    assert!(!run_for(root, AdoptionFormat::Json, false, 5).unwrap());
-    assert!(!run_for(root, AdoptionFormat::Json, false, 6).unwrap());
+    assert!(!run(root, AdoptionFormat::Json, false).unwrap());
     assert_eq!(
         fs::read_to_string(root.join("quality.yml")).unwrap(),
         legacy
@@ -785,14 +757,14 @@ fn flags_outdated_managed_launchers_only_where_git_runs_them() {
     );
     assert!(!finding.message.contains("pre-pull"), "{}", finding.message);
     assert!(finding.fix.unwrap().contains("quality hooks install"));
-    assert_eq!(area(&audit(root, 5), "hooks").len(), 1);
+    assert_eq!(area(&audit(root), "hooks").len(), 1);
     // Migration must see hooks even when the running CLI rejects old spellings.
     write(
         root,
         "quality.yml",
         &format!("{hooks_yml}custom:\n  lint:\n    command: lint\n"),
     );
-    assert_eq!(area(&audit(root, 6), "hooks").len(), 1);
+    assert_eq!(area(&audit(root), "hooks").len(), 1);
     write(root, "quality.yml", hooks_yml);
     // Git ignores the hooks folder while core.hooksPath is set.
     git(&["config", "core.hooksPath", ".husky"]);
@@ -807,7 +779,7 @@ fn flags_outdated_managed_launchers_only_where_git_runs_them() {
 fn flags_quality_4_workflow_pins_that_a_valid_pin_misses() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, ".quality-version", "5.0.0\n");
+    write(root, ".quality-version", "6.0.0\n");
     write(
         root,
         ".github/workflows/ci.yml",
@@ -823,7 +795,7 @@ jobs:
         with:
           version: v4.7.0
       - uses: santi020k/quality/actions/setup-quality@92057e0741feb659d2e6b7fc7adea1a91fbea2fb # v4.5.1
-      - uses: "santi020k/quality/actions/setup-pnpm@v5.0.0"
+      - uses: "santi020k/quality/actions/setup-pnpm@v6.0.0"
         with:
           node-version: "4"
       - uses: santi020k/quality-other@v4.0.0
@@ -836,7 +808,7 @@ jobs:
       version: 4.7.0
 "#,
     );
-    let findings = audit(root, 5);
+    let findings = audit(root);
     assert_eq!(area(&findings, "pin")[0].status, Status::Ready);
     let pins = area(&findings, "workflows");
     assert_eq!(pins.len(), 2, "{pins:?}");
@@ -875,7 +847,7 @@ jobs:
     }
     assert_eq!(commit.message.lines().count(), 2, "{}", commit.message);
 
-    // Quality 5 tags, current or dynamic inputs, branches and commits without an old release
+    // Quality 6 tags, current or dynamic inputs, branches and commits without an old release
     // comment are left alone.
     write(
         root,
@@ -885,25 +857,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: santi020k/quality@4-fix-tests
-      - uses: santi020k/quality@v5.0.0
+      - uses: santi020k/quality@v6.0.0
         with:
           version: ${{ inputs.quality }}
-      - uses: santi020k/quality/actions/setup-quality@92057e0741feb659d2e6b7fc7adea1a91fbea2fb # v5.0.0
+      - uses: santi020k/quality/actions/setup-quality@92057e0741feb659d2e6b7fc7adea1a91fbea2fb # v6.0.0
         with:
-          version: 5.0.0-rc.1
+          version: 6.0.0-rc.1
       - uses: santi020k/quality/actions/setup-quality@0123456789abcdef0123456789abcdef01234567
       - uses: santi020k/quality/actions/check-pr-title@main
         with:
           version: ""
-      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+      - uses: santi020k/quality/actions/incremental-ci@v6.0.0
         with:
           command: plan
           full: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
-      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+      - uses: santi020k/quality/actions/incremental-ci@v6.0.0
         with:
           command: plan
           full: true
-      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+      - uses: santi020k/quality/actions/incremental-ci@v6.0.0
         with:
           command: gate
           needs: ${{ toJSON(needs) }}
@@ -911,23 +883,23 @@ jobs:
   latest:
     runs-on: ubuntu-latest
     steps:
-      - uses: santi020k/quality@v5.0.0
+      - uses: santi020k/quality@v6.0.0
         with:
-          version: 5.0.0
+          version: 6.0.0
   shared:
-    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v5
+    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v6
     with:
-      version: v5.0.0
+      version: v6.0.0
 "#,
     );
-    let findings = audit(root, 5);
+    let findings = audit(root);
     let pins = area(&findings, "workflows");
     assert_eq!(pins.len(), 1);
     assert_eq!(pins[0].status, Status::Ready, "{pins:?}");
 }
 
 #[test]
-fn flags_inputs_that_quality_5_actions_refuse() {
+fn flags_inputs_that_current_actions_refuse() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(
@@ -937,38 +909,38 @@ fn flags_inputs_that_quality_5_actions_refuse() {
   quality:
     runs-on: ubuntu-latest
     steps:
-      - uses: santi020k/quality@v5.0.0
+      - uses: santi020k/quality@v6.0.0
         with:
-          version: v5
-      - uses: santi020k/quality/actions/setup-quality@v5.0.0
+          version: v6
+      - uses: santi020k/quality/actions/setup-quality@v6.0.0
         with:
           version: latest
-      - uses: santi020k/quality/actions/check-pr-title@v5.0.0
+      - uses: santi020k/quality/actions/check-pr-title@v6.0.0
         with:
-          quality-version: 05.0.0
-      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+          quality-version: 06.0.0
+      - uses: santi020k/quality/actions/incremental-ci@v6.0.0
         with:
           command: plan
           full: "yes"
-      - uses: santi020k/quality/actions/incremental-ci@v5.0.0
+      - uses: santi020k/quality/actions/incremental-ci@v6.0.0
         with:
           command: plan
           full: 1
   shared:
-    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v5.0.0
+    uses: santi020k/quality/.github/workflows/reusable-pnpm-ci.yml@v6.0.0
     with:
-      quality-version: 5.0.0
+      quality-version: 6.0.0
 "#,
     );
-    let findings = audit(root, 5);
+    let findings = audit(root);
     let pins = area(&findings, "workflows");
     assert_eq!(pins.len(), 3, "{pins:?}");
     let refused = pins[0];
     assert_eq!(refused.status, Status::Action);
     for expected in [
-        "`version: v5` for `santi020k/quality@v5.0.0` (expects an exact release)",
-        "`version: latest` for `santi020k/quality/actions/setup-quality@v5.0.0` (Quality 5 removed `latest`)",
-        "`quality-version: 05.0.0` for",
+        "`version: v6` for `santi020k/quality@v6.0.0` (expects an exact release)",
+        "`version: latest` for `santi020k/quality/actions/setup-quality@v6.0.0` (Quality 5 removed `latest`)",
+        "`quality-version: 06.0.0` for",
     ] {
         assert!(
             refused.message.contains(expected),
@@ -1041,15 +1013,11 @@ fn empty_custom_needs_removal_even_without_adapters() {
     let text = "custom: {} # keep this comment\n";
     let path = root.join("quality.yml");
     write(root, "quality.yml", text);
-    assert!(Config::from_text_with(text, &path, Legacy::Warn).is_ok());
+    assert!(Config::from_text_with(text, &path, Legacy::Accept).is_ok());
     assert!(Config::from_text_with(text, &path, Legacy::Reject).is_err());
     assert!(Config::from_text_with("custom: null", &path, Legacy::Accept).is_err());
     assert_eq!(
-        area(&configuration(root, 5), "custom")[0].status,
-        Status::Review
-    );
-    assert_eq!(
-        area(&configuration(root, 6), "custom")[0].status,
+        area(&configuration(root), "custom")[0].status,
         Status::Action
     );
     assert!(apply(root).unwrap().written.is_empty());

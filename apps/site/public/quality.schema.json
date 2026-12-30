@@ -39,11 +39,7 @@
       "description": "A shared policy merged under this file: the bundled `@santi020k/way` preset, an installed package (`@team/quality-preset` or `npm:@team/quality-preset`, use `npm:` for unscoped packages), a name under quality-presets/, or a repository-relative .yml/.yaml path. Mappings merge, lists and other values written here replace the preset's. A preset cannot extend another.",
       "type": "string",
       "minLength": 1,
-      "if": { "enum": ["santi020k", "santi020k@1", "npm:@santi020k/way"] },
-      "then": {
-        "deprecated": true,
-        "description": "Use @santi020k/way@1 for the same bundled policy. Quality 6 rejects this alias."
-      }
+      "not": { "enum": ["santi020k", "santi020k@1", "npm:@santi020k/way"] }
     },
     "profile": {
       "description": "Discover repository checks at runtime. Omit to keep existing explicit task selection.",
@@ -210,18 +206,6 @@
     },
     "deploy": {
       "$ref": "#/$defs/deploy"
-    },
-    "custom": {
-      "description": "Deprecated in Quality 5: custom adapters are tasks with file_mode. Quality 5 still loads this section as tasks. Quality 6 will remove it; run quality migrate --write to move it into tasks.",
-      "deprecated": true,
-      "type": "object",
-      "propertyNames": {
-        "$ref": "#/$defs/adapterId"
-      },
-      "additionalProperties": {
-        "$ref": "#/$defs/customTool"
-      },
-      "default": {}
     }
   },
   "$defs": {
@@ -707,68 +691,6 @@
             "type": "array",
             "minItems": 1
           }
-        }
-      }
-    },
-    "customTool": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["command"],
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "command": {
-          "type": "string",
-          "minLength": 1
-        },
-        "working_directory": {
-          "type": "string"
-        },
-        "enabled": {
-          "type": "boolean",
-          "default": true
-        },
-        "required": {
-          "type": "boolean",
-          "default": true
-        },
-        "extensions": {
-          "$ref": "#/$defs/extensions"
-        },
-        "config_files": {
-          "$ref": "#/$defs/stringArray"
-        },
-        "file_mode": {
-          "enum": ["append", "project"],
-          "default": "append"
-        },
-        "parser": {
-          "$ref": "#/$defs/parser"
-        },
-        "check_args": {
-          "$ref": "#/$defs/stringArray"
-        },
-        "format_check_args": {
-          "$ref": "#/$defs/stringArray"
-        },
-        "format_args": {
-          "$ref": "#/$defs/stringArray"
-        },
-        "fix_args": {
-          "$ref": "#/$defs/stringArray"
-        },
-        "install_hint": {
-          "type": "string"
-        },
-        "timeout_seconds": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "max_output_bytes": {
-          "description": "Most bytes of output to keep, when more than --max-output-bytes. Quality keeps the larger of the two, so a structured report that grows with the repository is not cut short.",
-          "type": "integer",
-          "minimum": 1
         }
       }
     },

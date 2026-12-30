@@ -20,13 +20,14 @@ use crate::{
 
 /// Runs a command that works on a repository. Returns whether it passed.
 pub fn run(root: &Path, command: Command) -> Result<bool> {
-    // Migration and deployment audits must also work before the project updates its pin.
+    // Migration guidance and deployment audits must work before the project updates its pin.
+    // Never delegate a removed deploy migration to a pinned CLI that might write the file.
     if !matches!(
         command,
         Command::Stack { .. }
             | Command::Migrate { .. }
             | Command::Deploy {
-                command: cli::DeployCommand::Audit { .. }
+                command: cli::DeployCommand::Audit { .. } | cli::DeployCommand::Migrate { .. }
             }
     ) {
         // A hook must not block the merge or the commit that moves the pin forward.
@@ -58,21 +59,13 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
         Command::Cache { command } => passed(cache::run(root, &config()?.cache, command)),
         Command::Commit { command } => commit::run(root, config()?.commit.as_ref(), command),
         Command::Release { command } => release::run(root, config()?.release.as_ref(), command),
-        // The legacy file may violate the new revision policy. The migrator
-        // reads it directly and verifies the proposed rewrite before saving.
+        // Kept only to answer old scripts with guidance; `quality migrate` converts markers.
         Command::Deploy {
             command: cli::DeployCommand::Migrate { write },
-        } => {
-            if crate::v6() {
-                anyhow::bail!(
-                    "`quality deploy migrate` was removed in Quality 6. Run `quality migrate` to preview all conversions before using `quality migrate --write`."
-                );
-            }
-            eprintln!(
-                "warning: `quality deploy migrate` is deprecated. Run `quality migrate` to preview all conversions, including deployment markers."
-            );
-            deploy::migrate::run(root, write)
-        }
+        } => anyhow::bail!(
+            "`quality deploy migrate{}` was removed in Quality 6. Run `quality migrate` to preview all conversions before using `quality migrate --write`.",
+            if write { " --write" } else { "" }
+        ),
         Command::Deploy { command } => deploy::run(root, &config()?, command),
         Command::Init {
             force,

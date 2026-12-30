@@ -310,19 +310,19 @@ mod tests {
     runs-on: ubuntu-latest
     steps:
       - name: Set up Quality
-        uses: santi020k/quality/actions/setup-quality@v5.4.0
+        uses: santi020k/quality/actions/setup-quality@v5.3.0
         with:
-          version: 5.4.0
+          version: 5.3.0
 "#;
         let files = [("ci.yml".to_owned(), workflow.to_owned())];
-        let ready = audit(&files, "5.4.0", 5);
+        let ready = audit(&files, "5.3.0", 5);
         assert_eq!(ready.len(), 1, "{ready:?}");
         assert_eq!(ready[0].status, Status::Ready);
         let findings = audit(&files, "6.0.0", 6);
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].status, Status::Action);
         assert!(findings[0].message.contains("older than Quality 6"));
-        assert!(findings[0].message.contains("`version: 5.4.0`"));
+        assert!(findings[0].message.contains("`version: 5.3.0`"));
         assert!(findings[0].fix.as_deref().unwrap().contains("`v6.0.0`"));
     }
 

@@ -715,10 +715,11 @@ pub enum DeployCommand {
         #[arg(short, long, value_name = "COUNT")]
         jobs: Option<NonZeroUsize>,
     },
-    /// Deprecated. Use `quality migrate` to preview revision markers and other upgrades.
-    #[command(hide = crate::v6())]
+    /// Removed in Quality 6. Use `quality migrate` to preview revision markers and other upgrades.
+    /// Hidden, and kept only so old scripts get that guidance instead of a parse error.
+    #[command(hide = true)]
     Migrate {
-        /// Write the converted quality.yml.
+        /// Accepted so old invocations get the same guidance.
         #[arg(long)]
         write: bool,
     },

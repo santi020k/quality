@@ -1,11 +1,11 @@
 //! Moves a Quality 4 `custom` section into `tasks`.
 //!
-//! Quality 5 loads each `custom` adapter as a task with `file_mode`, so a repository keeps
-//! working before it migrates. `quality migrate --write` makes that explicit in quality.yml:
-//! each entry moves under `tasks`, `check_args` becomes `args`, and `file_mode: append` is
-//! written where the adapter relied on that default. Each edit is made to the text, so
-//! comments and layout stay, and the edited text must load to exactly the configuration that
-//! Quality 5 already runs before anything is written.
+//! Quality 6 refuses `custom`, but `quality migrate` still reads each adapter as the task that
+//! runs the same command. `quality migrate --write` makes that explicit in quality.yml: each
+//! entry moves under `tasks`, `check_args` becomes `args`, and `file_mode: append` is written
+//! where the adapter relied on that default. Each edit is made to the text, so comments and
+//! layout stay, and the edited text must load to exactly the configuration that the adapters
+//! described before anything is written.
 
 use std::path::Path;
 
@@ -247,6 +247,7 @@ fn edit(text: &str, ids: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::FileMode;
 
     fn converted(text: &str) -> (String, Vec<String>) {
         match convert(text).unwrap() {
@@ -306,8 +307,14 @@ hooks:
         // The result loads on Quality 6, which rejects `custom`.
         let config =
             Config::from_text_with(&text, Path::new("quality.yml"), Legacy::Reject).unwrap();
-        assert!(config.migrated_custom.is_empty());
-        assert_eq!(config.tasks["acme-lint"].args, ["scan"]);
+        assert!(config.legacy_custom.is_none());
+        let lint = &config.tasks["acme-lint"];
+        assert_eq!(lint.args, ["scan"]);
+        assert_eq!(lint.file_mode, Some(FileMode::Append));
+        assert_eq!(
+            config.tasks["acme-format"].file_mode,
+            Some(FileMode::Project)
+        );
         assert_eq!(convert(&text).unwrap(), Outcome::Absent);
     }
 

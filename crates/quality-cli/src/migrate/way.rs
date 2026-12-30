@@ -1,7 +1,7 @@
-//! Replaces a deprecated alias of the bundled Way v1 policy in `extends` with its canonical name.
+//! Replaces a removed alias of the bundled Way v1 policy in `extends` with its canonical name.
 //!
-//! `santi020k`, `santi020k@1` and `npm:@santi020k/way` load the same bundled snapshot as
-//! `@santi020k/way@1`. Quality 5 warns about them and Quality 6 rejects them, so
+//! `santi020k`, `santi020k@1` and `npm:@santi020k/way` named the same bundled snapshot as
+//! `@santi020k/way@1`. Quality 6 rejects them outside `quality migrate`, so
 //! `quality migrate --write` rewrites the one `extends` line. Only the value changes: its
 //! quoting style and any comment stay, and the edited text must parse to the same YAML apart
 //! from that value before anything is written.

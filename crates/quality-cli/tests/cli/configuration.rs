@@ -2,7 +2,7 @@ use std::fs;
 
 #[cfg(unix)]
 use crate::support::{git, initialize_git};
-use crate::support::{isolated_command, quality, quality_6};
+use crate::support::{isolated_command, quality};
 
 #[test]
 fn configuration_typos_are_rejected_with_a_suggestion() {
@@ -45,46 +45,7 @@ fn custom_tools_cannot_shadow_builtins() {
     let output = quality(temp.path(), &["doctor"]);
     assert_eq!(output.status.code(), Some(2));
     // Quality 6 refuses the whole section before it compares IDs.
-    let expected = if quality_6() {
-        "removed in Quality 6"
-    } else {
-        "conflicts with a built-in"
-    };
-    assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
-}
-
-#[test]
-fn quality_5_warns_about_custom_and_way_aliases_on_stderr_only() {
-    if quality_6() {
-        return;
-    }
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("quality.yml");
-    for (text, warning) in [
-        (
-            "version: 1\ncustom:\n  acme-lint:\n    command: ./acme-lint\n",
-            "`custom` (acme-lint) is deprecated",
-        ),
-        (
-            "version: 1\nextends: santi020k\n",
-            "`extends: santi020k` is deprecated",
-        ),
-    ] {
-        fs::write(&path, text).unwrap();
-        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
-            .arg("--root")
-            .arg(temp.path())
-            .args(["config", "show", "--format", "json"])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(warning), "{stderr}");
-        assert!(stderr.contains("quality migrate --write"), "{stderr}");
-        // Shown once, and never mixed into the JSON report.
-        assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
-        let _: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    }
+    assert!(String::from_utf8_lossy(&output.stderr).contains("removed in Quality 6"));
 }
 
 #[test]
@@ -171,8 +132,10 @@ fn migrate_writes_the_canonical_way_pin_and_tasks_by_default() {
     );
     let shown = run(&["config", "show", "--format", "json"]);
     assert!(shown.status.success(), "{shown:?}");
+    // The migrated file loads without any legacy notice.
+    let stderr = String::from_utf8_lossy(&shown.stderr);
     assert!(
-        !String::from_utf8_lossy(&shown.stderr).contains("Quality 6 rejects it"),
+        !stderr.contains("warning:") && !stderr.contains("removed"),
         "{shown:?}"
     );
     let again = run(&["migrate", "--write", "--format", "json"]);
@@ -622,7 +585,7 @@ fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
         fs::write(&path, format!("version: 1\nextends: '{name}'\n")).unwrap();
         let result = quality(temp.path(), &["config", "show"]);
         // Quality 6 refuses the old aliases instead of reading the shadowing package.
-        if quality_6() && !name.starts_with('@') {
+        if !name.starts_with('@') {
             assert_eq!(result.status.code(), Some(2), "{name}");
             assert!(String::from_utf8_lossy(&result.stderr).contains("@santi020k/way@1"));
             continue;
@@ -644,7 +607,7 @@ fn versioned_way_snapshot_is_offline_and_keeps_the_profile_optional() {
 }
 
 #[test]
-fn simplify_can_preview_the_scoped_name_for_the_same_way_policy() {
+fn simplify_refuses_a_removed_way_alias_and_points_to_migrate() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("quality.yml");
     let original = "version: 1\nextends: santi020k@1\n";
@@ -653,20 +616,9 @@ fn simplify_can_preview_the_scoped_name_for_the_same_way_policy() {
         temp.path(),
         &["config", "simplify", "--extends", "@santi020k/way"],
     );
-    if quality_6() {
-        // Quality 6 refuses the alias; `quality migrate --write` replaces it.
-        assert_eq!(result.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&result.stderr).contains("quality migrate --write"));
-        assert_eq!(fs::read_to_string(path).unwrap(), original);
-        return;
-    }
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let preview: yaml_serde::Value = yaml_serde::from_slice(&result.stdout).unwrap();
-    assert_eq!(preview["extends"], "@santi020k/way");
+    // Quality 6 refuses the alias; `quality migrate --write` replaces it.
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("quality migrate --write"));
     assert_eq!(fs::read_to_string(path).unwrap(), original);
 }
 

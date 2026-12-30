@@ -1,13 +1,12 @@
-//! `quality migrate`: an audit of what moving a repository to the next major release needs.
-//! Quality 6 audits the move to 6. It reads repository files and runs only the
+//! `quality migrate` audits a repository for Quality 6. It reads repository files and runs only the
 //! bundled incremental CI planner, which receives the checkout's configuration as data. It
 //! never uses the network.
 //!
 //! The audit is a preview by default. `--write` first applies the conversions that are safe to
 //! make automatically, and then audits the result. They all edit quality.yml in place: a deploy
 //! step that writes the revision marker becomes `revision_file`, a `custom` section moves into
-//! `tasks`, and a deprecated Way alias in `extends` becomes `@santi020k/way@1`. Legacy input is
-//! read the same way on every release, so Quality 6 converts what it refuses to run. The
+//! `tasks`, and a removed Way alias in `extends` becomes `@santi020k/way@1`. Legacy input is
+//! read without the runtime rejection, so Quality 6 converts what it refuses to run. The
 //! conversions are written together or not at all: if any part is left for a person, or the
 //! result would not load to the same configuration without legacy settings, nothing is
 //! written. Nothing else in the repository is written.
@@ -26,10 +25,9 @@ use crate::config::{Config, Legacy};
 use crate::project::Project;
 use crate::release::Version;
 
-/// The major release the audit prepares for: 6 under Quality 6, otherwise 5.
-fn target_major(v6: bool) -> u64 {
-    if v6 { 6 } else { 5 }
-}
+/// Check against Quality 6 and suggest the exact release performing the audit.
+const TARGET_MAJOR: u64 = 6;
+const TARGET_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const KNIP_MINIMUM: &str = "5.64.0";
 const INCREMENTAL_CONFIG: &str = ".github/incremental-ci.json";
@@ -116,16 +114,12 @@ struct Applied {
 /// Prints the audit, after applying the safe conversions when `write` is set. Passes when
 /// nothing blocks the upgrade and a requested write was not refused.
 pub fn run(root: &Path, format: AdoptionFormat, write: bool) -> Result<bool> {
-    run_for(root, format, write, target_major(crate::v6()))
-}
-
-fn run_for(root: &Path, format: AdoptionFormat, write: bool, major: u64) -> Result<bool> {
     let applied = if write {
         apply(root)?
     } else {
         Applied::default()
     };
-    let mut findings = audit(root, major);
+    let mut findings = audit(root);
     // Keep the v1 report contract: every unsuccessful migration has a blocking
     // finding, and `ok` and `ready` always agree.
     if let Some(reason) = &applied.refused {
@@ -144,7 +138,7 @@ fn run_for(root: &Path, format: AdoptionFormat, write: bool, major: u64) -> Resu
                 "schema_version": REPORT_SCHEMA_VERSION,
                 "ok": ready,
                 "dry_run": !write,
-                "target_major": major,
+                "target_major": TARGET_MAJOR,
                 "ready": ready,
                 "written": applied.written,
                 "findings": findings,
@@ -152,7 +146,7 @@ fn run_for(root: &Path, format: AdoptionFormat, write: bool, major: u64) -> Resu
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         AdoptionFormat::Pretty => {
-            print!("{}", render(&findings, write.then_some(&applied), major));
+            print!("{}", render(&findings, write.then_some(&applied)));
         }
     }
     Ok(ready)
@@ -195,8 +189,8 @@ impl Plan {
 }
 
 /// Plans each conversion on the result of the one before. Legacy settings are read without
-/// the running release's rejection, so the plan is the same under Quality 5 and 6. An error
-/// means quality.yml is not YAML.
+/// the runtime rejection, so Quality 6 can convert what it refuses to run. An error means
+/// quality.yml is not YAML.
 fn plan(text: &str, path: &Path) -> Result<Plan> {
     let deploy = crate::deploy::migrate::preview(text)?;
     let mut current = deploy.text.clone();
@@ -338,35 +332,17 @@ fn apply(root: &Path) -> Result<Applied> {
     })
 }
 
-fn audit(root: &Path, major: u64) -> Vec<Finding> {
-    let mut findings = vec![pin(root, major)];
-    findings.extend(configuration(root, major));
+fn audit(root: &Path) -> Vec<Finding> {
+    let mut findings = vec![pin(root)];
+    findings.extend(configuration(root));
     findings.push(knip(root));
     let files = workflow_files(root);
     findings.extend(incremental(root, &files));
     findings.extend(hooks(root));
-    let target = target_version(major);
-    findings.extend(workflows::audit(&files, &target, major));
-    findings.extend(package::audit(root, &target, major));
-    findings.extend(flags::audit(root, &files, major));
-    // A Quality 5 change in behavior, not something to repeat for later majors.
-    if major == 5 {
-        findings.push(Finding::review(
-            "severity",
-            "Quality 5 shows and fails on warnings by default, even when the analyzer exits with 0.",
-            "Run `quality check` after upgrading. Use `--fail-level error` to allow warnings or `--strict` to include informational findings.",
-        ));
-    }
+    findings.extend(workflows::audit(&files, TARGET_VERSION, TARGET_MAJOR));
+    findings.extend(package::audit(root, TARGET_VERSION, TARGET_MAJOR));
+    findings.extend(flags::audit(root, &files));
     findings
-}
-
-/// The release of the target major that this binary installs, or the first one when it is older.
-fn target_version(major: u64) -> String {
-    let running = env!("CARGO_PKG_VERSION");
-    Version::parse(running)
-        .ok()
-        .filter(|version| version.major >= major)
-        .map_or_else(|| format!("{major}.0.0"), |_| running.to_owned())
 }
 
 /// Launchers from Quality 4 start the first `quality` on PATH, which may not be the pin.
@@ -390,8 +366,8 @@ fn hooks(root: &Path) -> Option<Finding> {
 }
 
 /// The audit as text. `applied` is `None` for a preview, and what `--write` did otherwise.
-fn render(findings: &[Finding], applied: Option<&Applied>, major: u64) -> String {
-    let title = format!("Quality {major} migration audit");
+fn render(findings: &[Finding], applied: Option<&Applied>) -> String {
+    let title = format!("Quality {TARGET_MAJOR} migration audit");
     let mut out = match applied {
         None => {
             format!("{title} (preview: nothing is written; `--write` applies safe conversions)\n\n")
@@ -434,7 +410,7 @@ fn render(findings: &[Finding], applied: Option<&Applied>, major: u64) -> String
     let (actions, reviews) = (count(Status::Action), count(Status::Review));
     out.push('\n');
     out.push_str(&match (actions, reviews) {
-        (0, 0) => format!("Ready for Quality {major}. Run `quality doctor` and `quality check` after upgrading.\n"),
+        (0, 0) => format!("Ready for Quality {TARGET_MAJOR}. Run `quality doctor` and `quality check` after upgrading.\n"),
         (0, _) => format!(
             "Nothing blocks the upgrade. Confirm {reviews} review item(s), then run `quality doctor` and `quality check`.\n"
         ),
@@ -445,48 +421,45 @@ fn render(findings: &[Finding], applied: Option<&Applied>, major: u64) -> String
     out
 }
 
-fn pin(root: &Path, major: u64) -> Finding {
+fn pin(root: &Path) -> Finding {
     const AREA: &str = "pin";
     match crate::version_pin::read(root) {
         Err(error) => Finding::action(
             AREA,
             format!("{error:#}"),
             format!(
-                "Correct .quality-version first. Quality {major} refuses this pin everywhere, including Git hooks."
+                "Correct .quality-version first. Quality {TARGET_MAJOR} refuses this pin everywhere, including Git hooks."
             ),
         ),
         Ok(None) => Finding::ready(
             AREA,
             format!(
-                "No .quality-version. Pin the Quality {major} release you install to keep hooks and CI on one version."
+                "No .quality-version. Pin the Quality {TARGET_MAJOR} release you install to keep hooks and CI on one version."
             ),
         ),
-        Ok(Some((required, version))) if version.major >= major => {
+        Ok(Some((required, version))) if version.major >= TARGET_MAJOR => {
             Finding::ready(AREA, format!(".quality-version pins Quality {required}."))
         }
-        Ok(Some((required, _))) => {
-            let target = target_version(major);
-            Finding::action(
-                AREA,
-                format!(".quality-version pins Quality {required}."),
-                format!(
-                    "Update the pin, Action version and install commands together before running other Quality {major} commands: {}",
-                    crate::version_pin::pin_command(&target)
-                ),
-            )
-        }
+        Ok(Some((required, _))) => Finding::action(
+            AREA,
+            format!(".quality-version pins Quality {required}."),
+            format!(
+                "Update the pin, Action version and install commands together before running other Quality {TARGET_MAJOR} commands: {}",
+                crate::version_pin::pin_command(TARGET_VERSION)
+            ),
+        ),
     }
 }
 
 /// quality.yml as a whole, then each conversion that `--write` makes.
-fn configuration(root: &Path, major: u64) -> Vec<Finding> {
+fn configuration(root: &Path) -> Vec<Finding> {
     let path = root.join("quality.yml");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return vec![Finding::ready(
                 "config",
-                format!("No quality.yml. The defaults are valid for Quality {major}."),
+                format!("No quality.yml. The defaults are valid for Quality {TARGET_MAJOR}."),
             )];
         }
         Err(error) => {
@@ -507,7 +480,6 @@ fn configuration(root: &Path, major: u64) -> Vec<Finding> {
             )];
         }
     };
-    let v6 = major >= 6;
     let mut findings = Vec::new();
     if plan.deploy.manual.is_empty() {
         // Legacy settings are reported below; this checks everything else.
@@ -515,12 +487,12 @@ fn configuration(root: &Path, major: u64) -> Vec<Finding> {
             match Config::from_text_with(&plan.text, &path, Legacy::Accept) {
                 Ok(_) if !plan.pending() => Finding::ready(
                     "config",
-                    format!("quality.yml is valid for Quality {major}."),
+                    format!("quality.yml is valid for Quality {TARGET_MAJOR}."),
                 ),
                 Ok(_) => Finding::ready(
                     "config",
                     format!(
-                        "quality.yml is valid for Quality {major} after the conversions below."
+                        "quality.yml is valid for Quality {TARGET_MAJOR} after the conversions below."
                     ),
                 ),
                 Err(error) => Finding::action(
@@ -537,8 +509,8 @@ fn configuration(root: &Path, major: u64) -> Vec<Finding> {
             "Resolve them, then run `quality migrate` again.",
         ));
     }
-    findings.extend(legacy_custom(&plan.custom, v6));
-    findings.extend(legacy_way(&plan.way, v6));
+    findings.extend(legacy_custom(&plan.custom));
+    findings.extend(legacy_way(&plan.way));
     if plan.deploy.targets.is_empty() && plan.deploy.manual.is_empty() {
         findings.push(Finding::ready(
             "deploy",
@@ -571,17 +543,8 @@ fn configuration(root: &Path, major: u64) -> Vec<Finding> {
     findings
 }
 
-/// A finding that Quality 5 asks to review and that blocks Quality 6, which refuses it.
-fn legacy(area: &'static str, v6: bool, message: String, fix: impl Into<String>) -> Finding {
-    if v6 {
-        Finding::action(area, message, fix)
-    } else {
-        Finding::review(area, message, fix)
-    }
-}
-
-/// Quality 4 `custom` adapters, which Quality 5 runs as tasks and Quality 6 refuses.
-fn legacy_custom(outcome: &custom::Outcome, v6: bool) -> Option<Finding> {
+/// Quality 4 `custom` adapters, which Quality 6 refuses until they move into `tasks`.
+fn legacy_custom(outcome: &custom::Outcome) -> Option<Finding> {
     const AREA: &str = "custom";
     let (ids, reason) = match outcome {
         custom::Outcome::Absent => return None,
@@ -589,39 +552,31 @@ fn legacy_custom(outcome: &custom::Outcome, v6: bool) -> Option<Finding> {
         custom::Outcome::Manual { ids, reason } => (ids, Some(reason)),
     };
     if ids.is_empty() {
-        return Some(legacy(
+        return Some(Finding::action(
             AREA,
-            v6,
-            "Quality 6 refuses even an empty `custom` section.".to_owned(),
+            "Quality 6 refuses even an empty `custom` section.",
             "Remove the empty `custom` section from quality.yml.",
         ));
     }
     let ids = ids.join(", ");
-    let mut message = if v6 {
-        format!(
-            "Quality 6 removed `custom` and refuses quality.yml until adapter(s) {ids} move into `tasks`."
-        )
-    } else {
-        format!(
-            "`custom` is deprecated and will be removed in Quality 6. Adapter(s) {ids} run as tasks with `file_mode` in Quality 5."
-        )
-    };
+    let mut message = format!(
+        "Quality 6 removed `custom` and refuses quality.yml until adapter(s) {ids} move into `tasks`."
+    );
     Some(match reason {
-        None => legacy(
+        None => Finding::action(
             AREA,
-            v6,
             message,
             "Run `quality migrate --write` to move them into `tasks` with the same IDs, then review `git diff -- quality.yml`.",
         ),
         Some(reason) => {
             message.push_str(&format!(" They cannot be moved automatically: {reason}."));
-            legacy(AREA, v6, message, custom::MANUAL_STEPS)
+            Finding::action(AREA, message, custom::MANUAL_STEPS)
         }
     })
 }
 
-/// A deprecated Way alias in `extends`, which Quality 5 resolves and Quality 6 refuses.
-fn legacy_way(outcome: &way::Outcome, v6: bool) -> Option<Finding> {
+/// A removed Way alias in `extends`, which Quality 6 refuses instead of resolving.
+fn legacy_way(outcome: &way::Outcome) -> Option<Finding> {
     const AREA: &str = "extends";
     let (from, reason) = match outcome {
         way::Outcome::Absent => return None,
@@ -629,19 +584,12 @@ fn legacy_way(outcome: &way::Outcome, v6: bool) -> Option<Finding> {
         way::Outcome::Manual { from, reason } => (from, Some(reason)),
     };
     let canonical = crate::extends::CANONICAL_WAY;
-    let mut message = if v6 {
-        format!(
-            "Quality 6 refuses `extends: {from}`, a removed alias of the bundled Way v1 policy, instead of resolving it to another preset."
-        )
-    } else {
-        format!(
-            "`extends: {from}` is a deprecated alias of the bundled Way v1 policy and will be removed in Quality 6."
-        )
-    };
+    let mut message = format!(
+        "Quality 6 refuses `extends: {from}`, a removed alias of the bundled Way v1 policy, instead of resolving it to another preset."
+    );
     Some(match reason {
-        None => legacy(
+        None => Finding::action(
             AREA,
-            v6,
             message,
             format!(
                 "Run `quality migrate --write` to write `extends: \"{canonical}\"`, which loads the same policy, then review `git diff -- quality.yml`."
@@ -649,7 +597,7 @@ fn legacy_way(outcome: &way::Outcome, v6: bool) -> Option<Finding> {
         ),
         Some(reason) => {
             message.push_str(&format!(" It cannot be replaced automatically: {reason}."));
-            legacy(AREA, v6, message, way::manual_steps(from))
+            Finding::action(AREA, message, way::manual_steps(from))
         }
     })
 }
