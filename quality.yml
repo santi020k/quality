@@ -13,11 +13,13 @@ tasks:
   astro-doctor:
     uses: astro-doctor
     working_directory: apps/site
+    inputs: [apps/site/]
     extensions: [astro]
     config_files: [package.json, astro.config.mjs, pnpm-lock.yaml]
   action-typecheck:
     name: GitHub Action type-check
     working_directory: packages/action
+    inputs: [packages/action/]
     extensions: [ts]
     config_files: [package.json, tsconfig.json, pnpm-lock.yaml]
     run: [pnpm, run, check]

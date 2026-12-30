@@ -222,7 +222,108 @@ test("the plan selects the site from its inputs, and the deploy job only carries
   assert.doesNotMatch(jobs.deploy, /fetch-depth/);
   assert.match(jobs.deploy, /sparse-checkout-cone-mode: false/);
   assert.doesNotMatch(jobs.deploy, /pnpm (?:install|--frozen-lockfile)|cargo |setup-pnpm/);
-  assert.match(jobs.deploy, /quality deploy run --target site --skip-build --force\n/);
+  assert.match(jobs.deploy, /quality deploy run --target site --skip-build --force --require-revision-check\n/);
+});
+
+test("every deployment step is named", () => {
+  for (const name of ["plan", "build", "prepare-deploy-toolchain", "deploy", "inspect"]) {
+    for (const part of jobSteps(name)) {
+      assert.match(part, /^ {6}- name: \S/, `${name}: ${part.split("\n")[0]}`);
+    }
+  }
+});
+
+test("the build binds the website to its commit and run with the CLI that the plan verified", () => {
+  const { jobs } = workflowJobs();
+  const build = jobs.build;
+  assert.match(
+    build,
+    /outputs:\n {6}digest: \$\{\{ steps\.evidence\.outputs\.digest \}\}\n {6}artifact-id: \$\{\{ steps\.upload\.outputs\.artifact-id \}\}\n/,
+  );
+  // No second CLI: the build neither compiles nor installs one.
+  assert.doesNotMatch(build, /cargo |setup-quality|target\/debug\/quality/);
+  assert.match(
+    step("build", "name: Download the Quality CLI\n"),
+    /name: quality-cli\n {10}path: \$\{\{ runner\.temp \}\}\/quality-cli\n/,
+  );
+  const evidence = step("build", "name: Bind the website build to this commit and run\n");
+  assert.match(evidence, /id: evidence\n/);
+  assert.match(
+    evidence,
+    /"\$RUNNER_TEMP\/quality-cli\/quality" deploy artifact create apps\/site\/\.astro-dist --require quality\.schema\.json\n/,
+  );
+  const upload = step("build", "name: Upload the website build\n");
+  assert.match(upload, /id: upload\n/);
+  assert.match(
+    upload,
+    /path: apps\/site\/\.astro-dist\n {10}include-hidden-files: true\n {10}if-no-files-found: error\n/,
+  );
+  // Compute the digest between the build and upload.
+  assertInOrder(build, [
+    "run: pnpm --filter @quality/site build",
+    "name: Download the Quality CLI",
+    "deploy artifact create apps/site/.astro-dist",
+    "uses: actions/upload-artifact@",
+  ]);
+});
+
+test("the deploy job restores the website by ID and verifies it for this run before any secret", () => {
+  const { jobs } = workflowJobs();
+  const deploy = jobs.deploy;
+  // A missing output fails the job instead of skipping the deployment.
+  assert.doesNotMatch(deploy, /^ {4}if:/m);
+  const download = step("deploy", "name: Download the website build\n");
+  assert.match(download, /artifact-ids: \$\{\{ needs\.build\.outputs\.artifact-id \}\}\n/);
+  assert.match(download, /path: apps\/site\/\.astro-dist\n/);
+  assert.doesNotMatch(download, /^ {10}name:/m, "a name is mutable within the run, an ID is not");
+  const verify = step("deploy", "name: Verify the website build for this commit and run\n");
+  assert.match(verify, /QUALITY_ARTIFACT_DIGEST: \$\{\{ needs\.build\.outputs\.digest \}\}\n/);
+  assert.match(
+    verify,
+    /run: quality deploy artifact verify apps\/site\/\.astro-dist --require quality\.schema\.json\n/,
+  );
+  assert.equal(stepIf("deploy", "Verify the website build for this commit and run"), undefined);
+  const publish = step("deploy", "name: Deploy to Cloudflare Workers\n");
+  assert.match(publish, /QUALITY_ARTIFACT_DIGEST: \$\{\{ needs\.build\.outputs\.digest \}\}\n/);
+  assert.match(publish, /--require-revision-check\n/);
+  assertInOrder(deploy, [
+    "name: Require the trusted website handoff",
+    "name: Download the website build",
+    "name: Verify prepared deploy toolchain digest",
+    "name: Restore deploy tools",
+    "name: Verify the website build for this commit and run",
+    "name: Check deployment is still current",
+    "Infisical/secrets-action",
+    "quality deploy run",
+  ]);
+  // Current main, the sparse checkout and the toolchain boundary are unchanged.
+  assert.match(
+    step("deploy", "uses: actions/checkout@"),
+    /sparse-checkout: \|\n {12}\/quality\.yml\n {12}\/pnpm-lock\.yaml\n {12}\/pnpm-workspace\.yaml\n {12}\/wrangler\.jsonc\n {12}package\.json\n {12}turbo\.json\n/,
+  );
+  assert.match(runStep("deploy", "Check deployment is still current"), /\[ "\$current_sha" = "\$SOURCE_SHA" \]/);
+});
+
+test("the deploy job stops before downloading when the build reports no artifact ID or digest", (t) => {
+  const script = `${runStep("deploy", "Require the trusted website handoff")}\ntouch accepted\n`;
+  const s = scratch(t);
+  const digest = "a".repeat(64);
+  assert.equal(s.run(script, { SITE_ARTIFACT_ID: "4242", SITE_DIGEST: digest }).status, 0);
+  for (const [id, value, message] of [
+    ["", digest, /no website artifact ID/],
+    ["0", digest, /no website artifact ID/],
+    ["12 34", digest, /no website artifact ID/],
+    ["quality-site", digest, /no website artifact ID/],
+    ["4242", "", /no website digest/],
+    ["4242", digest.toUpperCase(), /no website digest/],
+    ["4242", "a".repeat(63), /no website digest/],
+  ]) {
+    rmSync(join(s.directory, "accepted"), { force: true });
+    const result = s.run(script, { SITE_ARTIFACT_ID: id, SITE_DIGEST: value });
+    assert.notEqual(result.status, 0, `${id} ${value}`);
+    assert.match(result.stdout, message, `${id} ${value}`);
+    assert.ok(!existsSync(join(s.directory, "accepted")), `${id} ${value}`);
+  }
 });
 
 test("every main push plans a replacement when a newer source commit supersedes pending docs", () => {

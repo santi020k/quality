@@ -109,6 +109,8 @@ function impactGraph(graph, path) {
   /** @type {Map<string, {dependencies: Set<string>, inputs: string[], always: boolean}>} */
   const resolved = new Map();
   const visiting = new Set();
+  // Outputs are exact files, each produced by one node. They are not inputs, so they never select a job.
+  const producers = new Map();
   function visit(id) {
     const cached = resolved.get(id);
     if (cached) return { ...cached };
@@ -123,7 +125,13 @@ function impactGraph(graph, path) {
       (node.always !== undefined && typeof node.always !== "boolean")
     )
       throw new Error(`Invalid impact node ${id}.`);
-    rejectUnknownKeys(node, ["command", "args", "working_directory", "inputs", "depends_on", "always"], id);
+    rejectUnknownKeys(node, ["command", "args", "working_directory", "inputs", "outputs", "depends_on", "always"], id);
+    for (const output of new Set(stringList(node.outputs, `${id}.outputs`, []))) {
+      impactPath(output);
+      const previous = producers.get(output);
+      if (previous !== undefined) throw new Error(`Duplicate output ${output} from ${previous} and ${id}.`);
+      producers.set(output, id);
+    }
     const dependencies = new Set([id]);
     for (const dep of stringList(node.depends_on, "depends_on", [])) {
       for (const ancestor of visit(dep).dependencies) dependencies.add(ancestor);

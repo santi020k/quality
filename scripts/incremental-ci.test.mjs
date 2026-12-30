@@ -918,6 +918,25 @@ test("invalid impact mappings cannot authorize reuse", () => {
   assert.throws(() => loadConfig(mapped, graph), /Cycle/u);
 });
 
+test("impact node outputs are exact files with one producer and never inputs", () => {
+  const withOutputs = (outputs) => {
+    const graph = structuredClone(workspace);
+    for (const [id, list] of Object.entries(outputs)) graph.nodes[id].outputs = list;
+    return graph;
+  };
+  const policy = loadConfig(mapped, withOutputs({ site: ["dist/site/index.html", "dist/site/index.html"] }));
+  assert.deepEqual(policy, loadConfig(mapped, workspace));
+  assert.ok(!Object.values(policy.jobs).some((job) => job.inputs?.includes("dist/site/index.html")));
+  assert.throws(() => loadConfig(mapped, withOutputs({ site: ["dist/"] })), /Invalid impact path: dist\//u);
+  assert.throws(() => loadConfig(mapped, withOutputs({ site: ["dist/*.html"] })), /Invalid impact path/u);
+  assert.throws(() => loadConfig(mapped, withOutputs({ site: ["../out.txt"] })), /Invalid impact path/u);
+  assert.throws(() => loadConfig(mapped, withOutputs({ site: "dist/a.txt" })), /site\.outputs must be a list/u);
+  assert.throws(
+    () => loadConfig(mapped, withOutputs({ build: ["dist/a.txt"], site: ["dist/a.txt"] })),
+    /Duplicate output dist\/a\.txt from build and site/u,
+  );
+});
+
 test("impact nodes without inputs need paths or fresh", () => {
   const graph = structuredClone(workspace);
   graph.nodes.empty = { command: "pnpm" };

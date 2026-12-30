@@ -44,7 +44,7 @@ test("release and pre-push gates stay full", () => {
   assert.deepEqual(release, local.with(cliBuild, `${workspaceBuild} --filter='!@quality/cli'`));
   assert.equal(scripts.build, "turbo run build");
   const workflow = read(".github/workflows/release.yml");
-  assert.match(workflow, /^ {6}- run: pnpm run validate:release\n {8}env:\n {10}QUALITY_CHECK_FAIL_FAST: "true"\n/m);
+  assert.match(workflow, /^ {8}run: pnpm run validate:release\n {8}env:\n {10}QUALITY_CHECK_FAIL_FAST: "true"\n/m);
   assert.doesNotMatch(workflow, /run: pnpm (?:run )?validate\n/);
 });
 
@@ -135,6 +135,8 @@ test("the complete impact graph covers every part of the validation gate", () =>
   assert.equal(scripts.test, "turbo run test && pnpm playground:verify");
   assert.ok(commands.includes("pnpm run playground:verify"));
   assert.ok(commands.includes("pnpm test:site"));
+  assert.deepEqual(impact.nodes["site-browser"].depends_on, ["site-build"]);
+  assert.ok(impact.nodes["site-build"].outputs.includes("apps/site/.astro-dist/index.html"));
 });
 
 test("only action-dist builds the Action and verifies its committed output", () => {
@@ -146,6 +148,10 @@ test("only action-dist builds the Action and verifies its committed output", () 
   }
   assert.deepEqual(impact.nodes.action.args, ["exec", "turbo", "run", "check", "test", "--filter=@quality/action"]);
   assert.deepEqual(impact.nodes["action-dist"].depends_on, ["action"]);
+  assert.deepEqual(impact.nodes["action-dist"].outputs, [
+    "packages/action/dist/index.js",
+    "packages/action/dist/review/index.js",
+  ]);
   assert.deepEqual(impact.nodes["action-dist"].args, ["run", "check:action-dist"]);
   assert.deepEqual(scripts["check:action-dist"].split(" && "), [
     "pnpm --filter @quality/action run build",
@@ -304,6 +310,15 @@ function checkWorkflowCoverage({ jobs }) {
 
 test("PR checks run through the same graph as pre-push", () => {
   checkWorkflowCoverage(parse(ciWorkflow));
+});
+
+test("the analyzer job restores Quality passes and only the default branch can save them", () => {
+  const setup = parse(ciWorkflow).jobs.analyzers.steps.find((step) => step.uses === "./actions/setup-pnpm");
+  assert.equal(setup.with["quality-cache"], "true");
+  assert.equal(setup.with["quality-cache-save"], "default-branch");
+  const { tasks } = parse(read("quality.yml"));
+  assert.deepEqual(tasks["astro-doctor"].inputs, ["apps/site/"]);
+  assert.deepEqual(tasks["action-typecheck"].inputs, ["packages/action/"]);
 });
 
 test("a new job, shell check or action outside the shared graph fails validation", () => {
@@ -771,6 +786,14 @@ test("the graph runner executes a job's nodes in order and stops on the first fa
         first: step("echo first"),
         second: step("echo 'second arg'"),
         nested: { ...step('basename "$PWD"'), working_directory: "nested" },
+        build: {
+          command: "sh",
+          args: ["-c", "echo built > index.html"],
+          working_directory: "nested",
+          outputs: ["nested/index.html"],
+        },
+        missing: { ...step("echo missing"), outputs: ["missing.html"] },
+        directory: { ...step("echo directory"), outputs: ["nested"] },
         broken: { command: "sh", args: ["-c", "exit 3"] },
       },
     }),
@@ -790,6 +813,17 @@ test("the graph runner executes a job's nodes in order and stops on the first fa
   assert.equal(passed.status, 0, passed.stderr);
   assert.equal(passed.log, "first\nnested\nsecond arg\n");
   assert.match(passed.stdout, /::group::first/);
+
+  const built = await runNodes(["build", "second"]);
+  assert.equal(built.status, 0, built.stderr);
+  assert.equal(built.log, "second arg\n");
+  const missing = await runNodes(["missing", "second"]);
+  const directoryOutput = await runNodes(["directory", "second"]);
+  for (const [id, result] of Object.entries({ missing, directory: directoryOutput })) {
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /did not produce declared output/);
+    assert.equal(result.log, `${id}\n`);
+  }
 
   const failed = await runNodes(["first", "broken", "second"]);
   assert.equal(failed.status, 3);

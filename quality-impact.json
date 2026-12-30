@@ -51,6 +51,7 @@
     },
     "site-build": {
       "inputs": ["apps/site/"],
+      "outputs": ["apps/site/.astro-dist/index.html", "apps/site/.astro-dist/quality.schema.json"],
       "command": "pnpm",
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/site"]
     },
@@ -87,6 +88,7 @@
     "action-dist": {
       "inputs": [],
       "depends_on": ["action"],
+      "outputs": ["packages/action/dist/index.js", "packages/action/dist/review/index.js"],
       "command": "pnpm",
       "args": ["run", "check:action-dist"]
     }
