@@ -893,3 +893,47 @@ sleep 12"#;
         "{value}"
     );
 }
+
+#[test]
+fn v6_retries_only_failed_or_changed_checks_and_keeps_release_evidence_fresh() {
+    let (temporary, _) = repository(json!({
+        "source": node(shell("echo run >> source.log"), json!({"inputs": ["app/"]})),
+        "retry": node(shell("echo run >> retry.log; test -f ready.log"), json!({"inputs": ["docs/"]})),
+        "audit": node(shell("echo run >> audit.log"), json!({"inputs": ["app/"], "always": true})),
+        "opaque": shell("echo run >> opaque.log")
+    }));
+    let root = temporary.path();
+    let run = |args: &[&str]| {
+        isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_PREVIEW_V6", "1")
+            .env_remove("QUALITY_CACHE_DIR")
+            .env_remove("QUALITY_CACHE_SALT")
+            .arg("--root")
+            .arg(root)
+            .args(["impact", "run", "--full"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run(&[]).status.code(), Some(1));
+    fs::write(root.join("ready.log"), "").unwrap();
+    for _ in 0..2 {
+        let out = run(&[]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert_eq!(runs(root, "source.log"), 1);
+    assert_eq!(runs(root, "retry.log"), 2);
+    assert_eq!(runs(root, "audit.log"), 3);
+    assert_eq!(runs(root, "opaque.log"), 3);
+    fs::write(root.join("app/main.ts"), "export const update = 2;").unwrap();
+    git(root, &["commit", "-am", "Change source"]);
+    assert!(run(&[]).status.success());
+    assert_eq!(runs(root, "source.log"), 2);
+    assert_eq!(runs(root, "retry.log"), 2);
+
+    for expected in 3..=4 {
+        let out = run(&["--results", "results.json"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(runs(root, "source.log"), expected);
+    }
+}

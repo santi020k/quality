@@ -5,6 +5,7 @@
 //! rollback stay in the repository. `quality check` never runs any of this.
 
 mod artifact;
+pub(crate) mod audit;
 mod check;
 mod github;
 mod graph;
@@ -12,6 +13,7 @@ mod history;
 mod lockfile;
 pub mod migrate;
 mod plan;
+mod policy;
 mod report;
 mod run;
 mod settings;
@@ -47,6 +49,9 @@ fn digest_hex(bytes: &[u8]) -> Result<String> {
 
 /// Returns whether everything that was asked for succeeded.
 pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool> {
+    if let DeployCommand::Audit { format } = command {
+        return audit::report(root, config, format);
+    }
     if let DeployCommand::CacheKey {
         importer,
         dependency,
@@ -88,7 +93,8 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
         .as_ref()
         .and_then(|release| release.repository.as_deref());
     match command {
-        DeployCommand::CacheKey { .. }
+        DeployCommand::Audit { .. }
+        | DeployCommand::CacheKey { .. }
         | DeployCommand::Artifact { .. }
         | DeployCommand::History { .. }
         | DeployCommand::Migrate { .. } => unreachable!(),
@@ -147,8 +153,9 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             jobs,
             format,
         } => {
-            // A separate build may have refreshed tracked files, and it checked already.
-            if !skip_build {
+            // Quality 5 allowed a separate build to refresh tracked files. In 6,
+            // a prebuilt deployment must also match its checkout.
+            if !skip_build || crate::v6() {
                 require_commit(root)?;
             }
             let (planner, plan) = make_plan(root, settings, repository, &selection, None)?;
@@ -182,6 +189,14 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                     );
                 }
             }
+            let verified = artifact::reuse_site(root, settings, &selected, &plan.head)?;
+            if verified {
+                log.line(format_args!(
+                    "Verified the site build for {}. Reusing it.",
+                    plan.head
+                ));
+            }
+            let skip_build = verified || skip_build;
             // Find out before the first deployment that it could not be recorded.
             let github = (!no_record)
                 .then(|| GitHub::new(root, repository, &selection.environment))

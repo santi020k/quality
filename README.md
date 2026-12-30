@@ -607,9 +607,13 @@ deployed. It follows the workspace and Turborepo graph, builds the selected apps
 Turbo run, and then runs your own deploy commands in order:
 
 ```bash
+quality deploy audit  # Find checks or builds repeated during deployment
 quality deploy plan   # Show what needs a deployment, and why
 quality deploy run    # Build, deploy, and record it
 ```
+
+The [Quality 6 preview](docs/quality-6.md) makes the audit a required gate and
+shows how to reuse passing checks and a verified site build.
 
 Set `revision_file: apps/site/dist/release.json` on a deploy target to write the planned
 commit as `{"revision":"<commit>"}` after the shared build, just before step 1. If a custom

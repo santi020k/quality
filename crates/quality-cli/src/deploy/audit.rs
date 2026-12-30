@@ -1,0 +1,135 @@
+//! Keep source validation out of publication. Inspect the effective configuration
+//! and workflow steps as data. Never run a project command to discover what it does.
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+
+use super::policy;
+use crate::cli::{CiCommand, CiOutputFormat, Command, DeployCommand, ReleaseCommand};
+use crate::config::Config;
+
+pub(crate) fn preflight(root: &Path, command: &Command) -> Result<()> {
+    // A custom deploy script can hide a nested Quality invocation from static inspection.
+    let validation = matches!(
+        command,
+        Command::Check(_)
+            | Command::Ci {
+                command: CiCommand::Local { .. }
+            }
+            | Command::Impact {
+                command: crate::cli::ImpactCommand::Run { .. }
+            }
+    );
+    if validation && std::env::var_os("QUALITY_DEPLOY_REVISION").is_some() {
+        bail!("move source validation to CI before deployment and publish its verified output");
+    }
+    if !validation
+        && !matches!(
+            command,
+            Command::Doctor { .. }
+                | Command::Deploy {
+                    command: DeployCommand::Plan { .. }
+                        | DeployCommand::Build { .. }
+                        | DeployCommand::Run { .. }
+                }
+                | Command::Release {
+                    command: ReleaseCommand::Check { .. } | ReleaseCommand::Publish { .. }
+                }
+        )
+    {
+        return Ok(());
+    }
+    let findings = inspect(root, &Config::load_or_default(root)?)?;
+    if !findings.is_empty() {
+        bail!("deployment policy failed:\n  {}", findings.join("\n  "));
+    }
+    Ok(())
+}
+
+pub(super) fn report(root: &Path, config: &Config, format: CiOutputFormat) -> Result<bool> {
+    let findings = inspect(root, config)?;
+    let ok = findings.is_empty();
+    match format {
+        CiOutputFormat::Pretty if ok => {
+            println!("No repeated deployment checks or builds detected.")
+        }
+        CiOutputFormat::Pretty => {
+            for finding in findings {
+                println!("{finding}");
+            }
+        }
+        CiOutputFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1, "ok": ok, "findings": findings,
+            }))?
+        ),
+    }
+    Ok(ok)
+}
+
+fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
+    let mut findings = match &config.deploy {
+        Some(settings) => policy::violations(root, settings)?,
+        None => Vec::new(),
+    };
+    if let Some(steps) = config
+        .release
+        .as_ref()
+        .and_then(|release| release.before_publish.as_ref())
+    {
+        for (index, step) in steps.iter().enumerate() {
+            if policy::validates(root, &step.command, &step.args)? {
+                findings.push(format!("quality.yml release.before_publish step {} runs source validation. Move it to a required CI job before publication.", index + 1));
+            }
+        }
+    }
+
+    let directory = root.join(".github/workflows");
+    let entries = match fs::read_dir(&directory) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(findings),
+        result => result.with_context(|| format!("could not read {}", directory.display()))?,
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("yml" | "yaml")
+        ) && entry.file_type()?.is_file()
+        {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    for path in paths {
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        let workflow: Value = yaml_serde::from_str(&text)
+            .with_context(|| format!("invalid workflow in {}", path.display()))?;
+        let file = path.strip_prefix(root)?.display();
+        for (job, data) in workflow["jobs"].as_object().into_iter().flatten() {
+            let Some(steps) = data["steps"].as_array() else {
+                continue;
+            };
+            // A separate CI job can legitimately test the artifact before it is handed off.
+            if !steps
+                .iter()
+                .filter_map(|step| step["run"].as_str())
+                .any(policy::publishes)
+            {
+                continue;
+            }
+            for (index, step) in steps.iter().enumerate() {
+                if step["run"].as_str().is_some_and(policy::validation_command) {
+                    findings.push(format!("{file} job `{job}` step {} runs source validation alongside publication. Move it to a required CI job and reuse the verified build.", index + 1));
+                }
+            }
+        }
+    }
+    Ok(findings)
+}
