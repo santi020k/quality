@@ -27,9 +27,14 @@ local source checks.
 The configuration has `schema_version: 1`, `global_inputs`, `ignored_inputs`,
 and a map of `nodes`, and may name its schema with `$schema` for editors.
 `ignored_inputs` lists paths, such as `artifacts/` or root Markdown files, that
-never select a node and never make the plan full. Each node declares `inputs`, `depends_on`, `always`,
-`command`, `args`, and an optional `working_directory`. Inputs are exact paths
-or directory prefixes ending in `/`; they are not glob patterns.
+never select a node and never make the plan full. Each node has a `command`
+and can specify `args`, `working_directory`, `inputs`, `depends_on`, `always`
+and `outputs`. Inputs are exact paths or directory prefixes ending in `/`.
+
+For a build, declare the files it must produce with an entry such as
+`"outputs": ["dist/bundle.txt"]`. Use exact paths relative to the repository
+root. Each file can have only one producer. Ignore generated files in Git
+when a run writes release evidence with `--results`.
 
 Published Draft 2020-12 schemas describe the
 [configuration](https://quality.santi020k.com/quality-impact.schema.json),
@@ -67,8 +72,13 @@ runs without `--results`. A node that declares `inputs` reuses a clean pass whil
 global input, the impact configuration, and the repository's lockfiles and
 runtime pins are unchanged. `always` nodes and nodes without inputs run every
 time, and a cached node runs again whenever a node that depends on it must run.
-A reused pass is recorded as `passed`; leave `--cache` off when the results are
+A reused pass is recorded as `passed`. Leave `--cache` off when the results are
 release-qualification evidence that must come from this run.
+
+The cache stores pass records and cannot restore generated files. A node with
+`outputs` runs whenever the plan selects it, even with `--cache`. If any declared
+file is missing after the command succeeds, Quality fails the node and skips its
+dependents. Declaring outputs does not affect which nodes the plan selects.
 
 A workflow may instead consume the plan itself: it reads the selected nodes
 and their dependency batches, runs the declared commands, and records results.

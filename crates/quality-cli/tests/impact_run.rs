@@ -81,7 +81,7 @@ fn repository(nodes: Value) -> (tempfile::TempDir, String) {
         .to_string(),
     )
     .unwrap();
-    fs::write(root.join(".gitignore"), "*.log\nbuilt.txt\n").unwrap();
+    fs::write(root.join(".gitignore"), "*.log\nbuilt.txt\ndist/\n").unwrap();
     fs::create_dir_all(root.join("docs")).unwrap();
     fs::write(root.join("docs/guide.md"), "guide\n").unwrap();
     git(root, &["add", "."]);
@@ -271,6 +271,120 @@ fn impact_cache_rechecks_inputs_generated_by_prerequisites() {
     assert!(cached.status.success(), "{cached:?}");
     let text = String::from_utf8_lossy(&cached.stdout);
     assert!(text.contains("(2 cached)"), "{text}");
+}
+
+fn v6_full_run(root: &Path) -> Output {
+    isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .env("QUALITY_AGENT", "0")
+        .env("QUALITY_PREVIEW_V6", "1")
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("QUALITY_CACHE_DIR")
+        .env_remove("QUALITY_CACHE_SALT")
+        .arg("--root")
+        .arg(root)
+        .args(["impact", "run", "--full"])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn nodes_with_outputs_always_run_and_rebuild_deleted_or_stale_outputs() {
+    let (temporary, _) = repository(json!({
+        "build": node(
+            shell("echo run >> build.log; mkdir -p dist; cat app/main.ts > dist/bundle.txt"),
+            json!({"inputs": ["app/"], "outputs": ["dist/bundle.txt", "dist/bundle.txt"]})
+        ),
+        "lint": node(shell("echo run >> lint.log"), json!({"inputs": ["docs/"]}))
+    }));
+    let root = temporary.path();
+    let bundle = root.join("dist/bundle.txt");
+    let first_revision = git(root, &["rev-parse", "HEAD"]);
+
+    let plan = quality(root, &["impact", "plan", "--full", "--format", "json"]);
+    assert!(plan.status.success(), "{plan:?}");
+    let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert!(
+        plan["config"]["nodes"]["lint"].get("outputs").is_none(),
+        "empty outputs keep existing plan identities: {plan}"
+    );
+    assert_eq!(
+        plan["config"]["nodes"]["build"]["outputs"],
+        json!(["dist/bundle.txt"])
+    );
+
+    for _ in 0..2 {
+        let output = v6_full_run(root);
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(
+        runs(root, "build.log"),
+        2,
+        "a node with outputs is not reused"
+    );
+    assert_eq!(
+        runs(root, "lint.log"),
+        1,
+        "input-only nodes still reuse passes"
+    );
+
+    fs::remove_file(&bundle).unwrap();
+    let rebuilt = v6_full_run(root);
+    assert!(rebuilt.status.success(), "{rebuilt:?}");
+    assert!(bundle.is_file(), "a deleted output must be rebuilt");
+    assert_eq!(runs(root, "build.log"), 3);
+
+    fs::write(root.join("app/main.ts"), "export const next = 2;\n").unwrap();
+    git(root, &["commit", "--quiet", "-am", "Next"]);
+    assert!(v6_full_run(root).status.success());
+    git(root, &["checkout", "--quiet", "--detach", &first_revision]);
+    let switched = v6_full_run(root);
+    assert!(switched.status.success(), "{switched:?}");
+    assert_eq!(
+        fs::read_to_string(&bundle).unwrap(),
+        "export {};\n",
+        "an output from another revision must not survive a cache hit"
+    );
+    assert_eq!(runs(root, "build.log"), 5);
+    assert_eq!(runs(root, "lint.log"), 1);
+}
+
+#[test]
+fn a_successful_node_that_skips_a_declared_output_fails() {
+    let (temporary, _) = repository(json!({
+        "build": node(
+            shell("echo run >> build.log"),
+            json!({"inputs": ["app/"], "outputs": ["dist/bundle.txt"]})
+        ),
+        "test": node(shell("echo run >> test.log"), json!({"depends_on": ["build"]}))
+    }));
+    let root = temporary.path();
+    for expected in 1..=2 {
+        let output = quality(
+            root,
+            &[
+                "impact",
+                "run",
+                "--full",
+                "--cache",
+                "--plan",
+                "plan.json",
+                "--results",
+                "results.json",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(runs(root, "build.log"), expected);
+        assert_eq!(runs(root, "test.log"), 0);
+        let results: Value =
+            serde_json::from_slice(&fs::read(root.join("results.json")).unwrap()).unwrap();
+        assert_eq!(
+            results["results"],
+            json!([
+                {"id": "build", "status": "failed", "exit_code": null},
+                {"id": "test", "status": "skipped", "exit_code": null}
+            ])
+        );
+    }
 }
 
 fn attested_run(root: &Path) -> Output {
