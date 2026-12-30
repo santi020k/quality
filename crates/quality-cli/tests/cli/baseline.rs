@@ -81,7 +81,7 @@ fn existing_baseline_does_not_hide_a_later_analyzer_crash() {
     fs::set_permissions(&analyzer, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\ncustom:\n  analyzer:\n    command: ./analyzer\n    enabled: true\n    check_args: []\n    parser: generic\n",
+        "version: 1\ntasks:\n  analyzer:\n    command: ./analyzer\n    enabled: true\n    args: []\n    file_mode: append\n    parser: generic\n",
     )
     .unwrap();
 

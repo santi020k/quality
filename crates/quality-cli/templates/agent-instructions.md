@@ -43,7 +43,7 @@
 - Run `quality ci incremental test` for built-in examples. Use `--fixtures` with
   project scenarios to test the repository's own rules offline.
 - Check readiness with `quality release doctor`. Preview revision changes with
-  `quality deploy migrate`. `quality deploy plan` may query remote history.
+  `quality migrate`. `quality deploy plan` may query remote history.
 
 ## Pull requests
 

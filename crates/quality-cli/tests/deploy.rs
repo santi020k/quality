@@ -367,6 +367,53 @@ fn compares_inherited_target_settings_at_each_commit() {
 }
 
 #[test]
+fn reads_old_way_aliases_in_history_under_the_v6_preview() {
+    let repository = fixture();
+    let root = repository.path();
+    write(
+        root,
+        "quality.yml",
+        &format!("extends: santi020k\n{CONFIG}"),
+    );
+    commit(root, "Use the old Way alias");
+    let current = format!("extends: \"@santi020k/way@1\"\n{CONFIG}");
+    write(root, "quality.yml", &current);
+    commit(root, "Migrate to the canonical Way name");
+    write(
+        root,
+        "quality.yml",
+        &current.replace("name: Upload", "name: Publish"),
+    );
+    commit(root, "Change how web is deployed");
+    // Renaming the preset alone changes no settings. A later change still selects web.
+    for (head, expected) in [("HEAD~1", &[][..]), ("HEAD", &["web"][..])] {
+        let output = command(
+            root,
+            &[
+                "plan", "--base", "HEAD~2", "--head", head, "--format", "json",
+            ],
+        )
+        .env("QUALITY_PREVIEW_V6", "1")
+        .output()
+        .unwrap();
+        assert!(output.status.success(), "{head}: {output:?}");
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("deprecated"),
+            "{output:?}"
+        );
+        let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let deployed: Vec<_> = plan["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|target| target["deploy"] == true)
+            .map(|target| target["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(deployed, expected, "{head}");
+    }
+}
+
+#[test]
 fn explains_problems_before_deploying() {
     let repository = fixture();
     let root = repository.path();
@@ -1087,11 +1134,24 @@ fn migrate_recovers_a_legacy_config_before_normal_validation() {
     let invalid = command(root.path(), &["plan", "--force"]).output().unwrap();
     let reason = error(&invalid);
     assert!(
-        reason.contains("docs") && reason.contains("quality deploy migrate"),
+        reason.contains("docs") && reason.contains("quality migrate"),
         "{reason}"
     );
 
+    let removed = command(root.path(), &["migrate", "--write"])
+        .env("QUALITY_PREVIEW_V6", "1")
+        .output()
+        .unwrap();
+    assert_eq!(removed.status.code(), Some(2), "{removed:?}");
+    assert!(error(&removed).contains("quality migrate"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    if env!("CARGO_PKG_VERSION_MAJOR") != "5"
+        || std::env::var_os("QUALITY_PREVIEW_V6").is_some_and(|value| value == "1")
+    {
+        return;
+    }
     let preview = command(root.path(), &["migrate"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&preview.stderr).contains("deprecated"));
     assert!(preview.status.success(), "{preview:?}");
     assert!(String::from_utf8_lossy(&preview.stdout).contains("docs"));
     assert_eq!(fs::read_to_string(&file).unwrap(), source);
@@ -1127,7 +1187,10 @@ fn migration_leaves_custom_marker_commands_untouched() {
     ] {
         assert_ne!(source, original);
         fs::write(&file, &source).unwrap();
-        let output = command(root.path(), &["migrate", "--write"])
+        let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(root.path())
+            .args(["migrate", "--write"])
             .output()
             .unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
@@ -1426,10 +1489,11 @@ deploy:
         &["deploy", "run", "--force", "--skip-build", "--no-record"],
         &["release", "publish", "--dry-run"],
         &["release", "check"],
-        &["check", "--quick", "--no-cache"],
+        &["check", "--quick", "--no-cache", "--format", "pretty"],
+        &["check", "--dry-run"],
         &["ci", "local"],
         &["impact", "run", "--full"],
-        &["doctor"],
+        &["doctor", "--format", "pretty"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_quality"))
             .env("QUALITY_PREVIEW_V6", "1")
@@ -1438,6 +1502,15 @@ deploy:
             .args(args)
             .output()
             .unwrap();
+        if args[0] == "doctor" || (args[0] == "check" && !args.contains(&"--dry-run")) {
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+            let report = String::from_utf8_lossy(&out.stdout);
+            for location in ["docs", "before_publish", "publish.yml"] {
+                assert!(report.contains(location), "{args:?}: {report}");
+            }
+            assert!(!report.contains("private-value"));
+            continue;
+        }
         let message = error(&out);
         assert!(
             message.contains("deployment policy failed"),
@@ -1516,6 +1589,7 @@ fn v6_prevents_hidden_quality_runs_from_deploy_scripts() {
     let temp = tempfile::tempdir().unwrap();
     for args in [
         &["check"][..],
+        &["perf", "check"],
         &["ci", "local"],
         &["impact", "run", "--full"],
     ] {

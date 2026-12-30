@@ -1,8 +1,8 @@
 use std::fs;
 
+use crate::support::{assert_matches_published_schema, isolated_command, quality};
 #[cfg(unix)]
-use crate::support::{assert_matches_published_schema, git, initialize_git};
-use crate::support::{isolated_command, quality};
+use crate::support::{git, initialize_git};
 
 #[test]
 fn agent_output_explains_an_optional_missing_tool() {
@@ -36,18 +36,18 @@ fn agent_run_shares_one_bounded_tool_budget() {
     let mut permissions = fs::metadata(&fake).unwrap().permissions();
     permissions.set_mode(0o755);
     fs::set_permissions(&fake, permissions).unwrap();
-    let mut config = String::from("version: 1\noutput: pretty\ntools: {}\ncustom:\n");
+    let mut config = String::from("version: 1\noutput: pretty\ntools: {}\ntasks:\n");
     for index in 0..30 {
         writeln!(
             config,
-            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    required: false\n    extensions: [acme]"
+            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    required: false\n    extensions: [acme]\n    file_mode: append"
         )
         .unwrap();
     }
     for index in 0..30 {
         writeln!(
             config,
-            "  z-failing-{index:02}:\n    command: {}\n    extensions: [acme]",
+            "  z-failing-{index:02}:\n    command: {}\n    extensions: [acme]\n    file_mode: append",
             fake.display()
         )
         .unwrap();
@@ -303,7 +303,7 @@ fn agent_output_preserves_long_adapter_ids_in_rerun_commands() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools: {{}}\ncustom:\n  {adapter}:\n    command: {}\n    extensions: [acme]\n  {overlong_adapter}:\n    command: {}\n    extensions: [acme]\n",
+            "version: 1\noutput: pretty\ntools: {{}}\ntasks:\n  {adapter}:\n    command: {}\n    extensions: [acme]\n    file_mode: append\n  {overlong_adapter}:\n    command: {}\n    extensions: [acme]\n    file_mode: append\n",
             fake.display(),
             fake.display()
         ),
@@ -393,7 +393,7 @@ fn agent_output_treats_a_silent_failure_as_unstructured() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools: {{}}\ncustom:\n  silent-lint:\n    command: {}\n    extensions: [acme]\n",
+            "version: 1\noutput: pretty\ntools: {{}}\ntasks:\n  silent-lint:\n    command: {}\n    extensions: [acme]\n    file_mode: append\n",
             fake.display()
         ),
     )
@@ -818,4 +818,111 @@ fn a_coding_agent_gets_the_agent_report_unless_a_format_is_given() {
     .unwrap();
     let configured = String::from_utf8_lossy(&run("1", &["check"]).stdout).into_owned();
     assert!(configured.trim_start().starts_with('{'), "{configured}");
+}
+
+#[test]
+fn deployment_policy_findings_reach_check_sarif_and_doctor_before_tasks_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("quality.yml"),
+        r#"version: 1
+output: json
+tasks:
+  sentinel:
+    command: node
+    args: ["-e", "require('fs').writeFileSync('ran', 'yes')"]
+deploy:
+  targets:
+    site:
+      inputs: [site]
+      steps:
+        - command: pnpm
+          args: [test]
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_PREVIEW_V6", "1")
+            .env_remove("QUALITY_DEPLOY_REVISION")
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(!root.join("ran").exists());
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["ok"], false, "{json}");
+        json
+    };
+
+    let check = run(&["check", "--sarif", "blocked.sarif"]);
+    assert_matches_published_schema(
+        &check,
+        include_str!("../../../../apps/site/public/quality-report.schema.json"),
+    );
+    let diagnostic = &check["results"][0]["diagnostics"][0];
+    assert_eq!(diagnostic["severity"], "error");
+    assert!(diagnostic["message"].as_str().unwrap().contains("site"));
+    let sarif: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("blocked.sarif")).unwrap()).unwrap();
+    let result = &sarif["runs"][0]["results"][0];
+    assert_eq!(result["level"], "error");
+    assert_eq!(result["message"]["text"], diagnostic["message"]);
+
+    run(&["perf", "check", "--format", "json", "--no-history"]);
+    let doctor = run(&["doctor", "--format", "json"]);
+    assert_matches_published_schema(
+        &doctor,
+        include_str!("../../../../apps/site/public/quality-doctor.schema.json"),
+    );
+    assert_eq!(doctor["deployment_findings"][0], diagnostic["message"]);
+}
+
+#[test]
+fn deployment_audit_recognizes_real_publish_commands_and_ignores_examples() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    fs::write(
+        root.join(".github/workflows/publish.yml"),
+        r#"jobs:
+  release:
+    steps:
+      - run: pnpm test
+      - run: |
+          "$RUNNER_TEMP/quality" release publish --package quality --assets release --no-promote
+  web:
+    steps:
+      - run: quality --root . check
+      - run: pnpm --filter @app/web run deploy
+  root:
+    steps:
+      - run: pnpm test
+      - run: ./target/debug/quality --root=app deploy run
+  example:
+    steps:
+      - run: pnpm test
+      - run: echo "site ready; deploy tomorrow"
+      - run: quality release publish --dry-run
+      - run: pnpm --filter @app/web run deploy --dry-run
+"#,
+    )
+    .unwrap();
+    let audit = quality(root, &["deploy", "audit", "--format", "json"]);
+    assert_eq!(audit.status.code(), Some(1), "{audit:?}");
+    let json: serde_json::Value = serde_json::from_slice(&audit.stdout).unwrap();
+    let findings = json["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3, "{json}");
+    for job in ["release", "web", "root"] {
+        let name = format!("job `{job}`");
+        assert!(
+            findings
+                .iter()
+                .any(|item| item.as_str().unwrap().contains(&name)),
+            "{json}"
+        );
+    }
 }

@@ -64,7 +64,17 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
         // reads it directly and verifies the proposed rewrite before saving.
         Command::Deploy {
             command: cli::DeployCommand::Migrate { write },
-        } => deploy::migrate::run(root, write),
+        } => {
+            if crate::v6() {
+                anyhow::bail!(
+                    "`quality deploy migrate` was removed in Quality 6. Run `quality migrate` to preview all conversions before using `quality migrate --write`."
+                );
+            }
+            eprintln!(
+                "warning: `quality deploy migrate` is deprecated. Run `quality migrate` to preview all conversions, including deployment markers."
+            );
+            deploy::migrate::run(root, write)
+        }
         Command::Deploy { command } => deploy::run(root, &config()?, command),
         Command::Init {
             force,
@@ -99,7 +109,10 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             let project = project()?;
             let mut config = workflow::resolve(&project, false)?;
             config.hooks = workflow::hooks(root)?.hooks;
-            let report = runner::doctor(&project, &config);
+            let mut report = runner::doctor(&project, &config);
+            if crate::v6() {
+                report.deployment_findings = deploy::audit::inspect(root, &config)?;
+            }
             let format = format.unwrap_or(if term::terminal().agent.is_some() {
                 cli::DoctorFormat::Agent
             } else {
@@ -400,6 +413,20 @@ fn run_check(
     if args.strict {
         args.report_level = cli::Severity::Info;
         args.fail_level = cli::Severity::Info;
+    }
+    if crate::v6() {
+        let findings = deploy::audit::inspect(root, &config)?;
+        if args.dry_run || args.explain {
+            // A plan has no diagnostic records. Keep its existing error contract.
+            deploy::audit::enforce(&findings)?;
+        } else if !findings.is_empty() {
+            let report = runner::RunReport::deployment_failure(
+                findings,
+                execution_settings(args.execution, args.require_checks),
+            );
+            let format = format.unwrap_or_else(|| resolve_format(args.format, &config));
+            return Ok(Some((report, args, format)));
+        }
     }
     let mut adapters = prepare_selection(&config, std::mem::take(&mut args.adapters))?;
     let changes = if args.quick

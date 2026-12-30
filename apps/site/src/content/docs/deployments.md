@@ -198,6 +198,10 @@ git diff -- quality.yml
 quality doctor
 ```
 
+With Quality 5.4 or later, `quality migrate` and `quality migrate --write` handle
+the same conversion. `quality deploy migrate` is deprecated in 5.4 and removed in
+Quality 6. See [Prepare for Quality 6](/commands/#prepare-for-quality-6).
+
 The migration recognizes standalone shell commands that write the revision JSON with
 `printf` or `echo`. It never runs the commands or deploys the site. Review custom
 scripts, computed paths and commands joined with `&&` by hand. If any marker needs
