@@ -94,8 +94,14 @@ pub fn print_history(
     root: &Path,
     hook: Option<&str>,
     limit: usize,
+    budget_seconds: Option<u64>,
     format: CiOutputFormat,
 ) -> Result<()> {
+    if budget_seconds.is_some() && matches!(format, CiOutputFormat::Json) {
+        anyhow::bail!(
+            "`--budget-seconds` only annotates pretty output; omit it with `--format json`, whose schema does not change"
+        );
+    }
     let runs = read_history(root, hook)?
         .into_iter()
         .take(limit)
@@ -116,17 +122,24 @@ pub fn print_history(
             if entries.is_empty() {
                 println!("No retained local CI runs found.");
             } else {
-                println!("Local CI history");
+                let budget_ms = budget_seconds.map(|seconds| u128::from(seconds) * 1000);
+                match (budget_seconds, hook) {
+                    (Some(seconds), Some(hook)) => {
+                        println!("Local CI history ({hook}, budget {seconds}s)");
+                    }
+                    _ => println!("Local CI history"),
+                }
                 println!();
                 let term = crate::term::terminal();
-                for entry in entries {
+                let mut counts = [0_usize; 3];
+                for (entry, run) in entries.into_iter().zip(&runs) {
                     // A person gets each run's mark; pipes keep the columns they always had.
                     let mark = if term.rich {
                         format!("{} ", term.mark(status_mark(entry.status)))
                     } else {
                         String::new()
                     };
-                    println!(
+                    let line = format!(
                         "  {mark}{:<22} {:<12} {:<8} {:>8.2}s  {}",
                         entry.id,
                         entry.hook,
@@ -134,11 +147,108 @@ pub fn print_history(
                         entry.duration_ms as f64 / 1000.0,
                         crate::term::plural(entry.steps, "step")
                     );
+                    match budget_ms {
+                        None => println!("{line}"),
+                        Some(budget_ms) => {
+                            let standing = budget_standing(&run.report, budget_ms);
+                            counts[match standing {
+                                BudgetStanding::Under => 0,
+                                BudgetStanding::AtOrOver => 1,
+                                BudgetStanding::NotCounted(_) => 2,
+                            }] += 1;
+                            println!("{line}  {}", budget_note(&run.report, budget_ms, standing));
+                        }
+                    }
+                }
+                if budget_ms.is_some() {
+                    let [under, over, not_counted] = counts;
+                    println!();
+                    println!(
+                        "  {under} under budget, {over} at or over, {not_counted} not counted (failed, skipped or incomplete)"
+                    );
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Where a retained run stands against a wall-clock budget. Only a complete passing run counts:
+/// a failed, skipped or focused run did not do the whole hook's work, so it proves nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BudgetStanding {
+    /// Strictly less elapsed time than the budget.
+    Under,
+    AtOrOver,
+    NotCounted(&'static str),
+}
+
+fn budget_standing(report: &LocalCiReport, budget_ms: u128) -> BudgetStanding {
+    match report.status {
+        LocalCiStatus::Failed => BudgetStanding::NotCounted("failed"),
+        LocalCiStatus::Skipped => BudgetStanding::NotCounted("skipped"),
+        // A passed report with no steps did none of the hook's work either.
+        LocalCiStatus::Passed
+            if report.steps.is_empty()
+                || report
+                    .steps
+                    .iter()
+                    .any(|step| step.status != LocalCiStatus::Passed) =>
+        {
+            BudgetStanding::NotCounted("incomplete")
+        }
+        LocalCiStatus::Passed if report.duration_ms < budget_ms => BudgetStanding::Under,
+        LocalCiStatus::Passed => BudgetStanding::AtOrOver,
+    }
+}
+
+fn budget_note(report: &LocalCiReport, budget_ms: u128, standing: BudgetStanding) -> String {
+    use std::cmp::Ordering;
+
+    let position = report.duration_ms.cmp(&budget_ms);
+    let gap = budget_gap(report.duration_ms.abs_diff(budget_ms));
+    let margin = match position {
+        Ordering::Less => format!("{gap} left"),
+        Ordering::Equal => "at budget".to_owned(),
+        Ordering::Greater => format!("{gap} over"),
+    };
+    let note = match (standing, position) {
+        (BudgetStanding::NotCounted(reason), _) => format!("not counted ({reason}), {margin}"),
+        (_, Ordering::Less) => format!("under budget, {margin}"),
+        // Exactly the limit is still a miss; the summary counts it as at or over.
+        (_, Ordering::Equal) => margin,
+        (_, Ordering::Greater) => format!("over budget by {gap}"),
+    };
+    match slowest_timed_step(report).filter(|_| position != Ordering::Less) {
+        Some(step) => format!(
+            "{note}, slowest {} {:.2}s ({:.0}%)",
+            step.name,
+            step.duration_ms as f64 / 1000.0,
+            step.duration_ms as f64 / report.duration_ms as f64 * 100.0
+        ),
+        None => note,
+    }
+}
+
+/// A distance from the budget. Differences under 10 ms would round to `0.00s`, so they show
+/// in whole milliseconds instead.
+fn budget_gap(ms: u128) -> String {
+    if ms < 10 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.2}s", ms as f64 / 1000.0)
+    }
+}
+
+/// The longest step that ran; skipped steps record 0 ms without measuring anything.
+/// Ties keep the earlier step: `max_by_key` returns the last maximum, so search in reverse.
+fn slowest_timed_step(report: &LocalCiReport) -> Option<&LocalCiStepResult> {
+    report
+        .steps
+        .iter()
+        .rev()
+        .filter(|step| step.status != LocalCiStatus::Skipped)
+        .max_by_key(|step| step.duration_ms)
 }
 
 pub fn print_history_run(
@@ -883,6 +993,106 @@ mod tests {
         assert_eq!(previous_history_run(&runs, &runs[0]).unwrap().id, "run-2");
         assert!(previous_history_run(&runs, &runs[1]).is_err());
         assert!(previous_history_run(&runs, &runs[2]).is_err());
+    }
+
+    #[test]
+    fn budgets_are_strict_and_count_only_complete_passing_runs() {
+        use LocalCiStatus::{Failed, Passed, Skipped};
+
+        let timed = |duration_ms| {
+            let mut run = stored("run", vec![step(1, "Build", Passed, duration_ms)]);
+            run.report.duration_ms = duration_ms;
+            run.report
+        };
+        assert_eq!(budget_standing(&timed(999), 1000), BudgetStanding::Under);
+        assert_eq!(
+            budget_standing(&timed(1000), 1000),
+            BudgetStanding::AtOrOver
+        );
+        assert_eq!(
+            budget_standing(&timed(1001), 1000),
+            BudgetStanding::AtOrOver
+        );
+        assert_eq!(
+            budget_note(&timed(1000), 1000, BudgetStanding::AtOrOver),
+            "at budget, slowest Build 1.00s (100%)"
+        );
+        assert_eq!(
+            budget_note(&timed(1001), 1000, BudgetStanding::AtOrOver),
+            "over budget by 1ms, slowest Build 1.00s (100%)"
+        );
+        assert_eq!(
+            budget_note(&timed(1250), 1000, BudgetStanding::AtOrOver),
+            "over budget by 0.25s, slowest Build 1.25s (100%)"
+        );
+        assert_eq!(
+            budget_note(&timed(999), 1000, BudgetStanding::Under),
+            "under budget, 1ms left"
+        );
+        assert_eq!(
+            budget_note(&timed(500), 1000, BudgetStanding::Under),
+            "under budget, 0.50s left"
+        );
+
+        // A passed report that retained no steps proves nothing about the hook.
+        let mut empty = stored("empty", Vec::new()).report;
+        empty.duration_ms = 1000;
+        assert_eq!(
+            budget_standing(&empty, 1000),
+            BudgetStanding::NotCounted("incomplete")
+        );
+        assert_eq!(
+            budget_note(&empty, 1000, budget_standing(&empty, 1000)),
+            "not counted (incomplete), at budget"
+        );
+
+        let mut failed = stored("failed", vec![step(1, "Build", Failed, 10)]).report;
+        failed.status = Failed;
+        assert_eq!(
+            budget_standing(&failed, 1000),
+            BudgetStanding::NotCounted("failed")
+        );
+        let mut skipped = stored("skipped", vec![step(1, "Build", Skipped, 0)]).report;
+        skipped.status = Skipped;
+        assert_eq!(
+            budget_standing(&skipped, 1000),
+            BudgetStanding::NotCounted("skipped")
+        );
+        // A focused `--step` run passes without running the whole hook.
+        let focused = stored(
+            "focused",
+            vec![step(1, "Build", Skipped, 0), step(2, "Test", Passed, 10)],
+        )
+        .report;
+        assert_eq!(
+            budget_standing(&focused, 1000),
+            BudgetStanding::NotCounted("incomplete")
+        );
+    }
+
+    #[test]
+    fn slowest_timed_step_ignores_skipped_steps_and_keeps_the_first_tie() {
+        use LocalCiStatus::{Failed, Passed, Skipped};
+
+        let mut run = stored(
+            "run",
+            vec![
+                step(1, "Build", Passed, 300),
+                step(2, "Lint", Passed, 300),
+                step(3, "Test", Failed, 200),
+                step(4, "Package", Skipped, 0),
+            ],
+        )
+        .report;
+        assert_eq!(slowest_timed_step(&run).unwrap().name, "Build");
+        run.status = Failed;
+        run.duration_ms = 1200;
+        assert_eq!(
+            budget_note(&run, 1000, budget_standing(&run, 1000)),
+            "not counted (failed), 0.20s over, slowest Build 0.30s (25%)"
+        );
+        let skipped = stored("skipped", vec![step(1, "Build", Skipped, 0)]).report;
+        assert!(slowest_timed_step(&skipped).is_none());
     }
 
     #[test]

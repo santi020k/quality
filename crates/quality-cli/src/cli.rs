@@ -806,6 +806,9 @@ pub enum CiCommand {
         /// Maximum number of runs to display.
         #[arg(long, default_value = "10")]
         limit: NonZeroUsize,
+        /// Compare each run of one hook with a wall-clock budget (pretty output only).
+        #[arg(long, value_name = "SECONDS", requires = "hook")]
+        budget_seconds: Option<NonZeroU64>,
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
         format: CiOutputFormat,
     },

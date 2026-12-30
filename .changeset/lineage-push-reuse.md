@@ -4,3 +4,5 @@
 ---
 
 The parallel hook helper can reuse a passing whole-tree check on the next verified push to the same branch when only declared independent files changed (`pushKey({lineage: true})`). With `explain: true`, `cachedCheck` states why each check ran live or was reused. `passTime` dates a fresh pass from older evidence, such as reused screenshots, so `maxAge` and lineage reuse never make old inputs look newer. Failed `quality ci local` and hook runs now end with the stopping step, the number of later steps that did not run and a rerun for that step only. Runs of two or more steps also name the slowest step.
+
+Compare local hook runs with a time budget using `quality ci history --hook pre-push --budget-seconds 900`. Only complete passing runs count. Runs that reach or exceed the limit show the slowest step and its share of elapsed time.

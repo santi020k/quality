@@ -547,8 +547,15 @@ fn ci(root: &Path, command: CiCommand) -> Result<bool> {
         CiCommand::History {
             hook,
             limit,
+            budget_seconds,
             format,
-        } => local_ci::print_history(root, hook.as_deref(), limit.get(), format)?,
+        } => local_ci::print_history(
+            root,
+            hook.as_deref(),
+            limit.get(),
+            budget_seconds.map(std::num::NonZeroU64::get),
+            format,
+        )?,
         CiCommand::Show { run, hook, format } => {
             local_ci::print_history_run(root, hook.as_deref(), &run, format)?;
         }

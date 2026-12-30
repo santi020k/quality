@@ -318,6 +318,15 @@ such as `the working tree has uncommitted or untracked files`. Without
 `explain`, only lineage reuse adds its reason to the existing
 `Reusing passed <args>` line. Reasons never change a result.
 
+### Checking a hook against a time budget
+
+`quality ci history --hook pre-push --budget-seconds 900` compares each local
+pre-push run with a 15-minute target. Only complete passing runs count.
+Runs that reach or exceed the limit show the slowest step and its share of
+elapsed time. Use the ID of a known retry because the history records no reason
+for the run. The flag requires `--hook` and pretty output. See the
+[local CI guide](../apps/site/src/content/docs/local-ci.md).
+
 ### Check GitHub access before expensive checks
 
 For HTTPS pushes using the same GitHub CLI OAuth account as Git, call

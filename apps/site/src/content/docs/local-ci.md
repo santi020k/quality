@@ -185,6 +185,30 @@ Concurrent runs receive distinct IDs even when they start in the same millisecon
 Use the full ID from `history` to select a particular run. When you select an older
 head without an explicit base, comparison uses the preceding comparable run.
 
+### Check a time budget
+
+To check a known retry against a 15-minute target, read its row as soon as
+the hook finishes. Use `--limit 1` for the latest run of that hook.
+
+```bash
+quality ci history --hook pre-push --limit 1 --budget-seconds 900
+```
+
+Each row shows how much time remained or how far the run exceeded the budget.
+Only runs in which every step passed count toward the totals. A run must finish
+in **less than** 900 seconds to meet this target. At or above the limit, the row
+also names the slowest step and its share of elapsed time. Failed runs and runs
+with skipped steps, including focused retries of a single step in a longer hook,
+are listed separately.
+
+The budget accepts positive whole seconds and requires `--hook`. Omit it for
+`--format json`. History keeps the latest 20 runs per hook, including the time
+spent in the hook on this machine. Queue time, other hooks and remote CI fall
+outside that measurement. History cannot distinguish a retry from a first attempt.
+Use the run ID with `quality ci show` to inspect individual steps.
+
+### Save a complete report
+
 Write a complete versioned report explicitly when another local tool needs the
 captured output:
 
