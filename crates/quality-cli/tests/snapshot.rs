@@ -145,11 +145,11 @@ fn snapshot_does_not_read_through_replaced_directories_or_merge_invalid_names() 
     write(external.path(), "file", "outside");
     std::os::unix::fs::symlink(external.path(), root.join("src")).unwrap();
     for name in ["line\nbreak", "another\nbreak"] {
-        fs::write(root.join(name), "unhashable").unwrap();
+        fs::write(root.join(name), "skipped_paths").unwrap();
     }
     let output = snapshot(root, "json");
     assert!(output.status.success(), "{output:?}");
     let profile: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(profile["hashed_files"], 0, "{profile}");
-    assert_eq!(profile["unhashable"], 3, "{profile}");
+    assert_eq!(profile["skipped_paths"], 3, "{profile}");
 }

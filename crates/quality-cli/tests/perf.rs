@@ -169,10 +169,10 @@ fn profiles_a_real_check_and_retains_only_sanitized_timings() {
     }
 
     // Without history nothing is retained and no ID is reported.
-    let (code, unretained) = profile(root, &["--no-history", "--no-cache"]);
-    assert_eq!(code, Some(0), "{unretained}");
-    assert!(unretained.get("id").is_none());
-    assert_eq!(unretained["cache"]["enabled"], false);
+    let (code, temporary_run) = profile(root, &["--no-history", "--no-cache"]);
+    assert_eq!(code, Some(0), "{temporary_run}");
+    assert!(temporary_run.get("id").is_none());
+    assert_eq!(temporary_run["cache"]["enabled"], false);
     assert_eq!(history_files(root).len(), 2);
 }
 

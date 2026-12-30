@@ -180,7 +180,7 @@ struct Profile {
     /// Directories Git lists as one entry, such as submodules.
     other: usize,
     /// Paths that cannot be hashed safely, such as non-UTF-8 names.
-    unhashable: usize,
+    skipped_paths: usize,
     hashed_files: usize,
     hashed_bytes: u64,
     unique_contents: usize,
@@ -217,7 +217,7 @@ pub(crate) fn snapshot(root: &Path, format: crate::cli::CiOutputFormat) -> Resul
                 executable,
                 symlinks,
                 other,
-                unhashable,
+                skipped_paths,
                 hashed_files,
                 hashed_bytes,
                 unique_contents,
@@ -237,7 +237,7 @@ pub(crate) fn snapshot(root: &Path, format: crate::cli::CiOutputFormat) -> Resul
                 "  Listed:   {tracked} tracked, {untracked} untracked, {deleted} deleted ({list} ms)"
             );
             println!(
-                "  Entries:  {files} files ({executable} executable), {symlinks} symlinks, {other} other, {unhashable} unhashable ({inspect} ms)"
+                "  Entries:  {files} files ({executable} executable), {symlinks} symlinks, {other} other, {skipped_paths} skipped paths ({inspect} ms)"
             );
             println!("  Hashed:   {hashed_files} files, {hashed_bytes} bytes ({hash} ms)");
             println!(
@@ -267,7 +267,7 @@ fn profile(root: &Path) -> Result<Profile> {
             .ok()
             .filter(|path| hash_name(&absolute, path).is_ok())
         else {
-            profile.unhashable += 1;
+            profile.skipped_paths += 1;
             continue;
         };
         // An indexed directory may now be a link to a different tree. Inspect its
@@ -284,7 +284,7 @@ fn profile(root: &Path) -> Result<Profile> {
                     .or_insert_with(|| root.join(dir).is_symlink())
             })
         {
-            profile.unhashable += 1;
+            profile.skipped_paths += 1;
             continue;
         }
         match fs::symlink_metadata(root.join(path)) {
