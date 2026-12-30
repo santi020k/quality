@@ -43,6 +43,56 @@ identifiers, statuses and timings. They omit command arguments, environment valu
 output. Use `--no-history` to avoid saving a run. Profiles larger than 1,000 tasks are
 displayed without retention.
 
+## Time a release
+
+`quality perf release` combines a pre-push report, the jobs of one or more CI runs and,
+optionally, publication runs into one timeline. It reads only the files you give it. It does
+not run commands or contact GitHub. Paths are relative to the project root.
+
+```sh
+(
+set -e
+sample=$(mktemp -d)
+trap 'rm -rf "$sample"' EXIT
+quality ci show latest --hook pre-push --format json > "$sample/pre-push.json"
+gh api --paginate --slurp "repos/OWNER/REPO/actions/runs/$CI_RUN/jobs" > "$sample/ci.json"
+gh api --paginate --slurp "repos/OWNER/REPO/actions/runs/$PUBLISH_RUN/jobs" > "$sample/publish.json"
+quality perf release --pre-push "$sample/pre-push.json" --ci "$sample/ci.json" \
+  --publish "$sample/publish.json" --sha "$(git rev-parse HEAD)" --budget 15m
+)
+```
+
+Choose the pre-push report for the push you are timing. Hook reports record times but lack a
+commit ID. Quality checks their order against CI. Only GitHub jobs can be matched to `--sha`.
+If the merge creates another commit, time that revision separately.
+
+Repeat `--ci` or `--publish` for each workflow run. Each file can hold one response, the pages
+that `--paginate` prints, the array that `--slurp` makes of them, or a bare array of jobs.
+Add `--format json` for a report with `ok`.
+
+Elapsed time runs from the first start to the last finish. Active time counts the moments when
+something was queued or running, and counts overlapping jobs once. Idle time is the remainder,
+such as the gap between the push and the first queued job or the wait for a publication
+workflow. Each stage reports its jobs, peak concurrency, summed runner time and queue time
+(`created_at` to `started_at`). If a job lacks a creation time or its creation time is later
+than its start, the timeline uses the start time and marks its queue time as unknown.
+The last job may only collect results. Check `longest_job` in each hosted stage to find
+the longest-running job and its slowest step.
+
+For a timeline to pass verification, each supplied stage must include work that ran.
+
+- Each file must contain every job in its reported `total_count`. Each job must finish with
+  `success` or `skipped` and have timestamps in order. Include only one attempt of each job.
+- All jobs must carry the same full commit hash. You can abbreviate `--sha` to seven characters.
+- A supplied pre-push report must cover every step, pass and end before CI queues its jobs.
+
+An unverified timeline still shows timings. The command fails and leaves the budget uncounted.
+Reaching the budget exactly is a miss. GitHub records whole seconds, so short gaps can differ
+by up to a second. Runner time measures execution and can differ from billed time.
+
+The report includes job and step names, run and job IDs, the commit, statuses and timings.
+It omits commands, output, logs, URLs, runner details and file paths.
+
 ## Inspect the working tree
 
 ```sh

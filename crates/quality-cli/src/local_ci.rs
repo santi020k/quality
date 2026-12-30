@@ -20,9 +20,9 @@ use step::{HookRepository, StepEnvironment, execute_step, skipped_step, step_nam
 pub use workflows::{plan, print_plan};
 
 /// `quality ci local` reports. Version 2 requires `ok` in the public JSON.
-const REPORT_SCHEMA_VERSION: u8 = 2;
+pub(crate) const REPORT_SCHEMA_VERSION: u8 = 2;
 /// Runs retained before Quality 5 carry version 1. They have the same fields, so they still load.
-const LEGACY_REPORT_SCHEMA_VERSION: u8 = 1;
+pub(crate) const LEGACY_REPORT_SCHEMA_VERSION: u8 = 1;
 /// `quality ci history` lists and comparisons, whose contract did not change.
 const HISTORY_SCHEMA_VERSION: u8 = 1;
 

@@ -261,6 +261,31 @@ pub enum PerfCommand {
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
         format: CiOutputFormat,
     },
+    /// Combine a pre-push report and GitHub Actions jobs into one release timeline.
+    /// Reads only the given files; runs nothing and contacts no service.
+    Release(PerfReleaseArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PerfReleaseArgs {
+    /// A pre-push report, from `quality ci show latest --hook pre-push --format json`.
+    #[arg(long, value_name = "FILE")]
+    pub pre_push: Option<PathBuf>,
+    /// Jobs of a CI run, from `gh api --paginate --slurp repos/OWNER/REPO/actions/runs/ID/jobs`.
+    /// Repeat it for several workflows.
+    #[arg(long, value_name = "FILE", required = true)]
+    pub ci: Vec<PathBuf>,
+    /// Jobs of a publication or deployment run, in the same form. Repeat it for several.
+    #[arg(long, value_name = "FILE")]
+    pub publish: Vec<PathBuf>,
+    /// Require every job to describe this commit (at least 7 hexadecimal characters).
+    #[arg(long, value_name = "SHA")]
+    pub sha: Option<String>,
+    /// Fail when the verified release reaches DURATION, for example 15m or 1h30m.
+    #[arg(long, value_name = "DURATION", value_parser = crate::perf::parse_budget)]
+    pub budget: Option<std::time::Duration>,
+    #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+    pub format: CiOutputFormat,
 }
 
 #[derive(Debug, Args)]

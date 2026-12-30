@@ -1,4 +1,4 @@
-//! `quality perf`: profiled checks, their retained history and comparisons.
+//! `quality perf`: profiled checks, their retained history, comparisons and release timelines.
 
 #![cfg(unix)]
 
@@ -280,6 +280,105 @@ fn history_and_comparisons_select_retained_profiles_only() {
         String::from_utf8_lossy(&pretty.stdout).contains(&ids[2]),
         "{pretty:?}"
     );
+}
+
+fn actions_job(id: u64, name: &str, conclusion: &str, times: [&str; 3]) -> Value {
+    json!({
+        "id": id, "run_id": 42, "run_attempt": 1, "name": name, "status": "completed",
+        "conclusion": conclusion, "head_sha": "0123456789abcdef0123456789abcdef01234567",
+        "created_at": times[0], "started_at": times[1], "completed_at": times[2],
+        "html_url": format!("https://example.invalid/{SECRET}"), "runner_name": SECRET,
+        "steps": [{"name": "Build", "status": "completed", "conclusion": conclusion, "number": 1,
+                   "started_at": times[1], "completed_at": times[2]}]
+    })
+}
+
+#[test]
+fn release_timing_reads_files_only_and_never_passes_unverified_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    // 2026-12-27T09:59:30Z, finishing 20 s later, before CI queues its jobs.
+    let hook = json!({
+        "schema_version": 2, "ok": true, "hook": "pre-push",
+        "started_at_unix_ms": 1_798_365_570_000_u64, "duration_ms": 20_000, "status": "passed",
+        "steps": [{"number": 1, "name": "Check", "status": "passed", "duration_ms": 20_000,
+                   "command": format!("echo {SECRET}"), "output": SECRET}]
+    });
+    fs::write(root.join("hook.json"), hook.to_string()).unwrap();
+    let ci = json!({"total_count": 2, "jobs": [
+        actions_job(1, "Lint", "success",
+            ["2026-12-27T10:00:00Z", "2026-12-27T10:00:05Z", "2026-12-27T10:01:00Z"]),
+        actions_job(2, "Test", "success",
+            ["2026-12-27T10:00:00Z", "2026-12-27T10:00:10Z", "2026-12-27T10:02:00Z"]),
+    ]});
+    fs::write(root.join("ci.json"), ci.to_string()).unwrap();
+    let publish = json!({"total_count": 1, "jobs": [actions_job(3, "Deploy", "success",
+        ["2026-12-27T10:02:30Z", "2026-12-27T10:02:40Z", "2026-12-27T10:04:00Z"])]});
+    fs::write(root.join("publish.json"), publish.to_string()).unwrap();
+
+    let arguments = [
+        "perf",
+        "release",
+        "--pre-push",
+        "hook.json",
+        "--ci",
+        "ci.json",
+        "--publish",
+        "publish.json",
+        "--sha",
+        "0123456",
+        "--budget",
+        "10m",
+    ];
+    let output = quality(root, &[&arguments[..], &["--format", "json"]].concat());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    for private in [SECRET, "example.invalid", "echo", root.to_str().unwrap()] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+    let timing: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(timing["ok"], true);
+    assert_eq!(timing["verified"], true);
+    assert_eq!(timing["elapsed_ms"], 270_000);
+    assert_eq!(timing["idle_ms"], 40_000);
+    assert_eq!(timing["peak_concurrency"], 2);
+    assert_eq!(timing["finishing_job"]["name"], "Deploy");
+    assert_eq!(timing["finishing_job"]["slowest_step"]["name"], "Build");
+    assert_eq!(timing["stages"][1]["longest_job"]["name"], "Test");
+    assert_eq!(timing["stages"][1]["longest_job"]["duration_ms"], 110_000);
+    assert_eq!(
+        timing["stages"][1]["longest_job"]["slowest_step"]["name"],
+        "Build"
+    );
+    assert_eq!(timing["budget"]["counted"], true);
+
+    let pretty = quality(root, &arguments);
+    assert_eq!(pretty.status.code(), Some(0), "{pretty:?}");
+    let text = String::from_utf8_lossy(&pretty.stdout);
+    assert!(text.contains("Release timing: verified"), "{text}");
+    assert!(
+        text.contains("longest Test 1m50.00s, slowest step Build 1m50.00s"),
+        "{text}"
+    );
+
+    // A failed job keeps its timings visible but cannot pass the budget.
+    let failed = json!({"total_count": 2, "jobs": [
+        actions_job(1, "Lint", "success",
+            ["2026-12-27T10:00:00Z", "2026-12-27T10:00:05Z", "2026-12-27T10:01:00Z"]),
+        actions_job(2, "Test", "failure",
+            ["2026-12-27T10:00:00Z", "2026-12-27T10:00:10Z", "2026-12-27T10:02:00Z"]),
+    ]});
+    fs::write(root.join("ci.json"), failed.to_string()).unwrap();
+    let (code, timing) = json_output(root, &[&arguments[..], &["--format", "json"]].concat());
+    assert_eq!(code, Some(1), "{timing}");
+    assert_eq!(timing["ok"], false);
+    assert_eq!(timing["verified"], false);
+    assert_eq!(timing["budget"]["counted"], false);
+    assert!(timing["elapsed_ms"].as_u64().is_some());
+
+    fs::write(root.join("ci.json"), "{\"workflow_runs\": []}").unwrap();
+    let invalid = quality(root, &arguments);
+    assert_eq!(invalid.status.code(), Some(2), "{invalid:?}");
 }
 
 #[test]

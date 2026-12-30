@@ -6,6 +6,7 @@
 
 mod history;
 mod profile;
+mod release;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -244,10 +245,21 @@ pub fn finish_check(
     Ok(ok)
 }
 
-/// `quality perf history` and `quality perf compare`.
+/// `quality perf history`, `quality perf compare` and `quality perf release`.
 pub fn run(root: &Path, command: PerfCommand) -> Result<bool> {
     match command {
         PerfCommand::Check(_) => unreachable!("commands runs the profiled check"),
+        PerfCommand::Release(args) => release::run(
+            root,
+            &release::Inputs {
+                pre_push: args.pre_push.as_deref(),
+                ci: &args.ci,
+                publish: &args.publish,
+                sha: args.sha.as_deref(),
+                budget: args.budget,
+            },
+            args.format,
+        ),
         PerfCommand::History { limit, format } => {
             let runs = history::read(root)?;
             let runs: Vec<_> = runs.iter().take(limit.get()).collect();
