@@ -25,6 +25,10 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Show how to reproduce failed conditional CI jobs without requiring skipped lanes. Named parallel hooks now report failed checks together. Source checks can reuse a pass across edits to explicitly unrelated files.
 
+### Patch Changes
+
+- Deployment history recognizes the named setup, checkout and artifact steps in the shared workflows. The deployment audit also recognizes Quality invoked by path or with a project root. In Quality 6, a deployment policy violation produces a failed check report, including requested SARIF output, and appears in the doctor report before any configured checks run.
+
 ## 5.3.0
 
 ### Minor Changes
