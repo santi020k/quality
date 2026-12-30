@@ -1,4 +1,5 @@
-//! Workflow references that keep a Quality 5 project on Quality 4: `santi020k/quality` Actions
+//! Workflow references that keep a project on an older major than the audit's target: Quality 4
+//! for Quality 5, and Quality 5 or older for Quality 6. That is, `santi020k/quality` Actions
 //! and reusable workflows pinned to an older release tag, and `version` or `quality-version`
 //! inputs that still name one. A valid `.quality-version` does not reach these. It also reports
 //! inputs that Quality 5 Actions refuse: version inputs that are not one exact release (`latest`
@@ -7,7 +8,7 @@
 
 use serde_json::Value;
 
-use super::{Finding, TARGET_MAJOR, Version};
+use super::{Finding, Version};
 
 const AREA: &str = "workflows";
 const OWNER: &str = "santi020k";
@@ -23,7 +24,9 @@ const VERSIONED: [&str; 5] = [
     REUSABLE_TITLE,
 ];
 
-pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
+/// `target` is the release to suggest, and `major` the release line older pins are compared with.
+pub(super) fn audit(files: &[(String, String)], target: &str, major: u64) -> Vec<Finding> {
+    let older = |text: &str| older(text, major);
     let mut unnamed = Vec::new();
     let mut stale = Vec::new();
     let mut commits = Vec::new();
@@ -97,7 +100,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::action(
             AREA,
             format!(
-                "Quality {TARGET_MAJOR} refuses these version inputs:\n{}",
+                "Quality {major} refuses these version inputs:\n{}",
                 refused.join("\n")
             ),
             format!(
@@ -109,7 +112,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::action(
             AREA,
             format!(
-                "Quality {TARGET_MAJOR} renamed or removed these inputs:\n{}",
+                "Quality 5 renamed or removed these inputs:\n{}",
                 legacy.join("\n")
             ),
             "Rename `quality-version` to `version`, which takes one exact release, and use `version-file` for a pin other than .quality-version. Reusable workflows fail on inputs they do not declare.",
@@ -129,7 +132,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::action(
             AREA,
             format!(
-                "Workflows still pin a release older than Quality {TARGET_MAJOR}:\n{}",
+                "Workflows still pin a release older than Quality {major}:\n{}",
                 stale.join("\n")
             ),
             format!(
@@ -141,7 +144,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::review(
             AREA,
             format!(
-                "Commit pins whose comment names a release older than Quality {TARGET_MAJOR}:\n{}",
+                "Commit pins whose comment names a release older than Quality {major}:\n{}",
                 commits.join("\n")
             ),
             format!(
@@ -153,7 +156,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::ready(
             AREA,
             format!(
-                "No workflow pins a `{OWNER}/{NAME}` Action, reusable workflow or version input older than Quality {TARGET_MAJOR}, or passes an input it refuses."
+                "No workflow pins a `{OWNER}/{NAME}` Action, reusable workflow or version input older than Quality {major}, or passes an input it refuses."
             ),
         ));
     }
@@ -280,7 +283,7 @@ fn full_accepted(value: &Value) -> bool {
 
 /// Whether a release tag or version such as `v4`, `4.7.0` or `v4.8.0-rc.1` is older than the
 /// target major. Branches, expressions and `latest` are not versions.
-fn older(text: &str) -> bool {
+fn older(text: &str, major: u64) -> bool {
     let text = text.trim();
     let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
     let version = match text.matches('.').count() {
@@ -288,7 +291,7 @@ fn older(text: &str) -> bool {
         1 => format!("{text}.0"),
         _ => text.to_owned(),
     };
-    Version::parse(&version).is_ok_and(|v| v.major < TARGET_MAJOR)
+    Version::parse(&version).is_ok_and(|v| v.major < major)
 }
 
 #[cfg(test)]
@@ -297,7 +300,30 @@ mod tests {
     use super::*;
 
     fn run(workflow: &str) -> Vec<Finding> {
-        audit(&[("ci.yml".to_owned(), workflow.to_owned())], "5.0.0")
+        audit(&[("ci.yml".to_owned(), workflow.to_owned())], "5.0.0", 5)
+    }
+
+    #[test]
+    fn quality_6_treats_quality_5_pins_as_stale() {
+        let workflow = r#"jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Quality
+        uses: santi020k/quality/actions/setup-quality@v5.4.0
+        with:
+          version: 5.4.0
+"#;
+        let files = [("ci.yml".to_owned(), workflow.to_owned())];
+        let ready = audit(&files, "5.4.0", 5);
+        assert_eq!(ready.len(), 1, "{ready:?}");
+        assert_eq!(ready[0].status, Status::Ready);
+        let findings = audit(&files, "6.0.0", 6);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].status, Status::Action);
+        assert!(findings[0].message.contains("older than Quality 6"));
+        assert!(findings[0].message.contains("`version: 5.4.0`"));
+        assert!(findings[0].fix.as_deref().unwrap().contains("`v6.0.0`"));
     }
 
     #[test]

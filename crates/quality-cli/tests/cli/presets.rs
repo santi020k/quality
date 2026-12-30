@@ -627,7 +627,7 @@ fn preset_merges_editorconfig_and_quality_configuration() {
     .unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: json\ntasks:\n  existing:\n    command: 'true'\nhooks:\n  pre-commit:\n    steps:\n      - command: 'true'\ncustom:\n  internal:\n    command: 'true'\n",
+        "version: 1\noutput: json\ntasks:\n  existing:\n    command: 'true'\n  internal:\n    command: 'true'\n    file_mode: append\nhooks:\n  pre-commit:\n    steps:\n      - command: 'true'\n",
     )
     .unwrap();
 

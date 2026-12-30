@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -328,6 +328,27 @@ test("baseFromRunName reads the base each run recorded in its name", async () =>
   await Promise.all(invalid.map(async (title) => assert.equal(await outcome(title), true, String(title))));
   // A pull request title shaped like the run name came from a workflow without the run-name.
   assert.equal(await outcome(`base ${base}`, [".github/workflows/ci.yml"]), true);
+});
+
+test("the planner warns on stderr without changing selections for older workflows", (t) => {
+  const directory = mkdtempSync(resolve(tmpdir(), "quality-base-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const planner = resolve(import.meta.dirname, "../crates/quality-cli/templates/incremental-ci.mjs");
+  const configs = [{ baseFromRunName: true }, { baseFromPlanStep: true }];
+  for (const source of configs) {
+    const policy = { workflow: "ci.yml", jobs: { test: { fresh: true } }, ...source };
+    writeFileSync(resolve(directory, "ci.json"), JSON.stringify(policy));
+    const result = spawnSync(process.execPath, [planner, "plan", "--full", "--config", "ci.json"], {
+      cwd: directory,
+      env: { GITHUB_OUTPUT: resolve(directory, "output") },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr.includes("deprecates baseFromRunName"), !!source.baseFromRunName);
+    assert.doesNotMatch(result.stdout, /deprecates/u);
+    assert.match(readFileSync(resolve(directory, "output"), "utf8"), /^jobs=\{"test":true\}$/mu);
+    writeFileSync(resolve(directory, "output"), "");
+  }
 });
 
 test("baseFromPlanStep is a boolean and excludes baseFromRunName", () => {

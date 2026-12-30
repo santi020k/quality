@@ -61,16 +61,20 @@ fn agent_doctor_shares_one_bounded_tool_budget() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo  root");
     fs::create_dir(&root).unwrap();
-    let mut config = String::from("version: 1\noutput: pretty\ntools: {}\ncustom:\n");
+    let mut config = String::from("version: 1\noutput: pretty\ntools: {}\ntasks:\n");
     for index in 0..30 {
         writeln!(
             config,
-            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    required: false"
+            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    file_mode: append\n    required: false"
         )
         .unwrap();
     }
     for index in 0..30 {
-        writeln!(config, "  z-available-{index:02}:\n    command: true").unwrap();
+        writeln!(
+            config,
+            "  z-available-{index:02}:\n    command: true\n    file_mode: append"
+        )
+        .unwrap();
     }
     fs::write(root.join("quality.yml"), config).unwrap();
 

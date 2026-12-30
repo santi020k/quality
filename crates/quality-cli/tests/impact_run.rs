@@ -177,12 +177,20 @@ fn runs_selected_nodes_in_order_and_produces_verifiable_results() {
 
     let uncached = quality(
         root,
-        &["impact", "run", "--base", &base, "--format", "json"],
+        &[
+            "impact",
+            "run",
+            "--base",
+            &base,
+            "--no-cache",
+            "--format",
+            "json",
+        ],
     );
     assert!(uncached.status.success(), "{uncached:?}");
     let report: Value = serde_json::from_slice(&uncached.stdout).unwrap();
     assert_eq!(report["summary"]["passed"], 3);
-    assert_eq!(runs(root, "lint.log"), 2, "the cache is opt-in");
+    assert_eq!(runs(root, "lint.log"), 2, "--no-cache runs a fresh check");
 }
 
 #[test]
@@ -246,6 +254,40 @@ fn full_runs_select_every_node_and_a_base_is_otherwise_required() {
     }
     assert_eq!(runs(root, "docs.log"), 1);
     assert_eq!(runs(root, "audit.log"), 2, "always nodes are never cached");
+}
+
+#[test]
+fn impact_no_cache_overrides_v6_reuse_without_populating_the_cache() {
+    let (temporary, _) = repository(json!({
+        "lint": node(shell("echo run >> lint.log"), json!({"inputs": ["app/"]}))
+    }));
+    let root = temporary.path();
+    let run = |extra: &[&str]| {
+        isolated_command(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_PREVIEW_V6", "1")
+            .env_remove("QUALITY_CACHE_DIR")
+            .env_remove("QUALITY_CACHE_SALT")
+            .arg("--root")
+            .arg(root)
+            .args(["impact", "run", "--full"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    for (args, count) in [
+        (&["--no-cache"][..], 1),
+        (&[][..], 2),
+        (&[][..], 2),
+        (&["--no-cache"][..], 3),
+        (&["--results", "results.json"][..], 4),
+        (&["--results", "results.json"][..], 5),
+    ] {
+        let output = run(args);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(runs(root, "lint.log"), count);
+    }
+    assert_eq!(run(&["--cache", "--no-cache"]).status.code(), Some(2));
+    assert_eq!(runs(root, "lint.log"), 5);
 }
 
 #[test]

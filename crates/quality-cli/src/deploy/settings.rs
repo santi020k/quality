@@ -195,7 +195,7 @@ impl DeploySettings {
             );
             ensure!(
                 !checks_revision || target.revision_file.is_some() || target.external_revision,
-                "deploy target `{id}` checks `check.revision_url` but has no `revision_file`. Run `quality deploy migrate` to review shell markers. Set `external_revision: true` only if your platform or custom step supplies the revision."
+                "deploy target `{id}` checks `check.revision_url` but has no `revision_file`. Run `quality migrate` to review shell markers. Set `external_revision: true` only if your platform or custom step supplies the revision."
             );
             for other in &target.after {
                 ensure!(
