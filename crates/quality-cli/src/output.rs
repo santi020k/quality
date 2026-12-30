@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn deployment_failures_are_unbaselined_code_errors_without_files() {
+    fn deployment_failures_report_code_errors_outside_the_baseline() {
         let report = RunReport::deployment_failure(
             vec!["First finding.".to_owned(), "Second finding.".to_owned()],
             crate::runner::ExecutionSettings::default(),

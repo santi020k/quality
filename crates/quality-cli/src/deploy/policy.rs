@@ -378,7 +378,7 @@ mod tests {
         for script in [
             "quality --root . check --dry-run",
             "./target/debug/quality --root check",
-            "./target/release/qualityx check",
+            "./target/release/quality-extra check",
             "quality --root . release check",
             "cat ./target/debug/quality check",
         ] {
