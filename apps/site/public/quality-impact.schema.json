@@ -67,7 +67,12 @@
         "always": { "type": "boolean", "default": false },
         "command": { "$ref": "#/$defs/command" },
         "args": { "$ref": "#/$defs/args" },
-        "working_directory": { "anyOf": [{ "$ref": "#/$defs/workingDirectory" }, { "type": "null" }] }
+        "working_directory": { "anyOf": [{ "$ref": "#/$defs/workingDirectory" }, { "type": "null" }] },
+        "outputs": {
+          "description": "Repository-relative files a successful run must leave behind. A node with outputs runs every time it is selected and is never reused from the cache.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/filePath" }
+        }
       }
     }
   }

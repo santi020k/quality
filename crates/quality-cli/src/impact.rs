@@ -87,6 +87,10 @@ struct ImpactNode {
     args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     working_directory: Option<String>,
+    /// Repository-relative files a successful run must leave behind. Omitted
+    /// when empty so plans without outputs keep their existing identities.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outputs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -377,7 +381,10 @@ pub fn run(root: &Path, command: ImpactCommand) -> Result<bool> {
 /// starts after its dependencies pass. With the cache enabled, a node that
 /// declares inputs reuses a clean pass while those inputs, every global input,
 /// and the impact configuration are unchanged; `always` nodes and nodes
-/// without inputs run every time. With `defer_cache`, new passes wait in the
+/// without inputs run every time. A node that declares `outputs` also runs
+/// every time it is selected, because a cached pass cannot restore files it
+/// produced for another revision, and a run that exits successfully without
+/// leaving each output fails. With `defer_cache`, new passes wait in the
 /// returned cache until the caller publishes them.
 fn execute_plan(
     root: &Path,
@@ -394,7 +401,10 @@ fn execute_plan(
         .enumerate()
         .map(|(index, node)| {
             let declared = &plan.config.nodes[&node.id];
-            let cacheable = !declared.always && !declared.inputs.is_empty();
+            // The cache stores only pass records, not files, so a node with
+            // outputs must run to make sure they belong to this revision.
+            let cacheable =
+                !declared.always && !declared.inputs.is_empty() && declared.outputs.is_empty();
             Invocation {
                 id: node.id.clone(),
                 name: node.id.clone(),
@@ -421,7 +431,7 @@ fn execute_plan(
                 timeout_seconds: None,
                 max_output_bytes: None,
                 requires_files: Vec::new(),
-                outputs: Vec::new(),
+                outputs: declared.outputs.clone(),
                 depends_on: node.depends_on.clone(),
                 cache: cacheable.then(|| CacheSpec {
                     inputs: declared
@@ -532,6 +542,7 @@ impl ImpactConfig {
         for node in self.nodes.values_mut() {
             sort_unique(&mut node.inputs);
             sort_unique(&mut node.depends_on);
+            sort_unique(&mut node.outputs);
         }
     }
 
@@ -547,6 +558,7 @@ impl ImpactConfig {
         for input in self.global_inputs.iter().chain(&self.ignored_inputs) {
             validate_path(input, true)?;
         }
+        let mut producers = BTreeMap::new();
         for (id, node) in &self.nodes {
             ensure!(
                 !id.is_empty()
@@ -569,6 +581,13 @@ impl ImpactConfig {
             }
             for input in &node.inputs {
                 validate_path(input, true)?;
+            }
+            for output in &node.outputs {
+                validate_path(output, false)
+                    .with_context(|| format!("invalid output for impact node `{id}`"))?;
+                if let Some(previous) = producers.insert(output, id) {
+                    anyhow::bail!("duplicate output `{output}` from `{previous}` and `{id}`");
+                }
             }
             for dependency in &node.depends_on {
                 ensure!(
@@ -1908,6 +1927,49 @@ mod tests {
                 r#"{"schema_version":1,"nodes":{},"unknown":true}"#
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn impact_outputs_are_files_with_one_producer() {
+        for path in [
+            "",
+            "dist/",
+            "../escape.txt",
+            "/absolute.txt",
+            "dist/*.txt",
+            "dist\\bundle.txt",
+        ] {
+            let mut config = fixture_config();
+            config
+                .nodes
+                .get_mut("core")
+                .unwrap()
+                .outputs
+                .push(path.to_owned());
+            let error = config.validate().unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("invalid output for impact node `core`"),
+                "{path:?}: {error}"
+            );
+        }
+
+        let mut config = fixture_config();
+        for id in ["core", "web"] {
+            config
+                .nodes
+                .get_mut(id)
+                .unwrap()
+                .outputs
+                .push("dist/bundle.txt".to_owned());
+        }
+        let error = config.validate().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("duplicate output `dist/bundle.txt`")
         );
     }
 
