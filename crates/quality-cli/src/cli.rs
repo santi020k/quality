@@ -131,6 +131,11 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
         format: AdoptionFormat,
     },
+    /// Profile a real check and compare it with profiles retained in this worktree.
+    Perf {
+        #[command(subcommand)]
+        command: PerfCommand,
+    },
     /// Plan affected validation and verify complete, revision-bound results.
     Impact {
         #[command(subcommand)]
@@ -155,6 +160,11 @@ pub enum Command {
     Tasks {
         #[command(subcommand)]
         command: TasksCommand,
+    },
+    /// Inspect working tree contents and duplicate file data without writing a cache.
+    Snapshot {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
     },
     /// Inspect, prune, or clear the result cache.
     Cache {
@@ -222,6 +232,102 @@ pub struct CheckArgs {
     /// Run selected checks without reading or writing the result cache.
     #[arg(long)]
     pub no_cache: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PerfCommand {
+    /// Run the check and report where its time went.
+    Check(PerfCheckArgs),
+    /// List retained profiles, newest first.
+    History {
+        /// Maximum number of profiles to display.
+        #[arg(long, default_value = "10")]
+        limit: NonZeroUsize,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Compare two retained profiles (`latest`, `previous`, or a run ID).
+    Compare {
+        /// Defaults to the newest earlier profile that selected the same tasks.
+        base: Option<String>,
+        /// Defaults to `latest`.
+        head: Option<String>,
+        /// Percentage a slowdown must exceed to count as a regression.
+        #[arg(long, value_name = "PERCENT", default_value_t = 10)]
+        threshold: u32,
+        /// Exit unsuccessfully when the head regressed.
+        #[arg(long)]
+        fail_on_regression: bool,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct PerfCheckArgs {
+    /// Check the entire project even when a local branch comparison is available.
+    #[arg(long, conflicts_with_all = ["changed", "quick"])]
+    pub full: bool,
+    /// Run the editing loop without inferred tests and builds.
+    #[arg(long)]
+    pub quick: bool,
+    /// Check files changed since BASE. With no BASE, include local changes since HEAD.
+    #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
+    pub changed: Option<String>,
+    #[command(flatten)]
+    pub adapters: AdapterSelection,
+    #[command(flatten)]
+    pub execution: ExecutionOptions,
+    /// Stop scheduling on failure and finish active checks.
+    #[arg(long)]
+    pub fail_fast: bool,
+    /// Lowest diagnostic severity that makes the command fail.
+    #[arg(long, value_enum, default_value_t = Severity::Warning)]
+    pub fail_level: Severity,
+    /// Fail on every visible diagnostic, missing analyzer or truncated result.
+    #[arg(long, conflicts_with = "fail_level")]
+    pub strict: bool,
+    /// Fail when no check adapters are configured.
+    #[arg(long)]
+    pub require_checks: bool,
+    /// Run selected checks without reading or writing the result cache.
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Fail when the profiled run reaches DURATION, for example 90s, 2m or 1m30s.
+    #[arg(long, value_name = "DURATION", value_parser = crate::perf::parse_budget)]
+    pub budget: Option<std::time::Duration>,
+    /// Percentage a slowdown must exceed to be reported as a regression.
+    #[arg(long, value_name = "PERCENT", default_value_t = 10)]
+    pub threshold: u32,
+    /// Do not retain this profile in the worktree's Git directory.
+    #[arg(long)]
+    pub no_history: bool,
+    #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+    pub format: CiOutputFormat,
+}
+
+impl PerfCheckArgs {
+    /// The `quality check` this profile runs.
+    pub fn check_args(&self) -> CheckArgs {
+        CheckArgs {
+            full: self.full,
+            quick: self.quick,
+            dry_run: false,
+            explain: false,
+            github_output: false,
+            adapters: self.adapters.clone(),
+            execution: self.execution,
+            format: None,
+            report: None,
+            fail_fast: self.fail_fast,
+            changed: self.changed.clone(),
+            report_level: Severity::Warning,
+            fail_level: self.fail_level,
+            strict: self.strict,
+            require_checks: self.require_checks,
+            no_cache: self.no_cache,
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -643,6 +749,20 @@ pub enum TasksCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ImpactCommand {
+    /// Replay recent commits against the current impact policy without running checks.
+    Audit {
+        /// Path to the impact configuration to evaluate.
+        #[arg(long, default_value = "quality-impact.json", value_name = "PATH")]
+        config: PathBuf,
+        /// Maximum number of first-parent commits to inspect.
+        #[arg(long, default_value = "50", value_name = "COUNT")]
+        last: usize,
+        /// Estimate task time from a successful, uncached `impact run --full --format json` report.
+        #[arg(long, value_name = "PATH")]
+        timings: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
     /// Plan committed changes without executing commands or reading local source edits.
     Plan {
         /// Impact configuration that declares the nodes, their inputs, and global inputs.

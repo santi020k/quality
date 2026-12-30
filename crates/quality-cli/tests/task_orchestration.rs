@@ -429,6 +429,49 @@ fn tasks_with_inputs_reuse_a_pass_until_an_input_changes() {
     assert_eq!(runs(root, "lint.log"), 3);
 }
 
+/// Count the Git operations, since wall-clock assertions are unreliable on busy workers.
+#[test]
+fn warm_planning_shares_the_inventory_and_input_hash_batch() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "a": counting("a.log", json!({"inputs": ["src/"]})),
+            "b": counting("b.log", json!({"inputs": ["src/**/*.ts"]})),
+            "c": counting("c.log", json!({"inputs": ["src/"], "depends_on": ["a"]}))
+        }
+    }));
+    let root = directory.path();
+    assert_eq!(report(root, &[]).0, Some(0));
+    let trace = root.join(".git/trace.jsonl");
+    let output = quality_command(root)
+        .env("GIT_TRACE2_EVENT", &trace)
+        .args(["check", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for id in ["a", "b", "c"] {
+        assert_eq!(result(&actual, id)["cached"], true, "{actual}");
+    }
+    let events = fs::read_to_string(trace).unwrap();
+    let starts: Vec<Value> = events
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "start")
+        .collect();
+    for argument in [":(glob)**", "--stdin-paths"] {
+        let count = starts
+            .iter()
+            .filter(|event| {
+                event["argv"]
+                    .as_array()
+                    .is_some_and(|argv| argv.iter().any(|arg| arg == argument))
+            })
+            .count();
+        assert_eq!(count, 1, "expected one shared Git call with {argument}");
+    }
+}
+
 #[test]
 fn inherited_git_literal_pathspecs_do_not_hide_edited_cache_inputs() {
     let directory = repository(json!({
