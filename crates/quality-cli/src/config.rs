@@ -411,7 +411,7 @@ fn read_custom<'de, D: serde::Deserializer<'de>>(
 pub(crate) enum Legacy {
     /// Accept them and print one deprecation warning on stderr. Quality 5 does this.
     Warn,
-    /// Refuse them with guidance. Quality 6, or the Quality 6 preview, does this.
+    /// Refuse them with guidance. Quality 6 does this.
     Reject,
     /// Accept them silently. `quality migrate` reads them this way to convert them.
     Accept,

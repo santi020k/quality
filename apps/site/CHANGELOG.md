@@ -1,5 +1,27 @@
 # @quality/site
 
+## 6.0.0
+
+### Major Changes
+
+- Quality 6 assigns repeated source checks to CI, enforces deployment policy and reuses passing checks with unchanged inputs. Run `quality deploy audit` to find source validation or duplicate builds in publication jobs. Move those checks to required CI before upgrading. The generated CI workflow enables caches automatically. Deployment verifies a restored site's digest against the checkout and workflow run before reusing it.
+
+### Patch Changes
+
+- Deployment history recognizes the named setup, checkout and artifact steps in the shared workflows. The deployment audit also recognizes Quality invoked by path or with a project root. In Quality 6, a deployment policy violation produces a failed check report, including requested SARIF output, and appears in the doctor report before any configured checks run.
+
+- Declare required build files with `outputs` in `quality-impact.json`. Quality runs these nodes whenever selected and fails them if a declared file is missing, even when the command exits successfully.
+
+- The parallel hook helper can reuse a passing whole-tree check on the next verified push to the same branch when only declared independent files changed (`pushKey({lineage: true})`). `verifiedPushBranch(cwd, env, record)` returns the destination branch of that verified fast-forward update so captures can be shared across local branch names, but it is not proof of clean inputs by itself. With `explain: true`, `cachedCheck` states why each check ran live or was reused. `passTime` dates a fresh pass from older evidence, such as reused screenshots, so `maxAge` and lineage reuse never make old inputs look newer. An optional `onReuse` callback verifies each reused pass against current references before it counts. Only a status of 0 keeps the original pass time, and only then does lineage evidence move to the new commit. Pass `maxAge: null` to reuse verified evidence without expiry. Numeric windows keep their behavior, and records with a zero, future or out-of-range time are never reused. Failed `quality ci local` and hook runs now end with the stopping step, the number of later steps that did not run and a rerun for that step only. Runs of two or more steps also name the slowest step.
+
+  Compare local hook runs with a time budget using `quality ci history --hook pre-push --budget-seconds 900`. Only complete passing runs count. Runs that reach or exceed the limit show the slowest step and its share of elapsed time.
+
+- Run `quality migrate` before updating your pin. Use `quality migrate --write` to convert legacy `custom` adapters, bundled Way aliases and deployment revision steps together. Quality 6 writes version 2 local CI runs and enables impact caching for local retries. Use `--no-cache` for a fresh run.
+
+  Use `cargo install quality --locked` for new Rust installs. The `quality-cli` alias is deprecated. Upgrade CLI pins below 5 before using the v6 root Action.
+
+- Show how to reproduce failed conditional CI jobs without requiring skipped lanes. Named parallel hooks now report failed checks together. Source checks can reuse a pass across edits to explicitly unrelated files.
+
 ## 5.0.0
 
 ### Major Changes

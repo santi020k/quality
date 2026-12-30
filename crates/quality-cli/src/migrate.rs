@@ -1,6 +1,5 @@
 //! `quality migrate`: an audit of what moving a repository to the next major release needs.
-//! Quality 5 audits the move from Quality 4 to 5, and Quality 6 or its preview
-//! (`QUALITY_PREVIEW_V6=1`) audits the move to 6. It reads repository files and runs only the
+//! Quality 6 audits the move to 6. It reads repository files and runs only the
 //! bundled incremental CI planner, which receives the checkout's configuration as data. It
 //! never uses the network.
 //!
@@ -27,7 +26,7 @@ use crate::config::{Config, Legacy};
 use crate::project::Project;
 use crate::release::Version;
 
-/// The major release the audit prepares for: 6 under Quality 6 or its preview, otherwise 5.
+/// The major release the audit prepares for: 6 under Quality 6, otherwise 5.
 fn target_major(v6: bool) -> u64 {
     if v6 { 6 } else { 5 }
 }

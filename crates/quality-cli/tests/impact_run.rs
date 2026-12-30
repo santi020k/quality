@@ -264,7 +264,6 @@ fn impact_no_cache_overrides_v6_reuse_without_populating_the_cache() {
     let root = temporary.path();
     let run = |extra: &[&str]| {
         isolated_command(env!("CARGO_BIN_EXE_quality"))
-            .env("QUALITY_PREVIEW_V6", "1")
             .env_remove("QUALITY_CACHE_DIR")
             .env_remove("QUALITY_CACHE_SALT")
             .arg("--root")
@@ -318,7 +317,6 @@ fn impact_cache_rechecks_inputs_generated_by_prerequisites() {
 fn v6_full_run(root: &Path) -> Output {
     isolated_command(env!("CARGO_BIN_EXE_quality"))
         .env("QUALITY_AGENT", "0")
-        .env("QUALITY_PREVIEW_V6", "1")
         .env_remove("GITHUB_ACTIONS")
         .env_remove("QUALITY_CACHE_DIR")
         .env_remove("QUALITY_CACHE_SALT")
@@ -1061,7 +1059,6 @@ fn v6_retries_only_failed_or_changed_checks_and_keeps_release_evidence_fresh() {
     let root = temporary.path();
     let run = |args: &[&str]| {
         isolated_command(env!("CARGO_BIN_EXE_quality"))
-            .env("QUALITY_PREVIEW_V6", "1")
             .env_remove("QUALITY_CACHE_DIR")
             .env_remove("QUALITY_CACHE_SALT")
             .arg("--root")

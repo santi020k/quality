@@ -35,15 +35,20 @@ also works with your existing tools.
 [Issues](https://github.com/santi020k/quality/issues) ·
 [Contributing](CONTRIBUTING.md)
 
-> This branch documents Quality 5. Before using a versioned example, check
+> This branch documents Quality 6. Before using a versioned example, check
 > [published releases](https://github.com/santi020k/quality/releases) for the
 > matching tag. For an earlier version, open the README at that release’s tag.
 
 [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
 
-## Prepare for Quality 6
+## Upgrading from Quality 5
 
-On Quality 5.4, run `QUALITY_PREVIEW_V6=1 quality migrate` to audit a project
+Run `quality deploy audit` with the Quality 6 binary before changing your pin.
+Move repeated source checks into required CI. [Quality 6](docs/quality-6.md)
+explains which checks stay local, when CI takes over and how deployments reuse
+verified output. These defaults apply without a preview flag or a job map.
+
+Run `quality migrate` with Quality 6 to audit a project
 before updating its pin. Review the findings, then use `quality migrate --write`
 to convert legacy adapters, bundled Way aliases and supported deployment markers.
 Review `git diff -- quality.yml` and rerun the [audit](docs/migrate.md).
@@ -66,7 +71,7 @@ to update your configuration, report flags, workflow pins and Git hooks.
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v5.3.0
+- uses: santi020k/quality@v6.0.0
   with:
     changed-only: true
     fail-fast: true
@@ -162,14 +167,14 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v5.3.0`, or set `$env:QUALITY_VERSION = "v5.3.0"` before PowerShell runs
+`sh -s -- v6.0.0`, or set `$env:QUALITY_VERSION = "v6.0.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
 for more options.
 
 Install the `quality` crate from crates.io. The `quality-cli` alias is deprecated
-in 5.4 and still provides the same binary.
+in 6.0 and still provides the same binary.
 
 ```bash
 cargo install quality --locked
@@ -621,8 +626,9 @@ quality deploy plan   # Show what needs a deployment, and why
 quality deploy run    # Build, deploy, and record it
 ```
 
-The [Quality 6 preview](docs/quality-6.md) makes the audit a required gate and
-shows how to reuse passing checks and a verified site build.
+[Quality 6](docs/quality-6.md) enforces the audit by default. Run `quality ci github`
+to generate CI without flags. Pre-push leaves matching source checks to CI, and
+deployment can reuse a verified site build.
 
 Set `revision_file: apps/site/dist/release.json` on a deploy target to write the planned
 commit as `{"revision":"<commit>"}` after the shared build, just before step 1. If a custom
@@ -633,7 +639,7 @@ The output directory must already exist inside the repository. Pair the file wit
 In Quality 5, each `check.revision_url` needs a `revision_file` or an explicit
 `external_revision: true` for a marker served by your platform. Preview old shell
 steps with `quality migrate`, then run `quality migrate --write` to
-convert recognized steps in Quality 5.4 or later. [Migrate custom steps by hand](apps/site/src/content/docs/deployments.md#migrate-revision-checks-to-quality-5).
+convert recognized steps in Quality 6. [Migrate custom steps by hand](apps/site/src/content/docs/deployments.md#migrate-revision-checks-to-quality-5).
 
 A failed target stays pending until it succeeds. See the
 [deployments guide](https://quality.santi020k.com/deployments/).
@@ -682,7 +688,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v5.3.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v6.0.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:

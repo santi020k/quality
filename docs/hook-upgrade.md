@@ -41,8 +41,8 @@ advice to run `quality hooks install`. The old launcher still runs, so the statu
 ## Reinstall launchers before Quality 6
 
 Some launchers written by older releases rely on `GIT_EXEC_PATH` to run Git.
-Replace them before you move to Quality 6. Run the same two commands with
-Quality 5.4 or later in each clone:
+Replace them when you move to Quality 6. Run the same two commands with the
+Quality 6 binary in each clone.
 
 ```sh
 quality hooks install

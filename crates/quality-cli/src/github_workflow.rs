@@ -17,24 +17,33 @@ pub fn generate(root: &Path, options: GithubWorkflowOptions) -> Result<PathBuf> 
             display_path(&path)
         );
     }
-    let workflow = if let Some(reference) = options.shared_ref.as_deref() {
+    let shared = options.shared_ref.as_deref().or_else(|| {
+        (options.install.is_none() && root.join("pnpm-lock.yaml").is_file())
+            .then_some(concat!("v", env!("CARGO_PKG_VERSION")))
+    });
+    let workflow = if let Some(reference) = shared {
         render_shared(root, reference, &options)?
     } else {
-        let install_command = options.install.as_deref().ok_or_else(|| {
-            anyhow::anyhow!("--install is required unless --shared-ref is provided")
-        })?;
-        validate_single_line("--install", install_command)?;
+        let install = if let Some(command) = &options.install {
+            validate_single_line("--install", command)?;
+            format!("run: |\n          {command}")
+        } else {
+            let version = env!("CARGO_PKG_VERSION");
+            format!(
+                "uses: santi020k/quality/actions/setup-quality@v{version}\n        with:\n          version: \"{version}\""
+            )
+        };
         let project = Project::discover(root)?;
         let runner = if project.has_file("Package.swift") || project.path_contains(".xcodeproj/") {
             "macos-latest"
         } else {
             "ubuntu-latest"
         };
-        let setup = project_setup(&project, install_command);
+        let setup = project_setup(&project, options.install.as_deref().unwrap_or_default());
         include_str!("../templates/github-actions.yml")
             .replace("__QUALITY_RUNNER__", runner)
             .replace("__QUALITY_PROJECT_SETUP__", &setup)
-            .replace("__QUALITY_INSTALL_COMMAND__", install_command)
+            .replace("__QUALITY_INSTALL_COMMAND__", &install)
     };
     crate::atomic::write(&path, workflow.as_bytes())
         .with_context(|| format!("could not write {}", path.display()))?;
@@ -42,21 +51,19 @@ pub fn generate(root: &Path, options: GithubWorkflowOptions) -> Result<PathBuf> 
 }
 
 /// The command Quality 6 runs on every event that has no narrower command.
-const DEFAULT_SHARED_COMMAND: &str = "quality check --require-checks";
+pub(crate) const DEFAULT_SHARED_COMMAND: &str = "quality check --full --require-checks";
 /// The command Quality 6 runs on pull requests: only what changed since the base branch.
-const DEFAULT_PULL_REQUEST_COMMAND: &str =
+pub(crate) const DEFAULT_PULL_REQUEST_COMMAND: &str =
     "quality check --changed \"$QUALITY_BASE_REF\" --require-checks";
 
 fn render_shared(root: &Path, reference: &str, options: &GithubWorkflowOptions) -> Result<String> {
-    let defaults = crate::v6();
-    let command = options
-        .command
-        .as_deref()
-        .or(defaults.then_some(DEFAULT_SHARED_COMMAND))
-        .context("--command is required with --shared-ref")?;
+    let command = options.command.as_deref().unwrap_or(DEFAULT_SHARED_COMMAND);
     // Never silently replace an explicit project gate on pull requests.
     let pull_request_command = options.pull_request_command.as_deref().or_else(|| {
-        (defaults && options.command.is_none()).then_some(DEFAULT_PULL_REQUEST_COMMAND)
+        options
+            .command
+            .is_none()
+            .then_some(DEFAULT_PULL_REQUEST_COMMAND)
     });
     validate_single_line("--shared-ref", reference)?;
     validate_single_line("--command", command)?;
@@ -110,15 +117,13 @@ fn render_shared(root: &Path, reference: &str, options: &GithubWorkflowOptions) 
             serde_json::to_string(pr_command)?
         ));
     }
-    if defaults {
-        workflow.push_str(
+    workflow.push_str(
             "      cache-save: default-branch\n      quality-cache: true\n      quality-cache-save: default-branch\n",
         );
-    }
     let config = ["turbo.json", "turbo.jsonc"]
         .into_iter()
         .find(|name| root.join(name).is_file());
-    if options.turbo_cache || (defaults && config.is_some()) {
+    if options.turbo_cache || config.is_some() {
         let config = config
             .context("--turbo-cache requires turbo.json or turbo.jsonc in the repository root")?;
         workflow.push_str(&format!("      task-cache-path: .turbo/cache\n      task-cache-config-path: {config}\n      task-cache-save: default-branch\n"));

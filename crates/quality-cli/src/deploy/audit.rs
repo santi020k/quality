@@ -54,7 +54,11 @@ pub(crate) fn preflight(root: &Path, command: &Command) -> Result<()> {
     {
         return Ok(());
     }
-    enforce(&inspect(root, &Config::load_or_default(root)?)?)
+    require_clean(root, &Config::load_or_default(root)?)
+}
+
+pub(crate) fn require_clean(root: &Path, config: &Config) -> Result<()> {
+    enforce(&inspect(root, config)?)
 }
 
 pub(crate) fn enforce(findings: &[String]) -> Result<()> {
@@ -89,6 +93,9 @@ pub(super) fn report(root: &Path, config: &Config, format: CiOutputFormat) -> Re
 pub(crate) fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
     let mut findings = match &config.deploy {
         Some(settings) => policy::violations(root, settings)?,
+        None if policy::root_deploy_validates(root)? => vec![
+            "package.json deploy scripts run source validation. Move it to required CI before deployment.".to_owned(),
+        ],
         None => Vec::new(),
     };
     if let Some(steps) = config

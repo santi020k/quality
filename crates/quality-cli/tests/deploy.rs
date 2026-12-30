@@ -367,7 +367,7 @@ fn compares_inherited_target_settings_at_each_commit() {
 }
 
 #[test]
-fn reads_old_way_aliases_in_history_under_the_v6_preview() {
+fn reads_old_way_aliases_in_history_under_v6() {
     let repository = fixture();
     let root = repository.path();
     write(
@@ -393,7 +393,6 @@ fn reads_old_way_aliases_in_history_under_the_v6_preview() {
                 "plan", "--base", "HEAD~2", "--head", head, "--format", "json",
             ],
         )
-        .env("QUALITY_PREVIEW_V6", "1")
         .output()
         .unwrap();
         assert!(output.status.success(), "{head}: {output:?}");
@@ -638,7 +637,6 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
         let run = |args: &[&str]| {
             let mut cmd = remote.prepare(&["run", "--force", "--format", "json"]);
             cmd.args(args)
-                .env("QUALITY_PREVIEW_V6", "1")
                 .env("GITHUB_SHA", &sha)
                 .env("GITHUB_RUN_ID", "42")
                 .env("QUALITY_ARTIFACT_DIGEST", digest);
@@ -1139,15 +1137,12 @@ fn migrate_recovers_a_legacy_config_before_normal_validation() {
     );
 
     let removed = command(root.path(), &["migrate", "--write"])
-        .env("QUALITY_PREVIEW_V6", "1")
         .output()
         .unwrap();
     assert_eq!(removed.status.code(), Some(2), "{removed:?}");
     assert!(error(&removed).contains("quality migrate"));
     assert_eq!(fs::read_to_string(&file).unwrap(), source);
-    if env!("CARGO_PKG_VERSION_MAJOR") != "5"
-        || std::env::var_os("QUALITY_PREVIEW_V6").is_some_and(|value| value == "1")
-    {
+    if env!("CARGO_PKG_VERSION_MAJOR") != "5" {
         return;
     }
     let preview = command(root.path(), &["migrate"]).output().unwrap();
@@ -1496,7 +1491,6 @@ deploy:
         &["doctor", "--format", "pretty"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_quality"))
-            .env("QUALITY_PREVIEW_V6", "1")
             .arg("--root")
             .arg(root)
             .args(args)
@@ -1618,7 +1612,6 @@ fn v6_prebuilt_runs_reject_tracked_edits_before_publishing() {
                 "docs",
             ],
         )
-        .env("QUALITY_PREVIEW_V6", "1")
         .env("FAKE", &fake)
         .output()
         .unwrap()
@@ -1687,7 +1680,6 @@ fn v6_prevents_hidden_quality_runs_from_deploy_scripts() {
             .arg("--root")
             .arg(temp.path())
             .args(args)
-            .env("QUALITY_PREVIEW_V6", "1")
             .env("QUALITY_DEPLOY_REVISION", "a".repeat(40))
             .output()
             .unwrap();
@@ -1696,4 +1688,32 @@ fn v6_prevents_hidden_quality_runs_from_deploy_scripts() {
             "{args:?}"
         );
     }
+}
+
+#[test]
+fn deploy_policy_protects_plain_package_scripts_without_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"deploy":"pnpm run bundle && wrangler deploy","bundle":"pnpm test && vite build"}}"#,
+    );
+    let audit = command(root, &["audit", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(audit.status.code(), Some(1), "{audit:?}");
+    let report: Value = serde_json::from_slice(&audit.stdout).unwrap();
+    assert!(
+        report["findings"][0]
+            .as_str()
+            .unwrap()
+            .contains("package.json")
+    );
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"deploy":"wrangler deploy && pnpm run test:smoke"}}"#,
+    );
+    assert!(command(root, &["audit"]).output().unwrap().status.success());
 }

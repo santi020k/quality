@@ -121,7 +121,6 @@ pub enum Command {
         command: StackCommand,
     },
     /// Audit the upgrade to this major release or apply safe configuration changes.
-    /// Set QUALITY_PREVIEW_V6=1 on Quality 5.4 to audit for Quality 6.
     Migrate {
         /// Preview only (the default).
         #[arg(long, conflicts_with = "write")]
@@ -876,10 +875,10 @@ pub struct GithubWorkflowOptions {
     /// Command CI should run to install quality (for example, a pinned Cargo --git command).
     #[arg(long, value_name = "COMMAND", conflicts_with = "shared_ref")]
     pub install: Option<String>,
-    /// Version tag or immutable commit for the shared santi020k/quality pnpm workflow.
+    /// Shared pnpm workflow tag or commit. Defaults to the running version for pnpm projects.
     #[arg(long, value_name = "REF", conflicts_with = "install")]
     pub shared_ref: Option<String>,
-    /// Trusted repository command for shared CI. Quality 6 defaults to quality check --require-checks.
+    /// Trusted repository command for shared CI. Defaults to quality check --full --require-checks.
     #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
     pub command: Option<String>,
     /// Trusted command for pull requests. Other events use --command.

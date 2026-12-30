@@ -343,9 +343,14 @@ test("CLI JSON reports conform to their public schemas", () => {
     conforms("report", "check");
     conforms("checkPlan", "check", "--dry-run");
     conforms("taskPresets", "tasks", "presets");
+    writeFileSync(join(root, "quality.yml"), "version: 1\ncustom:\n  example:\n    command: ./lint\n");
     const migration = conforms("migrate", "migrate");
     assert.equal(migration.dry_run, true);
-    assert.ok(migration.findings.some(({ area, status }) => area === "severity" && status === "review"));
+    assert.equal(migration.target_major, 6);
+    assert.equal(migration.ok, false);
+    assert.ok(migration.findings.some(({ area, status }) => area === "custom" && status === "action"));
+    assert.ok(!migration.findings.some(({ area }) => area === "severity"));
+    writeFileSync(join(root, "quality.yml"), "version: 1\n");
     writeFileSync(join(root, "package.json"), "{}");
     assert.equal(conforms("migrate", "migrate").ok, true);
     const history = [

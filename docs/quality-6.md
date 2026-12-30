@@ -1,4 +1,4 @@
-# Quality 6 deployment preview
+# Run checks once with Quality 6
 
 Use the [migration guide](migrate.md#prepare-for-quality-6) to update existing configurations.
 Run `quality deploy audit` in an existing project before upgrading. It reads the checkout
@@ -6,8 +6,38 @@ without executing a project script, contacting GitHub or changing the pin. Add
 `--format json` for the list of findings. Exit codes are 0 for no findings, 1 for findings
 and 2 if the audit cannot run.
 
-On the 5.4 development line, set `QUALITY_PREVIEW_V6=1` to test the defaults below.
-A CLI built as version 6 applies them automatically. No policy file or profile is needed.
+Quality 6 uses these defaults on every run. No environment switch, opt-in policy,
+cache declaration or per-project job map is needed.
+
+## Where checks run
+
+| Stage      | Responsibility                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------------- |
+| Pre-push   | Audit publication policy and run local-only checks. Keep full local validation when CI coverage is uncertain. |
+| CI         | Run the authoritative source checks. A local pass cannot authorize publication.                               |
+| Deployment | Reuse the trusted build, publish, verify the live revision and record success.                                |
+
+For a new checkout, run `quality ci github` once to generate the workflow and
+`quality hooks install` to install the local launchers. Commit the workflow and make
+its gate required in GitHub. Quality cannot install Git hooks in another clone or
+change branch protection by running a local check.
+
+The push hook reads committed GitHub workflows. The generated Quality gate takes
+responsibility for the default full suite. An unconditional push job can also own
+matching root package commands such as `pnpm test`, `npm run lint` and
+`pnpm run typecheck`. Changes to the workflow, conditional jobs, different directories
+and custom environments keep the checks local. Commands that Quality cannot match,
+device checks and security checks stay local. Run `quality ci local` to exercise the
+configured local gate explicitly.
+
+For a retry in the same clone, Quality can reuse a passing local source check for
+up to one hour. It checks the clean commit, branch, refs, push input, command,
+platform, Quality version, executable search path and cache salt. A focused
+`quality ci local --step N` runs the selected step fresh. GitHub Actions never uses
+these records. Unrecognized scripts, steps with custom environments, security
+checks and commands that publish or depend on live services run fresh.
+The cache cannot track uncommitted changes to ignored dependencies. Use a fresh
+`QUALITY_CACHE_SALT` after changing local tools outside the repository.
 
 ## Run source checks once
 
@@ -29,7 +59,7 @@ those places and a second build of a package that Turbo already builds for deplo
 Move source validation to the required job before removing the duplicate. If the deploy
 script owns the build, use `build: false` on that target so only the script builds it.
 
-The same findings stop `quality check`, `doctor`, `ci local`, `impact run`, `release check`,
+The same findings stop the pre-push hook, `quality check`, `doctor`, `ci local`, `impact run`, `release check`,
 `release publish` and `deploy plan`, `build` or `run` before work starts, including forced deployments.
 With findings, `quality check` exits with status 1 and reports each error under
 `deploy-audit` in the requested format, including `--sarif`. No configured task runs.
@@ -41,14 +71,12 @@ Quality also refuses a nested `quality check`, `quality ci local` or `quality im
 inside deploy steps. The audit cannot inspect arbitrary programs, dynamic commands
 or remote actions. A clean audit alone does not establish that CI passed.
 
-## Start a shared pnpm workflow
+## Generate CI
 
-In a project with a root pnpm lockfile, set `QUALITY_SHA` to a reviewed Quality commit
-that supports the shared workflow inputs.
-
-```sh
-quality ci github --shared-ref "$QUALITY_SHA"
-```
+Run `quality ci github` without arguments. A root pnpm lockfile selects the reusable
+workflow. Other projects get the platform workflow with the Quality setup action.
+Both use the CLI release that generated them. To pin a reviewed shared workflow commit
+instead, use `quality ci github --shared-ref "$QUALITY_SHA"`.
 
 The generated workflow checks changes against the pull request base and runs the
 repository gate on main and merge queues. Explicit project commands take precedence.

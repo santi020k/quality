@@ -37,13 +37,11 @@ pub fn empty_quality_home() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("empty-quality-home")
 }
 
-/// Whether the binary under test enforces Quality 6: a 6.x build, or the preview the test run
-/// opts into with `QUALITY_PREVIEW_V6=1`.
+/// The major version of the binary determines which compatibility assertions apply.
 pub fn quality_6() -> bool {
     env!("CARGO_PKG_VERSION_MAJOR")
         .parse::<u64>()
         .is_ok_and(|major| major >= 6)
-        || std::env::var_os("QUALITY_PREVIEW_V6").is_some_and(|value| value == "1")
 }
 
 pub fn quality(root: &std::path::Path, args: &[&str]) -> Output {

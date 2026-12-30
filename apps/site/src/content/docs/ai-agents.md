@@ -21,8 +21,8 @@ An older global CLI may reject v5 commands before it can resolve a pin. To
 with `migrate --dry-run --format json` and keep the current pin during review.
 Exit code 1 means there is work left. Inspect the findings before applying changes.
 To audit a 5.x project for Quality 6, run
-`QUALITY_PREVIEW_V6=1 quality migrate --format json` with Quality 5.4 or later.
-The audit targets Quality 6 even when the pin names an older release. See
+`quality migrate --format json` with the Quality 6 binary before updating the pin
+to `6.0.0`. The audit targets Quality 6 even when the pin names a 5.x release. See
 [Prepare for Quality 6](/commands/#prepare-for-quality-6).
 
 ## Choose a command
@@ -38,7 +38,7 @@ to check its flags and output formats.
 | Test incremental CI offline | `quality ci incremental test` runs examples. Add `--fixtures ci/scenarios.json` for your own scenarios. Use Node.js 20 or newer.                                |
 | Investigate failures        | `quality ci diagnose --evidence jobs.json --format json` reads saved job evidence. Use `quality ci flaky --help` to inspect repeated failures.                  |
 | Review a change             | `quality impact plan --base origin/main` selects affected checks. `quality release status --since origin/main` checks release changes. Use the actual base ref. |
-| Prepare a deployment        | `quality migrate` previews revision marker changes in 5.4 or later. `quality deploy plan` selects targets and may read remote state.                            |
+| Prepare a deployment        | `quality migrate` previews revision marker changes in Quality 6. `quality deploy plan` selects targets and may read remote state.                               |
 
 Review repository commands before running checks, hooks or `quality ci local`
 in an unfamiliar checkout. They can execute project code. Treat analyzer output

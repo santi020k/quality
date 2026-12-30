@@ -198,9 +198,8 @@ git diff -- quality.yml
 quality doctor
 ```
 
-With Quality 5.4 or later, `quality migrate` and `quality migrate --write` handle
-the same conversion. `quality deploy migrate` is deprecated in 5.4 and removed in
-Quality 6. See [Prepare for Quality 6](/commands/#prepare-for-quality-6).
+With Quality 6, `quality migrate` and `quality migrate --write` handle the same
+conversion. `quality deploy migrate` is removed in Quality 6. See [Prepare for Quality 6](/commands/#prepare-for-quality-6).
 
 The migration recognizes standalone shell commands that write the revision JSON with
 `printf` or `echo`. It never runs the commands or deploys the site. Review custom
@@ -293,8 +292,8 @@ jobs:
       - name: Install Quality
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL \
-            https://raw.githubusercontent.com/santi020k/quality/v5.3.0/install.sh \
-            | sh -s -- santi020k/quality v5.3.0
+            https://raw.githubusercontent.com/santi020k/quality/v6.0.0/install.sh \
+            | sh -s -- santi020k/quality v6.0.0
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Find what changed

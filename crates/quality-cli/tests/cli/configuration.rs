@@ -75,7 +75,6 @@ fn quality_5_warns_about_custom_and_way_aliases_on_stderr_only() {
             .arg("--root")
             .arg(temp.path())
             .args(["config", "show", "--format", "json"])
-            .env_remove("QUALITY_PREVIEW_V6")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -89,7 +88,7 @@ fn quality_5_warns_about_custom_and_way_aliases_on_stderr_only() {
 }
 
 #[test]
-fn quality_6_preview_refuses_custom_and_way_aliases_with_guidance() {
+fn quality_6_refuses_custom_and_way_aliases_with_guidance() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("quality.yml");
     // A look-alike repository preset that the alias must not fall back to.
@@ -118,7 +117,6 @@ fn quality_6_preview_refuses_custom_and_way_aliases_with_guidance() {
             .arg("--root")
             .arg(temp.path())
             .args(["config", "show"])
-            .env("QUALITY_PREVIEW_V6", "1")
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -133,7 +131,6 @@ fn quality_6_preview_refuses_custom_and_way_aliases_with_guidance() {
             .arg("--root")
             .arg(temp.path())
             .args(["config", "show"])
-            .env("QUALITY_PREVIEW_V6", "1")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -141,61 +138,47 @@ fn quality_6_preview_refuses_custom_and_way_aliases_with_guidance() {
 }
 
 #[test]
-fn migrate_writes_the_canonical_way_pin_and_tasks_under_both_modes() {
-    for preview in [false, true] {
-        if !preview && quality_6() {
-            continue;
-        }
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("quality.yml");
-        let original = "version: 1\n# Shared policy\nextends: santi020k\n# Company analyzers\ncustom:\n  acme-lint:\n    command: ./acme-lint\n    extensions: [acme]\n    check_args: [scan]\n";
-        fs::write(&path, original).unwrap();
-        let run = |args: &[&str]| {
-            let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
-            command.arg("--root").arg(temp.path()).args(args);
-            if preview {
-                command.env("QUALITY_PREVIEW_V6", "1");
-            } else {
-                command.env_remove("QUALITY_PREVIEW_V6");
-            }
-            command.output().unwrap()
-        };
-        let audit = run(&["migrate", "--format", "json"]);
-        let report: serde_json::Value = serde_json::from_slice(&audit.stdout).unwrap();
-        assert_eq!(report["target_major"], if preview { 6 } else { 5 });
-        let status = |area: &str| {
-            report["findings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|finding| finding["area"] == area)
-                .map(|finding| finding["status"].clone())
-        };
-        let expected = if preview { "action" } else { "review" };
-        assert_eq!(status("custom"), Some(expected.into()), "{report}");
-        assert_eq!(status("extends"), Some(expected.into()), "{report}");
-        assert_eq!(status("severity").is_some(), !preview, "{report}");
-        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+fn migrate_writes_the_canonical_way_pin_and_tasks_by_default() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("quality.yml");
+    let original = "version: 1\n# Shared policy\nextends: santi020k\n# Company analyzers\ncustom:\n  acme-lint:\n    command: ./acme-lint\n    extensions: [acme]\n    check_args: [scan]\n";
+    fs::write(&path, original).unwrap();
+    let run = |args: &[&str]| quality(temp.path(), args);
+    let audit = run(&["migrate", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&audit.stdout).unwrap();
+    assert_eq!(report["target_major"], 6);
+    let status = |area: &str| {
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|finding| finding["area"] == area)
+            .map(|finding| finding["status"].clone())
+    };
+    let expected = "action";
+    assert_eq!(status("custom"), Some(expected.into()), "{report}");
+    assert_eq!(status("extends"), Some(expected.into()), "{report}");
+    assert!(status("severity").is_none(), "{report}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
 
-        let written = run(&["migrate", "--write", "--format", "json"]);
-        let report: serde_json::Value = serde_json::from_slice(&written.stdout).unwrap();
-        assert_eq!(report["written"].as_array().unwrap().len(), 2, "{report}");
-        let migrated = fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            migrated,
-            "version: 1\n# Shared policy\nextends: \"@santi020k/way@1\"\n# Company analyzers\ntasks:\n  acme-lint:\n    file_mode: append\n    command: ./acme-lint\n    extensions: [acme]\n    args: [scan]\n"
-        );
-        let shown = run(&["config", "show", "--format", "json"]);
-        assert!(shown.status.success(), "{shown:?}");
-        assert!(
-            !String::from_utf8_lossy(&shown.stderr).contains("Quality 6 rejects it"),
-            "{shown:?}"
-        );
-        let again = run(&["migrate", "--write", "--format", "json"]);
-        let report: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
-        assert!(report["written"].as_array().unwrap().is_empty());
-        assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
-    }
+    let written = run(&["migrate", "--write", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&written.stdout).unwrap();
+    assert_eq!(report["written"].as_array().unwrap().len(), 2, "{report}");
+    let migrated = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        migrated,
+        "version: 1\n# Shared policy\nextends: \"@santi020k/way@1\"\n# Company analyzers\ntasks:\n  acme-lint:\n    file_mode: append\n    command: ./acme-lint\n    extensions: [acme]\n    args: [scan]\n"
+    );
+    let shown = run(&["config", "show", "--format", "json"]);
+    assert!(shown.status.success(), "{shown:?}");
+    assert!(
+        !String::from_utf8_lossy(&shown.stderr).contains("Quality 6 rejects it"),
+        "{shown:?}"
+    );
+    let again = run(&["migrate", "--write", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert!(report["written"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
 }
 
 #[test]

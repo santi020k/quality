@@ -1,29 +1,7 @@
 use std::fs;
 use std::path::Path;
-use std::process::Output;
 
-use crate::support::{isolated_command, quality};
-
-/// Whether this build already enforces Quality 6 without the preview switch.
-fn compiled_v6() -> bool {
-    env!("CARGO_PKG_VERSION_MAJOR").parse::<u64>().unwrap() >= 6
-}
-
-/// Runs Quality with the Quality 6 preview switched on or removed.
-fn quality_preview(root: &Path, args: &[&str], preview: bool) -> Output {
-    let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
-    if preview {
-        command.env("QUALITY_PREVIEW_V6", "1");
-    } else {
-        command.env_remove("QUALITY_PREVIEW_V6");
-    }
-    command
-        .arg("--root")
-        .arg(root)
-        .args(args)
-        .output()
-        .expect("quality should execute")
-}
+use crate::support::quality;
 
 /// The `with` inputs of the generated shared workflow.
 fn shared_inputs(root: &Path) -> serde_json::Value {
@@ -43,17 +21,17 @@ fn pnpm_fixture() -> tempfile::TempDir {
 }
 
 #[test]
-fn v6_shared_ci_needs_only_a_ref_and_caches_on_the_default_branch() {
+fn shared_ci_needs_no_flags_and_caches_on_the_default_branch() {
     let temp = pnpm_fixture();
     let root = temp.path();
-    let output = quality_preview(root, &["ci", "github", "--shared-ref", "v6.0.0"], true);
+    let output = quality(root, &["ci", "github"]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     let inputs = shared_inputs(root);
-    assert_eq!(inputs["command"], "quality check --require-checks");
+    assert_eq!(inputs["command"], "quality check --full --require-checks");
     assert_eq!(
         inputs["pull-request-command"],
         r#"quality check --changed "$QUALITY_BASE_REF" --require-checks"#
@@ -68,7 +46,7 @@ fn v6_shared_ci_needs_only_a_ref_and_caches_on_the_default_branch() {
     // A root Turbo config is detected without --turbo-cache.
     fs::write(root.join("turbo.json"), "{}").unwrap();
     let args = ["ci", "github", "--shared-ref", "v6.0.0", "--force"];
-    assert!(quality_preview(root, &args, true).status.success());
+    assert!(quality(root, &args).status.success());
     let inputs = shared_inputs(root);
     assert_eq!(inputs["task-cache-path"], ".turbo/cache");
     assert_eq!(inputs["task-cache-config-path"], "turbo.json");
@@ -78,7 +56,7 @@ fn v6_shared_ci_needs_only_a_ref_and_caches_on_the_default_branch() {
     fs::remove_file(root.join("turbo.json")).unwrap();
     fs::create_dir_all(root.join("packages/app")).unwrap();
     fs::write(root.join("packages/app/turbo.jsonc"), "{}").unwrap();
-    assert!(quality_preview(root, &args, true).status.success());
+    assert!(quality(root, &args).status.success());
     assert!(shared_inputs(root).get("task-cache-path").is_none());
 }
 
@@ -91,7 +69,7 @@ fn v6_shared_ci_keeps_explicit_commands_and_turbo_validation() {
     // An explicit command is not paired with the default pull-request command.
     let mut args = base.to_vec();
     args.extend(["--command", "pnpm run verify"]);
-    assert!(quality_preview(root, &args, true).status.success());
+    assert!(quality(root, &args).status.success());
     let inputs = shared_inputs(root);
     assert_eq!(inputs["command"], "pnpm run verify");
     assert!(inputs.get("pull-request-command").is_none(), "{inputs}");
@@ -101,15 +79,15 @@ fn v6_shared_ci_keeps_explicit_commands_and_turbo_validation() {
     // An explicit pull-request command keeps the default command for other events.
     let mut args = base.to_vec();
     args.extend(["--pull-request-command", "pnpm run check:changed"]);
-    assert!(quality_preview(root, &args, true).status.success());
+    assert!(quality(root, &args).status.success());
     let inputs = shared_inputs(root);
-    assert_eq!(inputs["command"], "quality check --require-checks");
+    assert_eq!(inputs["command"], "quality check --full --require-checks");
     assert_eq!(inputs["pull-request-command"], "pnpm run check:changed");
 
     // --turbo-cache still requires a root config instead of quietly skipping the cache.
     let mut args = base.to_vec();
     args.push("--turbo-cache");
-    let output = quality_preview(root, &args, true);
+    let output = quality(root, &args);
     assert_eq!(output.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&output.stderr)
@@ -118,47 +96,8 @@ fn v6_shared_ci_keeps_explicit_commands_and_turbo_validation() {
         String::from_utf8_lossy(&output.stderr)
     );
     fs::write(root.join("turbo.jsonc"), "{}").unwrap();
-    assert!(quality_preview(root, &args, true).status.success());
+    assert!(quality(root, &args).status.success());
     assert_eq!(shared_inputs(root)["task-cache-config-path"], "turbo.jsonc");
-}
-
-#[test]
-fn v5_shared_ci_keeps_its_explicit_command_and_caches() {
-    if compiled_v6() {
-        return;
-    }
-    let temp = pnpm_fixture();
-    let root = temp.path();
-    fs::write(root.join("turbo.json"), "{}").unwrap();
-
-    let missing = quality_preview(root, &["ci", "github", "--shared-ref", "v5.0.0"], false);
-    assert_eq!(missing.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        stderr.contains("--command is required with --shared-ref"),
-        "{stderr}"
-    );
-
-    let args = [
-        "ci",
-        "github",
-        "--shared-ref",
-        "v5.0.0",
-        "--command",
-        "pnpm run verify",
-    ];
-    assert!(quality_preview(root, &args, false).status.success());
-    let inputs = shared_inputs(root);
-    assert_eq!(inputs["command"], "pnpm run verify");
-    for absent in [
-        "pull-request-command",
-        "quality-cache",
-        "quality-cache-save",
-        "cache-save",
-        "task-cache-path",
-    ] {
-        assert!(inputs.get(absent).is_none(), "{absent}: {inputs}");
-    }
 }
 
 #[test]
@@ -475,26 +414,9 @@ fn ci_shared_workflow_uses_only_root_markers_and_repository_pnpm() {
 }
 
 #[test]
-fn ci_shared_workflow_requires_pnpm_and_a_command() {
+fn ci_shared_workflow_requires_pnpm() {
     let temp = tempfile::tempdir().unwrap();
-    if !compiled_v6() {
-        let missing_command = quality_preview(
-            temp.path(),
-            &["ci", "github", "--shared-ref", "v1.1.0"],
-            false,
-        );
-        assert_eq!(missing_command.status.code(), Some(2));
-        assert!(
-            String::from_utf8_lossy(&missing_command.stderr)
-                .contains("--command is required with --shared-ref")
-        );
-    }
-    // Quality 6 defaults the command but still needs a pnpm repository.
-    let defaulted = quality_preview(
-        temp.path(),
-        &["ci", "github", "--shared-ref", "v6.0.0"],
-        true,
-    );
+    let defaulted = quality(temp.path(), &["ci", "github", "--shared-ref", "v6.0.0"]);
     assert_eq!(defaulted.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&defaulted.stderr)
@@ -531,5 +453,88 @@ fn ci_requires_a_subcommand_before_workflow_options() {
         let output = quality(temp.path(), args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(!temp.path().join(".github").exists());
+    }
+}
+
+#[test]
+fn generated_ci_owns_the_suite_without_repository_configuration() {
+    use crate::support::{git, initialize_git};
+    for pnpm in [false, true] {
+        let temp = if pnpm {
+            pnpm_fixture()
+        } else {
+            tempfile::tempdir().unwrap()
+        };
+        let root = temp.path();
+        initialize_git(root);
+        let generated = quality(root, &["ci", "github"]);
+        assert!(generated.status.success(), "{generated:?}");
+        let file = root.join(".github/workflows/quality.yml");
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("__QUALITY_"));
+        assert!(text.contains(&format!("@v{}", env!("CARGO_PKG_VERSION"))));
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "Enable hosted checks"]);
+        let push = quality(root, &["hooks", "run", "pre-push"]);
+        assert!(push.status.success(), "{push:?}");
+        assert!(
+            String::from_utf8_lossy(&push.stderr).contains("CI runs `quality check --full`"),
+            "{push:?}"
+        );
+        assert!(!root.join("quality.yml").exists());
+        fs::write(root.join(".github/workflows/deploy.yml"),
+                  "on: push\njobs:\n  publish:\n    steps:\n      - run: npm test\n      - run: npm publish\n").unwrap();
+        let rejected = quality(root, &["hooks", "run", "pre-push"]);
+        assert!(!rejected.status.success());
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("deployment policy failed"),
+            "{rejected:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_unconditional_matching_ci_steps_take_over_local_validation() {
+    use crate::support::{git, initialize_git, quality_with_path};
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    let workflow = root.join(".github/workflows/build.yml");
+    let file = "on: push\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n";
+    fs::write(&workflow, file).unwrap();
+    fs::write(root.join("quality.yml"), "version: 1\nhooks:\n  pre-push:\n    - run: [pnpm, test]\n    - run: [pnpm, run, check:security]\n").unwrap();
+    let tool = root.join("pnpm");
+    fs::write(&tool, "#!/bin/sh\necho \"$*\" >> calls\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| {
+        let out = quality_with_path(root, args, root);
+        assert!(out.status.success(), "{out:?}");
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        fs::remove_file(root.join("calls")).unwrap();
+        calls
+    };
+    let args = ["hooks", "run", "pre-push"];
+    let full = "test\nrun check:security\n";
+    assert_eq!(run(&args), full);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "Add CI"]);
+    assert_eq!(run(&args), "run check:security\n");
+    assert_eq!(run(&["ci", "local"]), full);
+    fs::write(&workflow, format!("{file}# local edit\n")).unwrap();
+    assert_eq!(run(&args), full);
+    for replacement in [
+        file.replace("on: push", "on: {push: {paths: ['src/**']}}"),
+        file.replace("- run", "- if: false\n        run"),
+        file.replace("- run", "- continue-on-error: true\n        run"),
+        file.replace("- run", "- working-directory: frontend\n        run"),
+        file.replace("pnpm test", "pnpm test:smoke"),
+    ] {
+        fs::write(&workflow, replacement).unwrap();
+        git(root, &["commit", "-am", "Use a different gate"]);
+        assert_eq!(run(&args), full);
     }
 }

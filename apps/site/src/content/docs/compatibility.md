@@ -123,8 +123,8 @@ repository gate. Keep the previous binary and configuration available. To
 
 For a 4.x repository, run `quality migrate` with the Quality 5 binary
 and follow [Upgrade to Quality 5](/upgrading-to-quality-5/).
-Quality 5.4 stays compatible with 5.x configurations and warns about features
-that Quality 6 removes. To prepare, run `quality migrate` with 5.4 and follow
+Quality goes from 5.3.0 directly to 6.0.0. To prepare, run `quality migrate`
+with the Quality 6 binary before updating the pin to `6.0.0` and follow
 [Prepare for Quality 6](/commands/#prepare-for-quality-6). The Quality 6 root
 Action requires CLI 5.0.0 or later.
 To move from 3.x, follow [Upgrade to Quality 4](/upgrading-to-quality-4/). From

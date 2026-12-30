@@ -41,8 +41,8 @@ Quality includes the [Way preset](https://github.com/santi020k/quality/blob/main
 for the seven-tool stack. This name always uses the policy compiled into Quality,
 even if the Way agent installer is present in `node_modules`. Quote the name because YAML reserves the leading `@`.
 Use `"@santi020k/way@1"` to pin version 1. The aliases `santi020k`,
-`santi020k@1` and `npm:@santi020k/way` still work in Quality 5 and print a
-warning from 5.4. Quality 6 rejects them. Run `quality migrate --write` to
+`santi020k@1` and `npm:@santi020k/way` still work in Quality 5. Quality 6
+rejects them. Run `quality migrate --write` to
 replace them with `"@santi020k/way@1"`. See
 [Prepare for Quality 6](/commands/#prepare-for-quality-6).
 It requires Actionlint and Tilde, adds the Pawl task, validates commit messages
@@ -381,7 +381,7 @@ Tasks run concurrently with built-in adapters. Set
 the task. A task with none of these filters stays selected on every run.
 
 Tasks also replace the Quality 4 `custom` section for external analyzers. Run
-`quality migrate --write` to convert existing entries. Quality 5.4 warns about
+`quality migrate --write` to convert existing entries. Quality 5 still reads
 `custom`, and Quality 6 rejects it. Besides `args` for
 `quality check`, a task accepts:
 

@@ -265,7 +265,6 @@ fn ci_history_shows_and_compares_metadata_only_runs() {
         .arg("--root")
         .arg(temp.path())
         .args(["ci", "local"])
-        .env("QUALITY_PREVIEW_V6", "1")
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");

@@ -844,7 +844,6 @@ deploy:
     .unwrap();
     let run = |args: &[&str]| {
         let out = isolated_command(env!("CARGO_BIN_EXE_quality"))
-            .env("QUALITY_PREVIEW_V6", "1")
             .env_remove("QUALITY_DEPLOY_REVISION")
             .arg("--root")
             .arg(root)

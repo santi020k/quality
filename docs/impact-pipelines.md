@@ -70,7 +70,7 @@ quality impact run --full
 
 `--plan` and `--results` write the files `quality impact verify` reads, with one
 `passed`, `failed`, or `skipped` record per selected node. Quality 5 uses the cache
-only with `--cache`. Quality 6 and the [5.4 preview](quality-6.md) enable reuse by
+only with `--cache`. [Quality 6](quality-6.md) enables reuse by
 default for runs without `--results`. Use `--no-cache` for a fresh run that also
 skips cache writes.
 With reuse enabled, a node that declares `inputs` reuses a clean pass while those inputs, every

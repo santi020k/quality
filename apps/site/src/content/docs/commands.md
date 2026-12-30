@@ -11,7 +11,7 @@ The audit checks the pin, configuration, custom adapters, deploy markers, Knip,
 incremental CI, managed hook launchers, root npm dependencies and scripts,
 and `santi020k/quality` workflow pins and inputs. It previews by default and
 works even with an invalid pin. Use `quality migrate --write` to convert
-`custom` adapters into tasks. From Quality 5.4, `--write` also converts old Way
+`custom` adapters into tasks. In Quality 6, `--write` also converts old Way
 aliases and recognized deploy marker steps.
 Use `--format json` for automation. Exit code 1 means there are actions to
 take. Review items need a manual check even when the exit code is 0.
@@ -22,7 +22,7 @@ quality migrate --format json
 quality migrate --write
 ```
 
-Migrations such as `quality migrate`, `quality deploy migrate` and
+Migrations such as `quality migrate` and
 `quality baseline migrate` preview unless you pass `--write`. Commands that write
 by default, such as `quality init` and `quality preset apply`, take `--dry-run`
 for a preview.
@@ -31,28 +31,30 @@ Follow [Upgrade to Quality 5](/upgrading-to-quality-5/) to apply the changes.
 
 ### Prepare for Quality 6
 
-Quality 5.4 warns about legacy adapters and preset aliases. Run
-`quality migrate` to preview the following conversions.
+Quality 6 rejects legacy adapters and preset aliases. Run `quality migrate`
+with the Quality 6 binary before updating the pin to `6.0.0` to preview the
+following conversions.
 
 - `custom` adapters become `tasks`.
 - The Way aliases `santi020k`, `santi020k@1` and `npm:@santi020k/way` become
   `"@santi020k/way@1"`.
 - Shell steps that write a deploy revision marker become `revision_file`.
 
-In 5.4, the first two appear as `review` findings. They block the Quality 6
-audit. If any conversion needs a manual edit, `--write` leaves the whole file
-unchanged. Make that edit first and rerun the command.
-To audit against Quality 6 while the pin still names an older release, run:
+The first two appear as `action` findings and block the upgrade. If any
+conversion needs a manual edit, `--write` leaves the whole file unchanged.
+Make that edit first and rerun the command. The audit runs even while the pin
+still names a 5.x release.
 
 ```bash
-QUALITY_PREVIEW_V6=1 quality migrate --format json
+quality migrate --format json
+quality migrate --write
 ```
 
 Check your configuration with the [Quality 6 schema](/quality-v6.schema.json).
 Quality 6 rejects `custom` and the old aliases in normal commands.
 `quality migrate` still reads them to convert the file. `"@santi020k/way"` and
-`"@santi020k/way@1"` keep working. `quality deploy migrate` is deprecated in
-5.4 and removed in 6. Reinstall hook launchers that rely on `GIT_EXEC_PATH` with
+`"@santi020k/way@1"` keep working. `quality deploy migrate` is removed in
+Quality 6. Reinstall hook launchers that rely on `GIT_EXEC_PATH` with
 `quality hooks install`, then run `quality hooks status`. See
 [Prepare for Quality 6](https://github.com/santi020k/quality/blob/main/docs/migrate.md#prepare-for-quality-6)
 for history, Cargo, Action and incremental CI changes.
@@ -601,7 +603,7 @@ quality ci incremental test --fixtures ci/scenarios.json
 
 `plan` reads `.github/incremental-ci.json` and needs read access to Actions and
 contents. Successful results stay reusable for `maxAgeHours`, from 1 to 168 and
-four by default. With Quality 5.4 or later, prefer `baseFromPlanStep` to
+four by default. With Quality 6, prefer `baseFromPlanStep` to
 `baseFromRunName`, which stays supported. See [incremental CI](/github-actions/#test-before-pushing) and
 the [configuration reference](https://github.com/santi020k/quality/blob/main/docs/incremental-ci.md).
 
@@ -666,7 +668,7 @@ dependency order through the worker pool. Dependents of a failed node are
 skipped and the run fails. `--plan` and `--results` write the inputs of
 `quality impact verify`. In 5.x, pass `--cache` to reuse clean passes for nodes
 whose inputs, global inputs and impact configuration are unchanged. Quality 6
-and the 5.4 preview enable reuse by default unless you request `--results`.
+enables reuse by default unless you request `--results`.
 Use `--no-cache` to disable reads and writes for a run. Nodes with `always`
 and nodes without inputs run every time.
 
@@ -787,9 +789,9 @@ quality deploy cache-key --dependency wrangler --importer .  # Key a deploy tool
 ```
 
 See [migrate revision checks](/deployments/#migrate-revision-checks-to-quality-5)
-and the [deployments guide](/deployments/) for each one. From Quality 5.4,
+and the [deployments guide](/deployments/) for each one. In Quality 6,
 `quality migrate` converts the same marker steps. `quality deploy migrate` is
-deprecated in 5.4 and removed in [Quality 6](#prepare-for-quality-6).
+removed in [Quality 6](#prepare-for-quality-6).
 
 ## `quality ci github`
 
@@ -801,7 +803,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v5.3.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v6.0.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

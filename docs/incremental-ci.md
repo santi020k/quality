@@ -68,8 +68,8 @@ The planning job id must be `plan`, and `plan` cannot be a configured job.
 The configuration file and workflow file are shared inputs, including changes to the Action pin.
 
 GitHub can return the latest pull request head and base on earlier runs. To reuse results
-across pushes with Quality 5.4 or later, use [the planning step](#readable-run-names).
-Quality 6 deprecates `baseFromRunName` but continues to read it. For an earlier
+across pushes with Quality 6, use [the planning step](#readable-run-names).
+Quality 6 deprecates `baseFromRunName` but continues to read it. For a Quality 5
 planner, set `"baseFromRunName": true` and add this top-level field to the workflow.
 
 ```yaml
@@ -81,7 +81,7 @@ and keep user-supplied text out of the suffix. Runs without a matching base run 
 
 #### Readable run names
 
-With Quality 5.4 or later, set `"baseFromPlanStep": true` and remove `baseFromRunName`.
+With Quality 6 or later, set `"baseFromPlanStep": true` and remove `baseFromRunName`.
 Give the planning job the display name `Plan`. Its first step records the exact event
 base for later runs. The run list can then show the purpose and pull request number.
 

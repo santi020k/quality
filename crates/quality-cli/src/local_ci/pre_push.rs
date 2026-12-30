@@ -23,23 +23,20 @@ impl HookInput {
             expose_range: hook.expose_push_range,
             ..Self::default()
         };
-        if event != "pre-push"
-            || !matches!(mode, RunMode::Hook)
-            || (hook.steps.len() == 1 && !input.expose_range)
-            || io::stdin().is_terminal()
-        {
+        if event != "pre-push" || !matches!(mode, RunMode::Hook) || io::stdin().is_terminal() {
             return Ok(input);
         }
 
         // Git provides a finite stream. Spool it once so that even a step
-        // leaving a background reader cannot consume the next step's records.
+        // leaving a background reader cannot consume the next step's records,
+        // and so that a reused pass is bound to exactly these records.
         let mut updates =
             NamedTempFile::new().context("could not create temporary pre-push input")?;
         let bytes = io::copy(&mut io::stdin().lock(), &mut updates)
             .context("could not capture Git pre-push input")?;
         // Only the optional single-update inspection needs memory. Every
         // byte is still replayed for large pushes and unusual ref names.
-        if input.expose_range && bytes <= 64 * 1024 {
+        if bytes <= 64 * 1024 {
             let mut record = Vec::new();
             updates.reopen()?.read_to_end(&mut record)?;
             input.range_record = Some(record);
@@ -73,6 +70,65 @@ impl HookInput {
         command.stdin(stdin);
         Ok(())
     }
+
+    /// Never defer checks for an unrelated checkout, tag or multi-ref push.
+    pub(super) fn pushes_checkout(&self, root: &Path) -> bool {
+        let Some(record) = self.range_record.as_deref() else {
+            return false;
+        };
+        if record.is_empty() {
+            // An explicit dry run of the hook has no Git input.
+            return !crate::hooks::launched_by_git("pre-push");
+        }
+        let Some(line) = std::str::from_utf8(record)
+            .ok()
+            .and_then(|s| s.strip_suffix('\n'))
+        else {
+            return false;
+        };
+        let fields = line.split(' ').collect::<Vec<_>>();
+        let [local, head, remote, base] = fields.as_slice() else {
+            return false;
+        };
+        (*local == "HEAD" || local.starts_with("refs/heads/"))
+            && remote.starts_with("refs/heads/")
+            && !line.contains(['\r', '\n'])
+            && base.len() == head.len()
+            && base.bytes().all(|b| b.is_ascii_hexdigit())
+            && clean_head(root).as_deref() == Some(*head)
+    }
+
+    /// Oversized input is still replayed, but is never loaded for reuse.
+    pub(super) fn records(&self) -> Option<Option<Vec<u8>>> {
+        if self.updates.is_some() {
+            self.range_record.clone().map(Some)
+        } else {
+            Some(None)
+        }
+    }
+}
+/// The commit checked out at `root` when the work tree, the index and submodules match it
+/// exactly. Index flags can hide edits from `status`, so such a checkout has none.
+pub(super) fn clean_head(root: &Path) -> Option<String> {
+    let checkout = git(root, &["rev-parse", "--verify", "HEAD"]).ok()?;
+    let status = git(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+    )
+    .ok()?;
+    (checkout.status.success()
+        && status.status.success()
+        && status.stdout.is_empty()
+        && crate::impact::hidden_index_entry(root).ok()?.is_none())
+    .then(|| String::from_utf8(checkout.stdout).ok())
+    .flatten()
+    .map(|head| head.trim_end().to_owned())
 }
 
 fn verified_range(root: &Path, record: &[u8]) -> Option<(String, String)> {
@@ -96,32 +152,11 @@ fn verified_range(root: &Path, record: &[u8]) -> Option<(String, String)> {
     {
         return None;
     }
-    let checkout = git(root, &["rev-parse", "--verify", "HEAD"]).ok()?;
-    if !checkout.status.success() || std::str::from_utf8(&checkout.stdout).ok()?.trim_end() != head
-    {
-        return None;
-    }
-    if !git(root, &["merge-base", "--is-ancestor", base, head])
-        .ok()?
-        .status
-        .success()
-    {
-        return None;
-    }
-    let status = git(
-        root,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=normal",
-            "--ignore-submodules=none",
-        ],
-    )
-    .ok()?;
-    // Index flags can hide edits from `status`; such a checkout gets full checks.
-    (status.status.success()
-        && status.stdout.is_empty()
-        && crate::impact::hidden_index_entry(root).ok()?.is_none())
+    // A checkout with edits, or with index flags that hide them, gets full checks.
+    (clean_head(root)? == head
+        && git(root, &["merge-base", "--is-ancestor", base, head])
+            .ok()?
+            .status
+            .success())
     .then(|| (base.to_owned(), head.to_owned()))
 }

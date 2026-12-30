@@ -44,9 +44,7 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
     }
     let config = || Config::load_or_default(root);
     let project = || Project::discover(root);
-    if crate::v6() {
-        deploy::audit::preflight(root, &command)?;
-    }
+    deploy::audit::preflight(root, &command)?;
     match command {
         Command::Stack { command } => stack::run(root, command),
         Command::Migrate { format, write, .. } => crate::migrate::run(root, format, write),
@@ -110,9 +108,7 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             let mut config = workflow::resolve(&project, false)?;
             config.hooks = workflow::hooks(root)?.hooks;
             let mut report = runner::doctor(&project, &config);
-            if crate::v6() {
-                report.deployment_findings = deploy::audit::inspect(root, &config)?;
-            }
+            report.deployment_findings = deploy::audit::inspect(root, &config)?;
             let format = format.unwrap_or(if term::terminal().agent.is_some() {
                 cli::DoctorFormat::Agent
             } else {
@@ -141,7 +137,12 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
                 } => hooks::json_status(root, &config),
                 HooksCommand::Status { .. } => passed(hooks::status(root, &config)),
                 HooksCommand::Uninstall => passed(hooks::uninstall(root, &config)),
-                HooksCommand::Run { event, args } => run_hook(root, &config, &event, &args),
+                HooksCommand::Run { event, args } => {
+                    if event == "pre-push" {
+                        deploy::audit::require_clean(root, &config)?;
+                    }
+                    run_hook(root, &config, &event, &args)
+                }
             }
         }
         Command::Instructions { write: true, .. } => passed(write_instructions(root)),
@@ -414,19 +415,17 @@ fn run_check(
         args.report_level = cli::Severity::Info;
         args.fail_level = cli::Severity::Info;
     }
-    if crate::v6() {
-        let findings = deploy::audit::inspect(root, &config)?;
-        if args.dry_run || args.explain {
-            // A plan has no diagnostic records. Keep its existing error contract.
-            deploy::audit::enforce(&findings)?;
-        } else if !findings.is_empty() {
-            let report = runner::RunReport::deployment_failure(
-                findings,
-                execution_settings(args.execution, args.require_checks),
-            );
-            let format = format.unwrap_or_else(|| resolve_format(args.format, &config));
-            return Ok(Some((report, args, format)));
-        }
+    let findings = deploy::audit::inspect(root, &config)?;
+    if args.dry_run || args.explain {
+        // A plan has no diagnostic records. Keep its existing error contract.
+        deploy::audit::enforce(&findings)?;
+    } else if !findings.is_empty() {
+        let report = runner::RunReport::deployment_failure(
+            findings,
+            execution_settings(args.execution, args.require_checks),
+        );
+        let format = format.unwrap_or_else(|| resolve_format(args.format, &config));
+        return Ok(Some((report, args, format)));
     }
     let mut adapters = prepare_selection(&config, std::mem::take(&mut args.adapters))?;
     let changes = if args.quick

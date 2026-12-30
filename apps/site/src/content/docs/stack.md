@@ -51,7 +51,7 @@ The check compares each tool's version with the recommended one. It reads:
 - Exact Quality versions in `quality-readiness.json`. Quality checks each policy in
   the file, including repositories with separate policies for several workflows.
 - Actions, reusable workflows, and installers in `.github/workflows`. An Action pinned
-  to a commit takes its version from the comment beside it, such as `# v5.0.0`.
+  to a commit takes its version from the comment beside it, such as `# v6.0.0`.
 
 Tilde's version comes from the `@santi020k/tilde` package, or from its Action or installer
 in a workflow. Where only

@@ -29,8 +29,7 @@ jobs:
 __QUALITY_PROJECT_SETUP__
 
       - name: Install quality
-        run: |
-          __QUALITY_INSTALL_COMMAND__
+        __QUALITY_INSTALL_COMMAND__
 
       - name: Verify toolchain
         run: quality doctor
@@ -40,9 +39,9 @@ __QUALITY_PROJECT_SETUP__
           BASE_REF: ${{ github.base_ref }}
         run: |
           if [[ -n "$BASE_REF" ]]; then
-            quality check --changed "origin/$BASE_REF" --format github --sarif quality.sarif --fail-fast
+            quality check --changed "origin/$BASE_REF" --format github --sarif quality.sarif --fail-fast --require-checks
           else
-            quality check --format github --sarif quality.sarif --fail-fast
+            quality check --format github --sarif quality.sarif --fail-fast --full --require-checks
           fi
 
       - name: Upload code-scanning results

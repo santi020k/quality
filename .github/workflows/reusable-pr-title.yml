@@ -12,7 +12,7 @@ on:
         default: ""
         type: string
       version-file:
-        description: Repository-relative file in the base revision that names the release when version is empty. Only when the default .quality-version is absent does the Quality release of this workflow check the title.
+        description: Repository-relative file in the base revision that names the release when version is empty. If the default .quality-version is missing, use this workflow's release.
         default: .quality-version
         type: string
       skip-label:
@@ -126,8 +126,8 @@ jobs:
                 version = check(file, text, "without a v prefix or leading zeros");
               }
             }
-            // Release sync updates the fallback when the CLI version changes.
-            const released = "5.3.0";
+            // The release planner updates the fallback together with the CLI.
+            const released = "6.0.0";
             appendFileSync(GITHUB_OUTPUT, "package=@santi020k/quality@" + (version ?? released) + "\n");
             appendFileSync(GITHUB_OUTPUT, "version=" + (version ?? released) + "\n");
           '

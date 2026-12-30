@@ -1142,18 +1142,10 @@ fn a_hook_that_quality_yml_does_not_configure_is_skipped_with_a_note() {
     assert_eq!(output.status.success(), !v6, "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("quality hooks install"));
 
-    let old = hook(
-        "pre-commit",
-        &[("GIT_EXEC_PATH", "/git"), ("QUALITY_PREVIEW_V6", "1")],
-        &[],
-    );
+    let old = hook("pre-commit", &[("GIT_EXEC_PATH", "/git")], &[]);
     assert_eq!(old.status.code(), Some(2), "{old:?}");
     assert!(String::from_utf8_lossy(&old.stderr).contains("quality hooks install"));
-    let current = hook(
-        "pre-commit",
-        &[("QUALITY_HOOK", "pre-commit"), ("QUALITY_PREVIEW_V6", "1")],
-        &[],
-    );
+    let current = hook("pre-commit", &[("QUALITY_HOOK", "pre-commit")], &[]);
     assert!(current.status.success(), "{current:?}");
 
     // A direct call, such as from CI, fails and lists the configured hooks.

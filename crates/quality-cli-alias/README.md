@@ -1,6 +1,6 @@
 # quality-cli
 
-This alias is deprecated as of Quality 5.4. Existing installs still work.
+This alias is deprecated as of Quality 6. Existing installs still work.
 Use [`quality`](https://crates.io/crates/quality) for new installs and upgrades.
 
 ```bash

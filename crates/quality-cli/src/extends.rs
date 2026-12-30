@@ -70,8 +70,7 @@ pub(crate) fn resolve_with(
 /// The canonical name of the bundled Way v1 policy that `quality migrate` writes.
 pub(crate) const CANONICAL_WAY: &str = "@santi020k/way@1";
 
-/// Original spellings of the bundled Way v1 policy. Quality 5.4 accepts them with a warning,
-/// and Quality 6 rejects them. They never resolve to a repository file or an installed package.
+/// Original spellings of the bundled Way v1 policy. Quality 6 rejects them during normal use. They never resolve to a repository file or an installed package.
 pub(crate) const LEGACY_WAY_ALIASES: [&str; 3] = ["santi020k", "santi020k@1", "npm:@santi020k/way"];
 
 /// Names for the bundled Way v1 policy, including the original aliases.
