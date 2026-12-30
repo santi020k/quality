@@ -1,6 +1,165 @@
 use std::fs;
+use std::path::Path;
+use std::process::Output;
 
-use crate::support::quality;
+use crate::support::{isolated_command, quality};
+
+/// Whether this build already enforces Quality 6 without the preview switch.
+fn compiled_v6() -> bool {
+    env!("CARGO_PKG_VERSION_MAJOR").parse::<u64>().unwrap() >= 6
+}
+
+/// Runs Quality with the Quality 6 preview switched on or removed.
+fn quality_preview(root: &Path, args: &[&str], preview: bool) -> Output {
+    let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
+    if preview {
+        command.env("QUALITY_PREVIEW_V6", "1");
+    } else {
+        command.env_remove("QUALITY_PREVIEW_V6");
+    }
+    command
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .output()
+        .expect("quality should execute")
+}
+
+/// The `with` inputs of the generated shared workflow.
+fn shared_inputs(root: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(root.join(".github/workflows/quality.yml")).unwrap();
+    let workflow: serde_json::Value = yaml_serde::from_str(&text).unwrap();
+    workflow["jobs"]["ci"]["with"].clone()
+}
+
+fn pnpm_fixture() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("pnpm-lock.yaml"),
+        "lockfileVersion: '9.0'\n",
+    )
+    .unwrap();
+    temp
+}
+
+#[test]
+fn v6_shared_ci_needs_only_a_ref_and_caches_on_the_default_branch() {
+    let temp = pnpm_fixture();
+    let root = temp.path();
+    let output = quality_preview(root, &["ci", "github", "--shared-ref", "v6.0.0"], true);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let inputs = shared_inputs(root);
+    assert_eq!(inputs["command"], "quality check --require-checks");
+    assert_eq!(
+        inputs["pull-request-command"],
+        r#"quality check --changed "$QUALITY_BASE_REF" --require-checks"#
+    );
+    assert_eq!(inputs["fetch-depth"], 0);
+    assert_eq!(inputs["quality-cache"], true);
+    assert_eq!(inputs["quality-cache-save"], "default-branch");
+    assert_eq!(inputs["cache-save"], "default-branch");
+    // No Turbo config at the root, so no task cache.
+    assert!(inputs.get("task-cache-path").is_none(), "{inputs}");
+
+    // A root Turbo config is detected without --turbo-cache.
+    fs::write(root.join("turbo.json"), "{}").unwrap();
+    let args = ["ci", "github", "--shared-ref", "v6.0.0", "--force"];
+    assert!(quality_preview(root, &args, true).status.success());
+    let inputs = shared_inputs(root);
+    assert_eq!(inputs["task-cache-path"], ".turbo/cache");
+    assert_eq!(inputs["task-cache-config-path"], "turbo.json");
+    assert_eq!(inputs["task-cache-save"], "default-branch");
+
+    // A Turbo config inside a package is not the root config.
+    fs::remove_file(root.join("turbo.json")).unwrap();
+    fs::create_dir_all(root.join("packages/app")).unwrap();
+    fs::write(root.join("packages/app/turbo.jsonc"), "{}").unwrap();
+    assert!(quality_preview(root, &args, true).status.success());
+    assert!(shared_inputs(root).get("task-cache-path").is_none());
+}
+
+#[test]
+fn v6_shared_ci_keeps_explicit_commands_and_turbo_validation() {
+    let temp = pnpm_fixture();
+    let root = temp.path();
+    let base = ["ci", "github", "--shared-ref", "v6.0.0", "--force"];
+
+    // An explicit command is not paired with the default pull-request command.
+    let mut args = base.to_vec();
+    args.extend(["--command", "pnpm run verify"]);
+    assert!(quality_preview(root, &args, true).status.success());
+    let inputs = shared_inputs(root);
+    assert_eq!(inputs["command"], "pnpm run verify");
+    assert!(inputs.get("pull-request-command").is_none(), "{inputs}");
+    assert_eq!(inputs["quality-cache"], true);
+    assert_eq!(inputs["cache-save"], "default-branch");
+
+    // An explicit pull-request command keeps the default command for other events.
+    let mut args = base.to_vec();
+    args.extend(["--pull-request-command", "pnpm run check:changed"]);
+    assert!(quality_preview(root, &args, true).status.success());
+    let inputs = shared_inputs(root);
+    assert_eq!(inputs["command"], "quality check --require-checks");
+    assert_eq!(inputs["pull-request-command"], "pnpm run check:changed");
+
+    // --turbo-cache still requires a root config instead of quietly skipping the cache.
+    let mut args = base.to_vec();
+    args.push("--turbo-cache");
+    let output = quality_preview(root, &args, true);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--turbo-cache requires turbo.json or turbo.jsonc"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::write(root.join("turbo.jsonc"), "{}").unwrap();
+    assert!(quality_preview(root, &args, true).status.success());
+    assert_eq!(shared_inputs(root)["task-cache-config-path"], "turbo.jsonc");
+}
+
+#[test]
+fn v5_shared_ci_keeps_its_explicit_command_and_caches() {
+    if compiled_v6() {
+        return;
+    }
+    let temp = pnpm_fixture();
+    let root = temp.path();
+    fs::write(root.join("turbo.json"), "{}").unwrap();
+
+    let missing = quality_preview(root, &["ci", "github", "--shared-ref", "v5.0.0"], false);
+    assert_eq!(missing.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr.contains("--command is required with --shared-ref"),
+        "{stderr}"
+    );
+
+    let args = [
+        "ci",
+        "github",
+        "--shared-ref",
+        "v5.0.0",
+        "--command",
+        "pnpm run verify",
+    ];
+    assert!(quality_preview(root, &args, false).status.success());
+    let inputs = shared_inputs(root);
+    assert_eq!(inputs["command"], "pnpm run verify");
+    for absent in [
+        "pull-request-command",
+        "quality-cache",
+        "quality-cache-save",
+        "cache-save",
+        "task-cache-path",
+    ] {
+        assert!(inputs.get(absent).is_none(), "{absent}: {inputs}");
+    }
+}
 
 #[test]
 fn ci_generates_a_workflow_without_overwriting_by_default() {
@@ -318,11 +477,28 @@ fn ci_shared_workflow_uses_only_root_markers_and_repository_pnpm() {
 #[test]
 fn ci_shared_workflow_requires_pnpm_and_a_command() {
     let temp = tempfile::tempdir().unwrap();
-    let missing_command = quality(temp.path(), &["ci", "github", "--shared-ref", "v1.1.0"]);
-    assert_eq!(missing_command.status.code(), Some(2));
+    if !compiled_v6() {
+        let missing_command = quality_preview(
+            temp.path(),
+            &["ci", "github", "--shared-ref", "v1.1.0"],
+            false,
+        );
+        assert_eq!(missing_command.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&missing_command.stderr)
+                .contains("--command is required with --shared-ref")
+        );
+    }
+    // Quality 6 defaults the command but still needs a pnpm repository.
+    let defaulted = quality_preview(
+        temp.path(),
+        &["ci", "github", "--shared-ref", "v6.0.0"],
+        true,
+    );
+    assert_eq!(defaulted.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&missing_command.stderr)
-            .contains("--command is required with --shared-ref")
+        String::from_utf8_lossy(&defaulted.stderr)
+            .contains("--shared-ref requires a pnpm-lock.yaml repository")
     );
 
     let missing_pnpm = quality(

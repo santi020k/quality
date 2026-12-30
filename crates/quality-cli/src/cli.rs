@@ -504,6 +504,11 @@ pub enum ArtifactOperation {
 
 #[derive(Debug, Subcommand)]
 pub enum DeployCommand {
+    /// Check deployment and publication for repeated validation or builds, without running them.
+    Audit {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
     /// Fingerprint a single frozen pnpm deployment dependency and its transitive graph.
     CacheKey {
         /// Lockfile importer directory.
@@ -729,13 +734,13 @@ pub struct GithubWorkflowOptions {
     /// Version tag or immutable commit for the shared santi020k/quality pnpm workflow.
     #[arg(long, value_name = "REF", conflicts_with = "install")]
     pub shared_ref: Option<String>,
-    /// Trusted repository command executed by the shared pnpm workflow.
+    /// Trusted repository command for shared CI. Quality 6 defaults to quality check --require-checks.
     #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
     pub command: Option<String>,
     /// Trusted command for pull requests. Other events use --command.
     #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
     pub pull_request_command: Option<String>,
-    /// Restore .turbo/cache and save task outputs on the default branch.
+    /// Require Turbo caching. Quality 6 detects turbo.json or turbo.jsonc automatically.
     #[arg(long, requires = "shared_ref")]
     pub turbo_cache: bool,
 }

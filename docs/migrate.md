@@ -206,6 +206,10 @@ commands to try Quality 6 behavior. Quality 6 enables that behavior by default.
 
 ### What changes in Quality 6
 
+Run `quality deploy audit` after converting your configuration. The
+[deployment preview](quality-6.md) explains how to move repeated source checks
+out of deployment jobs and reuse verified builds.
+
 - Normal commands reject the `custom` section and the aliases `santi020k`,
   `santi020k@1` and `npm:@santi020k/way`. `quality migrate` still reads them, so
   you can convert a repository after the upgrade. `"@santi020k/way"` and
