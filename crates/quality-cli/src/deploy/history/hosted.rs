@@ -74,28 +74,54 @@ fn classify(name: &str) -> Option<&'static str> {
     } else if s.starts_with("verify the release cli") {
         Some("verify-cli")
     } else if s.contains("setup-pnpm")
+        || s.contains("setup-node")
+        || s.contains("setup-quality")
+        || s.contains("rust-toolchain")
         || s.contains("pnpm install")
         || s.contains("set up pnpm workspace")
+        || s.starts_with("set up the pnpm workspace")
+        || s.starts_with("set up node.js")
+        || s.starts_with("install ")
     {
         Some("install")
-    } else if s.contains("actions/checkout") {
+    } else if s.contains("actions/checkout")
+        || s.starts_with("check out ")
+        || s.starts_with("checkout ")
+    {
         Some("checkout")
     } else if s.starts_with("build and check the website")
         || s.starts_with("verify the production build")
         || s.starts_with("run santi020k/quality/actions/verify-website@")
     {
         Some("site-check")
-    } else if s.starts_with("build ") || s.contains(" run build") {
+    } else if s.contains("upload-artifact")
+        || s.starts_with("upload ")
+        || s.starts_with("transfer ")
+    {
+        // Generic artifact transfers. Publishing uploads matched above.
+        Some("upload")
+    } else if s.contains("download-artifact")
+        || s.starts_with("download ")
+        || s.starts_with("retrieve ")
+        || (s.starts_with("restore ") && s.contains("artifact"))
+    {
+        Some("download")
+    } else if s.contains("inspect-metadata")
+        || s.contains("inspect the live")
+        || (s.starts_with("inspect ") && s.contains("metadata"))
+    {
+        Some("inspect")
+    } else if s.starts_with("build ")
+        || s.contains(" run build")
+        || (s.starts_with("run pnpm ") && s.ends_with(" build"))
+    {
         Some("build")
     } else if s.starts_with("test ") || s.contains(" run test") {
         Some("test")
-    } else if s.contains("upload-artifact") {
-        Some("upload")
-    } else if s.contains("download-artifact") {
-        Some("download")
-    } else if s.contains("inspect-metadata") || s.contains("inspect the live") {
-        Some("inspect")
-    } else if s.contains("last deployment") || s.contains("plan deployment") {
+    } else if s.contains("last deployment")
+        || s.contains("last recorded deployment")
+        || s.contains("plan deployment")
+    {
         Some("plan")
     } else {
         None
@@ -312,5 +338,67 @@ mod tests {
         );
         assert_eq!(classify("Post Run actions/checkout@abc"), None);
         assert!(!component("../other"));
+    }
+
+    #[test]
+    fn classifies_current_deploy_workflow_labels_by_action() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+        for file in [
+            "deploy-site.yml",
+            "reusable-deploy.yml",
+            "reusable-deploy-plan.yml",
+        ] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let workflow: yaml_serde::Value = yaml_serde::from_str(&text).unwrap();
+            let mut checked = 0;
+            for job in workflow["jobs"].as_mapping().unwrap().values() {
+                let Some(steps) = job["steps"].as_sequence() else {
+                    continue;
+                };
+                for step in steps {
+                    let Some(uses) = step["uses"].as_str() else {
+                        continue;
+                    };
+                    let action = uses.split('@').next().unwrap_or(uses);
+                    let phase = match action.rsplit('/').next().unwrap_or(action) {
+                        "checkout" => "checkout",
+                        "upload-artifact" => "upload",
+                        "download-artifact" => "download",
+                        "inspect-metadata" => "inspect",
+                        "setup-node" | "setup-pnpm" | "setup-quality" | "rust-toolchain" => {
+                            "install"
+                        }
+                        _ => continue,
+                    };
+                    let label = step["name"].as_str().unwrap_or(uses);
+                    assert_eq!(classify(label), Some(phase), "{file}: {label}");
+                    assert_eq!(classify(&format!("Post {label}")), None, "{file}: {label}");
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0, "{file}: no classified steps");
+        }
+    }
+
+    #[test]
+    fn distinguishes_publishing_from_transfers_and_keeps_older_labels() {
+        for (name, phase) in [
+            ("Upload website", "publish"),
+            ("Deploy to Cloudflare Workers", "publish"),
+            ("Run actions/checkout@abc", "checkout"),
+            ("Run actions/upload-artifact@abc", "upload"),
+            ("Run actions/download-artifact@abc", "download"),
+            ("Run ./actions/setup-pnpm", "install"),
+            ("Set up pnpm workspace", "install"),
+            ("Install lockfile-pinned deploy toolchain", "install"),
+            ("Install Playwright browsers", "browser-install"),
+            ("Run ./actions/inspect-metadata", "inspect"),
+            ("Run pnpm --filter @quality/site build", "build"),
+            ("Compare against the last recorded deployment", "plan"),
+        ] {
+            assert_eq!(classify(name), Some(phase), "{name}");
+        }
+        assert_eq!(classify("Restore Rust dependency cache"), None);
+        assert_eq!(classify("Restore deploy tools"), None);
     }
 }

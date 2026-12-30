@@ -16,36 +16,48 @@ mod condition;
 
 pub(crate) fn preflight(root: &Path, command: &Command) -> Result<()> {
     // A custom deploy script can hide a nested Quality invocation from static inspection.
-    let validation = matches!(
+    let check = matches!(
         command,
         Command::Check(_)
-            | Command::Ci {
-                command: CiCommand::Local { .. }
-            }
-            | Command::Impact {
-                command: crate::cli::ImpactCommand::Run { .. }
+            | Command::Perf {
+                command: crate::cli::PerfCommand::Check(_)
             }
     );
+    let validation = check
+        || matches!(
+            command,
+            Command::Ci {
+                command: CiCommand::Local { .. }
+            } | Command::Impact {
+                command: crate::cli::ImpactCommand::Run { .. }
+            }
+        );
     if validation && std::env::var_os("QUALITY_DEPLOY_REVISION").is_some() {
         bail!("move source validation to CI before deployment and publish its verified output");
+    }
+    // Check and doctor inspect their resolved configuration and include policy
+    // findings in their own reports. The recursion guard above still applies.
+    if check {
+        return Ok(());
     }
     if !validation
         && !matches!(
             command,
-            Command::Doctor { .. }
-                | Command::Deploy {
-                    command: DeployCommand::Plan { .. }
-                        | DeployCommand::Build { .. }
-                        | DeployCommand::Run { .. }
-                }
-                | Command::Release {
-                    command: ReleaseCommand::Check { .. } | ReleaseCommand::Publish { .. }
-                }
+            Command::Deploy {
+                command: DeployCommand::Plan { .. }
+                    | DeployCommand::Build { .. }
+                    | DeployCommand::Run { .. }
+            } | Command::Release {
+                command: ReleaseCommand::Check { .. } | ReleaseCommand::Publish { .. }
+            }
         )
     {
         return Ok(());
     }
-    let findings = inspect(root, &Config::load_or_default(root)?)?;
+    enforce(&inspect(root, &Config::load_or_default(root)?)?)
+}
+
+pub(crate) fn enforce(findings: &[String]) -> Result<()> {
     if !findings.is_empty() {
         bail!("deployment policy failed:\n  {}", findings.join("\n  "));
     }
@@ -74,7 +86,7 @@ pub(super) fn report(root: &Path, config: &Config, format: CiOutputFormat) -> Re
     Ok(ok)
 }
 
-fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
+pub(crate) fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
     let mut findings = match &config.deploy {
         Some(settings) => policy::violations(root, settings)?,
         None => Vec::new(),

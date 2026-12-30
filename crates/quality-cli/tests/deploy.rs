@@ -1489,10 +1489,11 @@ deploy:
         &["deploy", "run", "--force", "--skip-build", "--no-record"],
         &["release", "publish", "--dry-run"],
         &["release", "check"],
-        &["check", "--quick", "--no-cache"],
+        &["check", "--quick", "--no-cache", "--format", "pretty"],
+        &["check", "--dry-run"],
         &["ci", "local"],
         &["impact", "run", "--full"],
-        &["doctor"],
+        &["doctor", "--format", "pretty"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_quality"))
             .env("QUALITY_PREVIEW_V6", "1")
@@ -1501,6 +1502,15 @@ deploy:
             .args(args)
             .output()
             .unwrap();
+        if args[0] == "doctor" || (args[0] == "check" && !args.contains(&"--dry-run")) {
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+            let report = String::from_utf8_lossy(&out.stdout);
+            for location in ["docs", "before_publish", "publish.yml"] {
+                assert!(report.contains(location), "{args:?}: {report}");
+            }
+            assert!(!report.contains("private-value"));
+            continue;
+        }
         let message = error(&out);
         assert!(
             message.contains("deployment policy failed"),
@@ -1669,6 +1679,7 @@ fn v6_prevents_hidden_quality_runs_from_deploy_scripts() {
     let temp = tempfile::tempdir().unwrap();
     for args in [
         &["check"][..],
+        &["perf", "check"],
         &["ci", "local"],
         &["impact", "run", "--full"],
     ] {

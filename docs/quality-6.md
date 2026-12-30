@@ -31,6 +31,12 @@ script owns the build, use `build: false` on that target so only the script buil
 
 The same findings stop `quality check`, `doctor`, `ci local`, `impact run`, `release check`,
 `release publish` and `deploy plan`, `build` or `run` before work starts, including forced deployments.
+With findings, `quality check` exits with status 1 and reports each error under
+`deploy-audit` in the requested format, including `--sarif`. No configured task runs.
+`quality doctor --format json` returns `ok: false` and a `deployment_findings` array
+alongside the usual tool information. The array is omitted when the audit is clean.
+Run `quality deploy audit` to check your fixes.
+
 Quality also refuses a nested `quality check`, `quality ci local` or `quality impact run`
 inside deploy steps. The audit cannot inspect arbitrary programs, dynamic commands
 or remote actions. A clean audit alone does not establish that CI passed.

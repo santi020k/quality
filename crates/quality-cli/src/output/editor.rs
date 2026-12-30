@@ -104,7 +104,8 @@ pub(super) fn render_editor_run(
 }
 
 /// The doctor in the editor format: one `quality: error:` record for each required tool
-/// that is missing, as a run reports it, and nothing when every required tool is there.
+/// that is missing, as a run reports it, then one for each deployment policy finding, and
+/// nothing when the doctor is ready.
 pub(super) fn render_editor_doctor(report: &DoctorReport) -> String {
     let mut text = String::new();
     for entry in report
@@ -117,6 +118,14 @@ pub(super) fn render_editor_doctor(report: &DoctorReport) -> String {
             .as_deref()
             .unwrap_or("Install or configure this tool.");
         write_editor_missing(&mut text, &entry.name, guidance, &entry.tool);
+    }
+    for finding in &report.deployment_findings {
+        let _ = writeln!(
+            text,
+            "quality: error: Deployment policy: {} [{}]",
+            one_line(finding),
+            crate::runner::DEPLOY_AUDIT_TOOL
+        );
     }
     text
 }
@@ -360,15 +369,19 @@ mod tests {
             pawl: false,
             inactive_hooks: Vec::new(),
             config_improvements: Vec::new(),
+            deployment_findings: vec!["Production deploys\nskip the audit.".to_owned()],
         };
         assert_eq!(
             render_editor_doctor(&report),
             "quality: error: SWIFTLINT is not installed. Install SwiftLint with Homebrew. [swiftlint]\n\
-             quality: error: KNIP is not installed. Install or configure this tool. [knip]\n"
+             quality: error: KNIP is not installed. Install or configure this tool. [knip]\n\
+             quality: error: Deployment policy: Production deploys skip the audit. [deploy-audit]\n"
         );
         report
             .tools
             .retain(|entry| entry.available || !entry.required);
+        assert!(report.has_errors(), "deployment findings block the doctor");
+        report.deployment_findings.clear();
         assert!(!report.has_errors());
         assert_eq!(
             render_editor_doctor(&report),

@@ -35,7 +35,7 @@
     "action": {
       "inputs": ["packages/action/", "actions/review/"],
       "command": "pnpm",
-      "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/action"]
+      "args": ["exec", "turbo", "run", "check", "test", "--filter=@quality/action"]
     },
     "rust": {
       "inputs": [
