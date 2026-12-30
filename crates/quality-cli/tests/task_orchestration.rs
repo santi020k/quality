@@ -953,10 +953,9 @@ fn changed_runs_select_extension_checks_in_linked_working_directories() {
             "command": "grep", "args": ["-q", "good", "index.ts"],
             "working_directory": "current/app", "extensions": ["ts"]
         },
-        "other": {"command": "true", "working_directory": "src", "extensions": ["ts"]}
-    }, "custom": {
+        "other": {"command": "true", "working_directory": "src", "extensions": ["ts"]},
         "local": {
-            "command": "grep", "check_args": ["-q", "good", "index.ts"],
+            "command": "grep", "args": ["-q", "good", "index.ts"],
             "working_directory": "current/app", "extensions": ["ts"], "file_mode": "append"
         }
     }, "tools": {
@@ -1125,14 +1124,14 @@ fn changed_runs_follow_linked_configuration_without_adding_adapter_arguments() {
                 "command": "grep", "args": ["-q", "good", "configs/base.json"],
                 "working_directory": "app", "config_files": ["./configs/base.json"], "inputs": inputs
             },
-            "other": counting("other.log", json!({"config_files": ["other.json"]}))
-        }, "custom": {
+            "other": counting("other.log", json!({"config_files": ["other.json"]})),
             "configured": {
-                "command": "sh", "check_args": ["-c", "test \"$#\" = 0", "configured"],
-                "config_files": ["tsconfig.json"]
+                "command": "sh", "args": ["-c", "test \"$#\" = 0", "configured"],
+                "config_files": ["tsconfig.json"], "file_mode": "append"
             },
             "files": {
-                "command": "sh", "check_args": ["-c", "test \"$#\" = 1 && test \"$1\" = shared/base.json", "files"]
+                "command": "sh", "args": ["-c", "test \"$#\" = 1 && test \"$1\" = shared/base.json", "files"],
+                "file_mode": "append"
             }
         }}));
         let root = directory.path();
