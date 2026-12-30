@@ -280,7 +280,7 @@ fn ci_generates_a_thin_shared_pnpm_workflow() {
     // Without a version, the reusable workflow would not install Quality.
     assert!(workflow.contains(&format!("version: \"v{}\"", env!("CARGO_PKG_VERSION"))));
     assert!(workflow.contains("node-version-file: .node-version"));
-    assert!(workflow.contains("pnpm-version: \"11.22.0\""));
+    assert!(workflow.contains("pnpm-version: \"12.31.0\""));
     assert!(workflow.contains("command: \"pnpm run verify\""));
     yaml_serde::from_str::<yaml_serde::Value>(&workflow).expect("generated workflow must be YAML");
 }
@@ -408,7 +408,7 @@ fn ci_shared_workflow_uses_only_root_markers_and_repository_pnpm() {
     );
     assert!(output.status.success());
     let workflow = fs::read_to_string(temp.path().join(".github/workflows/quality.yml")).unwrap();
-    assert!(workflow.contains("node-version: \"24\""));
+    assert!(workflow.contains("node-version: \"26\""));
     assert!(!workflow.contains("node-version-file:"));
     assert!(!workflow.contains("pnpm-version:"));
 }

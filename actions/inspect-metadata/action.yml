@@ -20,7 +20,7 @@ inputs:
     default: "2"
   node-version:
     description: Node.js version to set up. Leave empty to use the Node.js already on the runner.
-    default: "24"
+    default: "26"
 
 runs:
   using: composite

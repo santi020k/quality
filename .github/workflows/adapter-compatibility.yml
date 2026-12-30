@@ -25,7 +25,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - name: Install the Rust toolchain
         uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
@@ -55,7 +55,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
       - name: Install the Rust toolchain
         uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
       - name: Build quality
@@ -64,7 +64,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p compatibility/javascript/src
-          printf '%s\n' '{"name":"compatibility-javascript","private":true,"type":"module","packageManager":"pnpm@11.22.0"}' > compatibility/javascript/package.json
+          printf '%s\n' '{"name":"compatibility-javascript","private":true,"type":"module","packageManager":"pnpm@12.31.0"}' > compatibility/javascript/package.json
           printf '%s\n' 'allowBuilds:' '  unrs-resolver: true' > compatibility/javascript/pnpm-workspace.yaml
           printf '%s\n' 'export const answer = 42' > compatibility/javascript/src/index.ts
           # Pawl skips ignored files, such as Quality's cache, in a repository's root.
@@ -88,7 +88,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.15"
       - name: Build quality
         run: cargo build --locked --package quality
       - name: Create fixture and install the pinned adapter

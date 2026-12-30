@@ -76,12 +76,12 @@ fn render_shared(root: &Path, reference: &str, options: &GithubWorkflowOptions) 
     let node_input = if root.join(".node-version").is_file() {
         "      node-version-file: .node-version"
     } else {
-        "      node-version: \"24\""
+        "      node-version: \"26\""
     };
     let pnpm_input = if declares_pnpm(root)? {
         ""
     } else {
-        "      pnpm-version: \"11.22.0\""
+        "      pnpm-version: \"12.31.0\""
     };
     // The reusable workflow installs Quality only when it is given a version. The
     // project's pin wins, so CI runs the release that hooks and contributors run.

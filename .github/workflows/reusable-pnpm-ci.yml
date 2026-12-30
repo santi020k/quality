@@ -25,7 +25,7 @@ on:
         type: string
       node-version:
         description: Node.js version used when node-version-file is empty.
-        default: "24"
+        default: "26"
         type: string
       node-version-file:
         description: Repository-relative Node.js version file. Leave empty to use node-version.

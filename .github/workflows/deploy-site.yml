@@ -61,7 +61,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
       - name: Require a verified stable release
         id: release
         env:
@@ -166,7 +166,7 @@ jobs:
       - name: Set up the pnpm workspace
         uses: ./actions/setup-pnpm
         with:
-          node-version: 24
+          node-version: 26
           install-filter: "@quality/site..."
       - name: Build the website
         run: pnpm --filter @quality/site build
@@ -221,17 +221,17 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .deploy/wrangler-toolchain.tar
-          key: quality-deploy-toolchain-v3-${{ runner.os }}-${{ runner.arch }}-node-24-${{ needs.plan.outputs.toolchain }}
+          key: quality-deploy-toolchain-v3-${{ runner.os }}-${{ runner.arch }}-node-26-${{ needs.plan.outputs.toolchain }}
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.deploy-toolchain-cache.outputs.cache-hit == 'true'
         with:
-          node-version: 24
+          node-version: 26
       - name: Set up the pnpm workspace
         uses: ./actions/setup-pnpm
         if: steps.deploy-toolchain-cache.outputs.cache-hit != 'true'
         with:
-          node-version: 24
+          node-version: 26
           install: "false"
       - name: Install lockfile-pinned deploy toolchain
         if: steps.deploy-toolchain-cache.outputs.cache-hit != 'true'
@@ -338,7 +338,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
       # Nothing from the archive is extracted, and no secret loads, unless it is the archive
       # that the preparation job verified.
       - name: Verify prepared deploy toolchain digest

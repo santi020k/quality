@@ -39,6 +39,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 ### Patch Changes
 
+- Generated pnpm workflows now use Node.js 26 and pnpm 12.31.0 by default. To choose your own versions, set `.node-version` and `packageManager`. The recommended and strict JavaScript presets now install Knip 6.59.0.
+
 - The shared deployment planner now fetches historical files on demand for public repositories. It keeps the complete commit history for comparisons with the last deployment. Private repositories retain the full checkout.
 
 - `quality deploy audit` now allows validation on pull requests and publication on pushes in the same job when their step conditions are mutually exclusive. The audit still flags validation if any publisher could run with it.
