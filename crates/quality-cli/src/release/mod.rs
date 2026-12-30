@@ -91,9 +91,9 @@ struct Package {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
-    command: String,
+    pub(crate) command: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    args: Vec<String>,
+    pub(crate) args: Vec<String>,
 }
 
 impl Step {

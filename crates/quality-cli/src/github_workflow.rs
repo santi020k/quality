@@ -18,17 +18,7 @@ pub fn generate(root: &Path, options: GithubWorkflowOptions) -> Result<PathBuf> 
         );
     }
     let workflow = if let Some(reference) = options.shared_ref.as_deref() {
-        let command = options
-            .command
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("--command is required with --shared-ref"))?;
-        render_shared(
-            root,
-            reference,
-            command,
-            options.pull_request_command.as_deref(),
-            options.turbo_cache,
-        )?
+        render_shared(root, reference, &options)?
     } else {
         let install_command = options.install.as_deref().ok_or_else(|| {
             anyhow::anyhow!("--install is required unless --shared-ref is provided")
@@ -51,13 +41,23 @@ pub fn generate(root: &Path, options: GithubWorkflowOptions) -> Result<PathBuf> 
     Ok(path)
 }
 
-fn render_shared(
-    root: &Path,
-    reference: &str,
-    command: &str,
-    pull_request_command: Option<&str>,
-    turbo_cache: bool,
-) -> Result<String> {
+/// The command Quality 6 runs on every event that has no narrower command.
+const DEFAULT_SHARED_COMMAND: &str = "quality check --require-checks";
+/// The command Quality 6 runs on pull requests: only what changed since the base branch.
+const DEFAULT_PULL_REQUEST_COMMAND: &str =
+    "quality check --changed \"$QUALITY_BASE_REF\" --require-checks";
+
+fn render_shared(root: &Path, reference: &str, options: &GithubWorkflowOptions) -> Result<String> {
+    let defaults = crate::v6();
+    let command = options
+        .command
+        .as_deref()
+        .or(defaults.then_some(DEFAULT_SHARED_COMMAND))
+        .context("--command is required with --shared-ref")?;
+    // Never silently replace an explicit project gate on pull requests.
+    let pull_request_command = options.pull_request_command.as_deref().or_else(|| {
+        (defaults && options.command.is_none()).then_some(DEFAULT_PULL_REQUEST_COMMAND)
+    });
     validate_single_line("--shared-ref", reference)?;
     validate_single_line("--command", command)?;
     if reference.contains('@') || reference.chars().any(char::is_whitespace) {
@@ -110,10 +110,16 @@ fn render_shared(
             serde_json::to_string(pr_command)?
         ));
     }
-    if turbo_cache {
-        let config = ["turbo.json", "turbo.jsonc"]
-            .into_iter()
-            .find(|name| root.join(name).is_file())
+    if defaults {
+        workflow.push_str(
+            "      cache-save: default-branch\n      quality-cache: true\n      quality-cache-save: default-branch\n",
+        );
+    }
+    let config = ["turbo.json", "turbo.jsonc"]
+        .into_iter()
+        .find(|name| root.join(name).is_file());
+    if options.turbo_cache || (defaults && config.is_some()) {
+        let config = config
             .context("--turbo-cache requires turbo.json or turbo.jsonc in the repository root")?;
         workflow.push_str(&format!("      task-cache-path: .turbo/cache\n      task-cache-config-path: {config}\n      task-cache-save: default-branch\n"));
     }
