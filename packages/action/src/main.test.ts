@@ -7,10 +7,10 @@ import { cacheToolName, releaseBaseUrl, releaseTarget } from "./lib.js";
 
 const mocks = vi.hoisted(() => ({
   /** This Action's own release, so the tests do not depend on the version being released. */
-  actionVersion: "5.4.0",
+  actionVersion: "6.0.0",
   getExecOutput: vi.fn<typeof getExecOutput>(),
   checkResult: { exitCode: 0, stdout: "", stderr: "" },
-  binaryVersion: "quality 1.0.0\n",
+  binaryVersion: "quality 6.0.0\n",
   inputs: new Map<string, string>(),
   changedOnly: false,
   enabled: new Set<string>(),
@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@actions/core", () => ({
   getInput: (name: string): string => {
     const inputs: Record<string, string> = {
-      version: "v1.0.0",
+      version: "v6.0.0",
       "working-directory": ".",
       "report-level": "warning",
       "fail-level": "warning",
@@ -86,11 +86,11 @@ beforeEach(() => {
   vi.resetModules();
   vi.resetAllMocks();
   mocks.find.mockReturnValue("/cached-quality");
-  mocks.actionVersion = "5.4.0";
+  mocks.actionVersion = "6.0.0";
   mocks.inputs.clear();
   mocks.changedOnly = false;
   mocks.enabled.clear();
-  mocks.binaryVersion = "quality 1.0.0\n";
+  mocks.binaryVersion = "quality 6.0.0\n";
   mocks.checkResult = { exitCode: 0, stdout: "", stderr: "" };
   mocks.getExecOutput.mockImplementation(async (_binary, args) =>
     args?.[0] === "--version" ? { exitCode: 0, stdout: mocks.binaryVersion, stderr: "" } : mocks.checkResult,
@@ -240,7 +240,7 @@ test("resolves the release repository before the cache lookup, and inserts under
     path.join(extractedDirectory, binaryName),
     binaryName,
     toolNameUsedToFind,
-    "v1.0.0",
+    "v6.0.0",
     target,
   );
   expect(mocks.getExecOutput).toHaveBeenNthCalledWith(1, path.join(extractedDirectory, binaryName), ["--version"], {
@@ -310,23 +310,10 @@ test("refuses latest before installation", async () => {
   expect(mocks.getExecOutput).not.toHaveBeenCalled();
 });
 
-test("passes the SARIF option that an explicitly requested release accepts, with a warning", async () => {
-  mocks.inputs.set("version", "4.7.0");
-  mocks.binaryVersion = "quality 4.7.0\n";
-  await import("./main.js");
-  await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
-  const args = mocks.getExecOutput.mock.calls[1]?.[1];
-  expect(args).toEqual(expect.arrayContaining(["--report", path.resolve("/workspace", "quality.sarif")]));
-  expect(args).not.toContain("--sarif");
-  expect(mocks.warning).toHaveBeenCalledWith(expect.stringContaining("Quality 4.7.0 predates Quality 5"));
-  expect(mocks.setFailed).not.toHaveBeenCalled();
-});
-
 test.each([
   ["version", "4.7.0"],
   ["version-file", "4.7.0\n"],
-])("a Quality 6 Action refuses a %s pin before Quality 5 before installation", async (input, pin) => {
-  mocks.actionVersion = "6.0.0";
+])("refuses a %s pin before Quality 5 before installation", async (input, pin) => {
   if (input === "version") {
     mocks.inputs.set("version", pin);
   } else {
@@ -339,19 +326,21 @@ test.each([
   expect(mocks.setFailed).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining("Quality 4.7.0 predates Quality 5, which this Action (Quality 6.0.0) requires"),
   );
+  expect(mocks.setFailed).toHaveBeenCalledWith(expect.stringContaining("santi020k/quality@v5"));
   expect(mocks.mkdtemp).not.toHaveBeenCalled();
   expect(mocks.find).not.toHaveBeenCalled();
   expect(mocks.downloadTool).not.toHaveBeenCalled();
   expect(mocks.getExecOutput).not.toHaveBeenCalled();
 });
 
-test.each(["5.4.0", "6.0.0"])("Action %s installs a Quality 5 pin without a warning", async (action) => {
-  mocks.actionVersion = action;
-  mocks.inputs.set("version", "5.0.0");
-  mocks.binaryVersion = "quality 5.0.0\n";
+test.each(["5.0.0", "6.0.0"])("installs a Quality %s pin and writes SARIF without a warning", async (version) => {
+  mocks.inputs.set("version", version);
+  mocks.binaryVersion = `quality ${version}\n`;
   await import("./main.js");
   await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
-  expect(mocks.getExecOutput.mock.calls[1]?.[1]).toContain("--sarif");
+  const args = mocks.getExecOutput.mock.calls[1]?.[1];
+  expect(args).toEqual(expect.arrayContaining(["--sarif", path.resolve("/workspace", "quality.sarif")]));
+  expect(args).not.toContain("--report");
   expect(mocks.warning).not.toHaveBeenCalled();
   expect(mocks.setFailed).not.toHaveBeenCalled();
 });
@@ -367,7 +356,7 @@ test.each(["v2", "../other", "--dry-run"])("rejects invalid version %s before in
 });
 
 test("never aliases distinct release build metadata through the tool cache", async () => {
-  for (const version of ["2.0.0+build.one", "2.0.0+build.two"]) {
+  for (const version of ["6.0.0+build.one", "6.0.0+build.two"]) {
     vi.resetModules();
     mocks.setOutput.mockClear();
     const { asset } = prepareDownload();
@@ -390,7 +379,7 @@ test.each(["cache", "download"])("rejects a mismatched %s binary before running 
   mocks.binaryVersion = "quality 9.0.0\n";
   await import("./main.js");
   await vi.waitFor(() => expect(mocks.setOutput).toHaveBeenCalledWith("duration-ms", expect.any(Number)));
-  expect(mocks.setFailed).toHaveBeenCalledWith("installed quality version 9.0.0 does not match requested v1.0.0");
+  expect(mocks.setFailed).toHaveBeenCalledWith("installed quality version 9.0.0 does not match requested v6.0.0");
   expect(mocks.getExecOutput).toHaveBeenCalledTimes(1);
   expect(mocks.getExecOutput.mock.calls[0]?.[1]).toEqual(["--version"]);
   expect(mocks.cacheFile).not.toHaveBeenCalled();

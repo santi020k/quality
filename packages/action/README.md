@@ -31,9 +31,9 @@ The public entry point is the repository-root [action.yml](../../action.yml), no
 It defines the supported inputs, outputs, runtime, and bundled JavaScript entry.
 See the [root guide](../../README.md) for a complete workflow example and release pinning.
 
-The Action compares the CLI release it resolves with its own release from `package.json`.
-A pin before Quality 5 still runs with `--report` and a warning in Quality 5, and fails
-before installation in Quality 6 and later.
+The Action requires Quality 5 or later and rejects older pins before downloading
+the CLI. Update `version` or `.quality-version`, or keep `santi020k/quality@v5` until
+you upgrade. The Action always writes SARIF with `--sarif`.
 
 ## Source map
 

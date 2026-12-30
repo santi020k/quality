@@ -131,39 +131,16 @@ export function verifyBinaryVersion(stdout: string, requested: string): string {
 }
 
 /**
- * The `check` option that writes SARIF for a release tag. Quality 5 renamed `--report` to
- * `--sarif`; an explicitly requested older release still receives the option it knows.
+ * Refuses a release tag that predates Quality 5, which this Action requires, so the workflow fails
+ * before anything is downloaded. Tags come from `resolveReleaseVersion`, so they are exact releases.
  */
-export function sarifOption(tag: string): "--report" | "--sarif" {
-  const major = releaseMajor(tag);
-  return major !== undefined && major < 5n ? "--report" : "--sarif";
-}
-
-function releaseMajor(version: string): bigint | undefined {
-  const major = /^v?(0|[1-9][0-9]*)\./u.exec(version)?.[1];
-  return major === undefined ? undefined : BigInt(major);
-}
-
-/**
- * Checks a release tag that predates Quality 5 against this Action's own release. Quality 5
- * Actions still install it and return a deprecation warning; Quality 6 and later Actions refuse
- * it, so the workflow fails before anything is downloaded. Returns the warning, if any.
- */
-export function legacyReleaseWarning(tag: string, actionVersion: string): string | undefined {
-  const major = releaseMajor(tag);
-  if (major === undefined || major >= 5n) return undefined;
-  const actionMajor = releaseMajor(actionVersion);
-  if (actionMajor === undefined) throw new Error("this Action's own release version is not an exact release");
-  const release = tag.slice(1);
-  if (actionMajor >= 6n) {
-    throw new Error(
-      `Quality ${release} predates Quality 5, which this Action (Quality ${actionVersion}) requires; ` +
-        "set version or .quality-version to a Quality 5 or later release, or keep the Action at santi020k/quality@v5 until you upgrade",
-    );
-  }
-  return (
-    `Quality ${release} predates Quality 5; Quality 6 Actions refuse it. ` +
-    "Set version or .quality-version to a Quality 5 or later release before moving the Action to v6"
+export function requireSupportedRelease(tag: string, actionVersion: string): void {
+  const major = /^v(0|[1-9][0-9]*)\./u.exec(tag)?.[1];
+  if (major === undefined) throw new Error(`${tag} is not an exact Quality release tag`);
+  if (BigInt(major) >= 5n) return;
+  throw new Error(
+    `Quality ${tag.slice(1)} predates Quality 5, which this Action (Quality ${actionVersion}) requires; ` +
+      "set version or .quality-version to a Quality 5 or later release, or keep the Action at santi020k/quality@v5 until you upgrade",
   );
 }
 
@@ -228,8 +205,6 @@ export function checkArguments(inputs: {
   strict?: boolean;
   jobBudget?: string;
   noCache?: boolean;
-  /** The SARIF option the installed release accepts; `--sarif` unless it predates Quality 5. */
-  sarifFlag?: "--report" | "--sarif";
 }): string[] {
   const args = ["check", "--format", "github"];
   if (inputs.strict) args.push("--strict");
@@ -240,7 +215,7 @@ export function checkArguments(inputs: {
   if (inputs.jobs) args.push("--jobs", inputs.jobs);
   if (inputs.timeoutSeconds) args.push("--timeout-seconds", inputs.timeoutSeconds);
   if (inputs.maxOutputBytes) args.push("--max-output-bytes", inputs.maxOutputBytes);
-  if (inputs.sarif) args.push(inputs.sarifFlag ?? "--sarif", inputs.sarif);
+  if (inputs.sarif) args.push("--sarif", inputs.sarif);
   // Only passed on request, so releases that predate the cache keep working.
   if (inputs.noCache) args.push("--no-cache");
   if (inputs.changedOnly && inputs.base) {

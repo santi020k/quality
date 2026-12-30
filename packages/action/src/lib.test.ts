@@ -6,13 +6,12 @@ import {
   checkArguments,
   checksumFromFile,
   explicitReleaseVersion,
-  legacyReleaseWarning,
   parseSarifReport,
   releaseBaseUrl,
   releaseRepository,
   releaseTarget,
+  requireSupportedRelease,
   resolveReleaseVersion,
-  sarifOption,
   summarizeSarifReport,
   verifyBinaryVersion,
   versionFromFile,
@@ -158,32 +157,23 @@ describe("verifyBinaryVersion", () => {
   });
 });
 
-test("passes --sarif to Quality 5 and --report to an explicitly requested older release", () => {
-  expect(sarifOption("v5.0.0")).toBe("--sarif");
-  expect(sarifOption("v5.0.0-rc.1")).toBe("--sarif");
-  expect(sarifOption(`v${max}.0.0`)).toBe("--sarif");
-  expect(sarifOption("v4.9.9")).toBe("--report");
-  expect(sarifOption("v0.1.0")).toBe("--report");
-});
+describe("requireSupportedRelease", () => {
+  it.each(["v5.0.0", "v5.0.0-rc.1", "v6.0.0", "v6.0.0+build.1", `v${max}.0.0`])(
+    "accepts Quality 5 or later %s",
+    (tag) => {
+      expect(() => requireSupportedRelease(tag, "6.0.0")).not.toThrow();
+    },
+  );
 
-describe("legacyReleaseWarning", () => {
-  it.each(["5.4.0", "5.0.0-rc.1", "6.0.0", "7.1.0"])("accepts Quality 5 and later under Action %s", (action) => {
-    for (const tag of ["v5.0.0", "v5.0.0-rc.1", "v6.0.0", `v${max}.0.0`]) {
-      expect(legacyReleaseWarning(tag, action)).toBeUndefined();
-    }
-  });
-
-  it.each(["5.0.0", "5.4.0", "5.99.0-rc.1"])("warns about a release before Quality 5 under Action %s", (action) => {
-    for (const tag of ["v4.9.9", "v0.1.0", "v4.3.0-rc.1+build.1"]) {
-      expect(legacyReleaseWarning(tag, action)).toMatch(/^Quality .+ predates Quality 5; Quality 6 Actions refuse it/u);
-    }
-  });
-
-  it.each(["6.0.0", "6.0.0-rc.1", "7.2.1"])("refuses a release before Quality 5 under Action %s", (action) => {
-    expect(() => legacyReleaseWarning("v4.9.9", action)).toThrow(
-      `Quality 4.9.9 predates Quality 5, which this Action (Quality ${action}) requires`,
+  it.each(["v4.9.9", "v0.1.0", "v4.3.0-rc.1+build.1"])("refuses %s with upgrade guidance", (tag) => {
+    expect(() => requireSupportedRelease(tag, "6.0.0")).toThrow(
+      `Quality ${tag.slice(1)} predates Quality 5, which this Action (Quality 6.0.0) requires`,
     );
-    expect(() => legacyReleaseWarning("v4.9.9", action)).toThrow("santi020k/quality@v5");
+    expect(() => requireSupportedRelease(tag, "6.0.0")).toThrow("santi020k/quality@v5");
+  });
+
+  it("refuses a tag that is not an exact release", () => {
+    expect(() => requireSupportedRelease("latest", "6.0.0")).toThrow("not an exact Quality release tag");
   });
 });
 
@@ -257,7 +247,7 @@ test("builds a changed-file check without shell interpolation", () => {
   ]);
 });
 
-test("keeps the older SARIF option for a release that predates Quality 5", () => {
+test("always writes SARIF with --sarif and omits it without a report path", () => {
   const inputs = {
     base: "",
     changedOnly: false,
@@ -269,9 +259,9 @@ test("keeps the older SARIF option for a release that predates Quality 5", () =>
     timeoutSeconds: "",
     maxOutputBytes: "",
   };
-  const legacy = checkArguments({ ...inputs, sarifFlag: "--report" });
-  expect(legacy.slice(-2)).toEqual(["--report", "/tmp/quality.sarif"]);
-  expect(legacy).not.toContain("--sarif");
+  const args = checkArguments(inputs);
+  expect(args.slice(-2)).toEqual(["--sarif", "/tmp/quality.sarif"]);
+  expect(args).not.toContain("--report");
   expect(checkArguments({ ...inputs, sarif: "" })).not.toContain("--sarif");
 });
 
