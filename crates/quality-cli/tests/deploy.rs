@@ -568,6 +568,74 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
     }
 
     #[test]
+    fn v6_uses_verified_site_bytes_once_and_refuses_stale_or_ambiguous_evidence() {
+        let remote = Remote::new();
+        let root = remote.root();
+        write(root, "quality.yml", &CONFIG.replace(
+            "      after: [api]",
+            "      after: [api]\n      revision_file: apps/web/dist/release.json\n      check: {revision_url: https://example.com/release.json}",
+        ));
+        let sha = commit(root, "Publish the verified directory");
+        write(root, "apps/web/dist/index.html", "checked bytes");
+        let output = remote.tools.path().join("digest");
+        let create = remote
+            .prepare(&["artifact", "create", "apps/web/dist"])
+            .env("GITHUB_OUTPUT", &output)
+            .env("GITHUB_SHA", &sha)
+            .env("GITHUB_RUN_ID", "42")
+            .output()
+            .unwrap();
+        assert!(create.status.success(), "{create:?}");
+        let evidence = fs::read_to_string(output).unwrap();
+        let digest = evidence.trim().strip_prefix("digest=").unwrap();
+        let run = |args: &[&str]| {
+            let mut cmd = remote.prepare(&["run", "--force", "--format", "json"]);
+            cmd.args(args)
+                .env("QUALITY_PREVIEW_V6", "1")
+                .env("GITHUB_SHA", &sha)
+                .env("GITHUB_RUN_ID", "42")
+                .env("QUALITY_ARTIFACT_DIGEST", digest);
+            cmd
+        };
+        let web = ["--target", "web"];
+        assert!(error(&run(&[]).output().unwrap()).contains("exactly one"));
+        assert!(
+            error(
+                &run(&web)
+                    .env("GITHUB_SHA", "f".repeat(40))
+                    .output()
+                    .unwrap()
+            )
+            .contains("GITHUB_SHA")
+        );
+        assert!(
+            error(&run(&web).env("GITHUB_RUN_ID", "43").output().unwrap()).contains("artifact")
+        );
+        write(root, "apps/web/dist/index.html", "wrong");
+        assert!(error(&run(&web).arg("--skip-build").output().unwrap()).contains("artifact"));
+        assert!(remote.calls().is_empty());
+        write(root, "apps/web/dist/index.html", "checked bytes");
+        write(remote.tools.path(), "live-status", "200");
+        write(
+            remote.tools.path(),
+            "live-body",
+            &format!(r#"{{"revision":"{sha}"}}"#),
+        );
+        let out = run(&web).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["build"], "prebuilt");
+        assert_eq!(
+            remote.calls(),
+            [
+                "step web",
+                "check https://example.com/release.json",
+                "record production-web"
+            ]
+        );
+    }
+
+    #[test]
     fn a_shared_build_omits_prebuilt_targets_from_its_timing() {
         let remote = Remote::new();
         let log = remote.tools.path().join("timing.jsonl");
@@ -1296,4 +1364,172 @@ fn compact_deploy_syntax_preserves_the_plan_and_detects_changed_arguments() {
     );
     commit(root, "Replace the deploy script");
     assert!(ids(root).contains(&"api".to_owned()));
+}
+
+#[test]
+fn v6_rejects_source_validation_before_deploy_or_release_and_reports_all_locations() {
+    let temp = fixture();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"name":"app","version":"1.0.0","scripts":{"prepare-release":"pnpm run validate"}}"#,
+    );
+    write(
+        root,
+        "quality.yml",
+        r#"version: 1
+release:
+  packages: {app: {version: package.json}}
+  before_publish:
+    - command: pnpm
+      args: [run, prepare-release]
+deploy:
+  targets:
+    docs:
+      inputs: [manual]
+      steps:
+        - command: pnpm
+          args: [test]
+"#,
+    );
+    write(
+        root,
+        ".github/workflows/publish.yml",
+        r#"jobs:
+  ci:
+    steps:
+      - run: pnpm test
+  deploy:
+    needs: ci
+    steps:
+      - run: pnpm run lint --token private-value
+      - run: quality deploy run --target docs
+"#,
+    );
+    let audit = command(root, &["audit", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(audit.status.code(), Some(1), "{audit:?}");
+    let data: Value = serde_json::from_slice(&audit.stdout).unwrap();
+    assert_eq!(data["ok"], false);
+    assert_eq!(data["findings"].as_array().unwrap().len(), 3, "{data}");
+    let text = data.to_string();
+    assert!(
+        text.contains("docs") && text.contains("before_publish") && text.contains("publish.yml")
+    );
+    assert!(!text.contains("private-value"));
+
+    for args in [
+        &["deploy", "plan", "--force"][..],
+        &["deploy", "build", "--force"],
+        &["deploy", "run", "--force", "--skip-build", "--no-record"],
+        &["release", "publish", "--dry-run"],
+        &["release", "check"],
+        &["check", "--quick", "--no-cache"],
+        &["ci", "local"],
+        &["impact", "run", "--full"],
+        &["doctor"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_PREVIEW_V6", "1")
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        let message = error(&out);
+        assert!(
+            message.contains("deployment policy failed"),
+            "{args:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn v6_allows_separate_validation_and_keeps_live_checks_and_dry_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        ".github/workflows/deploy.yaml",
+        r#"jobs:
+  ci:
+    steps:
+      - run: pnpm test
+      - run: pnpm exec wrangler deploy --dry-run
+  publish:
+    needs: ci
+    steps:
+      - run: pnpm run check:security
+      - run: quality deploy run --target docs --skip-build
+      - run: pnpm run test:smoke
+      - run: curl --fail https://example.com
+"#,
+    );
+    let output = command(root, &["audit", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data["ok"], true);
+    assert!(data["findings"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn v6_audit_follows_package_scripts_once_and_respects_the_build_owner() {
+    let temp = fixture();
+    let root = temp.path();
+    write(
+        root,
+        "apps/web/package.json",
+        r#"{
+      "name": "@app/web",
+      "scripts": {
+        "predeploy": "pnpm run verify-source",
+        "verify-source": "pnpm run verify-source && pnpm exec quality check",
+        "deploy": "pnpm run build && wrangler deploy"
+      }
+    }"#,
+    );
+    let inspect = |extra: &str| {
+        write(
+            root,
+            "quality.yml",
+            &format!(
+                "version: 1\ndeploy:\n  targets:\n    web:\n      package: '@app/web'\n{extra}"
+            ),
+        );
+        let out = command(root, &["audit", "--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["findings"].as_array().unwrap().len()
+    };
+    assert_eq!(inspect(""), 2);
+    assert_eq!(inspect("      build: false\n"), 1);
+}
+
+#[test]
+fn v6_prevents_hidden_quality_runs_from_deploy_scripts() {
+    let temp = tempfile::tempdir().unwrap();
+    for args in [
+        &["check"][..],
+        &["ci", "local"],
+        &["impact", "run", "--full"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(temp.path())
+            .args(args)
+            .env("QUALITY_PREVIEW_V6", "1")
+            .env("QUALITY_DEPLOY_REVISION", "a".repeat(40))
+            .output()
+            .unwrap();
+        assert!(
+            error(&output).contains("move source validation"),
+            "{args:?}"
+        );
+    }
 }

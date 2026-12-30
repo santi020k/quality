@@ -1650,7 +1650,7 @@ fn invokes_local_ci_words(words: &[&str]) -> bool {
 /// Splits a script into words as a POSIX shell would: quoted spans and
 /// escaped characters stay in their word, and the control operators
 /// `; & | ( )` separate words like whitespace does.
-fn shell_words(command: &str) -> Vec<String> {
+pub(crate) fn shell_words(command: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut in_word = false;

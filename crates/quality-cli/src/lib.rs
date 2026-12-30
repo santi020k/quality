@@ -59,6 +59,15 @@ use clap::{CommandFactory, FromArgMatches};
 
 use crate::cli::{Cli, Command, InstructionsFormat};
 
+/// The 5.x preview can only enable the new defaults. Quality 6 always uses them.
+fn v6() -> bool {
+    env!("CARGO_PKG_VERSION_MAJOR")
+        .parse::<u64>()
+        .expect("Cargo major version")
+        >= 6
+        || env::var_os("QUALITY_PREVIEW_V6").is_some_and(|value| value == "1")
+}
+
 /// Runs the `quality` command with the arguments of this process, then exits with its status.
 ///
 /// This is the library's only public item. It lets the `quality-cli` crate install the same

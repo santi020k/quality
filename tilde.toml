@@ -178,6 +178,11 @@ words = ["geteuid", "getuid"]
 files = ["crates/quality-cli/src/workflow.rs"]
 words = ["taskstart"]
 
+# Package lifecycle scripts around the deploy command.
+[[overrides]]
+files = ["crates/quality-cli/src/deploy/policy.rs", "crates/quality-cli/tests/deploy.rs"]
+words = ["postdeploy", "predeploy"]
+
 [files]
 exclude = [
     ".quality-baseline.json",
