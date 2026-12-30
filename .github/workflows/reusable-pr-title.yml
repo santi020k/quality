@@ -126,7 +126,7 @@ jobs:
                 version = check(file, text, "without a v prefix or leading zeros");
               }
             }
-            // Without a pin, this workflow uses the Quality release it belongs to; `quality release` updates it.
+            // Release sync updates the fallback when the CLI version changes.
             const released = "5.3.0";
             appendFileSync(GITHUB_OUTPUT, "package=@santi020k/quality@" + (version ?? released) + "\n");
             appendFileSync(GITHUB_OUTPUT, "version=" + (version ?? released) + "\n");
