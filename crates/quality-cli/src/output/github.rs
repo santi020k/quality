@@ -212,13 +212,19 @@ pub(super) fn print_github_doctor(report: &DoctorReport) {
             );
         }
     }
+    for finding in &report.deployment_findings {
+        println!(
+            "::error title=Deployment policy::{}",
+            escape_github_data(finding)
+        );
+    }
     if let Some(notice) = report.hooks_notice() {
         println!(
             "::warning title=quality doctor::{}",
             escape_github_data(&notice)
         );
     }
-    if missing == 0 {
+    if missing == 0 && report.deployment_findings.is_empty() {
         println!("::notice title=quality doctor::All required tools are available");
     }
 }

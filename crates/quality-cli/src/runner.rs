@@ -51,6 +51,12 @@ pub const REPORT_SCHEMA_VERSION: u8 = 1;
 /// `fix`, `doctor`, `repositories`, and `stack check`.
 pub const OK_REPORT_SCHEMA_VERSION: u8 = 2;
 
+/// The result ID of the built-in deployment policy. It is not an adapter, so
+/// `--only` cannot select it; [`DEPLOY_AUDIT_COMMAND`] reruns it.
+pub const DEPLOY_AUDIT_TOOL: &str = "deploy-audit";
+/// The command that reruns the deployment policy.
+pub const DEPLOY_AUDIT_COMMAND: &str = "quality deploy audit";
+
 #[derive(Clone, Copy, Debug)]
 pub enum Operation {
     Check,
@@ -346,6 +352,41 @@ impl RunReport {
                 .any(|result| Self::result_failed_at(result, level))
     }
 
+    /// A run of the built-in deployment policy that found problems: one failed
+    /// `deploy-audit` result with one general error per finding. The policy always
+    /// executes, its findings are about the repository, and no baseline hides them.
+    pub fn deployment_failure(findings: Vec<String>, settings: ExecutionSettings) -> Self {
+        let diagnostics = findings
+            .into_iter()
+            .map(|message| Diagnostic {
+                tool: DEPLOY_AUDIT_TOOL.to_owned(),
+                path: None,
+                line: None,
+                column: None,
+                severity: "error".to_owned(),
+                message,
+                rule: Some("deployment-policy".to_owned()),
+            })
+            .collect();
+        let result = ToolResult {
+            tool: DEPLOY_AUDIT_TOOL.to_owned(),
+            name: "Deployment policy".to_owned(),
+            status: Status::Failed,
+            failure_kind: Some(FailureKind::Code),
+            duration_ms: 0,
+            command: DEPLOY_AUDIT_COMMAND.to_owned(),
+            diagnostics,
+            output: String::new(),
+            output_truncated: false,
+            guidance: None,
+            cached: false,
+            baseline_safe: false,
+            owns_baseline: false,
+            executed: true,
+        };
+        Self::new(vec![result], None, settings)
+    }
+
     pub fn cached(&self) -> usize {
         self.results.iter().filter(|result| result.cached).count()
     }
@@ -397,6 +438,9 @@ pub struct DoctorReport {
     pub inactive_hooks: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub config_improvements: Vec<String>,
+    /// Deployment policy findings. Unlike hooks, they block the report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deployment_findings: Vec<String>,
 }
 
 impl DoctorReport {
@@ -424,9 +468,15 @@ impl DoctorReport {
 
 impl DoctorReport {
     pub fn has_errors(&self) -> bool {
+        self.missing_required() > 0 || !self.deployment_findings.is_empty()
+    }
+
+    /// Enabled, required tools that are unavailable.
+    pub fn missing_required(&self) -> usize {
         self.tools
             .iter()
-            .any(|entry| entry.check_enabled && entry.required && !entry.available)
+            .filter(|entry| entry.check_enabled && entry.required && !entry.available)
+            .count()
     }
 }
 
@@ -555,6 +605,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         } else {
             crate::hooks::inactive(&project.root, config).unwrap_or_default()
         },
+        deployment_findings: Vec::new(),
     }
 }
 

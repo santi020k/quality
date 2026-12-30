@@ -33,14 +33,15 @@ test("release and pre-push gates stay full", () => {
   assert.ok(hookCommands.includes(`${scripts.quality} stack check`));
   assert.ok(hookCommands.some((command) => command.includes(`${scripts.quality} release check`)));
   assert.doesNotMatch(scripts.validate, /impact/);
-  assert.match(scripts.validate, / && pnpm run build && /);
+  // check:action-dist owns the fresh bundle and comparison, including on a warm Turbo cache.
+  const workspaceBuild = `${scripts.build} --filter='!@quality/action'`;
   // Release validation is `pnpm validate` minus the release build of the CLI, which the Linux
   // native release build compiles instead. Every other step stays, in the same order.
   const local = scripts.validate.split(" && ");
   const release = scripts["validate:release"].split(" && ");
-  const cliBuild = local.indexOf("pnpm run build");
+  const cliBuild = local.indexOf(workspaceBuild);
   assert.ok(cliBuild >= 0);
-  assert.deepEqual(release, local.with(cliBuild, `${scripts.build} --filter='!@quality/cli'`));
+  assert.deepEqual(release, local.with(cliBuild, `${workspaceBuild} --filter='!@quality/cli'`));
   assert.equal(scripts.build, "turbo run build");
   const workflow = read(".github/workflows/release.yml");
   assert.match(workflow, /^ {6}- run: pnpm run validate:release\n {8}env:\n {10}QUALITY_CHECK_FAIL_FAST: "true"\n/m);
@@ -123,16 +124,34 @@ test("the complete impact graph covers every part of the validation gate", () =>
     (path) => JSON.parse(read(`${path}/package.json`)).name,
   );
   for (const name of workspaces) {
-    assert.ok(commands.includes(`pnpm exec turbo run check test build --filter=${name}`), name);
+    const tasks = name === "@quality/action" ? "check test" : "check test build";
+    assert.ok(commands.includes(`pnpm exec turbo run ${tasks} --filter=${name}`), name);
   }
-  // Turbo's `test` and `build` are the workspace commands above.
+  // Turbo's test and filtered build run in the workspace nodes above.
   const parts = scripts.validate.split(" && ").map((part) => part.replace(/^pnpm run /, ""));
-  for (const part of parts.filter((name) => !["test", "build"].includes(name))) {
+  for (const part of parts.filter((name) => !["test", `${scripts.build} --filter='!@quality/action'`].includes(name))) {
     assert.ok(commands.includes(`pnpm run ${part}`), part);
   }
   assert.equal(scripts.test, "turbo run test && pnpm playground:verify");
   assert.ok(commands.includes("pnpm run playground:verify"));
   assert.ok(commands.includes("pnpm test:site"));
+});
+
+test("only action-dist builds the Action and verifies its committed output", () => {
+  for (const validation of [scripts.validate, scripts["validate:release"]]) {
+    const builds = validation.split(" && ").filter((step) => /\bbuild\b|action-dist/.test(step));
+    assert.equal(builds.length, 2);
+    assert.ok(builds[0].includes("--filter='!@quality/action'"));
+    assert.equal(builds[1], "pnpm run check:action-dist");
+  }
+  assert.deepEqual(impact.nodes.action.args, ["exec", "turbo", "run", "check", "test", "--filter=@quality/action"]);
+  assert.deepEqual(impact.nodes["action-dist"].depends_on, ["action"]);
+  assert.deepEqual(impact.nodes["action-dist"].args, ["run", "check:action-dist"]);
+  assert.deepEqual(scripts["check:action-dist"].split(" && "), [
+    "pnpm --filter @quality/action run build",
+    "git diff --exit-code -- packages/action/dist",
+    'test -z "$(git ls-files --others --exclude-standard packages/action/dist)"',
+  ]);
 });
 
 // Turbo hashes only the package folder by default, so a file that the Rust

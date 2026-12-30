@@ -107,7 +107,8 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             let project = project()?;
             let mut config = workflow::resolve(&project, false)?;
             config.hooks = workflow::hooks(root)?.hooks;
-            let report = runner::doctor(&project, &config);
+            let mut report = runner::doctor(&project, &config);
+            report.deployment_findings = deploy::audit::inspect(root, &config)?;
             let format = format.unwrap_or(if term::terminal().agent.is_some() {
                 cli::DoctorFormat::Agent
             } else {
@@ -413,6 +414,18 @@ fn run_check(
     if args.strict {
         args.report_level = cli::Severity::Info;
         args.fail_level = cli::Severity::Info;
+    }
+    let findings = deploy::audit::inspect(root, &config)?;
+    if args.dry_run || args.explain {
+        // A plan has no diagnostic records. Keep its existing error contract.
+        deploy::audit::enforce(&findings)?;
+    } else if !findings.is_empty() {
+        let report = runner::RunReport::deployment_failure(
+            findings,
+            execution_settings(args.execution, args.require_checks),
+        );
+        let format = format.unwrap_or_else(|| resolve_format(args.format, &config));
+        return Ok(Some((report, args, format)));
     }
     let mut adapters = prepare_selection(&config, std::mem::take(&mut args.adapters))?;
     let changes = if args.quick

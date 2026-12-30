@@ -113,12 +113,19 @@ fn classify<'a>(mut words: &[&'a str]) -> Command<'a> {
             }
         }
     }
+    if let Some(args) = quality_args(words) {
+        return match args {
+            ["check", ..] if !args.contains(&"--dry-run") => Command::Validate,
+            ["ci", "local", ..] | ["impact", "run", ..] | ["perf", "check", ..] => {
+                Command::Validate
+            }
+            ["deploy", "run", ..] | ["release", "publish", ..] => publish,
+            _ => Command::Other,
+        };
+    }
     match words {
-        ["quality", "check", ..] if !words.contains(&"--dry-run") => Command::Validate,
         ["pawl" | "biome", "check", ..]
         | ["eslint" | "vitest" | "jest" | "pytest", ..]
-        | ["quality", "ci", "local", ..]
-        | ["quality", "impact", "run", ..]
         | ["cargo", "test" | "clippy", ..]
         | ["go" | "swift", "test", ..] => Command::Validate,
         ["tsc", args @ ..] if args.contains(&"--noEmit") => Command::Validate,
@@ -143,12 +150,27 @@ fn classify<'a>(mut words: &[&'a str]) -> Command<'a> {
             "build",
             ..,
         ] => Command::Build("build"),
-        ["quality", "deploy", "run", ..]
-        | ["quality", "release", "publish", ..]
-        | ["wrangler", "deploy", ..]
+        ["wrangler", "deploy", ..]
         | ["wrangler", "pages", "deploy", ..]
         | ["cargo", "publish", ..] => publish,
         _ => Command::Other,
+    }
+}
+
+/// Return the subcommand words when the program is Quality, invoked bare or
+/// through a path such as `$RUNNER_TEMP/quality` or `.\bin\quality.exe`,
+/// after an optional global `--root <path>` or `--root=<path>`.
+fn quality_args<'w, 'a>(words: &'w [&'a str]) -> Option<&'w [&'a str]> {
+    let (program, rest) = words.split_first()?;
+    let name = program.rsplit(['/', '\\']).next()?;
+    if name != "quality" && !name.eq_ignore_ascii_case("quality.exe") {
+        return None;
+    }
+    match rest {
+        ["--root", _, tail @ ..] => Some(tail),
+        ["--root"] => None,
+        [flag, tail @ ..] if flag.starts_with("--root=") => Some(tail),
+        _ => Some(rest),
     }
 }
 
@@ -330,5 +352,50 @@ mod tests {
         assert!(!publishes("wrangler deploy --dry-run"));
         assert!(!publishes("pnpm run deploy --dry-run"));
         assert!(!publishes("echo '&& npm publish'"));
+    }
+
+    #[test]
+    fn v6_recognizes_quality_invoked_through_a_path() {
+        for script in [
+            "\"$RUNNER_TEMP/quality\" release publish",
+            "./target/debug/quality --root=app deploy run",
+            "pnpm exec ./bin/quality deploy run --target web",
+            "'C:\\tools\\quality.exe' --root . release publish",
+        ] {
+            assert!(publishes(script), "{script}");
+        }
+        for script in [
+            "\"$RUNNER_TEMP/quality\" release publish --dry-run",
+            "./target/debug/quality --root=app deploy run --dry-run",
+            "./target/debug/quality --root deploy run",
+            "echo './target/debug/quality release publish'",
+            "./target/debug/quality release check",
+            "./bin/quality-wrapper deploy run",
+            "./quality/run deploy run",
+            "quality --root",
+        ] {
+            assert!(!publishes(script), "{script}");
+        }
+        for script in [
+            "quality --root . check",
+            "\"$RUNNER_TEMP/quality\" --root=app check --changed",
+            "./target/debug/quality ci local",
+            "./target/debug/quality perf check --quick",
+            "'.\\target\\debug\\quality.exe' impact run --full",
+        ] {
+            assert!(validation_command(script), "{script}");
+        }
+        for script in [
+            "quality --root . check --dry-run",
+            "./target/debug/quality --root check",
+            "./target/release/quality-extra check",
+            "quality --root . release check",
+            "cat ./target/debug/quality check",
+        ] {
+            assert!(!validation_command(script), "{script}");
+        }
+        assert!(classify(&[r"C:\bin\quality.exe", "--root=app", "check"]) == Command::Validate);
+        assert!(classify(&[r".\quality", "release", "publish"]) == Command::Publish);
+        assert!(classify(&[r".\quality", "release", "publish", "--dry-run"]) == Command::Other);
     }
 }
