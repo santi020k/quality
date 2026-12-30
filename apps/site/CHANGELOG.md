@@ -16,9 +16,7 @@
 
   Compare local hook runs with a time budget using `quality ci history --hook pre-push --budget-seconds 900`. Only complete passing runs count. Runs that reach or exceed the limit show the slowest step and its share of elapsed time.
 
-- Run `quality migrate` before updating your pin. Use `quality migrate --write` to convert legacy `custom` adapters, bundled Way aliases and deployment revision steps together. Quality 6 writes version 2 local CI runs and enables impact caching for local retries. Use `--no-cache` for a fresh run.
-
-  Use `cargo install quality --locked` for new Rust installs. The `quality-cli` alias is deprecated. Upgrade CLI pins below 5 before using the v6 root Action.
+- The homepage and search now lead to the [Quality 6 upgrade guide](https://quality.santi020k.com/upgrading-to-quality-6/). Both configuration schema URLs reject `custom` and removed Way aliases in development and production. Use `quality migrate --write` to convert older files.
 
 - Show how to reproduce failed conditional CI jobs without requiring skipped lanes. Named parallel hooks now report failed checks together. Source checks can reuse a pass across edits to explicitly unrelated files.
 

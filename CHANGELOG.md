@@ -9,6 +9,10 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 - Quality 6 assigns repeated source checks to CI, enforces deployment policy and reuses passing checks with unchanged inputs. Run `quality deploy audit` to find source validation or duplicate builds in publication jobs. Move those checks to required CI before upgrading. The generated CI workflow enables caches automatically. Deployment verifies a restored site's digest against the checkout and workflow run before reusing it.
 
+- Quality 6 rejects `custom` adapters and the old Way aliases. Before changing your pin, preview the [Quality 6 upgrade](https://quality.santi020k.com/upgrading-to-quality-6/) with `quality migrate`. Use `quality migrate --write` to convert adapters, aliases and supported deployment revision steps together. Replace `quality deploy migrate` in scripts and reinstall managed hooks that rely on `GIT_EXEC_PATH`.
+
+  The root Action requires CLI 5 or later and writes reports with `--sarif`. Local CI writes version 2 run files and still reads version 1. Use `quality impact run --no-cache` for a fresh run.
+
 ### Minor Changes
 
 - Give GitHub Actions readable names, flag unnamed steps during migration and show linked short commit IDs. Incremental CI can now verify the base in a planning step and keep run titles free of hashes.
@@ -19,9 +23,7 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
   Compare local hook runs with a time budget using `quality ci history --hook pre-push --budget-seconds 900`. Only complete passing runs count. Runs that reach or exceed the limit show the slowest step and its share of elapsed time.
 
-- Run `quality migrate` before updating your pin. Use `quality migrate --write` to convert legacy `custom` adapters, bundled Way aliases and deployment revision steps together. Quality 6 writes version 2 local CI runs and enables impact caching for local retries. Use `--no-cache` for a fresh run.
-
-  Use `cargo install quality --locked` for new Rust installs. The `quality-cli` alias is deprecated. Upgrade CLI pins below 5 before using the v6 root Action.
+- Use `cargo install quality --locked` for new Rust installs. The `quality-cli` alias and incremental CI's `baseFromRunName` are deprecated. Use `baseFromPlanStep` for new workflows.
 
 - Profile checks with `quality perf check`, review earlier runs with `quality perf history` and compare timings with `quality perf compare`. Inspect the working tree with `quality snapshot` and see which paths trigger full validation with `quality impact audit`. Checks that share inputs can now reuse file discovery and hashing during cache planning.
 
