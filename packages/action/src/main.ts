@@ -10,6 +10,7 @@ import {
   cacheToolName,
   checkArguments,
   checksumFromFile,
+  legacyReleaseWarning,
   parseSarifReport,
   releaseBaseUrl,
   releaseRepository,
@@ -97,6 +98,8 @@ async function run(): Promise<void> {
       },
       readVersionFile,
     );
+    const legacyWarning = legacyReleaseWarning(version, actionPackage.version);
+    if (legacyWarning) core.warning(legacyWarning);
     const explicitBase = core.getInput("base");
     const pullRequestBase = process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "";
     const base = explicitBase || pullRequestBase;
