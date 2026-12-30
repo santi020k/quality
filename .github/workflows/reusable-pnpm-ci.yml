@@ -431,16 +431,17 @@ jobs:
           RESOLVED_QUALITY_CACHE_DIR: ${{ steps.quality-cache-path.outputs.path }}
         shell: bash
         run: |
-          if [[ -n "$QUALITY_BASE_REF" && "$QUALITY_CI_COMMAND" == 'quality check --full --require-checks' && -z "$QUALITY_PR_BASE_SHA" ]]; then
-            QUALITY_CI_COMMAND='quality check --changed "$QUALITY_BASE_REF" --require-checks'
-          fi
           if [[ -n "$QUALITY_PR_BASE_SHA" ]]; then
             export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"
           fi
           if [[ -n "$RESOLVED_QUALITY_CACHE_DIR" ]]; then
             export QUALITY_CACHE_DIR="$RESOLVED_QUALITY_CACHE_DIR"
           fi
-          bash -euo pipefail -c "$QUALITY_CI_COMMAND"
+          if [[ -n "$QUALITY_BASE_REF" && "$QUALITY_CI_COMMAND" == 'quality check --full --require-checks' && -z "$QUALITY_PR_BASE_SHA" ]]; then
+            quality check --changed "$QUALITY_BASE_REF" --require-checks
+          else
+            bash -euo pipefail -c "$QUALITY_CI_COMMAND"
+          fi
 
       - name: Prune Quality result cache
         if: always() && inputs.quality-cache && steps.quality-cache-path.outputs.path != ''
