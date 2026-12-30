@@ -257,6 +257,13 @@ checks run live. Reuse is safe because of these rules:
 - A cached pass counts as passed for `needs`. Only cache a prerequisite whose
   dependents need its result and not its files.
 
+When a live check verifies older evidence, such as screenshots that Lumen's
+retry reused, pass `passTime: () => capturedAt` in milliseconds. `cachedCheck`
+calls it only after a live pass whose identities did not change, and records
+that time instead of now, so `maxAge` counts from the oldest input. A throwing
+callback or a time that is not a whole number, is in the future or has already
+expired saves nothing and keeps the live result. Reuse never calls it.
+
 Pass `dependencies: [buildIdentity, toolchainIdentity]` to `cachedCheck` to
 bind a result to additional input identities. Each function follows the same
 contract as `identity`. Include every transitive dependency. Missing identities,

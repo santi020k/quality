@@ -779,6 +779,122 @@ test("lineage evidence and plain evidence never satisfy each other", (t) => {
   assert.equal(calls, 6);
 });
 
+test("passTime dates fresh evidence from older inputs and never extends expiry", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-pass-time-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["screenshots"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  const identity = () => ({ head: "revision", key: "shared" });
+  let runs = 0;
+  let calls = 0;
+  const run = (passTime, status = 0, wrap = (value) => value, maxAge = 60000) =>
+    cachedCheck({ directory, args, identity, maxAge, passTime }, () => {
+      runs++;
+      return wrap(status);
+    });
+  const at = (time) => () => {
+    calls++;
+    return time;
+  };
+  t.mock.method(Date, "now", () => 1700000000000);
+  const old = Date.now() - 50000;
+  assert.equal(run(at(old)), 0);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old}`);
+  // Hits never call passTime and keep the original time.
+  assert.equal(run(at(Date.now())), 0);
+  assert.equal(calls, 1);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old}`);
+  // Old evidence is still bounded by maxAge from its original time.
+  assert.equal(run(at(old), 0, undefined, 40000), 0);
+  assert.equal(runs, 2);
+  assert.throws(() => readFileSync(file));
+  assert.equal(await run(at(old), 0, Promise.resolve.bind(Promise)), 0);
+  assert.equal(runs, 3);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old}`);
+  // Failed checks, throwing callbacks and invalid, future or expired times save nothing.
+  const invalid = [
+    () => {
+      throw new Error("clock");
+    },
+    () => Date.now() + 60000,
+    () => Date.now() - 120000,
+    () => old + 0.5,
+    () => -1,
+    () => String(old),
+    () => Number.NaN,
+  ];
+  rmSync(file, { force: true });
+  for (const passTime of invalid) {
+    assert.equal(run(passTime), 0);
+    assert.throws(() => readFileSync(file));
+  }
+  // Each asynchronous check must run live. None may leave reusable evidence behind.
+  const asyncRuns = runs;
+  const results = await Promise.all(invalid.map((passTime) => run(passTime, 0, Promise.resolve.bind(Promise))));
+  assert.deepEqual(
+    results,
+    invalid.map(() => 0),
+  );
+  assert.equal(runs, asyncRuns + invalid.length);
+  assert.throws(() => readFileSync(file));
+  calls = 0;
+  assert.equal(run(at(old), 5), 5);
+  assert.equal(await run(at(old), 5, Promise.resolve.bind(Promise)), 5);
+  assert.equal(calls, 0);
+  assert.throws(() => readFileSync(file));
+  assert.throws(() => cachedCheck({ directory, args, identity, maxAge: 60000, passTime: old }, () => 0), /passTime/);
+  // Changed identities during the run skip passTime as well.
+  let key = "shared";
+  cachedCheck(
+    { directory, args, identity: () => ({ head: "revision", key }), maxAge: 60000, passTime: at(old) },
+    () => {
+      key = "later";
+      return 0;
+    },
+  );
+  assert.equal(calls, 0);
+});
+
+test("lineage handoff keeps the passTime of the original live run", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-pass-time-lineage-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["screenshots"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  const [first, second, third] = ["a", "b", "c"].map((digit) => digit.repeat(40));
+  let current = { head: first, key: "shared", lineage: true };
+  let calls = 0;
+  const run = () =>
+    stdoutOf(() =>
+      cachedCheck(
+        {
+          directory,
+          args,
+          identity: () => current,
+          maxAge: 60000,
+          passTime: () => {
+            calls++;
+            return old;
+          },
+        },
+        () => 3,
+      ),
+    ).value;
+  t.mock.method(Date, "now", () => 1700000000000);
+  const old = Date.now() - 30000;
+  writeFileSync(file, "stale");
+  assert.equal(
+    cachedCheck({ directory, args, identity: () => current, maxAge: 60000, passTime: () => old }, () => 0),
+    0,
+  );
+  assert.equal(readFileSync(file, "utf8"), `shared ${old} ${first} -`);
+  current = { head: second, base: first, key: "shared", lineage: true };
+  assert.equal(run(), 0);
+  current = { head: third, base: second, key: "shared", lineage: true };
+  assert.equal(run(), 0);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old} ${third} ${second}`);
+  assert.equal(calls, 0);
+});
+
 test("explained plain checks state why they run live", () => {
   const directory = mkdtempSync(join(tmpdir(), "quality-explain-"));
   try {
