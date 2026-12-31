@@ -1354,3 +1354,31 @@ test("the planner skips the unused store and browser cache hits still install Ch
   assert.equal(install.if, "contains(fromJSON(needs.plan.outputs.nodes).site, 'site-browser')");
   assert.match(install.run, /playwright install --with-deps chromium/u);
 });
+
+test("CodeQL prepares Rust concurrently and still scans both languages on every PR to main", () => {
+  const workflow = parse(read(".github/workflows/codeql.yml"));
+  assert.deepEqual(workflow.on.pull_request, { branches: ["main"] });
+  assert.deepEqual(workflow.on.push, { branches: ["main"] });
+  assert.ok(workflow.on.schedule.length > 0);
+  assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"));
+  const job = workflow.jobs.analyze;
+  assert.equal(job.name, `Analyze \${{ matrix.language }}`);
+  assert.deepEqual(job.strategy.matrix, { language: ["javascript-typescript", "rust"] });
+  assert.equal(job.strategy["fail-fast"], false);
+  assert.equal(job.if, undefined);
+  assert.equal(job["continue-on-error"], undefined);
+  const [checkout, prepare, init, wait, analyze] = job.steps;
+  assert.match(checkout.uses, /^actions\/checkout@/);
+  assert.deepEqual(checkout.with, { "persist-credentials": false });
+  for (const step of [checkout, init, analyze]) assert.equal(step.if, undefined);
+  for (const step of job.steps) assert.equal(step["continue-on-error"], undefined);
+  assert.equal(prepare.if, "matrix.language == 'rust'");
+  assert.equal(wait.if, prepare.if);
+  assert.match(prepare.run, /cargo fetch --locked --target/);
+  assert.match(wait.run, /trap .*rust-prep\.log.* EXIT\s+timeout 180/);
+  assert.match(wait.run, /rust-prep\.status.* = 0/);
+  assert.match(init.uses, /^github\/codeql-action\/init@/);
+  assert.deepEqual(init.with, { languages: `\${{ matrix.language }}`, "build-mode": "none" });
+  assert.match(analyze.uses, /^github\/codeql-action\/analyze@/);
+  assert.equal(analyze.with, undefined);
+});

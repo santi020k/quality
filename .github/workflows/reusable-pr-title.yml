@@ -127,7 +127,7 @@ jobs:
               }
             }
             // The release planner updates the fallback together with the CLI.
-            const released = "6.0.0";
+            const released = "6.0.1";
             appendFileSync(GITHUB_OUTPUT, "package=@santi020k/quality@" + (version ?? released) + "\n");
             appendFileSync(GITHUB_OUTPUT, "version=" + (version ?? released) + "\n");
           '

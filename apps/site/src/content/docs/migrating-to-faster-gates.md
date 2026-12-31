@@ -24,11 +24,11 @@ you commit a configuration that uses them**, in one change:
 
   ```bash
   curl --proto '=https' --tlsv1.2 -fsSL \
-    https://raw.githubusercontent.com/santi020k/quality/v6.0.0/install.sh \
-    | sh -s -- santi020k/quality v6.0.0
+    https://raw.githubusercontent.com/santi020k/quality/v6.0.1/install.sh \
+    | sh -s -- santi020k/quality v6.0.1
   ```
 
-- The Action reference and its `version` input (`santi020k/quality@v6.0.0`).
+- The Action reference and its `version` input (`santi020k/quality@v6.0.1`).
   Without `version`, the Action reads `.quality-version`.
 - If the reusable pnpm workflow installs Quality, update its commit SHA and set
   `version-file: .quality-version`, or set `version` to the same exact CLI release.

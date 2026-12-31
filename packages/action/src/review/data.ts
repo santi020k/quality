@@ -33,12 +33,37 @@ export function code(value: unknown): string | undefined {
 
 // Error bodies stay private, but their type, such as insufficient_quota or billing_error, says
 // whether a retry can help.
-async function errorCode(response: Response): Promise<string | undefined> {
+async function errorDetails(response: Response): Promise<{ type?: string; hint?: string }> {
   try {
     const error = object(object(parseJson(await readBody(response, 16 * 1024, "Error"), "Error")).error);
-    return code(error.code) ?? code(error.type) ?? code(error.status);
+    const type = code(error.code) ?? code(error.type) ?? code(error.status);
+    // A rejected billing or token limit cannot be fixed by removing optional request fields.
+    // Never interpolate the provider's free-form message into an annotation.
+    if (response.status === 400 && type === "invalid_request_error") {
+      const message = string(error.message) ?? "";
+      if (/credit balance is too low|insufficient credits/i.test(message)) {
+        return { type, hint: "Check the provider account credit balance." };
+      }
+      if (/^max_tokens\b/i.test(message)) return { type, hint: "Check the model's output token limit." };
+    }
+    return { type };
   } catch {
-    return undefined;
+    return {};
+  }
+}
+
+// An HTTP error response. Its message holds only the source, the status and the error type, so
+// callers can decide on a retry without reading the private body.
+export class HttpError extends Error {
+  readonly status: number;
+  readonly type: string | undefined;
+  readonly hint: string | undefined;
+
+  constructor(source: string, status: number, { type, hint }: { type?: string; hint?: string }) {
+    super(`${source} returned HTTP ${status}${type ? ` (${type})` : ""}.${hint ? ` ${hint}` : ""}`);
+    this.hint = hint;
+    this.status = status;
+    this.type = type;
   }
 }
 
@@ -48,10 +73,7 @@ export async function request(url: string, init: RequestInit, source: string, ti
       throw new Error(`${source} request could not be completed.`, { cause: error });
     },
   );
-  if (!response.ok) {
-    const type = await errorCode(response);
-    throw new Error(`${source} returned HTTP ${response.status}${type ? ` (${type})` : ""}.`);
-  }
+  if (!response.ok) throw new HttpError(source, response.status, await errorDetails(response));
   return response;
 }
 

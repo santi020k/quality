@@ -26,23 +26,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: javascript-typescript
-            build-mode: none
-          - language: rust
-            build-mode: none
+        language: [javascript-typescript, rust]
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # Overlap rustup and locked dependency downloads with CodeQL setup.
+      # Keep all state on this runner. Never restore binaries or scan results.
+      - name: Prepare Rust in parallel
+        if: matrix.language == 'rust'
+        shell: bash
+        run: |
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+          (
+            trap 'echo "$?" > "$RUNNER_TEMP/rust-prep.status"' EXIT
+            host=$(rustc -vV | awk '/^host:/ {print $2}')
+            cargo fetch --locked --target "$host"
+          ) </dev/null > "$RUNNER_TEMP/rust-prep.log" 2>&1 &
       - name: Set up CodeQL
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
-      - name: Build the project for CodeQL
-        if: matrix.build-mode == 'autobuild'
-        uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+          build-mode: none
+      - name: Require successful Rust preparation
+        if: matrix.language == 'rust'
+        shell: bash
+        run: |
+          trap 'cat "$RUNNER_TEMP/rust-prep.log"' EXIT
+          timeout 180 bash -c 'until test -s "$RUNNER_TEMP/rust-prep.status"; do sleep 1; done'
+          test "$(cat "$RUNNER_TEMP/rust-prep.status")" = 0
       - name: Analyze code with CodeQL
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

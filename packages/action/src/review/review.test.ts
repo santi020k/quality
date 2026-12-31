@@ -271,10 +271,138 @@ test.each([
       }),
     );
   await runReview(env);
+  // A refusal is an answer, not a rejected request, so it is never retried.
+  expect(http).toHaveBeenCalledTimes(4);
   expect(core.setOutput).toHaveBeenCalledWith("status", "skipped");
   expect(core.warning).toHaveBeenCalledWith(
     `Quality AI review skipped. The provider did not return a complete text review. It stopped with ${stop}. anthropic / example-model · 90 input tokens · 64 output tokens.`,
   );
+});
+
+const invalidRequest = () =>
+  Response.json(
+    { type: "error", error: { type: "invalid_request_error", message: "private error body" } },
+    { status: 400 },
+  );
+
+test("retries a rejected Claude review once as a standard request on the same model", async () => {
+  core.inputs.set("provider", "anthropic");
+  core.inputs.set("model", "claude-opus-5-5");
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 90 }))
+    .mockResolvedValueOnce(invalidRequest())
+    .mockResolvedValueOnce(
+      Response.json({
+        model: "claude-opus-5-5",
+        stop_reason: "end_turn",
+        content: [{ type: "text", text: reviewText }],
+        usage: { input_tokens: 90, output_tokens: 17 },
+      }),
+    );
+  await runReview(env);
+
+  expect(http).toHaveBeenCalledTimes(5);
+  const [first, retry] = [http.mock.calls[3], http.mock.calls[4]];
+  expect(first?.[0]).toBe("https://api.anthropic.com/v1/messages");
+  expect(retry?.[0]).toBe("https://api.anthropic.com/v1/messages");
+  expect(first?.[1]?.headers).toHaveProperty("anthropic-beta", "server-side-fallback-2026-07-01");
+  expect(retry?.[1]?.headers).not.toHaveProperty("anthropic-beta");
+  expect(retry?.[1]?.headers).toMatchObject({ "x-api-key": "provider-secret", "anthropic-version": "2023-06-01" });
+  const original = JSON.parse(String(first?.[1]?.body));
+  const standard = JSON.parse(String(retry?.[1]?.body));
+  expect(original).toHaveProperty("fallbacks", "default");
+  expect(standard).not.toHaveProperty("fallbacks");
+  expect(standard).toEqual({ ...original, fallbacks: undefined });
+  expect(standard).toMatchObject({ model: "claude-opus-5-5", max_tokens: 64 });
+  expect(core.setOutput).toHaveBeenCalledWith("status", "reviewed");
+  expect(core.summary.addRaw).toHaveBeenCalledWith(
+    expect.stringMatching(
+      /<sub>anthropic \/ claude-opus-5-5 \(without server-side fallback\) · 90 input tokens · 17 output tokens<\/sub>$/u,
+    ),
+  );
+  expect(core.summary.addRaw).not.toHaveBeenCalledWith(expect.stringContaining("private"));
+});
+
+test("reports a standard Claude retry that is rejected too, without retrying again", async () => {
+  core.inputs.set("provider", "anthropic");
+  core.inputs.set("model", "claude-opus-5-5");
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 90 }))
+    .mockResolvedValueOnce(invalidRequest())
+    .mockResolvedValueOnce(invalidRequest());
+  await runReview(env);
+
+  expect(http).toHaveBeenCalledTimes(5);
+  expect(core.setOutput).toHaveBeenCalledWith("status", "error");
+  expect(core.warning).toHaveBeenCalledWith(
+    "Quality AI review failed. AI provider review without server-side fallback returned HTTP 400 (invalid_request_error).",
+  );
+  expect(core.summary.addRaw).not.toHaveBeenCalledWith(expect.stringContaining("private"));
+});
+
+test.each([
+  { name: "another Claude 400", provider: "anthropic", status: 400, type: "not_found_error" },
+  { name: "a Claude rate limit", provider: "anthropic", status: 429, type: "rate_limit_error" },
+  { name: "a Claude overload", provider: "anthropic", status: 529, type: "overloaded_error" },
+  { name: "a Claude 400 without a type", provider: "anthropic", status: 400, type: undefined },
+  { name: "an OpenAI invalid request", provider: "openai", status: 400, type: "invalid_request_error" },
+])("does not retry the review after $name", async ({ provider, status, type }) => {
+  core.inputs.set("provider", provider);
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 90 }))
+    .mockResolvedValueOnce(Response.json({ error: { type, message: "private error body" } }, { status }));
+  await runReview(env);
+
+  expect(http).toHaveBeenCalledTimes(4);
+  expect(core.setOutput).toHaveBeenCalledWith("status", "error");
+  expect(core.warning).toHaveBeenCalledWith(
+    `Quality AI review failed. AI provider review returned HTTP ${status}${type ? ` (${type})` : ""}.`,
+  );
+  expect(core.summary.addRaw).not.toHaveBeenCalledWith(expect.stringContaining("private"));
+});
+
+test.each([
+  ["Your credit balance is too low", "Check the provider account credit balance."],
+  ["max_tokens: too large", "Check the model's output token limit."],
+])("reports a safe hint and avoids retrying %s", async (reason, hint) => {
+  core.inputs.set("provider", "anthropic");
+  const error = { type: "invalid_request_error", message: `${reason} private account details` };
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
+    .mockResolvedValueOnce(Response.json({ input_tokens: 90 }))
+    .mockResolvedValueOnce(Response.json({ error }, { status: 400 }));
+  await runReview(env);
+  expect(http).toHaveBeenCalledTimes(4);
+  expect(core.warning).toHaveBeenCalledWith(
+    `Quality AI review failed. AI provider review returned HTTP 400 (invalid_request_error). ${hint}`,
+  );
+  expect(core.summary.addRaw).not.toHaveBeenCalledWith(expect.stringContaining("private"));
+});
+
+test("reports a rejected Claude token count without generating or retrying", async () => {
+  core.inputs.set("provider", "anthropic");
+  core.inputs.set("model", "claude-opus-5-5");
+  http
+    .mockResolvedValueOnce(new Response(sampleDiff))
+    .mockResolvedValueOnce(tree("main.js"))
+    .mockResolvedValueOnce(invalidRequest());
+  await runReview(env);
+
+  expect(http).toHaveBeenCalledTimes(3);
+  expect(http.mock.calls[2]?.[1]?.headers).not.toHaveProperty("anthropic-beta");
+  expect(JSON.parse(String(http.mock.calls[2]?.[1]?.body))).not.toHaveProperty("fallbacks");
+  expect(core.setOutput).toHaveBeenCalledWith("status", "error");
+  expect(core.warning).toHaveBeenCalledWith(
+    "Quality AI review failed. AI provider token count returned HTTP 400 (invalid_request_error).",
+  );
+  expect(core.summary.addRaw).not.toHaveBeenCalledWith(expect.stringContaining("private"));
 });
 
 test.each(["push", "pull_request_target", "fork", "missing-key"])("skips %s before network access", async (reason) => {
@@ -332,7 +460,9 @@ test.each([
     .mockResolvedValueOnce(Response.json({ error }, { status: 429 }));
   await runReview(env);
   expect(core.setOutput).toHaveBeenCalledWith("status", "error");
-  expect(core.warning).toHaveBeenCalledWith(`Quality AI review failed. AI provider returned HTTP 429${shown}.`);
+  expect(core.warning).toHaveBeenCalledWith(
+    `Quality AI review failed. AI provider token count returned HTTP 429${shown}.`,
+  );
   expect(core.summary.addRaw).not.toHaveBeenCalledWith(expect.stringContaining("private"));
 });
 
