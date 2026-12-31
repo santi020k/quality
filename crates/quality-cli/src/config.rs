@@ -195,6 +195,10 @@ pub struct LegacyCustomTool {
     pub enabled: bool,
     #[serde(default = "enabled_by_default")]
     pub required: bool,
+    /// Why the adapter is off or optional. Carried into the task, where Quality 6 requires it
+    /// when `enabled` or `required` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -230,6 +234,7 @@ impl LegacyCustomTool {
             working_directory: self.working_directory,
             enabled: self.enabled,
             required: self.required,
+            reason: self.reason,
             extensions: self.extensions,
             config_files: self.config_files,
             file_mode: Some(self.file_mode),

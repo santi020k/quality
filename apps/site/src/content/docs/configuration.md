@@ -217,7 +217,8 @@ profile: recommended
 ```
 
 - Without a `profile`, Quality uses `recommended`. This includes an existing
-  `quality.yml` without the key. Run `quality migrate` to preview what an older
+  `quality.yml` without the key, and `profile: null`, which also replaces a
+  profile inherited through `extends`. Run `quality migrate` to preview what an older
   file gains, and `quality init --upgrade --write` to record the profile.
 - `recommended` and `strict` add automatic checks. Set `profile: minimal` to
   opt out of all of them, with a `profile_reason` that says why. Quality
@@ -271,9 +272,10 @@ tasks:
     reason: The deploy job builds the site.
 ```
 
-Every task or tool with `enabled: false`, `check: false` or `required: false`
-needs a `reason` that is not blank, and a `reason` without one of them is an
-error. Quality refuses the file otherwise, and refuses the `off` and `reported`
+Every task or tool with `enabled: false` or `required: false`, and every
+built-in tool with `check: false`, needs a `reason` that is not blank. Tasks
+have no `check` key. A `reason` without one of these exceptions is an error.
+Quality rejects the `off` and `reported`
 shorthands because they cannot carry a reason. A reason inherited through
 `extends` counts until the local file turns the setting back to `true`.
 Check reports list each disabled check with its reason.

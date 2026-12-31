@@ -61,8 +61,9 @@ tools:
 ```
 
 Quality 6 requires a nonempty `reason` for each task or built-in tool with
-`enabled: false`, `check: false` or `required: false`. To opt out of every
-recommended check, set `profile: minimal` with a nonempty `profile_reason`.
+`enabled: false` or `required: false`, and for each built-in tool with
+`check: false`. Tasks have no `check` key. To opt out of every recommended
+check, set `profile: minimal` with a nonempty `profile_reason`.
 
 ```yaml
 version: 1
@@ -70,7 +71,10 @@ profile: minimal
 profile_reason: "CI runs the full checks for this repository."
 ```
 
-`quality migrate --write` leaves these explanations to you.
+`quality migrate --write` leaves these explanations to you. A `custom` adapter
+with `enabled: false` or `required: false` keeps its `reason` when it moves to
+`tasks`. Without one, the converted file would not load, so `--write` refuses
+the whole conversion until you add the reason under `custom`.
 
 ### Audit before updating the pin
 
@@ -79,6 +83,11 @@ Knip and incremental CI configuration. It also checks for removed CLI flags
 and `quality deploy migrate` in npm scripts, workflows, hooks and tasks.
 Review computed commands separately. Only `quality.yml` is eligible for
 automatic edits.
+
+The `workflow-names` review suggests display names for unnamed action steps in
+any workflow. For example, give `actions/checkout` the name `Check out the
+repository` and keep its full commit pin. This suggestion is advisory and never
+blocks the upgrade. It leaves workflow files untouched.
 
 An old pin keeps the audit at exit code 1 even after a successful conversion.
 Update `.quality-version` to `6.0.0` together with install commands, dependencies
@@ -131,7 +140,6 @@ upgrade, run `quality check`. Use `--fail-level error` to allow warnings or
 | `hooks`          | No managed Git hook launcher configured in `quality.yml` was written by an older Quality. Reported only when one needs updating.                                        |
 | `package`        | The root `package.json` has no direct Quality 4 dependency or npm script that runs a copied planner, gate or test script.                                               |
 | `workflows`      | Quality Actions and reusable workflows use current tags and valid version inputs. The incremental CI plan accepts only `true` or `false` for `full`.                    |
-| `workflow-names` | Action steps have display names. Missing names are suggestions for review.                                                                                              |
 
 The incremental CI check runs the planner that ships with Quality under Node.js
 20 or later, from a temporary folder outside the checkout. The checkout supplies
@@ -168,10 +176,6 @@ Replace `node scripts/incremental-ci.mjs plan` and `gate` in npm scripts with
 `quality ci incremental plan` and `quality ci incremental gate`. Move tests to
 `quality ci incremental test --fixtures <file>`.
 
-The audit suggests display names for unnamed action steps in any workflow.
-For example, give `actions/checkout` the name `Check out the repository` and keep
-its full commit pin. This suggestion is advisory. It leaves workflow files untouched.
-
 The version check reads only `uses` entries for `santi020k/quality` itself. It
 ignores other repositories, commented-out lines, branches such as `main`, and
 expressions such as `${{ inputs.version }}`. A commit pin is reported only when
@@ -203,7 +207,7 @@ The audit leaves these files untouched.
 Quality 5 supports the deprecated `custom` section throughout the 5.x series.
 Quality 6 removes it. `quality migrate --write` rewrites each `custom` entry as a task with the same ID.
 `check_args` becomes `args`, and `name`, `command`, `working_directory`,
-`enabled`, `required`, `extensions`, `config_files`, `file_mode`, `parser`,
+`enabled`, `required`, `reason`, `extensions`, `config_files`, `file_mode`, `parser`,
 `format_args`, `fix_args`, `timeout_seconds` and `max_output_bytes` keep their
 names. The conversion makes the old default explicit with `file_mode: append`.
 Tasks without `file_mode` use project task selection. Review any entry the report marks

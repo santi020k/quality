@@ -152,6 +152,16 @@ test("check: false, required: false and profile: minimal need a reason", () => {
   assert.equal(validateConfig({ extends: "team", profile_reason: reason }), true);
 });
 
+test("a null profile is accepted like an omitted one, as the CLI reads it", () => {
+  const reason = "The repository script runs it.";
+  for (const base of [{}, { extends: "team" }]) {
+    assert.equal(validateConfig({ ...base, profile: null }), true, JSON.stringify(validateConfig.errors));
+    // A null profile replaces an inherited one, so nothing is left for a reason to document.
+    assert.equal(validateConfig({ ...base, profile: null, profile_reason: reason }), false);
+  }
+  assert.equal(validateConfig({ profile: "default" }), false);
+});
+
 test("hook and release steps accept literal argument lists alongside named commands", () => {
   const named = { name: "Build", run: ["make", "build"] };
   for (const step of [["make"], ["pnpm", "run", "verify", "true", ""]]) {

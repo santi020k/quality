@@ -48,8 +48,10 @@ jobs:
 Starting with Quality 5.1, a checkout without `quality.yml` uses the recommended
 profile. It can run repository scripts for tests, builds and type checks. Install
 dependencies before the Action and run these scripts only in trusted environments.
+Quality 6 also uses it for a `quality.yml` without `profile`.
 Preview the commands locally with `quality check --dry-run`. To disable automatic
-task discovery, set `profile: minimal` in `quality.yml`.
+task discovery, set `profile: minimal` in `quality.yml` with a `profile_reason`
+that says why. Quality 6 refuses `profile: minimal` without one.
 
 Omitting `version` installs the release that `version-file` names. It defaults
 to `.quality-version` in `working-directory`; when that default file is absent,

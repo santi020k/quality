@@ -52,9 +52,9 @@
       "not": { "enum": ["santi020k", "santi020k@1", "npm:@santi020k/way"] }
     },
     "profile": {
-      "description": "Discover repository checks at runtime. Use minimal, with profile_reason, to opt out.",
+      "description": "Discover repository checks at runtime. Use minimal, with profile_reason, to opt out. A null profile selects recommended.",
       "default": "recommended",
-      "enum": ["minimal", "recommended", "strict"]
+      "enum": ["minimal", "recommended", "strict", null]
     },
     "profile_reason": {
       "description": "Why the policy uses profile: minimal. Required with it, and only allowed with it.",

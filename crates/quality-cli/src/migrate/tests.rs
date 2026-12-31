@@ -97,6 +97,54 @@ fn previews_custom_adapters_and_moves_them_on_write() {
 }
 
 #[test]
+fn write_keeps_reasons_for_disabled_and_optional_custom_adapters() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let documented = "version: 1\ncustom:\n  acme-lint:\n    command: ./acme-lint\n    enabled: false\n    reason: The editor runs it.\n  acme-scan:\n    command: ./acme-scan\n    required: false\n    reason: The scanner is flaky.\n";
+    write(root, "quality.yml", documented);
+    let applied = apply(root).unwrap();
+    assert!(applied.refused.is_none(), "{applied:?}");
+    assert_eq!(applied.written.len(), 1, "{applied:?}");
+    let migrated = fs::read_to_string(root.join("quality.yml")).unwrap();
+    assert_eq!(
+        migrated,
+        "version: 1\ntasks:\n  acme-lint:\n    file_mode: append\n    command: ./acme-lint\n    enabled: false\n    reason: The editor runs it.\n  acme-scan:\n    file_mode: append\n    command: ./acme-scan\n    required: false\n    reason: The scanner is flaky.\n"
+    );
+    let config =
+        Config::from_text_with(&migrated, &root.join("quality.yml"), Legacy::Reject).unwrap();
+    let lint = &config.tasks["acme-lint"];
+    assert!(!lint.enabled);
+    assert_eq!(lint.reason.as_deref(), Some("The editor runs it."));
+    let scan = &config.tasks["acme-scan"];
+    assert!(!scan.required);
+    assert_eq!(scan.reason.as_deref(), Some("The scanner is flaky."));
+
+    // Without a reason, the converted file would not load on Quality 6, so nothing is written.
+    for (undocumented, message) in [
+        (
+            "version: 1\ncustom:\n  acme-lint:\n    command: ./acme-lint\n    enabled: false\n",
+            "task `acme-lint` is disabled without a reason",
+        ),
+        (
+            "version: 1\ncustom:\n  acme-scan:\n    command: ./acme-scan\n    required: false\n",
+            "task `acme-scan` is optional without a reason",
+        ),
+    ] {
+        write(root, "quality.yml", undocumented);
+        let applied = apply(root).unwrap();
+        assert!(applied.written.is_empty(), "{applied:?}");
+        let reason = applied.refused.as_deref().unwrap();
+        assert!(reason.contains("invalid for Quality 6"), "{reason}");
+        assert!(reason.contains(message), "{reason}");
+        assert!(!run(root, AdoptionFormat::Json, true).unwrap());
+        assert_eq!(
+            fs::read_to_string(root.join("quality.yml")).unwrap(),
+            undocumented
+        );
+    }
+}
+
+#[test]
 fn leaves_unsafe_custom_layouts_and_invalid_files_alone() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
