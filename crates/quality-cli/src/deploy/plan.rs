@@ -488,8 +488,10 @@ fn targets_at(root: &Path, revision: &str) -> Result<Value> {
             // Installed presets cannot define deploy settings. Never consult today's
             // node_modules when reading a historical revision.
             name if crate::extends::package(name)?.is_some() => yaml_serde::Value::Null,
+            // History may predate `quality migrate`. Read old Way aliases silently; the
+            // current file is still validated at runtime.
             name if crate::extends::is_bundled(name) => {
-                crate::extends::load(root, &reference)?.base
+                crate::extends::load_with(root, &reference, crate::config::Legacy::Accept)?.base
             }
             _ => {
                 let path = crate::extends::locate(&reference)?;

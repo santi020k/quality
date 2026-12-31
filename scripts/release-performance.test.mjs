@@ -238,3 +238,21 @@ test("carried-over jobs count once and cancellations before assignment use no ru
   assert.ok(summary.includes("| Runner time (all attempts) | 1m 27s | 57s |"));
   assert.ok(summary.includes("| Runner time (prior attempts) | 30s | — | — |"));
 });
+
+test("release timing distinguishes a reused website from a new build", async () => {
+  await Promise.all(
+    ["success", "skipped"].map(async (conclusion) => {
+      const current = pair(9, 420);
+      current.builds = [
+        {
+          name: "Build site",
+          conclusion: "success",
+          steps: [{ name: "Build the website", conclusion }],
+        },
+      ];
+      const summary = await report(current.site, fixture(current));
+      assert.equal(summary.includes("Reused the verified release website"), conclusion === "skipped");
+      assert.equal(summary.includes("Built the website during deployment"), conclusion === "success");
+    }),
+  );
+});

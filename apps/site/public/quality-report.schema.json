@@ -17,6 +17,7 @@
       "items": { "$ref": "#/$defs/toolResult" }
     },
     "summary": { "$ref": "#/$defs/summary" },
+    "validation": { "$ref": "#/$defs/validation" },
     "scope": { "$ref": "#/$defs/scope" },
     "suppressed": { "type": "integer", "minimum": 0 },
     "skipped": {
@@ -36,6 +37,42 @@
     }
   },
   "$defs": {
+    "validation": {
+      "description": "Coverage of the applicable repository policy. A focused run may succeed without completing validation.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coverage", "complete"],
+      "properties": {
+        "coverage": { "enum": ["complete", "quick", "narrowed", "empty", "incomplete"] },
+        "complete": { "type": "boolean" },
+        "reasons": { "type": "array", "items": { "type": "string" } },
+        "next_command": { "type": "string" },
+        "comparison_base": { "type": "string" },
+        "disabled": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "reason"],
+            "properties": {
+              "id": { "type": "string" },
+              "reason": { "type": "string" },
+              "newly_disabled": { "type": "boolean" }
+            }
+          }
+        },
+        "impact": {
+          "description": "CI nodes selected by the local impact forecast. This is a plan only.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["full", "selected"],
+          "properties": {
+            "full": { "type": "boolean" },
+            "selected": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
     "skippedTask": {
       "type": "object",
       "additionalProperties": false,

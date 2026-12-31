@@ -18,10 +18,15 @@ pub(super) fn audit(root: &Path, files: &[(String, String)]) -> Vec<Finding> {
             }
         }
     }
-    if let Some(config) = fs::read_to_string(root.join("quality.yml"))
+    if let Some(mut config) = fs::read_to_string(root.join("quality.yml"))
         .ok()
-        .and_then(|text| super::Config::parse_effective(&text, root).ok())
+        .and_then(|text| {
+            super::Config::parse_effective_with(&text, root, super::Legacy::Accept).ok()
+        })
     {
+        // Quality 4 `custom` adapters become tasks, so audit their commands too. An invalid
+        // adapter stays unconverted and is reported by the `custom` audit instead.
+        let _ = config.absorb_legacy_custom();
         for (event, hook) in config.hooks {
             for (index, step) in hook.steps.iter().enumerate() {
                 inspect_args(
@@ -97,6 +102,19 @@ fn inspect_quality(findings: &mut Vec<Finding>, location: &str, args: &[&str]) {
         [first, rest @ ..] if first.starts_with("--root=") => rest,
         other => other,
     };
+    if let ["deploy", "migrate", rest @ ..] = args {
+        let command = if rest.contains(&"--write") {
+            "quality deploy migrate --write"
+        } else {
+            "quality deploy migrate"
+        };
+        findings.push(Finding::action(
+            "cli",
+            format!("{location} runs `{command}`, which was removed in Quality 6."),
+            "Replace it with `quality migrate`, which covers deployment markers, `custom` adapters and Way aliases. Preview its report before running `quality migrate --write`.",
+        ));
+        return;
+    }
     let flag = match args {
         ["check" | "format" | "fix", ..] => "--sarif",
         ["ci", "local", ..] => "--json",
@@ -150,5 +168,59 @@ mod tests {
         for (item, expected) in found.iter().zip(["--sarif", "--json", "--format json"]) {
             assert!(item.fix.as_deref().unwrap().contains(expected));
         }
+    }
+
+    #[test]
+    fn reports_removed_deploy_migrate_everywhere() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("package.json"),
+            r#"{"scripts":{"markers":"quality --root app deploy migrate --write"}}"#,
+        )
+        .unwrap();
+        fs::write(directory.path().join("quality.yml"), "version: 1\ntasks:\n  markers:\n    command: quality\n    args: [--root=app, deploy, migrate]\nhooks:\n  pre-push:\n    steps:\n      - command: quality\n        args: [deploy, migrate, --write]\ncustom:\n  acme:\n    name: ACME\n    command: quality\n    extensions: [md]\n    check_args: [deploy, migrate]\n").unwrap();
+        let workflow = (
+            ".github/workflows/ci.yml".to_owned(),
+            "jobs:\n  build:\n    steps:\n      - run: pnpm exec quality deploy migrate --write\n"
+                .to_owned(),
+        );
+        use super::super::Status;
+        let found = audit(directory.path(), std::slice::from_ref(&workflow));
+        let locations = [
+            "scripts.markers",
+            "hooks.pre-push step 1",
+            "tasks.acme",
+            "tasks.markers",
+            "ci.yml job build step 1",
+        ];
+        assert_eq!(found.len(), locations.len(), "{found:?}");
+        for (item, location) in found.iter().zip(locations) {
+            assert!(item.message.contains(location), "{}", item.message);
+            assert!(
+                item.message.contains("removed in Quality 6"),
+                "{}",
+                item.message
+            );
+            assert_eq!(item.status, Status::Action, "{location}");
+            let fix = item.fix.as_deref().unwrap();
+            assert!(fix.contains("quality migrate --write") && fix.contains("Preview"));
+        }
+        assert!(
+            found[0]
+                .message
+                .contains("`quality deploy migrate --write`")
+        );
+        assert!(found[3].message.contains("`quality deploy migrate`,"));
+    }
+
+    #[test]
+    fn ignores_text_that_does_not_run_deploy_migrate() {
+        let mut found = Vec::new();
+        inspect(
+            &mut found,
+            "fixture",
+            "quality migrate --write; echo quality deploy migrate; quality deploy status; quality check -- deploy migrate; other deploy migrate # quality deploy migrate",
+        );
+        assert!(found.is_empty(), "{found:?}");
     }
 }

@@ -195,7 +195,6 @@ fn plan_tasks(
     let initial = if !package_scripts_only && named && steps.len() > 1 && !config.tasks.is_empty() {
         plan_steps(
             project,
-            config,
             scripts,
             &manager,
             steps.iter().cloned().map(|step| vec![step]),
@@ -234,7 +233,7 @@ fn plan_tasks(
             "`{consumer}` depends on `{replaced}`; importing would replace that prerequisite. Update the dependency before importing `{script}`."
         );
     }
-    let tasks = plan_steps(project, config, scripts, &manager, stages, options)?;
+    let tasks = plan_steps(project, scripts, &manager, stages, options)?;
     let inlined = inlined_tasks(config, &initial, &tasks)?;
     Ok(ImportPlan {
         script,
@@ -248,7 +247,6 @@ fn plan_tasks(
 
 fn plan_steps(
     project: &Project,
-    config: &Config,
     scripts: &Scripts,
     manager: &str,
     stages: impl IntoIterator<Item = Stage>,
@@ -257,7 +255,6 @@ fn plan_steps(
     let mut reserved: BTreeSet<String> = crate::tools::catalog()
         .into_iter()
         .map(|tool| tool.id.to_owned())
-        .chain(config.migrated_custom.iter().cloned())
         .collect();
 
     let mut tasks: Vec<PlannedTask> = Vec::new();
@@ -332,6 +329,7 @@ fn replaceable_wrapper(task: &TaskConfig, manager: &str, script: &str) -> bool {
         // Display-only metadata does not change what the gate runs.
         name: _,
         install_hint: _,
+        reason: _,
         command,
         args,
         working_directory: _,
@@ -1806,7 +1804,7 @@ mod tests {
     fn importing_preserves_workspace_gates_and_custom_execution_policies() {
         for policy in [
             "working_directory: packages/api",
-            "required: false",
+            "required: false\n    reason: The workspace gate is advisory",
             "parser: eslint-json",
             "timeout_seconds: 30",
             "depends_on: [prepare]",
@@ -1818,7 +1816,7 @@ mod tests {
             "format_check_args: [run, verify, --check]",
             "fix_args: [run, verify, --fix]",
             "file_mode: project",
-            "enabled: false",
+            "enabled: false\n    reason: Tests run in the workspace",
             "env: {CI: '1'}",
             "outputs: [reports/gate.json]",
             "requires_files: [reports/input.json]",
@@ -1858,7 +1856,7 @@ mod tests {
         let root = directory.path();
         fs::write(
             root.join("quality.yml"),
-            "# keep this header\nversion: 1\ntools:\n  eslint:\n    enabled: true\n    check: false\ntasks:\n  repository-check:\n    command: pnpm\n    args: [run, verify]\n  docs:\n    command: pnpm\n    args: [run, docs]\n",
+            "# keep this header\nversion: 1\ntools:\n  eslint:\n    enabled: true\n    check: false\n    reason: The lint task runs ESLint.\ntasks:\n  repository-check:\n    command: pnpm\n    args: [run, verify]\n  docs:\n    command: pnpm\n    args: [run, docs]\n",
         )
         .unwrap();
         let config = Config::load_or_default(root).unwrap();
@@ -1905,7 +1903,7 @@ mod tests {
             "scripts": {"verify": "pnpm run lint && pnpm run test", "lint": "eslint .", "test": "vitest run"}
         }));
         let root = directory.path();
-        let original = "# header\n\nversion: 1 # schema version\n\n# Analyzers\ntools:\n    eslint:\n        enabled: true   # keep formatting\n        check: false\n\n# Repository gates\ntasks:\n    # the docs build is slow\n    docs:\n        command: pnpm\n        args: [run, docs]\n\n    repository-check:\n        name: Gate\n        command: pnpm\n        args:\n            - run\n            - verify\n\n    # unrelated\n    audit:\n        command: pnpm\n        args: [audit]\n\n# Hooks stay last\nhooks:\n    pre-push:\n        steps:\n            - command: pnpm\n              args: [run, verify]\n";
+        let original = "# header\n\nversion: 1 # schema version\n\n# Analyzers\ntools:\n    eslint:\n        enabled: true   # keep formatting\n        check: false\n        reason: The lint task runs ESLint.\n\n# Repository gates\ntasks:\n    # the docs build is slow\n    docs:\n        command: pnpm\n        args: [run, docs]\n\n    repository-check:\n        name: Gate\n        command: pnpm\n        args:\n            - run\n            - verify\n\n    # unrelated\n    audit:\n        command: pnpm\n        args: [audit]\n\n# Hooks stay last\nhooks:\n    pre-push:\n        steps:\n            - command: pnpm\n              args: [run, verify]\n";
         fs::write(root.join("quality.yml"), original).unwrap();
         let config = Config::load_or_default(root).unwrap();
         let plan = plan(&project, &config, &ImportOptions::default()).unwrap();

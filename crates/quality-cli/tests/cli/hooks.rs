@@ -1132,13 +1132,24 @@ fn a_hook_that_quality_yml_does_not_configure_is_skipped_with_a_note() {
         "{stderr}"
     );
 
-    // A launcher from Quality 4.1 or another hook manager runs under Git alone.
+    // A launcher from Quality 4.1 or another hook manager runs under Git alone. It is no
+    // longer treated as a managed launcher, and the guidance names the fix.
     let output = hook(
         "pre-commit",
         &[("GIT_EXEC_PATH", "/usr/libexec/git-core")],
         &[],
     );
-    assert!(output.status.success(), "{output:?}");
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("quality hooks install"), "{stderr}");
+    assert!(stderr.contains("QUALITY_HOOK=pre-commit"), "{stderr}");
+    assert!(!stderr.contains("deprecated"), "{stderr}");
+
+    let old = hook("pre-commit", &[("GIT_EXEC_PATH", "/git")], &[]);
+    assert_eq!(old.status.code(), Some(2), "{old:?}");
+    assert!(String::from_utf8_lossy(&old.stderr).contains("quality hooks install"));
+    let current = hook("pre-commit", &[("QUALITY_HOOK", "pre-commit")], &[]);
+    assert!(current.status.success(), "{current:?}");
 
     // A direct call, such as from CI, fails and lists the configured hooks.
     let output = hook("pre-commit", &[], &[]);
@@ -1201,8 +1212,8 @@ fn an_installed_launcher_skips_a_hook_the_checkout_does_not_configure() {
         "{script}"
     );
 
-    // As in a worktree of an older branch, quality.yml no longer configures the event.
-    fs::write(root.join("quality.yml"), "version: 1\n").unwrap();
+    // An older branch with no policy must ignore a launcher shared across worktrees.
+    fs::remove_file(root.join("quality.yml")).unwrap();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_quality"))
         .parent()
         .unwrap();

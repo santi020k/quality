@@ -9,7 +9,7 @@ description: Understand Quality's stable contracts, exit codes, supported platfo
 `quality.yml` has its own integer `version`. A release rejects configuration
 versions it cannot interpret instead of silently changing their meaning.
 
-Read `schema_version` for each JSON result. Quality 5 uses version 2 for
+Read `schema_version` for each JSON result. Quality 6 uses version 2 for
 `check`, `format`, `fix`, `doctor`, `repositories`, `stack check`, `ci plan`,
 `ci local`, `ci show`, `impact verify`, `commit check`, `release check`,
 `release status` and `release publish`. These reports require a boolean `ok`.
@@ -17,7 +17,8 @@ Other reports, including `check --dry-run`, keep version 1. A version 1 report c
 `ok` if the command introduced JSON output in Quality 5.
 
 `ci show` reads retained version 1 runs and prints version 2 JSON without
-rewriting the saved files. The history list and comparisons stay at version 1.
+rewriting the saved files. Quality 6 writes new private run files with schema
+version 2. The history list and comparisons stay at version 1.
 For other saved Quality 4 reports, use the schema from the producing release and
 read the original outcome fields. Published schemas validate the exact current producer
 contract. Forward-compatible report readers should validate the fields they
@@ -116,10 +117,13 @@ upstream analyzer requires a different invocation.
 
 Pin exact release tags in CI for reproducibility. Review the changelog, update the pinned version, then run `quality doctor` and the full
 repository gate. Keep the previous binary and configuration available. To
-[roll back](/upgrading-to-quality-5/#roll-back), restore the working
+[roll back](/upgrading-to-quality-6/#roll-back), restore the working
 `quality.yml`, scripts and version pins together, then rerun the full gate.
 
-For a 4.x repository, run `quality migrate` with the Quality 5 binary
-and follow [Upgrade to Quality 5](/upgrading-to-quality-5/).
+To upgrade from 5.x, run `quality migrate` with the Quality 6 binary before
+changing your pin. Follow [Upgrade to Quality 6](/upgrading-to-quality-6/).
+The Quality 6 root Action requires CLI 5.0.0 or later.
+
+For a 4.x repository, follow [Upgrade to Quality 5](/upgrading-to-quality-5/).
 To move from 3.x, follow [Upgrade to Quality 4](/upgrading-to-quality-4/). From
 2.x, start with [Upgrade to Quality 3](/upgrading-to-quality-3/).

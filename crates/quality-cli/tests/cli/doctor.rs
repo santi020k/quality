@@ -61,16 +61,20 @@ fn agent_doctor_shares_one_bounded_tool_budget() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo  root");
     fs::create_dir(&root).unwrap();
-    let mut config = String::from("version: 1\noutput: pretty\ntools: {}\ncustom:\n");
+    let mut config = String::from("version: 1\noutput: pretty\ntools: {}\ntasks:\n");
     for index in 0..30 {
         writeln!(
             config,
-            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    required: false"
+            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    file_mode: append\n    required: false\n    reason: The fixture tool is optional."
         )
         .unwrap();
     }
     for index in 0..30 {
-        writeln!(config, "  z-available-{index:02}:\n    command: true").unwrap();
+        writeln!(
+            config,
+            "  z-available-{index:02}:\n    command: true\n    file_mode: append"
+        )
+        .unwrap();
     }
     fs::write(root.join("quality.yml"), config).unwrap();
 
@@ -100,7 +104,7 @@ fn doctor_resolves_relative_commands_from_the_project_root() {
     fs::set_permissions(&fake, permissions).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: ./tools/swiftlint\n  swiftformat:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: ./tools/swiftlint\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
     )
     .unwrap();
 

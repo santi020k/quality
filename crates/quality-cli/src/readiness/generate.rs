@@ -1668,6 +1668,24 @@ jobs:
         assert_eq!(optional.len(), 2);
         assert_eq!(optional[1].0, Some("test"));
         assert!(optional[1].1.starts_with("1 of 2"));
+
+        // `continue-on-error` leaves a job out; it never becomes `required: false`. Opting out of
+        // a gate is a decision for the policy's author, so generation and merging keep every
+        // listed job required.
+        assert!(result.policy.jobs.iter().all(|job| job.required));
+        let other = generate(
+            ".github/workflows/e2e.yml",
+            "on: pull_request\njobs:\n  e2e:\n    steps: [{ run: make e2e }]\n",
+            None,
+        )
+        .expect("workflow generates a policy");
+        for document in [
+            policy_document(std::slice::from_ref(&result)).expect("one workflow"),
+            policy_document(&[result.clone(), other]).expect("two workflows"),
+        ] {
+            let text = document.to_string();
+            assert!(!text.contains("\"required\""), "{text}");
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! rollback stay in the repository. `quality check` never runs any of this.
 
 mod artifact;
+pub(crate) mod audit;
 mod check;
 mod github;
 mod graph;
@@ -12,6 +13,8 @@ mod history;
 mod lockfile;
 pub mod migrate;
 mod plan;
+mod policy;
+mod receipt;
 mod report;
 mod run;
 mod settings;
@@ -47,6 +50,9 @@ fn digest_hex(bytes: &[u8]) -> Result<String> {
 
 /// Returns whether everything that was asked for succeeded.
 pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool> {
+    if let DeployCommand::Audit { format } = command {
+        return audit::report(root, config, format);
+    }
     if let DeployCommand::CacheKey {
         importer,
         dependency,
@@ -60,15 +66,19 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
         repository,
         workflow,
         limit,
+        latest,
         format,
     } = command
     {
         return history::run(
             root,
             &files,
-            repository.as_deref(),
-            &workflow,
-            limit,
+            &history::Source {
+                repositories: &repository,
+                workflows: &workflow,
+                limit,
+                latest,
+            },
             format,
         );
     }
@@ -88,7 +98,8 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
         .as_ref()
         .and_then(|release| release.repository.as_deref());
     match command {
-        DeployCommand::CacheKey { .. }
+        DeployCommand::Audit { .. }
+        | DeployCommand::CacheKey { .. }
         | DeployCommand::Artifact { .. }
         | DeployCommand::History { .. }
         | DeployCommand::Migrate { .. } => unreachable!(),
@@ -143,14 +154,13 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             selection,
             skip_build,
             require_revision_check,
+            verify_only,
             no_record,
             jobs,
             format,
         } => {
-            // A separate build may have refreshed tracked files, and it checked already.
-            if !skip_build {
-                require_commit(root)?;
-            }
+            // Prebuilt deployments must also match the checkout.
+            require_commit(root)?;
             let (planner, plan) = make_plan(root, settings, repository, &selection, None)?;
             let json = matches!(format, CiOutputFormat::Json);
             let log = run::Log::for_format(format);
@@ -182,10 +192,28 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                     );
                 }
             }
+            let verified = artifact::reuse_site(root, settings, &selected, &plan.head)?;
+            if verified {
+                log.line(format_args!(
+                    "Verified the site build for {}. Reusing it.",
+                    plan.head
+                ));
+            }
+            // Opt-in publication receipts; see `receipt.rs` for the workflow wiring.
+            let skip_build = verified || skip_build || verify_only;
             // Find out before the first deployment that it could not be recorded.
             let github = (!no_record)
                 .then(|| GitHub::new(root, repository, &selection.environment))
                 .transpose()?;
+            let receipts = receipts(
+                root,
+                settings,
+                repository,
+                &plan,
+                verified,
+                verify_only,
+                log,
+            )?;
             if skip_build {
                 for id in &selected {
                     timing::skipped("build", id, "prebuilt");
@@ -202,6 +230,8 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                 github,
                 jobs: jobs.map_or_else(default_jobs, usize::from),
                 log,
+                receipts,
+                verify_only,
             }
             .run(&selected);
             if json {
@@ -253,6 +283,84 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             Ok(true)
         }
     }
+}
+
+/// Prepares publication receipts for `deploy run`.
+///
+/// - Normal run with `QUALITY_DEPLOY_RECEIPT_DIR`: returns where to write a receipt
+///   after each target publishes (production with a verified artifact only).
+/// - `--verify-only`: accepts every selected target's receipt before
+///   anything runs, or fails with nothing published, checked or recorded. Returns `None`,
+///   because a verify-only run writes no receipts.
+fn receipts(
+    root: &Path,
+    settings: &DeploySettings,
+    repository: Option<&str>,
+    plan: &DeployPlan,
+    verified: bool,
+    verify_only: bool,
+    log: run::Log,
+) -> Result<Option<run::Receipts>> {
+    let directory = receipt::directory(root);
+    if !verify_only {
+        let Some(directory) = directory else {
+            return Ok(None);
+        };
+        if plan.environment != github::PRODUCTION || !verified {
+            log.line(format_args!(
+                "No publication receipts: they need {} and a site verified against QUALITY_ARTIFACT_DIGEST.",
+                github::PRODUCTION
+            ));
+            return Ok(None);
+        }
+        let github = GitHub::new(root, repository, &plan.environment)?;
+        let identity =
+            receipt::Identity::from_env(github.repository(), &plan.environment, &plan.head)
+                .context("cannot write publication receipts")?;
+        return Ok(Some(run::Receipts {
+            directory,
+            identity,
+        }));
+    }
+    let directory = directory.with_context(|| {
+        format!(
+            "--verify-only needs {} with this run's receipts",
+            receipt::RECEIPT_DIR_VARIABLE
+        )
+    })?;
+    ensure!(
+        plan.environment == github::PRODUCTION,
+        "--verify-only is only for {}",
+        github::PRODUCTION
+    );
+    ensure!(
+        verified,
+        "--verify-only needs the restored site verified against QUALITY_ARTIFACT_DIGEST"
+    );
+    let selected = selected(plan);
+    for id in &selected {
+        ensure!(
+            settings.targets[id]
+                .check
+                .as_ref()
+                .is_some_and(|check| check.revision_url.is_some()),
+            "deploy target `{id}` needs a production revision_url to verify without publishing"
+        );
+    }
+    let github = GitHub::new(root, repository, &plan.environment)?;
+    let current = receipt::Identity::from_env(github.repository(), &plan.environment, &plan.head)
+        .context("cannot verify publication receipts")?;
+    let main_tip = github.branch_tip(receipt::MAIN)?;
+    for id in &selected {
+        let receipt = receipt::load(&directory, id)?;
+        receipt::accept(&receipt, &current, id, &main_tip)
+            .context("nothing was published, checked or recorded")?;
+        log.line(format_args!(
+            "Accepted the publication receipt for {id} from attempt {}.",
+            receipt.run_attempt
+        ));
+    }
+    Ok(None)
 }
 
 fn default_jobs() -> usize {

@@ -74,9 +74,12 @@ function measure(release, site, jobs, executed, earlier) {
         published?.conclusion === "success" && installed?.conclusion === "success"
           ? seconds(published.completed_at, installed.completed_at)
           : null,
+      "Apple Silicon build": jobTime(jobs, "Build aarch64-apple-darwin"),
+      "Site preparation": jobTime(jobs, "Build site"),
       "Intel compile": jobTime(jobs, "Compile Intel Mac binary"),
       "Windows build": jobTime(jobs, "Build x86_64-pc-windows-msvc"),
     },
+    siteBuild: step(jobs, "Build site", "Build the website")?.conclusion,
     caches: cacheResults(jobs),
     jobs: jobs
       .filter((job) => job.conclusion !== "skipped")
@@ -119,6 +122,11 @@ function format(release, site, current, history) {
     );
   }
   if (!current.complete) lines.push("", "No successful release and deployment pair. End-to-end time is unavailable.");
+  if (current.siteBuild === "skipped" && current.complete) {
+    lines.push("", "Reused the verified release website. Deployment skipped the site checks and build.");
+  } else if (current.siteBuild === "success") {
+    lines.push("", "Built the website during deployment.");
+  }
   const elapsed = current.times.Release;
   lines.push(
     "",

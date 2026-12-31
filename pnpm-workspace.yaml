@@ -8,7 +8,7 @@ allowBuilds:
   sharp: true
   workerd: true
 
-# Keep security fixes within each consumer's existing dependency major.
+# Keep security fixes within each consumer's existing dependency major when one has the fix.
 # See RELEASING.md for the reviewed advisories and removal criteria.
 overrides:
   # SVGO 4, through Astro, asks for css-what 7, and for css-select 6 with its affected domutils 3. It calls only
@@ -19,14 +19,18 @@ overrides:
   "parse5@>=7.0.0 <8.1.1": 8.1.1
   # Astro Doctor 2.0.0 pins ESLint 10.12.0, which still requests the affected minimatch 10.
   "@santi020k/astro-doctor>eslint": 10.17.0
+  # Astro Doctor 2.0.0 requests glob 14, which has no patched release. It imports only glob, globSync and escape.
+  "@santi020k/astro-doctor>glob": 15.0.20
+  # Miniflare, through Wrangler, pins the affected ws 8.23.1.
+  "miniflare>ws": 8.23.4
 
 minimumReleaseAgeExclude:
   - "@santi020k/pawl-eslint@1.2.0"
   # Reviewed stable release recommended by the stack list.
   - "@santi020k/commitprompt@2.1.0"
   # Reviewed stable releases required by the Lumen upgrade.
-  - "@santi020k/lumen-astro@7.1.0"
-  - "@santi020k/lumen-core@7.1.0"
+  - "@santi020k/lumen-astro@7.2.0"
+  - "@santi020k/lumen-core@7.2.0"
   # Reviewed stable release recommended by the stack list.
   - "@santi020k/og@2.0.1"
   - "@santi020k/pawl-policy@1.2.0"

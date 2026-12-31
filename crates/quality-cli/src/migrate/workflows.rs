@@ -1,4 +1,5 @@
-//! Workflow references that keep a Quality 5 project on Quality 4: `santi020k/quality` Actions
+//! Workflow references that keep a project on an older major than the audit's target: Quality 4
+//! for Quality 5, and Quality 5 or older for Quality 6. That is, `santi020k/quality` Actions
 //! and reusable workflows pinned to an older release tag, and `version` or `quality-version`
 //! inputs that still name one. A valid `.quality-version` does not reach these. It also reports
 //! inputs that Quality 5 Actions refuse: version inputs that are not one exact release (`latest`
@@ -7,7 +8,7 @@
 
 use serde_json::Value;
 
-use super::{Finding, TARGET_MAJOR, Version};
+use super::{Finding, Version};
 
 const AREA: &str = "workflows";
 const OWNER: &str = "santi020k";
@@ -23,7 +24,10 @@ const VERSIONED: [&str; 5] = [
     REUSABLE_TITLE,
 ];
 
-pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
+/// `target` is the release to suggest, and `major` the release line older pins are compared with.
+pub(super) fn audit(files: &[(String, String)], target: &str, major: u64) -> Vec<Finding> {
+    let older = |text: &str| older(text, major);
+    let mut unnamed = Vec::new();
     let mut stale = Vec::new();
     let mut commits = Vec::new();
     let mut refused = Vec::new();
@@ -34,7 +38,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         let Ok(workflow) = yaml_serde::from_str::<Value>(text) else {
             continue;
         };
-        for (uses, with) in references(&workflow) {
+        for (uses, with) in references(&workflow, path, &mut unnamed) {
             let Some((subpath, reference)) = quality_reference(uses) else {
                 continue;
             };
@@ -96,7 +100,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::action(
             AREA,
             format!(
-                "Quality {TARGET_MAJOR} refuses these version inputs:\n{}",
+                "Quality {major} refuses these version inputs:\n{}",
                 refused.join("\n")
             ),
             format!(
@@ -108,7 +112,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::action(
             AREA,
             format!(
-                "Quality {TARGET_MAJOR} renamed or removed these inputs:\n{}",
+                "Quality 5 renamed or removed these inputs:\n{}",
                 legacy.join("\n")
             ),
             "Rename `quality-version` to `version`, which takes one exact release, and use `version-file` for a pin other than .quality-version. Reusable workflows fail on inputs they do not declare.",
@@ -128,7 +132,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::action(
             AREA,
             format!(
-                "Workflows still pin a release older than Quality {TARGET_MAJOR}:\n{}",
+                "Workflows still pin a release older than Quality {major}:\n{}",
                 stale.join("\n")
             ),
             format!(
@@ -140,7 +144,7 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::review(
             AREA,
             format!(
-                "Commit pins whose comment names a release older than Quality {TARGET_MAJOR}:\n{}",
+                "Commit pins whose comment names a release older than Quality {major}:\n{}",
                 commits.join("\n")
             ),
             format!(
@@ -152,23 +156,47 @@ pub(super) fn audit(files: &[(String, String)], target: &str) -> Vec<Finding> {
         findings.push(Finding::ready(
             AREA,
             format!(
-                "No workflow pins a `{OWNER}/{NAME}` Action, reusable workflow or version input older than Quality {TARGET_MAJOR}, or passes an input it refuses."
+                "No workflow pins a `{OWNER}/{NAME}` Action, reusable workflow or version input older than Quality {major}, or passes an input it refuses."
             ),
+        ));
+    }
+    if !unnamed.is_empty() {
+        findings.push(Finding::review(
+            "workflow-names",
+            format!("Action steps without a display name can show a full commit ID in the run log.\n{}", unnamed.join("\n")),
+            "Add a descriptive `name` to each step, such as `Check out the repository`. Keep the full `uses` pin.",
         ));
     }
     findings
 }
 
 /// `uses` with its `with` inputs, for reusable workflow jobs and for steps.
-fn references(workflow: &Value) -> Vec<(&str, Option<&Value>)> {
+fn references<'a>(
+    workflow: &'a Value,
+    path: &str,
+    unnamed: &mut Vec<String>,
+) -> Vec<(&'a str, Option<&'a Value>)> {
     let Some(jobs) = workflow.get("jobs").and_then(Value::as_object) else {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for job in jobs.values() {
+    for (id, job) in jobs {
         let steps = job.get("steps").and_then(Value::as_array);
-        for entry in std::iter::once(job).chain(steps.into_iter().flatten()) {
+        for (index, entry) in std::iter::once(job)
+            .chain(steps.into_iter().flatten())
+            .enumerate()
+        {
             if let Some(uses) = entry.get("uses").and_then(Value::as_str) {
+                // Index zero is a reusable workflow call. Steps start at one in the report.
+                if index > 0
+                    && entry
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s.trim().is_empty())
+                {
+                    let action = uses.split_once('@').map_or(uses, |(name, _)| name);
+                    unnamed.push(format!("{path}: job `{id}`, step {index} (`{action}`)"));
+                }
                 found.push((uses.trim(), entry.get("with")));
             }
         }
@@ -255,7 +283,7 @@ fn full_accepted(value: &Value) -> bool {
 
 /// Whether a release tag or version such as `v4`, `4.7.0` or `v4.8.0-rc.1` is older than the
 /// target major. Branches, expressions and `latest` are not versions.
-fn older(text: &str) -> bool {
+fn older(text: &str, major: u64) -> bool {
     let text = text.trim();
     let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
     let version = match text.matches('.').count() {
@@ -263,7 +291,7 @@ fn older(text: &str) -> bool {
         1 => format!("{text}.0"),
         _ => text.to_owned(),
     };
-    Version::parse(&version).is_ok_and(|v| v.major < TARGET_MAJOR)
+    Version::parse(&version).is_ok_and(|v| v.major < major)
 }
 
 #[cfg(test)]
@@ -272,7 +300,57 @@ mod tests {
     use super::*;
 
     fn run(workflow: &str) -> Vec<Finding> {
-        audit(&[("ci.yml".to_owned(), workflow.to_owned())], "5.0.0")
+        audit(&[("ci.yml".to_owned(), workflow.to_owned())], "5.0.0", 5)
+    }
+
+    #[test]
+    fn quality_6_treats_quality_5_pins_as_stale() {
+        let workflow = r#"jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Quality
+        uses: santi020k/quality/actions/setup-quality@v5.3.0
+        with:
+          version: 5.3.0
+"#;
+        let files = [("ci.yml".to_owned(), workflow.to_owned())];
+        let ready = audit(&files, "5.3.0", 5);
+        assert_eq!(ready.len(), 1, "{ready:?}");
+        assert_eq!(ready[0].status, Status::Ready);
+        let findings = audit(&files, "6.0.0", 6);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].status, Status::Action);
+        assert!(findings[0].message.contains("older than Quality 6"));
+        assert!(findings[0].message.contains("`version: 5.3.0`"));
+        assert!(findings[0].fix.as_deref().unwrap().contains("`v6.0.0`"));
+    }
+
+    #[test]
+    fn suggests_names_for_action_steps_without_exposing_the_pin() {
+        let findings = run(r#"jobs:
+  check:
+    steps:
+      - run: echo ok
+      - uses: actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - name: ' '
+        uses: ./actions/setup
+      - name: Install Node
+        uses: actions/setup-node@v7
+  shared:
+    uses: owner/repo/.github/workflows/shared.yml@main
+"#);
+        let review = &findings[1];
+        assert_eq!(review.area, "workflow-names");
+        assert_eq!(review.status, Status::Review);
+        assert!(
+            review
+                .message
+                .contains("ci.yml: job `check`, step 2 (`actions/checkout`)")
+        );
+        assert!(review.message.contains("step 3 (`./actions/setup`)"));
+        assert!(!review.message.contains('@'));
+        assert_eq!(review.message.lines().count(), 3);
     }
 
     #[test]
@@ -331,7 +409,7 @@ mod tests {
     with:
       quality-range: "5"
 "#);
-        assert_eq!(findings.len(), 2, "{findings:?}");
+        assert_eq!(findings.len(), 3, "{findings:?}");
         let refused = &findings[0];
         assert_eq!(refused.status, Status::Action);
         for expected in [
@@ -376,7 +454,7 @@ mod tests {
       version: 5.0.0
       version-file: .quality-version
 "#);
-        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings.len(), 2, "{findings:?}");
         assert_eq!(findings[0].status, Status::Ready);
     }
 }

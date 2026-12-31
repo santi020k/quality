@@ -27,9 +27,14 @@ local source checks.
 The configuration has `schema_version: 1`, `global_inputs`, `ignored_inputs`,
 and a map of `nodes`, and may name its schema with `$schema` for editors.
 `ignored_inputs` lists paths, such as `artifacts/` or root Markdown files, that
-never select a node and never make the plan full. Each node declares `inputs`, `depends_on`, `always`,
-`command`, `args`, and an optional `working_directory`. Inputs are exact paths
-or directory prefixes ending in `/`; they are not glob patterns.
+never select a node and never make the plan full. Each node has a `command`
+and can specify `args`, `working_directory`, `inputs`, `depends_on`, `always`
+and `outputs`. Inputs are exact paths or directory prefixes ending in `/`.
+
+For a build, declare the files it must produce with an entry such as
+`"outputs": ["dist/bundle.txt"]`. Use exact paths relative to the repository
+root. Each file can have only one producer. Ignore generated files in Git
+when a run writes release evidence with `--results`.
 
 Published Draft 2020-12 schemas describe the
 [configuration](https://quality.santi020k.com/quality-impact.schema.json),
@@ -47,6 +52,9 @@ configured graph. Malformed configuration and dependency cycles fail planning.
 Keep the configuration and planner implementation in global inputs. Ignoring a
 path is an explicit assertion that it cannot affect any configured check.
 
+Use [`quality impact audit --last 50`](check-performance.md#find-broad-validation-rules)
+to see which global or unclassified paths trigger full validation in recent history.
+
 ## Execute and verify
 
 `quality impact plan` never executes commands. `quality impact run` computes
@@ -61,13 +69,21 @@ quality impact run --full
 ```
 
 `--plan` and `--results` write the files `quality impact verify` reads, with one
-`passed`, `failed`, or `skipped` record per selected node. `--cache` is opt-in:
-a node that declares `inputs` then reuses a clean pass while those inputs, every
+`passed`, `failed`, or `skipped` record per selected node. Quality 5 uses the cache
+only with `--cache`. [Quality 6](quality-6.md) enables reuse by
+default for runs without `--results`. Use `--no-cache` for a fresh run that also
+skips cache writes.
+With reuse enabled, a node that declares `inputs` reuses a clean pass while those inputs, every
 global input, the impact configuration, and the repository's lockfiles and
 runtime pins are unchanged. `always` nodes and nodes without inputs run every
 time, and a cached node runs again whenever a node that depends on it must run.
-A reused pass is recorded as `passed`; leave `--cache` off when the results are
+A reused pass is recorded as `passed`. Leave `--cache` off when the results are
 release-qualification evidence that must come from this run.
+
+The cache stores pass records and cannot restore generated files. A node with
+`outputs` runs whenever the plan selects it, even with `--cache`. If any declared
+file is missing after the command succeeds, Quality fails the node and skips its
+dependents. Declaring outputs does not affect which nodes the plan selects.
 
 A workflow may instead consume the plan itself: it reads the selected nodes
 and their dependency batches, runs the declared commands, and records results.
@@ -148,13 +164,25 @@ the native builds. The Linux x64 job supplies the locked release build of the
 CLI and smoke-tests its archive. Both registry publishers require that job
 and all the other validation steps to pass.
 
+On hosted pull requests the Rust node checks and tests the CLI. The playground
+builds and runs the debug binary. Pre-push and manual runs also compile the
+optimized binary. Publication builds each optimized target from clean sources.
+
 The `rust` node's tests build into `target/tests`. Every Cargo command deletes
 and links `target/debug/quality` again, even when nothing changed, and the
 `analyzers`, `release-contracts` and `playground` nodes run Cargo beside it, so
 tests that started that binary would find it missing.
 
-Root documentation and change files are ignored inputs: the analyzers, the
-dependency audit and the release-reference checks run for every change anyway.
+The dependency audit and release-reference checks stay fresh. Analyzers cover
+source, documentation and configuration. Version contracts also read the CLI,
+Action, workflow tests, release references and policy docs. A spelling dictionary
+change runs the analyzers without rebuilding packages. Changes to CI planning,
+shared setup or unknown paths still require the full graph.
+The incremental action reports the previous runner time of jobs triggered by shared
+or unclassified paths in `metrics.broadReruns`. This is separate from estimated
+savings. Inspect those paths with `quality impact audit --last 50` before
+narrowing a rule.
+
 Set `QUALITY_CI_FULL` to `true` in the workflow to turn selection and reuse off, or
 `QUALITY_CI_FULL_GRAPH` to `true` to plan every node while still reusing passed jobs.
 
@@ -164,3 +192,45 @@ Change files in `.changeset` remain the source of version intent and migration
 notes. [`quality release`](../apps/site/src/content/docs/releases.md) turns them
 into versions and changelogs without network access. A change file never
 substitutes for source-based impact analysis.
+
+## Reuse a checked site in production
+
+For a main-branch push, run independent deployment plans in parallel. Give each
+target its own concurrency group and baseline. Only wait for a package release
+if the site uses the published version or promises that version is available.
+
+When required CI already builds the site, set `site-directory` on
+`reusable-pnpm-ci.yml` to its checkout-relative output, for example
+`apps/docs/cloudflare/dist`. Use Quality 6 and make sure the command produces
+the final site including `index.html`. In the same workflow, make
+`reusable-deploy.yml` depend on that job and pass its three outputs together.
+
+```yaml
+needs: ci
+with:
+  validated-sha: ${{ needs.ci.outputs.validated-sha }}
+  site-id: ${{ needs.ci.outputs.site-id }}
+  site-digest: ${{ needs.ci.outputs.site-digest }}
+  directory: apps/docs/cloudflare/dist
+  target: docs
+  environment: production
+  deploy-filter: "./apps/docs..."
+```
+
+The deploy workflow verifies the selected artifact before metadata checks and
+again before publication. Leave both site outputs out to build only after the
+plan selects the target. A partial pair or a digest mismatch fails the job.
+Use a separate build when production environment variables change the output.
+
+For a separate deployment triggered by a successful release on main, see
+[Quality's release](../.github/workflows/release.yml) and
+[site deployment](../.github/workflows/deploy-site.yml). The producer records
+`quality deploy artifact create` after validation and names the upload
+`quality-TARGET-ATTEMPT-DIGEST`. Use the numeric workflow run attempt and the
+digest from the command's GitHub output. Include hidden files. The consumer
+checks out the current main revision, installs Quality 6 and calls
+`actions/reuse-site` with read access to contents and actions. Pin the action
+to a reviewed commit. Supply the expected producer workflow path, target and
+output directory. Only skip the equivalent checks and build when its
+`reused` output is `true`. Rebind the verified files to the deployment run
+before passing them to the protected publication job.

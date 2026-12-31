@@ -21,7 +21,7 @@ fn baseline_hides_existing_findings_but_not_new_ones() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )
@@ -56,7 +56,7 @@ fn baseline_refuses_to_hide_a_missing_required_tool() {
     fs::write(temp.path().join("App.swift"), "struct App {}\n").unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: definitely-not-a-real-tool\n  swiftformat:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: definitely-not-a-real-tool\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
     )
     .unwrap();
 
@@ -81,7 +81,7 @@ fn existing_baseline_does_not_hide_a_later_analyzer_crash() {
     fs::set_permissions(&analyzer, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\ncustom:\n  analyzer:\n    command: ./analyzer\n    enabled: true\n    check_args: []\n    parser: generic\n",
+        "version: 1\ntasks:\n  analyzer:\n    command: ./analyzer\n    enabled: true\n    args: []\n    file_mode: append\n    parser: generic\n",
     )
     .unwrap();
 

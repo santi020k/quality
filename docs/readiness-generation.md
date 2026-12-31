@@ -127,6 +127,11 @@ That includes:
 - an empty matrix, or one with more than 256 entries, which GitHub rejects
 - two jobs or matrix entries with the same display name, whose results cannot be told apart
 
+Every job that the generator lists is required. It never writes `"required": false`, including for
+`continue-on-error` jobs, so regenerating or combining workflows never turns a gate into a
+diagnostic. Mark a job optional by hand, as described in
+[Optional jobs](release-readiness.md#optional-jobs).
+
 A job that needs an omitted job inherits that job's own dependencies. The dependency order stays
 intact. When no job remains, the workflow is omitted during discovery. Generation fails when you
 named the workflow with `--workflow`. Either way, you write its policy by hand.
@@ -142,7 +147,7 @@ Every note names the workflow and usually the job id. Review each one before you
 | Note               | Meaning and action                                                                                                                 |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `job-omitted`      | Add the job by hand with the name GitHub shows in the Checks tab, if releases need it.                                             |
-| `job-optional`     | The job or matrix entry sets `continue-on-error`, so it is not required.                                                           |
+| `job-optional`     | The job or matrix entry sets `continue-on-error`, so it is left out. Add it by hand with `"required": false` to diagnose it.       |
 | `job-gated`        | The required incremental gate validates the job selection. A reused success does not need a fresh job conclusion.                  |
 | `job-conditional`  | The job has an `if`. A skipped required job blocks readiness. Remove it, or use a stable aggregate job, when skipping is expected. |
 | `rerun-missing`    | The job is `hosted_only`. Replace that with a `rerun` command when it can run locally.                                             |
@@ -162,7 +167,8 @@ Every note names the workflow and usually the job id. Review each one before you
    ```
 
 2. Carry over what the generator cannot know. That covers `tools`, `environment`,
-   `max_evidence_age_hours`, better `rerun` commands and jobs listed in `job-omitted` notes. The
+   `max_evidence_age_hours`, better `rerun` commands, `"required": false` on jobs you chose to make
+   optional, and jobs listed in `job-omitted` notes. The
    generated file always sets `max_evidence_age_hours` to the default of 24 and leaves `tools` and
    `environment` empty.
 

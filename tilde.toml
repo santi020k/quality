@@ -1,6 +1,10 @@
 languages = ["en"]
 min-word-length = 4
 words = [
+    "IHDR",
+    "mobileprovision",
+    "netrc",
+    "pypirc",
     "nodemon",
     "pytest",
     "aaronmgz",
@@ -174,6 +178,16 @@ words = ["geteuid", "getuid"]
 [[overrides]]
 files = ["crates/quality-cli/src/workflow.rs"]
 words = ["taskstart"]
+
+# Package lifecycle scripts around deploy and its nested ship command.
+[[overrides]]
+files = ["crates/quality-cli/src/deploy/policy.rs", "crates/quality-cli/tests/deploy.rs"]
+words = ["loglevel", "postdeploy", "postpublish", "postship", "predeploy", "preship"]
+
+# Toolchain environment variables, Cargo configuration, Xcode paths and Unix timestamps.
+[[overrides]]
+files = ["crates/quality-cli/src/local_ci/reuse.rs"]
+words = ["GOENV", "GOFLAGS", "GOWORK", "modfile", "nsec", "PATHEXT", "RUSTFLAGS", "rustflags", "USERPROFILE", "xctoolchain"]
 
 [files]
 exclude = [

@@ -774,14 +774,36 @@ pub(super) fn print_rich_doctor(report: &DoctorReport, term: &crate::term::Termi
             }
         }
     }
+    if !report.deployment_findings.is_empty() {
+        println!();
+        println!("{}", style.bold("Deployment policy"));
+        for finding in &report.deployment_findings {
+            println!(
+                "  {} {}",
+                style.red(symbols.cross),
+                super::terminal_line(finding)
+            );
+        }
+    }
     println!();
-    if report.has_errors() {
+    if report.missing_required() > 0 {
         println!(
             "{} {}",
             style.red(symbols.cross),
             style.bold("Some required tools are missing.")
         );
-    } else {
+    }
+    if !report.deployment_findings.is_empty() {
+        println!(
+            "{} {}",
+            style.red(symbols.cross),
+            style.bold(&format!(
+                "Fix the deployment findings and run {} again.",
+                crate::runner::DEPLOY_AUDIT_COMMAND
+            ))
+        );
+    }
+    if !report.has_errors() {
         println!(
             "{} {}",
             style.accent(symbols.tick),

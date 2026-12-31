@@ -12,13 +12,28 @@ use serde_json::{Value, json};
 use super::plan::DeployPlan;
 
 fn emit(mut event: Value) {
+    event["schema_version"] = json!(1);
+    if let Some(run) = std::env::var("GITHUB_RUN_ID")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        event["run_id"] = json!(run);
+    }
+    if let Ok(digest) = std::env::var("QUALITY_ARTIFACT_DIGEST")
+        && digest.len() == 64
+        && digest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        event["artifact_digest"] = json!(digest);
+    }
     for (key, var) in [
+        ("environment", "QUALITY_DEPLOY_ENVIRONMENT_LABEL"),
         ("repository", "GITHUB_REPOSITORY"),
         ("workflow", "GITHUB_WORKFLOW"),
         ("revision", "GITHUB_SHA"),
         ("cache", "QUALITY_DEPLOY_CACHE"),
     ] {
-        if let Ok(value) = std::env::var(var)
+        if event.get(key).is_none()
+            && let Ok(value) = std::env::var(var)
             && !value.is_empty()
             && value.len() <= 200
             && value
@@ -78,7 +93,7 @@ pub fn plan(plan: &DeployPlan, elapsed: Duration) {
         .map(|t| &t.id)
         .collect();
     emit(
-        json!({"phase":"plan","duration_ms":elapsed.as_millis(),"target_count":targets.len(),"targets":targets}),
+        json!({"phase":"plan","environment":plan.environment,"duration_ms":elapsed.as_millis(),"target_count":targets.len(),"targets":targets}),
     );
     for t in plan.targets.iter().filter(|t| !t.deploy) {
         emit(json!({"phase":"deploy","target":t.id,"skip_reason":t.reason}));

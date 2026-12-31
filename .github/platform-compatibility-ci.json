@@ -1,6 +1,6 @@
 {
   "workflow": "platform-compatibility.yml",
-  "baseFromRunName": true,
+  "baseFromPlanStep": true,
   "shared": [
     "Cargo.lock",
     "Cargo.toml",
@@ -9,7 +9,17 @@
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml"
   ],
-  "ignore": ["**/*.md", "LICENSE", ".changeset/**", ".github/**", "apps/**", "docs/**", "playground/**", "scripts/**"],
+  "ignore": [
+    "**/*.md",
+    "LICENSE",
+    ".changeset/**",
+    ".github/**",
+    "apps/**",
+    "docs/**",
+    "playground/**",
+    "scripts/**",
+    "actions/reuse-site/**"
+  ],
   "jobs": {
     "test": {
       "skippedName": "matrix.os",

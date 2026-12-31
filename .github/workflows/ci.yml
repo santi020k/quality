@@ -1,6 +1,5 @@
 name: CI
-# The plan reads the base back from earlier runs' names (baseFromRunName in .github/incremental-ci.json).
-run-name: ${{ github.event_name == 'pull_request' && format('CI · PR {0} · base {1}', github.event.pull_request.number, github.event.pull_request.base.sha) || 'CI' }}
+run-name: Check the CLI, Action and website · ${{ github.event.pull_request.number && format('PR {0}', github.event.pull_request.number) || github.ref_name }}
 
 on:
   pull_request:
@@ -42,13 +41,21 @@ jobs:
       nodes: ${{ steps.select.outputs.nodes }}
       full: ${{ steps.scope.outputs.full }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Record PR base ${{ github.event.pull_request.base.sha }}
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          echo "Comparing against [${BASE_SHA:0:8}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$BASE_SHA)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./actions/setup-pnpm
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         with:
-          node-version: 24
+          node-version: 26
           install: "false"
           cache: "false"
       # Only job conclusions from the Actions API are trusted. A first run, a manual run, the
@@ -60,7 +67,8 @@ jobs:
           full: ${{ env.QUALITY_CI_FULL }}
       # A full graph selects every node, so it plans from the graph without compiling the CLI
       # and the jobs start at once. `release` checks the CLI's full plan beside them.
-      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         if: env.QUALITY_CI_FULL_GRAPH != 'true' && steps.reuse.outputs.full != 'true'
         with:
           components: clippy, rustfmt
@@ -109,18 +117,25 @@ jobs:
     if: fromJSON(needs.plan.outputs.jobs).site
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+      TURBO_TEAM: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TEAM || '' }}
+      TURBO_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TOKEN || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./actions/setup-pnpm
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         with:
-          node-version: 24
+          node-version: 26
       - name: Restore Turborepo cache
+        if: env.TURBO_TOKEN == '' || env.TURBO_TEAM == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .turbo
+          path: .turbo/cache
           key: turbo-${{ runner.os }}-site-${{ github.sha }}
           restore-keys: |
             turbo-${{ runner.os }}-site-
@@ -149,18 +164,25 @@ jobs:
     if: fromJSON(needs.plan.outputs.jobs).action
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+      TURBO_TEAM: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TEAM || '' }}
+      TURBO_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TOKEN || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./actions/setup-pnpm
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         with:
-          node-version: 24
+          node-version: 26
       - name: Restore Turborepo cache
+        if: env.TURBO_TOKEN == '' || env.TURBO_TEAM == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .turbo
+          path: .turbo/cache
           key: turbo-${{ runner.os }}-action-${{ github.sha }}
           restore-keys: |
             turbo-${{ runner.os }}-action-
@@ -179,15 +201,22 @@ jobs:
     if: fromJSON(needs.plan.outputs.jobs).rust
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+      TURBO_TEAM: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TEAM || '' }}
+      TURBO_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TOKEN || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./actions/setup-pnpm
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         with:
-          node-version: 24
-      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+          node-version: 26
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
           components: clippy, rustfmt
       # This job builds the most, so it alone saves the shared Rust cache.
@@ -201,9 +230,10 @@ jobs:
           key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
       - name: Restore Turborepo cache
+        if: env.TURBO_TOKEN == '' || env.TURBO_TEAM == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .turbo
+          path: .turbo/cache
           key: turbo-${{ runner.os }}-rust-${{ github.sha }}
           restore-keys: |
             turbo-${{ runner.os }}-rust-
@@ -223,12 +253,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: ./actions/setup-pnpm
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         with:
-          node-version: 24
+          node-version: 26
       - name: Run graph nodes
         env:
           QUALITY_CHECK_FAIL_FAST: "true"
@@ -244,14 +276,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./actions/setup-pnpm
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         with:
-          node-version: 24
-      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+          node-version: 26
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
           components: clippy, rustfmt
       - name: Restore Rust build cache
@@ -279,15 +314,25 @@ jobs:
     timeout-minutes: 30
     outputs:
       review-artifact: ${{ steps.findings.outputs.artifact-id }}
+    env:
+      TURBO_CACHE: ${{ github.event_name == 'pull_request' && 'local:rw,remote:r' || 'local:rw,remote:rw' }}
+      TURBO_TEAM: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TEAM || '' }}
+      TURBO_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_TOKEN || '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./actions/setup-pnpm
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         with:
-          node-version: 24
-      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+          node-version: 26
+          quality-cache: "true"
+          quality-cache-key: analyzers
+          quality-cache-save: default-branch
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
           components: clippy, rustfmt
       - name: Install actionlint
@@ -304,9 +349,10 @@ jobs:
           key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-
       - name: Restore Turborepo cache
+        if: env.TURBO_TOKEN == '' || env.TURBO_TEAM == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: .turbo
+          path: .turbo/cache
           key: turbo-${{ runner.os }}-analyzers-${{ github.sha }}
           restore-keys: |
             turbo-${{ runner.os }}-analyzers-
@@ -337,14 +383,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./actions/setup-pnpm
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         with:
-          node-version: 24
-      - uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
+          node-version: 26
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         with:
           components: clippy, rustfmt
       - name: Restore Rust build cache
@@ -413,7 +462,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           sparse-checkout: |

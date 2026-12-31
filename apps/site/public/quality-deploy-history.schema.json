@@ -17,9 +17,112 @@
       "description": "Phases that more than one workflow ran for the same repository and revision.",
       "type": "array",
       "items": { "$ref": "#/$defs/repeat" }
+    },
+    "runs": {
+      "description": "Present only when hosted workflow history was read. Run results per repository, workflow, and target.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/runs" }
+    },
+    "attempts": {
+      "description": "Present only when hosted workflow history was read. Every attempt, oldest run first, timed by the jobs it ran itself.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/attempt" }
     }
   },
   "$defs": {
+    "outcome": {
+      "description": "no-op means the attempt succeeded without publishing.",
+      "enum": ["passed", "no-op", "publish-failed", "verification-failed", "metadata-failed", "failed", "cancelled"]
+    },
+    "runs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "workflow",
+        "target",
+        "runs",
+        "attempts",
+        "first_attempt_passed",
+        "eventually_passed",
+        "retried_runs",
+        "no_op_runs",
+        "outcomes",
+        "median_attempt_ms",
+        "median_time_to_pass_ms"
+      ],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "workflow": { "type": "string", "minLength": 1 },
+        "target": { "type": "string", "minLength": 1 },
+        "runs": { "$ref": "#/$defs/count" },
+        "attempts": { "$ref": "#/$defs/count" },
+        "first_attempt_passed": {
+          "description": "Runs whose first attempt passed, excluding no-ops.",
+          "$ref": "#/$defs/count"
+        },
+        "eventually_passed": {
+          "description": "Runs whose latest attempt passed, excluding no-ops.",
+          "$ref": "#/$defs/count"
+        },
+        "retried_runs": { "$ref": "#/$defs/count" },
+        "no_op_runs": { "$ref": "#/$defs/count" },
+        "outcomes": {
+          "description": "Attempts by outcome.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "passed",
+            "no-op",
+            "publish-failed",
+            "verification-failed",
+            "metadata-failed",
+            "failed",
+            "cancelled"
+          ],
+          "properties": {
+            "passed": { "$ref": "#/$defs/count" },
+            "no-op": { "$ref": "#/$defs/count" },
+            "publish-failed": { "$ref": "#/$defs/count" },
+            "verification-failed": { "$ref": "#/$defs/count" },
+            "metadata-failed": { "$ref": "#/$defs/count" },
+            "failed": { "$ref": "#/$defs/count" },
+            "cancelled": { "$ref": "#/$defs/count" }
+          }
+        },
+        "median_attempt_ms": { "$ref": "#/$defs/milliseconds" },
+        "median_time_to_pass_ms": {
+          "description": "From the first attempt's start to the end of the passing attempt.",
+          "$ref": "#/$defs/milliseconds"
+        }
+      }
+    },
+    "attempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "workflow",
+        "target",
+        "run_id",
+        "attempt",
+        "revision",
+        "outcome",
+        "failed_phase",
+        "duration_ms"
+      ],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "workflow": { "type": "string", "minLength": 1 },
+        "target": { "type": "string", "minLength": 1 },
+        "run_id": { "type": "integer", "minimum": 0 },
+        "attempt": { "type": "integer", "minimum": 1 },
+        "revision": { "type": "string" },
+        "outcome": { "$ref": "#/$defs/outcome" },
+        "failed_phase": { "type": ["string", "null"] },
+        "duration_ms": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
     "count": { "type": "integer", "minimum": 0 },
     "milliseconds": { "type": ["number", "null"], "minimum": 0 },
     "phase": {

@@ -29,11 +29,15 @@ jobs:
       deploy: ${{ steps.plan.outputs.any }}
       targets: ${{ steps.plan.outputs.targets }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # Public repositories can fetch older manifests on demand after checkout drops credentials.
+          filter: ${{ github.event.repository.visibility == 'public' && 'blob:none' || '' }}
           persist-credentials: false
-      - uses: santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f # Quality 5 pin resolver
+      - name: Install Quality
+        uses: santi020k/quality/actions/setup-quality@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
       - name: Compare against the last recorded deployment
         id: plan
         env:

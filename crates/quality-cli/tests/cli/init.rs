@@ -458,7 +458,7 @@ fn automatic_policy_is_small_and_upgrades_preserve_local_settings() {
     assert!(preview.status.success(), "{preview:?}");
     assert_eq!(preview.stdout, b"version: 1\nprofile: recommended\n");
     assert!(!path.exists());
-    let original = "# project choices\nversion: 1\ntools:\n  eslint: {enabled: false}\n";
+    let original = "# project choices\nversion: 1\ntools:\n  eslint: {enabled: false, reason: The test script lints.}\n";
     fs::write(&path, original).unwrap();
     fs::write(
         root.join("package.json"),
@@ -471,8 +471,8 @@ fn automatic_policy_is_small_and_upgrades_preserve_local_settings() {
         String::from_utf8(result.stdout).unwrap()
     };
     let check = ["check", "--dry-run"];
-    assert!(!plan(&check).contains("run test"));
-    assert!(plan(&["doctor", "--format", "json"]).contains("init --upgrade"));
+    assert!(plan(&check).contains("run test"));
+    assert!(!plan(&["doctor", "--format", "json"]).contains("init --upgrade"));
     let preview = plan(&["init", "--upgrade"]);
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     assert_eq!(preview, format!("{original}profile: recommended\n"));
@@ -487,6 +487,50 @@ fn automatic_policy_is_small_and_upgrades_preserve_local_settings() {
     );
     assert!(!plan(&["check", "--quick", "--dry-run"]).contains("run build"));
     assert!(plan(&["ci", "plan"]).contains("check --full"));
+}
+
+#[test]
+fn upgrade_replaces_a_null_profile_instead_of_adding_another() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("quality.yml");
+    let run = |args: &[&str]| quality(root, args);
+    for (original, expected) in [
+        (
+            "version: 1\r\nprofile: null # chosen later\r\n# after\r\n",
+            "version: 1\r\nprofile: minimal # chosen later\r\nprofile_reason: Run only explicitly selected tasks and skip automatic script discovery.\r\n# after\r\n",
+        ),
+        (
+            "# keep\nversion: 1\nprofile:\n",
+            "# keep\nversion: 1\nprofile: minimal\nprofile_reason: Run only explicitly selected tasks and skip automatic script discovery.\n",
+        ),
+    ] {
+        fs::write(&path, original).unwrap();
+        for _ in 0..2 {
+            let result = run(&["init", "--upgrade", "--profile", "minimal", "--write"]);
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        }
+    }
+    let original = "version: 1\nprofile: ~ # default";
+    fs::write(&path, original).unwrap();
+    let preview = run(&["init", "--upgrade"]);
+    assert!(preview.status.success(), "{preview:?}");
+    assert_eq!(
+        preview.stdout,
+        b"version: 1\nprofile: recommended # default"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    let unsupported = "version: 1\nprofile:\n  null\n";
+    fs::write(&path, unsupported).unwrap();
+    let result = run(&["init", "--upgrade", "--write"]);
+    assert!(!result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("by hand"),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), unsupported);
 }
 
 #[cfg(unix)]
@@ -533,9 +577,16 @@ fn profiles_control_task_discovery_and_explicit_opt_outs() {
     )
     .unwrap();
     for profile in ["minimal", "strict", "recommended"] {
+        let reason = if profile == "minimal" {
+            "profile_reason: CI runs the tests.\n"
+        } else {
+            ""
+        };
         fs::write(
             root.join("quality.yml"),
-            format!("version: 1\nprofile: {profile}\ntasks:\n  auto-build: {{enabled: false}}\n"),
+            format!(
+                "version: 1\nprofile: {profile}\n{reason}tasks:\n  auto-build: {{enabled: false, reason: Builds run in CI.}}\n"
+            ),
         )
         .unwrap();
         let out = quality(root, &["check", "--dry-run"]);

@@ -6,10 +6,13 @@
 - The daily check runs `pnpm test:site` after the build for UI changes and audits
   changed dependency files. Use `pnpm quality check --full` to force all three.
 - Run this checkout’s CLI with `pnpm quality <command>`, including for reruns
-  printed as `quality …`. Confirm `pnpm quality --version` before using v5 flags.
+  printed as `quality …`. Confirm `pnpm quality --version` before using v6 flags.
   The global executable can be older. See `apps/site/src/content/docs/ai-agents.md`
   for command selection, report formats and permissions.
   `pnpm run migrate:check` is the read-only migration audit included in `pnpm check:versions`.
+- Use `pnpm quality perf check --quick` twice and `pnpm quality perf compare`
+  to inspect local reuse. Use `pnpm quality impact audit --last 50` to review
+  full runs and `pnpm quality deploy audit` before changing publication jobs.
 - Keep the CLI deterministic. AI features may consume normalized reports, but
   must not become part of the checking path.
 - `tsc` in the GitHub Action is TypeScript 7 (`typescript-7` in `packages/action`). It has no

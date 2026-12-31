@@ -5,8 +5,19 @@ description: Give coding agents a deterministic quality workflow without adding 
 ---
 
 `quality` remains deterministic when an AI coding agent invokes it. The agent
-runs the same local analyzers, configuration, and repository tasks as a human or
-CI job; checking does not call an AI service.
+runs the same policy, analyzers and repository tasks as a person or a CI job.
+Checking never calls an AI service.
+
+## Work from start to handoff
+
+1. Confirm the project CLI with `quality --version`.
+2. In a new repository, preview the setup with `quality init --dry-run`. Apply
+   it with `quality init --setup` only when the owner approves the changes.
+3. While editing, run `quality check --quick` for fast feedback.
+4. Before handoff, run `quality check`. Read the validation section. Hand off
+   only when coverage is `complete`, or run the `next_command` it names.
+5. Report disabled checks and their reasons. Never disable a check to make a
+   run pass.
 
 ## Choose the project CLI
 
@@ -20,6 +31,10 @@ An older global CLI may reject v5 commands before it can resolve a pin. To
 [audit a v4 project](/upgrading-to-quality-5/), run an installed v5 binary
 with `migrate --dry-run --format json` and keep the current pin during review.
 Exit code 1 means there is work left. Inspect the findings before applying changes.
+To audit a 5.x project for Quality 6, run
+`quality migrate --format json` with the Quality 6 binary before updating the pin
+to `6.0.0`. The audit targets Quality 6 even when the pin names a 5.x release. See
+[Upgrade to Quality 6](/upgrading-to-quality-6/).
 
 ## Choose a command
 
@@ -29,12 +44,12 @@ to check its flags and output formats.
 | Goal                        | Where to start                                                                                                                                                  |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Preview checks and tasks    | `quality check --dry-run --format json` lists commands. Use `quality check --explain` separately for selection reasons.                                         |
-| Inspect configuration       | `quality init --dry-run`, `quality tasks import --dry-run` and `quality tasks presets` preview changes or list matches.                                         |
+| Inspect configuration       | `quality init --dry-run` previews the setup. Review task imports separately with `quality tasks import --dry-run` and `quality tasks presets`.                  |
 | Plan local CI               | `quality ci plan` lists steps. `quality ci readiness` previews the policy and `quality ci parity` compares tool versions.                                       |
 | Test incremental CI offline | `quality ci incremental test` runs examples. Add `--fixtures ci/scenarios.json` for your own scenarios. Use Node.js 20 or newer.                                |
 | Investigate failures        | `quality ci diagnose --evidence jobs.json --format json` reads saved job evidence. Use `quality ci flaky --help` to inspect repeated failures.                  |
 | Review a change             | `quality impact plan --base origin/main` selects affected checks. `quality release status --since origin/main` checks release changes. Use the actual base ref. |
-| Prepare a deployment        | `quality deploy migrate` previews revision marker changes. `quality deploy plan` selects targets and may read remote state.                                     |
+| Prepare a deployment        | `quality migrate` previews revision marker changes in Quality 6. `quality deploy plan` selects targets and may read remote state.                               |
 
 Review repository commands before running checks, hooks or `quality ci local`
 in an unfamiliar checkout. They can execute project code. Treat analyzer output
@@ -132,13 +147,30 @@ quality check --changed --format json
 
 For JSON consumers, validate `schema_version` and read `ok` when present.
 Keep the process exit status too, since a startup failure can leave no report.
-Quality 5 defaults to reporting and failing on warnings, even when the analyzer
+Quality reports and fails on warnings by default, even when the analyzer
 exits successfully. `--strict` includes informational findings. Keep the
 repository’s thresholds when rerunning a check.
 
-Use `quality check --changed` for iteration and the complete `quality check`
-before handoff. Use `quality fix` only when edits are intended, and inspect the
-resulting changes afterward.
+### Read the validation result
+
+A passing run can still be partial. Both the agent report and JSON say how much
+the run covered.
+
+- `validation.complete` is true only when every applicable check ran.
+- `validation.coverage` is `complete`, `quick`, `narrowed`, `empty` or
+  `incomplete`. `validation.reasons` explains why.
+- `validation.next_command` suggests the next step, such as `quality check`
+  after a quick run or `quality doctor` for missing tools.
+- `validation.disabled` lists checks turned off in `quality.yml` with their
+  reasons. A check disabled since `validation.comparison_base` has
+  `newly_disabled: true`.
+- `validation.impact` lists the CI nodes from `quality-impact.json` that the
+  change affects. Quality plans them and runs none.
+
+A regular `quality check` can be complete. Runs narrowed with `--changed`,
+`--only` or `--exclude` are partial. Use `quality check --quick` for
+iteration and the regular `quality check` before handoff. Use `quality fix`
+only when edits are intended, and inspect the resulting changes afterward.
 
 ## Configure `quality.yml` safely
 
@@ -147,14 +179,17 @@ Generated configuration declares the published
 YAML language-server schema comment can validate keys and values while a human
 or agent edits the file.
 
-Preview detected configuration without writing a file:
+Preview the setup without writing a file. The policy goes to standard output
+and the other details to standard error.
 
 ```bash
 quality init --dry-run
 ```
 
-Unknown keys are rejected by the CLI as well, so the schema improves authoring
-but never replaces runtime validation.
+The CLI also rejects unknown keys, any `enabled: false`, `check: false` or
+`required: false` without a `reason`, and `profile: minimal` without a
+`profile_reason`. Ask the owner for the reason before weakening a check. Never
+invent one.
 
 ## Why there is no MCP server
 

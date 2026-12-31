@@ -147,6 +147,22 @@ test("impact configuration enforces identifiers, paths, commands and argument co
     { schema_version: 1, nodes: { check: { command: "check", unknown: true } } },
     "unknown node property",
   );
+  for (const output of ["", "dist/", "../escape", "/absolute", "dist//bundle.txt", "dist/*.txt", "dist\\bundle.txt"]) {
+    invalid(
+      "config",
+      { schema_version: 1, nodes: { build: { command: "build", outputs: [output] } } },
+      `output: ${JSON.stringify(output)}`,
+    );
+  }
+  invalid(
+    "config",
+    { schema_version: 1, nodes: { build: { command: "build", outputs: "dist/bundle.txt" } } },
+    "outputs must be an array",
+  );
+  valid("config", {
+    schema_version: 1,
+    nodes: { build: { inputs: ["src/"], command: "build", outputs: ["dist/bundle.txt", "dist/á.js"] } },
+  });
   valid("config", {
     schema_version: 1,
     global_inputs: ["src/", "src/", "á file.ts"],

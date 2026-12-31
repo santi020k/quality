@@ -24,7 +24,7 @@ fn changed_mode_uses_swiftlints_supported_file_environment() {
     fs::write(
         temp.path().join("quality.yml"),
         format!(
-            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n",
+            "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    command: {}\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
             fake.display()
         ),
     )
@@ -66,7 +66,7 @@ fn changed_mode_passes_only_relevant_files_to_eslint() {
     fs::set_permissions(&fake, permissions).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: true\n  prettier:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: true\n  prettier:\n    enabled: false\n    reason: The fixture checks ESLint only.\n",
     )
     .unwrap();
     git(temp.path(), &["add", "."]);
@@ -105,7 +105,7 @@ fn changed_mode_runs_full_analyzer_when_configuration_is_deleted() {
     fs::set_permissions(&fake, permissions).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: true\n  prettier:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: true\n  prettier:\n    enabled: false\n    reason: The fixture checks ESLint only.\n",
     )
     .unwrap();
     git(temp.path(), &["add", "."]);
@@ -189,7 +189,7 @@ fn changed_mode_never_passes_deleted_sources_to_file_scoped_tools() {
     fs::set_permissions(&fake, permissions).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: true\n  prettier:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: true\n  prettier:\n    enabled: false\n    reason: The fixture checks ESLint only.\n",
     )
     .unwrap();
     git(temp.path(), &["add", "."]);
@@ -229,7 +229,7 @@ fn changed_astro_files_run_eslint_and_lockfiles_expand_to_full_scope() {
     fs::set_permissions(&fake, permissions).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: true\n  prettier:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: true\n  prettier:\n    enabled: false\n    reason: The fixture checks ESLint only.\n",
     )
     .unwrap();
     git(temp.path(), &["add", "."]);
@@ -295,7 +295,7 @@ fn nested_android_workspace_uses_its_wrapper_and_rebases_diagnostics() {
     fs::set_permissions(&java, permissions).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  android-lint:\n    enabled: true\n  detekt:\n    enabled: false\n  ktlint:\n    enabled: false\n",
+        "version: 1\noutput: pretty\ntools:\n  android-lint:\n    enabled: true\n  detekt:\n    enabled: false\n    reason: The fixture checks Android Lint only.\n  ktlint:\n    enabled: false\n    reason: The fixture checks Android Lint only.\n",
     )
     .unwrap();
 
@@ -353,7 +353,7 @@ fn repository_tasks_run_in_their_workspace_and_honor_change_filters() {
     fs::set_permissions(&command, permissions).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: false\n  prettier:\n    enabled: false\ntasks:\n  typecheck:\n    name: TypeScript\n    command: ./check.sh\n    working_directory: apps/web\n    args: [--strict]\n    extensions: [ts]\n    config_files: [tsconfig.json]\n",
+        "version: 1\noutput: pretty\ntools:\n  eslint:\n    enabled: false\n    reason: The typecheck task covers this fixture.\n  prettier:\n    enabled: false\n    reason: The typecheck task covers this fixture.\ntasks:\n  typecheck:\n    name: TypeScript\n    command: ./check.sh\n    working_directory: apps/web\n    args: [--strict]\n    extensions: [ts]\n    config_files: [tsconfig.json]\n",
     )
     .unwrap();
     git(temp.path(), &["add", "."]);
@@ -445,7 +445,7 @@ fn changed_paths_starting_with_a_dash_are_passed_as_files() {
     fs::set_permissions(&analyzer, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\ntools:\n  eslint:\n    enabled: true\n    command: ./record\n  detekt:\n    enabled: true\n    command: ./record\ncustom:\n  analyzer:\n    command: ./record\n    extensions: [md]\n    check_args: [--check]\n",
+        "version: 1\ntools:\n  eslint:\n    enabled: true\n    command: ./record\n  detekt:\n    enabled: true\n    command: ./record\ntasks:\n  analyzer:\n    command: ./record\n    extensions: [md]\n    file_mode: append\n    args: [--check]\n",
     )
     .unwrap();
     git(temp.path(), &["add", "."]);

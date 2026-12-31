@@ -45,29 +45,32 @@ The planning job id must be `plan`, and `plan` cannot be a configured job.
 }
 ```
 
-| Field             | Required  | Meaning                                                                                                                                                                                               |
-| ----------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workflow`        | yes       | Workflow file name in `.github/workflows/`. Only runs of this file count.                                                                                                                             |
-| `jobs`            | yes       | Keys are the workflow's job ids (the keys of `needs`).                                                                                                                                                |
-| `jobs.<id>.paths` | see below | Globs the job reads. A change to one runs the job.                                                                                                                                                    |
-| `jobs.<id>.node`  | see below | Impact graph node whose inputs the job reads. Requires `impact`.                                                                                                                                      |
-| `jobs.<id>.nodes` | see below | Several impact graph nodes, for a job that covers more than one. A nonempty list of unique node ids. Cannot be combined with `node`. Requires `impact`.                                               |
-| `jobs.<id>.name`  | no        | Display name, or every matrix display name, as the Actions API reports it. Defaults to the id. All names must have succeeded in one run for that run to count. Each name must belong to one job only. |
-| `jobs.<id>.fresh` | see below | `true` runs the job on every event and never reuses a result.                                                                                                                                         |
-| `jobs.<id>.needs` | no        | Configured job ids this job consumes. See [Needs](#needs).                                                                                                                                            |
-| `jobs.<id>.lanes` | no        | Matrix lanes reused one by one. Replaces `name`. See [Lanes](#lanes).                                                                                                                                 |
-| `jobs.<id>.steps` | no        | Steps reused one by one. See [Steps](#steps).                                                                                                                                                         |
-| `shared`          | no        | Dependency, toolchain and shared-input globs. A change runs every job.                                                                                                                                |
-| `ignore`          | no        | Globs no job reads. A change to only these runs nothing.                                                                                                                                              |
-| `fullLabels`      | no        | Pull request labels that force every job. Default `["ci:full"]`.                                                                                                                                      |
-| `maxRuns`         | no        | Earlier runs inspected for a reusable success. Default `30`, maximum `100`.                                                                                                                           |
-| `maxAgeHours`     | no        | Hours an earlier run stays reusable, counted from when it was created. A whole number from `1` to `168`. Default `4`. See [Slow workflows](#slow-workflows).                                          |
-| `baseFromRunName` | no        | Read the original base commit from the workflow run name. Defaults to `false`.                                                                                                                        |
+| Field              | Required  | Meaning                                                                                                                                                                                               |
+| ------------------ | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow`         | yes       | Workflow file name in `.github/workflows/`. Only runs of this file count.                                                                                                                             |
+| `jobs`             | yes       | Keys are the workflow's job ids (the keys of `needs`).                                                                                                                                                |
+| `jobs.<id>.paths`  | see below | Globs the job reads. A change to one runs the job.                                                                                                                                                    |
+| `jobs.<id>.node`   | see below | Impact graph node whose inputs the job reads. Requires `impact`.                                                                                                                                      |
+| `jobs.<id>.nodes`  | see below | Several impact graph nodes, for a job that covers more than one. A nonempty list of unique node ids. Cannot be combined with `node`. Requires `impact`.                                               |
+| `jobs.<id>.name`   | no        | Display name, or every matrix display name, as the Actions API reports it. Defaults to the id. All names must have succeeded in one run for that run to count. Each name must belong to one job only. |
+| `jobs.<id>.fresh`  | see below | `true` runs the job on every event and never reuses a result.                                                                                                                                         |
+| `jobs.<id>.needs`  | no        | Configured job ids this job consumes. See [Needs](#needs).                                                                                                                                            |
+| `jobs.<id>.lanes`  | no        | Matrix lanes reused one by one. Replaces `name`. See [Lanes](#lanes).                                                                                                                                 |
+| `jobs.<id>.steps`  | no        | Steps reused one by one. See [Steps](#steps).                                                                                                                                                         |
+| `shared`           | no        | Dependency, toolchain and shared-input globs. A change runs every job.                                                                                                                                |
+| `ignore`           | no        | Globs no job reads. A change to only these runs nothing.                                                                                                                                              |
+| `fullLabels`       | no        | Pull request labels that force every job. Default `["ci:full"]`.                                                                                                                                      |
+| `maxRuns`          | no        | Earlier runs inspected for a reusable success. Default `30`, maximum `100`.                                                                                                                           |
+| `maxAgeHours`      | no        | Hours an earlier run stays reusable, counted from when it was created. A whole number from `1` to `168`. Default `4`. See [Slow workflows](#slow-workflows).                                          |
+| `baseFromRunName`  | no        | Read the original base commit from the workflow run name. Defaults to `false`.                                                                                                                        |
+| `baseFromPlanStep` | no        | Read the original base commit from a proof step name, so the run name can stay readable. Defaults to `false`. Cannot be combined with `baseFromRunName`.                                              |
 
 The configuration file and workflow file are shared inputs, including changes to the Action pin.
 
 GitHub can return the latest pull request head and base on earlier runs. To reuse results
-across pushes, set `"baseFromRunName": true` and add this top-level field to the workflow.
+across pushes with Quality 6, use [the planning step](#readable-run-names).
+Quality 6 deprecates `baseFromRunName` but continues to read it. For a Quality 5
+planner, set `"baseFromRunName": true` and add this top-level field to the workflow.
 
 ```yaml
 run-name: CI · PR ${{ github.event.pull_request.number }} · base ${{ github.event.pull_request.base.sha }}
@@ -75,6 +78,47 @@ run-name: CI · PR ${{ github.event.pull_request.number }} · base ${{ github.ev
 
 Keep the final `base` and full commit SHA in the name. Use the event's base SHA directly
 and keep user-supplied text out of the suffix. Runs without a matching base run again.
+
+#### Readable run names
+
+With Quality 6 or later, set `"baseFromPlanStep": true` and remove `baseFromRunName`.
+Give the planning job the display name `Plan`. Its first step records the exact event
+base for later runs. The run list can then show the purpose and pull request number.
+
+```yaml
+run-name: Check code quality · PR ${{ github.event.pull_request.number }}
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - name: Record PR base ${{ github.event.pull_request.base.sha }}
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          echo "Comparing against [${BASE_SHA:0:8}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$BASE_SHA)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select required checks
+        id: plan
+        uses: santi020k/quality/actions/incremental-ci@QUALITY_SHA
+```
+
+Keep the step name exactly as shown and reserve the prefix `Record PR base ` for this step.
+The planner reads the job records with its existing `actions: read` permission. It requires
+one successful `Plan` job on the original head and exactly one successful recording step
+with the full matching base SHA. Missing, duplicate, malformed or conflicting records
+stop reuse from that run and older runs. The title cannot supply a missing base in this mode.
+Changing the workflow and configuration causes a fresh run when you switch.
 
 Every job must say what it reads, or that it never reuses a result. Give it non-empty `paths`, map
 it with `node` (or `nodes`) to impact nodes that have inputs (their own, their consumers' or their
@@ -145,6 +189,11 @@ from the pull request, so never interpolate them into a `run:` command.
 A reason table, with one row per job and one row per lane or step, goes to `$GITHUB_STEP_SUMMARY`
 and standard output. A metrics line and a table of rerun causes follow it.
 
+In that table, a reused result names the commit that passed it by an 8-character ID linked to
+the commit page on `GITHUB_SERVER_URL` (default `https://github.com`). Without a valid `https://`
+server URL the ID is shown without a link. The `selection` reasons keep the 7-character ID, and
+the planner always compares full commit SHAs.
+
 ### Metrics
 
 ```json
@@ -197,8 +246,8 @@ report `0` for all three. The metrics never affect which units run.
 
 `plan` reads only GitHub-provided values: `GITHUB_TOKEN` (or `GH_TOKEN`), `GITHUB_REPOSITORY`,
 `GITHUB_EVENT_NAME`, `GITHUB_EVENT_PATH`, `GITHUB_RUN_ID`, `GITHUB_OUTPUT`,
-`GITHUB_STEP_SUMMARY`, and optionally `GITHUB_API_URL`. The token needs `actions: read` and
-`contents: read`.
+`GITHUB_STEP_SUMMARY`, and optionally `GITHUB_API_URL` and `GITHUB_SERVER_URL` (for summary
+commit links). The token needs `actions: read` and `contents: read`.
 
 To force a full run, pass `--full` to `plan` or set the Action's `full` input to `true`. The Action
 accepts only `true` or `false` for `full`. `plan` no longer reads `INCREMENTAL_CI_FULL`, and fails
@@ -231,10 +280,12 @@ jobs:
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
-      - uses: actions/checkout@v6
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: plan
+      - name: Select required checks
+        id: plan
         uses: santi020k/quality/actions/incremental-ci@QUALITY_SHA
 
   lint:
@@ -261,7 +312,8 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: santi020k/quality/actions/incremental-ci@QUALITY_SHA
+      - name: Verify required checks
+        uses: santi020k/quality/actions/incremental-ci@QUALITY_SHA
         with:
           command: gate
           needs: ${{ toJSON(needs) }}
@@ -299,7 +351,8 @@ Otherwise each job is decided on its own:
 1. Look up earlier runs by workflow, PR number, head repository and branch. Require the same
    base SHA. By default, the head in the PR metadata must also match the run's head. With
    `baseFromRunName`, the run name supplies the base and the run's own `head_sha` identifies
-   the tested commit. Results expire `maxAgeHours` after the run was created (four hours by default).
+   the tested commit. With `baseFromPlanStep`, the run's one proof step supplies the base
+   instead (see [Readable run names](#readable-run-names)). Results expire `maxAgeHours` after the run was created (four hours by default).
 2. Each required display name must appear exactly once for a pass to count. Duplicate names in
    GitHub's results force a fresh run of the affected job. Every matrix lane must have succeeded
    on that run's head. A failed, missing, cancelled or
@@ -324,8 +377,9 @@ included. A cancelled run counts only for the jobs that finished successfully be
 
 ### Trust boundaries
 
-- Only job conclusions from the Actions API are trusted. Caches, artifacts, commit statuses and
-  anything a pull request can write are never consulted.
+- Only job conclusions from the Actions API are trusted, plus, with `baseFromPlanStep`, the name
+  and conclusion of the one proof step. Caches, artifacts, commit statuses and anything a pull
+  request can write are never consulted.
 - The workflow and configuration are shared inputs, so a pull request that edits
   the selection logic runs every job.
 - Toolchain and dependency files must be listed in `shared`. List every file that changes how a job
@@ -347,10 +401,12 @@ plan:
     steps: ${{ steps.plan.outputs.steps }}
     matrix: ${{ steps.plan.outputs.matrix }}
   steps:
-    - uses: actions/checkout@v6
+    - name: Check out the repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - id: plan
+    - name: Select required checks
+      id: plan
       uses: santi020k/quality/actions/incremental-ci@QUALITY_SHA
 ```
 
@@ -454,7 +510,8 @@ check:
   name: Check
   runs-on: ubuntu-latest
   steps:
-    - uses: actions/checkout@v6
+    - name: Check out the repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - run: pnpm install --frozen-lockfile

@@ -6,11 +6,12 @@ description: Install Quality and run the first repository check.
 
 ## Install Quality
 
-These examples target Quality 5. Unpinned installs use the latest published
+These examples target Quality 6. Unpinned installs use the latest published
 release. Check [available releases](https://github.com/santi020k/quality/releases)
 before pinning a version, then run `quality --version` to verify the installation.
-If your project still uses 4.x, follow the [upgrade guide](/upgrading-to-quality-5/)
-before changing its pin.
+To move a 5.x project to 6.0.0, see
+[Upgrade to Quality 6](/upgrading-to-quality-6/). If your project still
+uses 4.x, follow the [upgrade guide](/upgrading-to-quality-5/) first.
 
 Quality is one native binary for Apple Silicon and Intel macOS, ARM64 and
 x86-64 Linux with glibc, and x86-64 Windows. Install it with
@@ -45,12 +46,12 @@ curl -fsSL https://quality.santi020k.com/install.sh | sh
 It installs the latest release. To install a version, pass it to the script:
 
 ```bash
-curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v5.3.0
+curl -fsSL https://quality.santi020k.com/install.sh | sh -s -- v6.0.0
 ```
 
 Set `QUALITY_INSTALL_DIR` to use another directory. To run the installer from
 the release itself, as `.quality-version` mismatch messages do, download it from
-`https://raw.githubusercontent.com/santi020k/quality/v5.3.0/install.sh`.
+`https://raw.githubusercontent.com/santi020k/quality/v6.0.0/install.sh`.
 
 ### Windows x86-64
 
@@ -63,13 +64,13 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 It installs the latest release. To install a version, set it first, like
-`$env:QUALITY_VERSION = "v5.3.0"`. Set `QUALITY_INSTALL_DIR` to use another
+`$env:QUALITY_VERSION = "v6.0.0"`. Set `QUALITY_INSTALL_DIR` to use another
 folder, or `QUALITY_NO_MODIFY_PATH=1` to leave `Path` as it is. Terminals that
 were already open need a restart to see the new `Path`.
 
 To install by hand, download `quality-x86_64-pc-windows-msvc.zip` and its
 matching `.zip.sha256` file from
-[the v5.3.0 release](https://github.com/santi020k/quality/releases/tag/v5.3.0).
+[the v6.0.0 release](https://github.com/santi020k/quality/releases/tag/v6.0.0).
 Open PowerShell in the download folder and run the whole block to verify
 the checksum before extracting the CLI.
 
@@ -95,8 +96,8 @@ Open a new PowerShell window and run `quality --version` to verify the installat
 
 ### With Cargo
 
-The `quality` crate on crates.io builds the same command. `quality-cli` is
-an alias that installs it too, so install only one of them:
+The `quality` crate on crates.io builds the command. The `quality-cli` alias
+is deprecated and still installs it. Install the `quality` crate:
 
 ```bash
 cargo install quality --locked
@@ -133,13 +134,13 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-On a mismatch, Quality 5 looks for the exact version locally. It checks the
+On a mismatch, Quality looks for the exact version locally. It checks the
 project’s npm install, then the per-user cache. It never downloads a missing
 version. See [Pin the project CLI](/local-ci/#pin-the-project-cli) for the
 lookup controls and fallback rules. A nested project selected with `--root`
 needs its own pin.
 
-Quality 5 validates the pin using the same rules as release versions. Remove
+Quality 5 and later validate the pin using the same rules as release versions. Remove
 leading zeros from version numbers and numeric prerelease identifiers. For
 example, change `05.0.0-rc.01` to `5.0.0-rc.1`. The major, minor, and patch
 numbers must each fit in an unsigned 64-bit integer. If the release includes
@@ -153,40 +154,39 @@ Quality can run the tests, builds, type checks and lint scripts that a
 repository already declares. Only use automatic checks in repositories you
 trust, because they run the repository's own scripts and build tools.
 
-Without a `quality.yml`, `quality check` uses the `recommended` profile and
-finds these checks on its own.
+Quality uses the `recommended` profile unless `quality.yml` sets another one.
+It finds these checks on its own, with or without a `quality.yml`.
 
 ```bash
 quality check --dry-run   # preview the discovered commands
 quality check             # run them
 ```
 
-For an existing policy, preview the additional checks before opting in.
-
-```bash
-quality init --upgrade           # preview the change
-quality init --upgrade --write   # add profile: recommended
-```
-
-Use `quality check --quick` for a fast editing loop and `quality check --full`
-for the complete project. See [profiles and automatic
-checks](/configuration/#profiles-and-automatic-checks).
+Set `profile: minimal` with a `profile_reason` to skip script discovery. Turn off one check
+with `enabled: false` and a `reason`. Use `quality check --quick` for a fast
+editing loop and `quality check --full` for the complete project. See [profiles
+and automatic checks](/configuration/#profiles-and-automatic-checks).
 
 ## Initialize a repository
 
-To save the profile for your team, run `quality init`. Use `quality init --expanded`
-to list detected tools explicitly. To also generate analyzer configuration and
-install the recommended dependencies in a new project, preview the changes first.
+Preview the complete setup first. It covers `quality.yml`, the
+`.quality-version` pin, the managed section of `AGENTS.md` and the Git hooks.
 
 ```bash
-quality init --install --dry-run
-quality init --install
+quality init --dry-run                # preview every part
+quality init --setup                  # apply every part
+quality init --setup --skip hooks     # apply all but the hooks
 quality check
 ```
 
-Git hooks and coding agent instructions are optional. Review `quality ci plan`
-and `quality instructions` before running `quality hooks install` or
-`quality instructions --write`.
+Plain `quality init` writes only `quality.yml`. Use `quality init --expanded`
+to list detected tools explicitly. Setup keeps your existing policy by default and updates only
+managed instructions and hooks. To also generate analyzer configuration and install the
+recommended dependencies, preview with `quality init --install --dry-run`
+and then run `quality init --install`.
+
+People and coding agents follow the same policy. Run `quality check` before
+handoff and confirm the report says the validation is complete.
 
 Use `minimal` for essential checks or `strict` for tighter limits and
 warning-free policies. Presets generate ordinary ecosystem configuration
@@ -194,10 +194,7 @@ files; checks remain deterministic and use repository-local tools.
 The generated `.quality-preset.json` lets future releases safely preview and
 apply catalog upgrades with `quality preset update`.
 
-Preview the generated policy without writing a file with `quality init
---dry-run`.
-
-`quality init` creates a minimal `quality.yml`. ESLint, Prettier, SwiftLint,
+`quality init` creates a short `quality.yml`. ESLint, Prettier, SwiftLint,
 and SwiftFormat require evidence that the repository intends to use them, such
 as configuration, a dependency, or a package script; language files alone do
 not enable them.

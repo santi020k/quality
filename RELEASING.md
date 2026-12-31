@@ -128,6 +128,12 @@ versions with different commits or build identities fail rather than choosing
 between them. Missing metadata or API failures block promotion. A code fix
 requires a new version; do not move the existing version tag.
 
+Release validation builds and tests the website alongside the native builds.
+A stable release retains the result for two days. Deployment can reuse it only
+from the same successful main commit and attempt. Newer documentation or a
+missing upload takes the normal build path. A verification failure stops the
+deployment. Both paths inspect metadata and verify the deployed revision.
+
 ### Read the release performance report
 
 Open **Actions → Release performance** after the release-triggered site workflow
@@ -298,6 +304,19 @@ Astro Doctor 2.0.0 pins ESLint 10.12.0, whose `minimatch` 10 is affected by
 [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4). The
 override selects ESLint 10.17.0, which uses a patched version. Remove it once Astro
 Doctor requires ESLint 10.15 or later.
+
+Astro Doctor 2.0.0 requests `glob` 14, which is affected by
+[GHSA-ph72-6qx5-m2gq](https://github.com/advisories/GHSA-ph72-6qx5-m2gq) and has no
+patched release in that major. The override selects 15.0.20. The discovery test in
+`scripts/security-consumers.test.mjs` covers the three APIs Astro Doctor uses,
+`glob`, `globSync` and `escape`. Remove the override once Astro Doctor requests
+`glob` 15.0.5 or later.
+
+Wrangler uses Miniflare for local Workers. Its pinned `ws` 8.23.1 is affected by
+[retained WebSocket buffers](https://github.com/advisories/GHSA-rx28-c24h-x234) and
+[a frame parsing error](https://github.com/advisories/GHSA-w7p6-25gg-jppr). The fix starts
+in 8.23.2, and the override selects 8.23.4 within the same major. Remove it once
+Miniflare requests `ws` 8.23.2 or later.
 
 ### Audits
 

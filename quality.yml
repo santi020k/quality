@@ -5,19 +5,23 @@ profile: strict
 stack:
   required: [quality, pawl, commitprompt, tilde, astro-doctor, og]
 tasks:
-  # Turbo already runs Cargo through the CLI workspace, with the lockfile
-  # enforced and a separate target directory for the integration tests.
-  auto-cargo-test: off
-  auto-cargo-build: off
+  auto-cargo-test:
+    enabled: false
+    reason: Turbo already runs Cargo tests through the CLI workspace, with the lockfile enforced and a separate target directory for the integration tests.
+  auto-cargo-build:
+    enabled: false
+    reason: Turbo already builds the CLI workspace with the lockfile enforced.
   contracts: { extensions: [mjs, json, yml, yaml, toml], run: [pnpm, run, check:versions] }
   astro-doctor:
     uses: astro-doctor
     working_directory: apps/site
+    inputs: [apps/site/]
     extensions: [astro]
     config_files: [package.json, astro.config.mjs, pnpm-lock.yaml]
   action-typecheck:
     name: GitHub Action type-check
     working_directory: packages/action
+    inputs: [packages/action/]
     extensions: [ts]
     config_files: [package.json, tsconfig.json, pnpm-lock.yaml]
     run: [pnpm, run, check]
@@ -34,6 +38,7 @@ release:
         - pattern: '^quality = \{ path = "\.\./quality-cli", version = "={version}" \}$'
           file: crates/quality-cli-alias/Cargo.toml
         - { replace_all: "v{version}", file: README.md }
+        - { pattern: 'QUALITY_DEFAULT_VERSION: "{version}"', file: .github/workflows/reusable-pnpm-ci.yml }
         - { replace_all: "(?:install\\.sh|sh -s --) v{version}", file: install.sh }
         - { pattern: 'QUALITY_VERSION = "v{version}"', file: install.ps1 }
         - { replace_all: "--tag v{version}", file: apps/site/src/content/docs/commands.md }
@@ -42,10 +47,13 @@ release:
         - replace_all: "(?:quality@|version: |example `|--tag )v{version}"
           file: apps/site/src/content/docs/github-actions.md
         - { replace_all: "v{version}", file: apps/site/src/content/docs/migrating-to-faster-gates.md }
+        # The reusable PR title workflow installs its own release when the caller pins none.
+        - { pattern: 'const released = "{version}";', file: .github/workflows/reusable-pr-title.yml }
       paths:
         - [crates/quality-cli, crates/quality-cli-alias, packages/action]
         - [actions, action.yml, install.sh, install.ps1, npm, scripts/npm-packages.mjs]
         - [.github/workflows/reusable-pnpm-ci.yml, .github/workflows/reusable-quality-review.yml]
+        - .github/workflows/reusable-pr-title.yml
         - [.github/workflows/reusable-deploy-plan.yml, .github/workflows/reusable-deploy.yml]
       changelog: CHANGELOG.md
       tag: { name: "v{version}", title: "Quality {version}", major: true }

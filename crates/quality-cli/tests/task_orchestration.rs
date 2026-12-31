@@ -217,7 +217,7 @@ fn an_optional_dependency_that_is_not_installed_does_not_hold_back_dependents() 
     let directory = repository(json!({
         "version": 1,
         "tasks": {
-            "format": {"command": "quality-test-missing-formatter", "required": false},
+            "format": {"command": "quality-test-missing-formatter", "required": false, "reason": "The formatter is optional."},
             "test": counting("test.log", json!({"depends_on": ["format"], "inputs": ["src/"]}))
         }
     }));
@@ -427,6 +427,49 @@ fn tasks_with_inputs_reuse_a_pass_until_an_input_changes() {
     let (_, edited) = report(root, &[]);
     assert!(result(&edited, "lint").get("cached").is_none());
     assert_eq!(runs(root, "lint.log"), 3);
+}
+
+/// Count the Git operations, since wall-clock assertions are unreliable on busy workers.
+#[test]
+fn warm_planning_shares_the_inventory_and_input_hash_batch() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "a": counting("a.log", json!({"inputs": ["src/"]})),
+            "b": counting("b.log", json!({"inputs": ["src/**/*.ts"]})),
+            "c": counting("c.log", json!({"inputs": ["src/"], "depends_on": ["a"]}))
+        }
+    }));
+    let root = directory.path();
+    assert_eq!(report(root, &[]).0, Some(0));
+    let trace = root.join(".git/trace.jsonl");
+    let output = quality_command(root)
+        .env("GIT_TRACE2_EVENT", &trace)
+        .args(["check", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for id in ["a", "b", "c"] {
+        assert_eq!(result(&actual, id)["cached"], true, "{actual}");
+    }
+    let events = fs::read_to_string(trace).unwrap();
+    let starts: Vec<Value> = events
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "start")
+        .collect();
+    for argument in [":(glob)**", "--stdin-paths"] {
+        let count = starts
+            .iter()
+            .filter(|event| {
+                event["argv"]
+                    .as_array()
+                    .is_some_and(|argv| argv.iter().any(|arg| arg == argument))
+            })
+            .count();
+        assert_eq!(count, 1, "expected one shared Git call with {argument}");
+    }
 }
 
 #[test]
@@ -872,7 +915,7 @@ fn tasks_import_previews_then_writes_an_equivalent_ordered_gate() {
 fn adapter_caches_written_by_fixes_stay_out_of_git_status() {
     let directory = repository(json!({
         "version": 1,
-        "tools": {"eslint": {"enabled": true, "required": false, "command": "sh", "cache": true}}
+        "tools": {"eslint": {"enabled": true, "required": false, "reason": "The fixture fakes ESLint.", "command": "sh", "cache": true}}
     }));
     let root = directory.path();
     let output = quality(root, &["fix", "--format", "json"]);
@@ -895,7 +938,7 @@ fn adapter_caches_written_by_fixes_stay_out_of_git_status() {
 fn fixes_do_not_create_an_eslint_cache_by_default() {
     let directory = repository(json!({
         "version": 1,
-        "tools": {"eslint": {"enabled": true, "required": false, "command": "sh"}}
+        "tools": {"eslint": {"enabled": true, "required": false, "reason": "The fixture fakes ESLint.", "command": "sh"}}
     }));
     let root = directory.path();
     let output = quality(root, &["fix", "--format", "json"]);
@@ -953,10 +996,9 @@ fn changed_runs_select_extension_checks_in_linked_working_directories() {
             "command": "grep", "args": ["-q", "good", "index.ts"],
             "working_directory": "current/app", "extensions": ["ts"]
         },
-        "other": {"command": "true", "working_directory": "src", "extensions": ["ts"]}
-    }, "custom": {
+        "other": {"command": "true", "working_directory": "src", "extensions": ["ts"]},
         "local": {
-            "command": "grep", "check_args": ["-q", "good", "index.ts"],
+            "command": "grep", "args": ["-q", "good", "index.ts"],
             "working_directory": "current/app", "extensions": ["ts"], "file_mode": "append"
         }
     }, "tools": {
@@ -1125,14 +1167,14 @@ fn changed_runs_follow_linked_configuration_without_adding_adapter_arguments() {
                 "command": "grep", "args": ["-q", "good", "configs/base.json"],
                 "working_directory": "app", "config_files": ["./configs/base.json"], "inputs": inputs
             },
-            "other": counting("other.log", json!({"config_files": ["other.json"]}))
-        }, "custom": {
+            "other": counting("other.log", json!({"config_files": ["other.json"]})),
             "configured": {
-                "command": "sh", "check_args": ["-c", "test \"$#\" = 0", "configured"],
-                "config_files": ["tsconfig.json"]
+                "command": "sh", "args": ["-c", "test \"$#\" = 0", "configured"],
+                "config_files": ["tsconfig.json"], "file_mode": "append"
             },
             "files": {
-                "command": "sh", "check_args": ["-c", "test \"$#\" = 1 && test \"$1\" = shared/base.json", "files"]
+                "command": "sh", "args": ["-c", "test \"$#\" = 1 && test \"$1\" = shared/base.json", "files"],
+                "file_mode": "append"
             }
         }}));
         let root = directory.path();

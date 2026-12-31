@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://quality.santi020k.com/quality.schema.json
-# santi020k.yml — shared Quality base for santi020k repositories.
-# Quality bundles this snapshot as santi020k@1. Keep version 1 stable.
-# No profile is set, so repositories keep legacy execution.
+# The Way — shared Quality base for santi020k repositories.
+# Quality bundles this snapshot as @santi020k/way@1. Keep version 1 stable.
+# No profile is set, so repositories run it as `recommended` unless they set one.
 version: 1
 output: pretty
 stack:

@@ -246,6 +246,34 @@ pub(super) fn skipped_step(
     }
 }
 
+/// A step served by a pass recorded earlier for the same commit, refs and push.
+pub(super) fn reused_step(
+    number: usize,
+    step: &HookStepConfig,
+    hook_name: &str,
+    age_ms: u128,
+) -> LocalCiStepResult {
+    LocalCiStepResult {
+        number,
+        name: step_name(step),
+        status: LocalCiStatus::Passed,
+        duration_ms: 0,
+        command: command_display(step, &[]),
+        working_directory: relative_working_directory(step),
+        exit_code: None,
+        output: format!(
+            "Reused the pass recorded {}s ago for this clean commit, its refs and push input. Set a new {} to run every step again, or run only this one with `{}`.\n",
+            age_ms / 1000,
+            crate::cache::SALT_VARIABLE,
+            rerun_command(hook_name, number, step.pass_hook_args)
+        ),
+        output_truncated: false,
+        diagnostics: Vec::new(),
+        failure: None,
+        rerun: None,
+    }
+}
+
 fn rerun_command(hook_name: &str, number: usize, requires_hook_args: bool) -> String {
     let suffix = if requires_hook_args {
         " -- <git-hook-args>"

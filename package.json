@@ -1,6 +1,6 @@
 {
   "name": "@quality/monorepo",
-  "version": "5.3.0",
+  "version": "6.0.0",
   "private": true,
   "description": "One deterministic code-quality workflow for multi-platform repositories.",
   "homepage": "https://github.com/santi020k/quality#readme",
@@ -21,10 +21,10 @@
     "check": "node scripts/run-check.mjs",
     "check:action-dist": "pnpm --filter @quality/action run build && git diff --exit-code -- packages/action/dist && test -z \"$(git ls-files --others --exclude-standard packages/action/dist)\"",
     "check:analyzers": "node scripts/run-check.mjs --exclude auto-test,auto-build,contracts,auto-browser,auto-audit,auto-cargo-audit",
-    "check:packages": "turbo run check",
     "check:rust-security": "sh scripts/audit-rust.sh",
     "check:security": "pnpm audit --audit-level low",
-    "check:versions": "node --test scripts/*.test.mjs && pnpm release sync --check && pnpm run migrate:check",
+    "check:turbo-cache": "node scripts/turbo-cache-policy.mjs",
+    "check:versions": "pnpm run check:turbo-cache && node --test scripts/*.test.mjs && pnpm release sync --check && pnpm run migrate:check",
     "ci": "cargo run --locked --quiet --package quality -- impact run",
     "ci:plan": "cargo run --locked --quiet --package quality -- impact plan",
     "commit": "commitprompt",
@@ -43,8 +43,8 @@
     "stack:update": "node scripts/stack-update.mjs --write",
     "test": "turbo run test && pnpm playground:verify",
     "test:site": "pnpm --filter @quality/site test:browser",
-    "validate": "pnpm run check:analyzers && pnpm run test && pnpm run build && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist",
-    "validate:release": "pnpm run check:analyzers && pnpm run test && turbo run build --filter='!@quality/cli' && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist"
+    "validate": "pnpm run check:analyzers && pnpm run test && turbo run build --filter='!@quality/action' && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist",
+    "validate:release": "pnpm run check:analyzers && pnpm run test && turbo run build --filter='!@quality/action' --filter='!@quality/cli' && pnpm run check:security && pnpm run check:versions && pnpm run check:action-dist"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
@@ -54,7 +54,7 @@
     "@santi020k/pawl-policy": "1.2.0",
     "@santi020k/tilde": "1.1.0",
     "ajv": "8.21.0",
-    "turbo": "2.11.17",
+    "turbo": "2.11.18",
     "wrangler": "4.177.0",
     "yaml": "2.9.1"
   },

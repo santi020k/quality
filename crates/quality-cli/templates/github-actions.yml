@@ -1,4 +1,5 @@
 name: Quality
+run-name: Check code quality · ${{ github.event.pull_request.number && format('PR {0}', github.event.pull_request.number) || github.ref_name }}
 
 on:
   pull_request:
@@ -19,7 +20,8 @@ jobs:
     name: Code quality
     runs-on: __QUALITY_RUNNER__
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -27,8 +29,7 @@ jobs:
 __QUALITY_PROJECT_SETUP__
 
       - name: Install quality
-        run: |
-          __QUALITY_INSTALL_COMMAND__
+        __QUALITY_INSTALL_COMMAND__
 
       - name: Verify toolchain
         run: quality doctor
@@ -38,9 +39,9 @@ __QUALITY_PROJECT_SETUP__
           BASE_REF: ${{ github.base_ref }}
         run: |
           if [[ -n "$BASE_REF" ]]; then
-            quality check --changed "origin/$BASE_REF" --format github --sarif quality.sarif --fail-fast
+            quality check --changed "origin/$BASE_REF" --format github --sarif quality.sarif --fail-fast --require-checks
           else
-            quality check --format github --sarif quality.sarif --fail-fast
+            quality check --format github --sarif quality.sarif --fail-fast --full --require-checks
           fi
 
       - name: Upload code-scanning results

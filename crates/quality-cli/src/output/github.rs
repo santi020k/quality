@@ -123,6 +123,21 @@ pub(super) fn write_github_summary(
     if let Some(scope) = &report.scope {
         write_selection_summary(&mut file, scope)?;
     }
+    if let Some(validation) = &report.validation {
+        for disabled in validation
+            .disabled
+            .iter()
+            .filter(|item| item.newly_disabled == Some(true))
+        {
+            let reason = disabled
+                .reason
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace('`', "'");
+            writeln!(file, "**Newly disabled** `{}` — `{reason}`\n", disabled.id)?;
+        }
+    }
     writeln!(file, "| Adapter | Result | Findings | Duration |")?;
     writeln!(file, "| --- | --- | ---: | ---: |")?;
     // Slowest first: the top rows are where the run spends its time.
@@ -212,13 +227,19 @@ pub(super) fn print_github_doctor(report: &DoctorReport) {
             );
         }
     }
+    for finding in &report.deployment_findings {
+        println!(
+            "::error title=Deployment policy::{}",
+            escape_github_data(finding)
+        );
+    }
     if let Some(notice) = report.hooks_notice() {
         println!(
             "::warning title=quality doctor::{}",
             escape_github_data(&notice)
         );
     }
-    if missing == 0 {
+    if missing == 0 && report.deployment_findings.is_empty() {
         println!("::notice title=quality doctor::All required tools are available");
     }
 }

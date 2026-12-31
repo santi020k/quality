@@ -9,8 +9,13 @@
   "properties": {
     "schema_version": { "const": 2 },
     "ok": {
-      "description": "False when an enabled, required tool is unavailable; the command then exits with status 1.",
+      "description": "False when an enabled, required tool is unavailable or the deployment policy reports a finding. The command then exits with status 1.",
       "type": "boolean"
+    },
+    "deployment_findings": {
+      "description": "Deployment policy findings that block the report. Omitted when there are none.",
+      "type": "array",
+      "items": { "type": "string" }
     },
     "root": { "type": "string" },
     "config": { "type": "string" },

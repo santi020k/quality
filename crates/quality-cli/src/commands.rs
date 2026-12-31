@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 
 use crate::cli::{
     self, AdapterSelection, BaselineCommand, CheckArgs, CiCommand, Command, FixArgs, FormatArgs,
-    GateProfile, HooksCommand, PresetCommand, TasksCommand,
+    HooksCommand, PresetCommand, TasksCommand,
 };
 use crate::config::{self, Config};
 use crate::project::Project;
@@ -20,9 +20,16 @@ use crate::{
 
 /// Runs a command that works on a repository. Returns whether it passed.
 pub fn run(root: &Path, command: Command) -> Result<bool> {
-    // The stack check and the migration audit report an old or invalid pin, so they must also
-    // run where another version is pinned.
-    if !matches!(command, Command::Stack { .. } | Command::Migrate { .. }) {
+    // Migration guidance and deployment audits must work before the project updates its pin.
+    // Never delegate a removed deploy migration to a pinned CLI that might write the file.
+    if !matches!(
+        command,
+        Command::Stack { .. }
+            | Command::Migrate { .. }
+            | Command::Deploy {
+                command: cli::DeployCommand::Audit { .. } | cli::DeployCommand::Migrate { .. }
+            }
+    ) {
         // A hook must not block the merge or the commit that moves the pin forward.
         let leniency = if matches!(
             command,
@@ -38,19 +45,27 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
     }
     let config = || Config::load_or_default(root);
     let project = || Project::discover(root);
+    deploy::audit::preflight(root, &command)?;
     match command {
         Command::Stack { command } => stack::run(root, command),
         Command::Migrate { format, write, .. } => crate::migrate::run(root, format, write),
         Command::Repositories { command } => repositories::run(root, command),
         Command::Impact { command } => impact::run(root, command),
+        Command::Perf {
+            command: cli::PerfCommand::Check(args),
+        } => perf_check(root, &args),
+        Command::Perf { command } => crate::perf::run(root, command),
+        Command::Snapshot { format } => passed(cache::snapshot(root, format)),
         Command::Cache { command } => passed(cache::run(root, &config()?.cache, command)),
         Command::Commit { command } => commit::run(root, config()?.commit.as_ref(), command),
         Command::Release { command } => release::run(root, config()?.release.as_ref(), command),
-        // The legacy file may violate the new revision policy. The migrator
-        // reads it directly and verifies the proposed rewrite before saving.
+        // Kept only to answer old scripts with guidance; `quality migrate` converts markers.
         Command::Deploy {
             command: cli::DeployCommand::Migrate { write },
-        } => deploy::migrate::run(root, write),
+        } => anyhow::bail!(
+            "`quality deploy migrate{}` was removed in Quality 6. Run `quality migrate` to preview all conversions before using `quality migrate --write`.",
+            if write { " --write" } else { "" }
+        ),
         Command::Deploy { command } => deploy::run(root, &config()?, command),
         Command::Init {
             force,
@@ -59,6 +74,8 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             profile,
             upgrade,
             write,
+            setup,
+            skip,
             expanded,
             install,
         } => {
@@ -77,7 +94,21 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
                     true,
                 ));
             }
-            passed(init(root, force, dry_run, gate, profile, expanded))
+            anyhow::ensure!(
+                skip.is_empty() || setup || dry_run,
+                "--skip selects setup parts; add --setup to apply or --dry-run to preview"
+            );
+            let options = crate::onboarding::Options {
+                gate,
+                profile,
+                expanded,
+                force,
+                skip,
+            };
+            if setup && !dry_run {
+                return passed(crate::onboarding::apply(root, &options));
+            }
+            passed(init(root, dry_run, &options))
         }
         Command::Preset { command } => preset(project, command),
         Command::Config { command } => crate::config_cli::run(root, command),
@@ -85,7 +116,8 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
             let project = project()?;
             let mut config = workflow::resolve(&project, false)?;
             config.hooks = workflow::hooks(root)?.hooks;
-            let report = runner::doctor(&project, &config);
+            let mut report = runner::doctor(&project, &config);
+            report.deployment_findings = deploy::audit::inspect(root, &config)?;
             let format = format.unwrap_or(if term::terminal().agent.is_some() {
                 cli::DoctorFormat::Agent
             } else {
@@ -114,7 +146,12 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
                 } => hooks::json_status(root, &config),
                 HooksCommand::Status { .. } => passed(hooks::status(root, &config)),
                 HooksCommand::Uninstall => passed(hooks::uninstall(root, &config)),
-                HooksCommand::Run { event, args } => run_hook(root, &config, &event, &args),
+                HooksCommand::Run { event, args } => {
+                    if event == "pre-push" {
+                        deploy::audit::require_clean(root, &config)?;
+                    }
+                    run_hook(root, &config, &event, &args)
+                }
             }
         }
         Command::Instructions { write: true, .. } => passed(write_instructions(root)),
@@ -125,47 +162,8 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
 }
 
 fn write_instructions(root: &Path) -> Result<()> {
-    const START: &str = "<!-- quality-instructions:start -->";
-    const END: &str = "<!-- quality-instructions:end -->";
-    let path = root.join("AGENTS.md");
-    anyhow::ensure!(!path.is_symlink(), "refusing to replace linked AGENTS.md");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(err.into()),
-    };
-    for name in [
-        "quality-instructions",
-        "santi020k-quality-policy",
-        "commitprompt",
-    ] {
-        let start = format!("<!-- {name}:start -->");
-        let end = format!("<!-- {name}:end -->");
-        let counts = (text.matches(&start).count(), text.matches(&end).count());
-        anyhow::ensure!(
-            counts == (0, 0) || (counts == (1, 1) && text.find(&start) < text.find(&end)),
-            "orphaned, reversed or duplicate {name} markers in AGENTS.md"
-        );
-    }
-    let guide = include_str!("../templates/agent-instructions.md").trim_end();
-    let section = format!("{START}\n{guide}\n{END}");
-    let next = if let (Some(a), Some(b)) = (text.find(START), text.find(END)) {
-        anyhow::ensure!(
-            !text[a + START.len()..b].contains("<!--"),
-            "nested markers in AGENTS.md"
-        );
-        format!("{}{section}{}", &text[..a], &text[b + END.len()..])
-    } else if text.is_empty() {
-        format!("{section}\n")
-    } else {
-        anyhow::ensure!(
-            !text.contains("## Code quality"),
-            "AGENTS.md already has unmanaged quality guidance. Review `quality instructions` and add managed markers around the matching section."
-        );
-        format!("{}\n\n{section}\n", text.trim_end())
-    };
-    if next != text {
-        crate::atomic::write(&path, next.as_bytes())?;
+    if let Some(next) = crate::onboarding::instructions(root)? {
+        crate::atomic::write(&root.join("AGENTS.md"), next.as_bytes())?;
     }
     println!("Quality instructions are current in AGENTS.md");
     Ok(())
@@ -176,21 +174,21 @@ fn passed(result: Result<()>) -> Result<bool> {
     result.map(|()| true)
 }
 
-fn init(
-    root: &Path,
-    force: bool,
-    dry_run: bool,
-    gate: GateProfile,
-    profile: cli::PresetProfile,
-    expanded: bool,
-) -> Result<()> {
+fn init(root: &Path, dry_run: bool, options: &crate::onboarding::Options) -> Result<()> {
+    let crate::onboarding::Options {
+        gate,
+        profile,
+        expanded,
+        force,
+        ..
+    } = *options;
     let project = Project::discover(root)?;
     let path = root.join("quality.yml");
     let text = config::starter(&project, gate, profile, expanded)?;
     if dry_run {
         workflow::preview(&project, Config::from_text(&text, &path)?)?;
         print!("{text}");
-        return Ok(());
+        return crate::onboarding::preview(root, options);
     }
     anyhow::ensure!(
         force || !path.exists(),
@@ -223,7 +221,7 @@ fn init(
         "Run `quality check`. Preview additional analyzers with `quality preset apply {profile} --dry-run`."
     );
     println!(
-        "Optional: `quality hooks install` for Git and `quality instructions --write` for coding agents."
+        "Optional: `quality init --dry-run` previews the pin, agent instructions and Git hooks; `quality init --setup` applies them."
     );
     Ok(())
 }
@@ -254,7 +252,6 @@ fn preset(project: impl Fn() -> Result<Project>, command: PresetCommand) -> Resu
 }
 
 fn select_conditional(
-    root: &Path,
     config: &mut Config,
     added: &[String],
     selection: &mut AdapterSelection,
@@ -279,17 +276,8 @@ fn select_conditional(
         return;
     }
     // Unknown history must never silently drop a check.
-    let inferred;
-    let scope = if let Some(changes) = changes {
-        changes
-    } else {
-        let Some(set) = workflow::conditional_base(root)
-            .and_then(|base| discover_changes(root, Some(&base)).ok().flatten())
-        else {
-            return;
-        };
-        inferred = set;
-        &inferred
+    let Some(scope) = changes else {
+        return;
     };
     for id in ids {
         if let Some(task) = config.tasks.get_mut(id) {
@@ -326,9 +314,59 @@ fn prerequisites<'a>(config: &Config, roots: impl IntoIterator<Item = &'a str>) 
     found
 }
 
-fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
+fn check(root: &Path, args: CheckArgs) -> Result<bool> {
+    let Some((report, args, format)) = run_check(root, args, None)? else {
+        return Ok(true);
+    };
+    present_run(
+        root,
+        &report,
+        runner::Operation::Check,
+        format,
+        args.report,
+        args.report_level,
+        args.fail_level,
+    )?;
+    Ok(!report.failed_at(args.fail_level))
+}
+
+/// Profiles the same check `quality check` runs, with the same strictness and failures.
+fn perf_check(root: &Path, args: &cli::PerfCheckArgs) -> Result<bool> {
+    let session = crate::perf::Session::begin();
+    let live = match args.format {
+        cli::CiOutputFormat::Pretty => cli::OutputFormat::Pretty,
+        cli::CiOutputFormat::Json => cli::OutputFormat::Json,
+    };
+    let (report, check, _) =
+        run_check(root, args.check_args(), Some(live))?.context("a profiled check always runs")?;
+    crate::perf::finish_check(
+        root,
+        session,
+        &report,
+        !report.failed_at(check.fail_level),
+        crate::perf::CheckOptions {
+            quick: check.quick,
+            strict: check.strict,
+            budget: args.budget,
+            retain: !args.no_history,
+            threshold_percent: args.threshold,
+        },
+        args.format,
+    )
+}
+
+/// Resolves and runs a check. `None` means a plan was printed instead. `format` overrides
+/// the configured report format, which decides whether live progress is drawn.
+fn run_check(
+    root: &Path,
+    mut args: CheckArgs,
+    format: Option<cli::OutputFormat>,
+) -> Result<Option<(runner::RunReport, CheckArgs, cli::OutputFormat)>> {
+    let timer = std::time::Instant::now();
     let project = Project::discover(root)?;
     let (mut config, added) = workflow::resolve_with_ids(&project, args.quick)?;
+    crate::perf::phase("discover", timer.elapsed());
+    let timer = std::time::Instant::now();
     if config.profile == Some(cli::PresetProfile::Strict) {
         args.strict = true;
         args.require_checks |= !args.quick;
@@ -337,7 +375,20 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
         args.report_level = cli::Severity::Info;
         args.fail_level = cli::Severity::Info;
     }
-    let mut adapters = prepare_selection(&config, args.adapters)?;
+    let findings = deploy::audit::inspect(root, &config)?;
+    if args.dry_run || args.explain {
+        // A plan has no diagnostic records. Keep its existing error contract.
+        deploy::audit::enforce(&findings)?;
+    } else if !findings.is_empty() {
+        let mut report = runner::RunReport::deployment_failure(
+            findings,
+            execution_settings(args.execution, args.require_checks),
+        );
+        report.annotate_validation(&args, &config, root, None);
+        let format = format.unwrap_or_else(|| resolve_format(args.format, &config));
+        return Ok(Some((report, args, format)));
+    }
+    let mut adapters = prepare_selection(&config, std::mem::take(&mut args.adapters))?;
     let changes = if args.quick
         && args.changed.is_none()
         && env::var_os(hooks::HOOK_VARIABLE).is_some_and(|event| event == "pre-commit")
@@ -350,14 +401,36 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
             .and_then(|base| discover_changes(root, Some(base)).ok().flatten())
             .filter(|changes| !changes.files.is_empty())
     };
-    select_conditional(
-        root,
-        &mut config,
-        &added,
-        &mut adapters,
-        args.full,
-        changes.as_ref(),
-    );
+    // Use one comparison for the local impact forecast and conditional tasks.
+    // Explicit --full, CI and unavailable history all select the whole graph.
+    let forecast = !args.quick
+        && adapters.only.is_empty()
+        && config.profile != Some(cli::PresetProfile::Minimal)
+        && root.join("quality-impact.json").try_exists()?;
+    let inferred = if changes.is_none()
+        && !args.full
+        && (forecast
+            || added.iter().any(|task| {
+                crate::automatic::CONDITIONAL
+                    .iter()
+                    .any(|(id, _)| id == task)
+            })) {
+        workflow::conditional_base(root)
+            .and_then(|base| discover_changes(root, Some(&base)).ok().flatten())
+    } else {
+        None
+    };
+    let scope = changes.as_ref().or(inferred.as_ref());
+    let impact = forecast
+        .then(|| impact::check_impact(root, scope))
+        .transpose()?;
+    if args.explain
+        && let Some(impact) = &impact
+    {
+        println!("CI impact (plan only): {}", impact.selected.join(", "));
+    }
+    select_conditional(&mut config, &added, &mut adapters, args.full, scope);
+    crate::perf::phase("select", timer.elapsed());
     if args.github_output || matches!(args.format, Some(cli::OutputFormat::Json)) && args.dry_run {
         runner::write_check_plan(
             &project,
@@ -368,7 +441,7 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
             !args.no_cache,
             args.github_output,
         )?;
-        return Ok(true);
+        return Ok(None);
     }
     if args.dry_run && !matches!(args.format, None | Some(cli::OutputFormat::Pretty)) {
         anyhow::bail!("`--dry-run` prints text, or JSON with `--format json`");
@@ -383,12 +456,15 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
             args.explain,
             !args.no_cache,
         )?;
-        return Ok(true);
+        return Ok(None);
     }
-    let format = resolve_format(args.format, &config);
+    let format = format.unwrap_or_else(|| resolve_format(args.format, &config));
+    args.no_cache |= !config.cache.enabled;
+    let timer = std::time::Instant::now();
     let baseline_path = config.baseline_path(root);
     let settled = baseline::settlement(&baseline_path)?;
     let has_baseline = baseline_path.exists();
+    crate::perf::phase("baseline", timer.elapsed());
     for note in crate::environment::worktrees(root) {
         eprintln!("quality: {note}");
     }
@@ -413,20 +489,14 @@ fn check(root: &Path, mut args: CheckArgs) -> Result<bool> {
     );
     drop(live);
     let mut report = report?;
+    let timer = std::time::Instant::now();
     baseline::apply(&mut report, &baseline_path)?;
+    crate::perf::phase("baseline", timer.elapsed());
     if args.strict {
         report.enforce_strict();
     }
-    present_run(
-        root,
-        &report,
-        runner::Operation::Check,
-        format,
-        args.report,
-        args.report_level,
-        args.fail_level,
-    )?;
-    Ok(!report.failed_at(args.fail_level))
+    report.annotate_validation(&args, &config, root, impact);
+    Ok(Some((report, args, format)))
 }
 
 fn format(root: &Path, args: FormatArgs) -> Result<bool> {
@@ -547,8 +617,15 @@ fn ci(root: &Path, command: CiCommand) -> Result<bool> {
         CiCommand::History {
             hook,
             limit,
+            budget_seconds,
             format,
-        } => local_ci::print_history(root, hook.as_deref(), limit.get(), format)?,
+        } => local_ci::print_history(
+            root,
+            hook.as_deref(),
+            limit.get(),
+            budget_seconds.map(std::num::NonZeroU64::get),
+            format,
+        )?,
         CiCommand::Show { run, hook, format } => {
             local_ci::print_history_run(root, hook.as_deref(), &run, format)?;
         }
@@ -960,7 +1037,6 @@ mod tests {
             exclude: Vec::new(),
         };
         select_conditional(
-            Path::new("."),
             &mut config,
             &["auto-browser".to_owned()],
             &mut selection,

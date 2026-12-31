@@ -56,6 +56,7 @@
       "required": ["code", "severity", "message"],
       "properties": {
         "code": {
+          "description": "optional-job-failed is a warning for a failed job that the policy marks required: false or does not list. A required job that such a failure blocks is a job-blocked error. Missing and skipped optional jobs have no finding. An unfinished optional job gets a job-incomplete note.",
           "type": "string",
           "enum": [
             "evidence-missing",
@@ -80,7 +81,11 @@
             "environment-mismatch"
           ]
         },
-        "severity": { "type": "string", "enum": ["error", "warning", "note"] },
+        "severity": {
+          "description": "Only error findings make ok false.",
+          "type": "string",
+          "enum": ["error", "warning", "note"]
+        },
         "subject": { "type": "string" },
         "message": { "type": "string" },
         "reproduce": { "$ref": "#/$defs/argv" },
@@ -128,10 +133,20 @@
         "failing_step": { "type": "string" },
         "reason": { "type": "string" },
         "url": { "type": "string" },
-        "required": { "type": "boolean" },
+        "required": {
+          "description": "True for a policy job that gates readiness. False for a job with required: false in the policy and for a job that the policy does not list.",
+          "type": "boolean"
+        },
         "hosted_only": { "type": "boolean" },
-        "blocked_by": { "type": "array", "items": { "type": "string" } },
-        "reproduce": { "$ref": "#/$defs/argv" },
+        "blocked_by": {
+          "description": "The failed root causes, required or not, that this job depends on.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "reproduce": {
+          "description": "The policy's local rerun command, for required and optional jobs alike.",
+          "$ref": "#/$defs/argv"
+        },
         "rerun_in_ci": { "$ref": "#/$defs/argv" }
       }
     }

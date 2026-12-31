@@ -524,23 +524,17 @@ pub(crate) fn report(root: &Path) -> Result<PresetReport> {
     Ok(report_config(&Config::load_or_default(root)?))
 }
 
-/// One line for each suggestion, for `quality doctor`, after the upgrade step for a
-/// Quality 4 `custom` section.
+/// One line for each suggestion, for `quality doctor`. A `custom` section or a removed Way alias
+/// never gets here: loading refuses it with guidance to run `quality migrate`.
 pub(crate) fn doctor_hints(config: &Config) -> Vec<String> {
-    let legacy = (!config.migrated_custom.is_empty()).then(|| {
-        format!(
-            "`custom` is deprecated and will be removed in Quality 6. Run `quality migrate --write` to move {} entries from `custom` into `tasks` with `file_mode`.",
-            config.migrated_custom.len()
-        )
-    });
-    legacy
-        .into_iter()
-        .chain(suggestions(config).iter().map(|suggestion| {
+    suggestions(config)
+        .iter()
+        .map(|suggestion| {
             format!(
                 "Review {} for `uses: {}` with `quality tasks presets`.",
                 suggestion.location, suggestion.preset
             )
-        }))
+        })
         .collect()
 }
 
@@ -832,7 +826,7 @@ mod tests {
     #[test]
     fn task_presets_fill_only_missing_fields() {
         let config = load(
-            "version: 1\ntasks:\n  pawl:\n    uses: pawl\n  site-doctor:\n    uses: astro-doctor\n    name: Site doctor\n    working_directory: apps/site\n    required: false\n  og:\n    uses: og-audit\n    args: [--silent, exec, santi-og, audit, --json, --strict]\n",
+            "version: 1\ntasks:\n  pawl:\n    uses: pawl\n  site-doctor:\n    uses: astro-doctor\n    name: Site doctor\n    working_directory: apps/site\n    required: false\n    reason: The doctor is advisory.\n  og:\n    uses: og-audit\n    args: [--silent, exec, santi-og, audit, --json, --strict]\n",
         )
         .unwrap();
         let pawl = &config.tasks["pawl"];
@@ -996,6 +990,22 @@ mod tests {
         assert_eq!(report.suggestions[0].overrides, ["name"]);
         assert_eq!(report.suggestions[1].overrides, ["name"]);
         assert_eq!(doctor_hints(&config).len(), 2);
+    }
+
+    #[test]
+    fn doctor_has_no_alias_hint_because_loading_refuses_removed_aliases() {
+        let path = Path::new("quality.yml");
+        let error = Config::from_text("version: 1\nextends: santi020k@1\n", path).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("quality migrate --write"),
+            "{error:#}"
+        );
+        let config = Config::from_text("version: 1\nextends: '@santi020k/way@1'\n", path).unwrap();
+        let hints = doctor_hints(&config);
+        assert!(
+            !hints.iter().any(|hint| hint.contains("extends")),
+            "{hints:?}"
+        );
     }
 
     #[test]

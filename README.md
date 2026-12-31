@@ -19,10 +19,12 @@
 `quality` is one fast, predictable code-quality workflow for repositories that
 contain Rust, Swift, Android/Kotlin, Python, JavaScript, and Astro projects. It does not replace the
 ecosystem's best analyzers. It detects, runs, and explains them through one CLI.
-In a trusted project without `quality.yml`, run `quality check` to discover
-type checks, tests and builds. Preview the commands with `quality check --dry-run`.
-For an existing policy, run `quality init --upgrade` to review additions and
-`quality init --upgrade --write` to enable them. [Pawl](https://pawl.santi020k.com) is the linting and
+In a trusted project, `quality check` discovers type checks, tests and builds
+unless `quality.yml` sets `profile: minimal`. Preview the commands with
+`quality check --dry-run`. Preview the full setup with `quality init --dry-run`
+and apply it with `quality init --setup`. People and coding agents run the same
+policy, and `quality check` before handoff reports whether the validation was
+complete. [Pawl](https://pawl.santi020k.com) is the linting and
 formatting companion that the JavaScript presets set up, and it replaces the earlier
 ESLint Config packages ([migrate](https://pawl.santi020k.com/guide/migrate/)). Quality
 also works with your existing tools.
@@ -35,11 +37,28 @@ also works with your existing tools.
 [Issues](https://github.com/santi020k/quality/issues) ·
 [Contributing](CONTRIBUTING.md)
 
-> This branch documents Quality 5. Before using a versioned example, check
+> This branch documents Quality 6. Before using a versioned example, check
 > [published releases](https://github.com/santi020k/quality/releases) for the
 > matching tag. For an earlier version, open the README at that release’s tag.
 
 [GitHub Action](#github-action) · [The developer experience](#the-developer-experience) · [Supported adapters](#supported-adapters) · [Language-aware presets](#language-aware-presets) · [Try features in the playground](#try-features-in-the-playground)
+
+## Upgrading from Quality 5
+
+Run `quality migrate` with the Quality 6 binary before updating your pin.
+A `quality.yml` without `profile` now runs as `recommended`, so the audit lists
+the automatic checks it gains without running them. Review those commands and
+upgrade only repositories you trust. Add `profile: minimal` with a
+`profile_reason` to opt out. Every `enabled: false` and `required: false` on a
+task or tool, and every `check: false` on a tool, now needs a `reason`, and the
+audit flags each one that lacks it. Use `quality migrate --write` to convert `custom` adapters, old Way aliases
+and supported deployment markers together. It never writes a reason. Review
+`git diff -- quality.yml`, then run `quality deploy audit` to identify repeated
+checks in deployment jobs.
+
+Follow the [Quality 6 upgrade guide](apps/site/src/content/docs/upgrading-to-quality-6.md)
+to update pins, workflows and managed hooks. [Run checks once](docs/quality-6.md)
+explains when CI takes over and how deployments reuse verified output.
 
 ## Upgrading from Quality 4
 
@@ -57,7 +76,7 @@ to update your configuration, report flags, workflow pins and Git hooks.
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v5.3.0
+- uses: santi020k/quality@v6.0.0
   with:
     changed-only: true
     fail-fast: true
@@ -65,7 +84,8 @@ to update your configuration, report flags, workflow pins and Git hooks.
 
 The Action installs the exact release in `.quality-version` from its
 `working-directory`, or its own release when that file is absent. Set `version`
-to an exact release, such as `5.0.0`, or `version-file` to read another file.
+to an exact release, such as `6.0.0`, or `version-file` to read another file.
+The Quality 6 Action requires CLI 5.0.0 or later.
 It verifies the downloaded release checksum, adds pull-request annotations, writes a job summary, and produces SARIF for GitHub code scanning.
 Warnings and errors are shown and fail the job by default.
 
@@ -91,7 +111,7 @@ problems. See [Inspect production metadata](apps/site/src/content/docs/github-ac
 $ quality init
 Created quality.yml
 Run `quality check`. Preview additional analyzers with `quality preset apply recommended --dry-run`.
-Optional: `quality hooks install` for Git and `quality instructions --write` for coding agents.
+Optional: `quality init --dry-run` previews the pin, agent instructions and Git hooks; `quality init --setup` applies them.
 
 $ quality doctor
 Project: /work/mobile-app
@@ -153,14 +173,14 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v5.3.0`, or set `$env:QUALITY_VERSION = "v5.3.0"` before PowerShell runs
+`sh -s -- v6.0.0`, or set `$env:QUALITY_VERSION = "v6.0.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
 for more options.
 
-With Rust, install it from crates.io. The `quality` and `quality-cli` crates install
-the same `quality` command, so pick one:
+Install the `quality` crate from crates.io. The `quality-cli` alias is deprecated
+in 6.0 and still provides the same binary.
 
 ```bash
 cargo install quality --locked
@@ -177,15 +197,16 @@ cargo install --path crates/quality-cli
 Then run these commands from any repository:
 
 ```bash
-quality init            # Save the recommended profile and existing gates
-quality init --dry-run  # Preview adoption without writing quality.yml
+quality init            # Write quality.yml with the existing gates
+quality init --dry-run  # Preview the policy, pin, AGENTS.md section and hooks
+quality init --setup    # Apply them all, or leave parts out with --skip
 quality init --gate fast # Prefer the repository's fast local gate
 quality init --gate full # Prefer the repository's complete gate
 quality preset list      # Compare built-in setup profiles
 quality preset apply recommended --dry-run # Preview language configs and dependencies
 quality preset apply recommended # Generate configs without overwriting existing files
 quality preset apply strict --install # Generate strict configs and install pinned JS tools
-quality migrate         # Preview what upgrading to Quality 5 needs
+quality migrate         # Preview upgrade findings and conversions
 quality migrate --write # Apply the conversions the audit can make
 quality doctor          # Explain what is enabled, installed, or missing
 quality stack check     # Compare santi020k tools and versions with the recommended stack
@@ -476,7 +497,8 @@ Quality 5 replaces the `custom` section with tasks; `quality migrate --write`
 converts existing entries. With `file_mode: append`, changed source paths are
 appended to the configured arguments. Set `file_mode: project` to run the command
 against the whole project. `format_args` and `fix_args` let `quality format` and
-`quality fix` run the task, and `enabled: false` turns it off without removing it.
+`quality fix` run the task, and `enabled: false` with a `reason` turns it off
+without removing it.
 Supported parsers are `generic`, `codespell`, `eslint-json`, `pawl-json`,
 `github-annotations`, `swiftlint-json`, `ktlint-json`, `santi-og-json`,
 `typos-json`, and `tilde-json`. Generic diagnostics use the familiar format:
@@ -512,8 +534,11 @@ such as an analyzer configuration, dependency, or package script. Merely
 containing JavaScript or Swift files does not opt a repository into ESLint,
 Prettier, SwiftLint, or SwiftFormat.
 
-Use `quality init --dry-run` to review the complete generated policy before
-writing or replacing `quality.yml`.
+Use `quality init --dry-run` to review the generated policy and the rest of the
+setup before writing anything. `quality init --setup` writes `quality.yml`, the
+`.quality-version` pin and the managed `AGENTS.md` section, and installs the Git
+hooks. Leave parts out with `--skip policy,pin,instructions,hooks`. Setup preserves
+unmanaged hooks and instructions and keeps the existing policy by default.
 
 When the root package defines `verify:quality`, `verify`, `validate`, `check`,
 `pre-push`, or `prepush`, initialization imports the first matching script as
@@ -563,9 +588,12 @@ tools:
     check_args: [detekt]
   ktlint:
     enabled: false
+    reason: detekt runs the Kotlin style rules.
 ```
 
-Set `required: false` to keep a locally optional tool from failing the run.
+Tasks and tools need a `reason` for `enabled: false` or `required: false`.
+Built-in tools also need a `reason` for `check: false`. Set `required: false`
+to keep a locally optional tool from failing the run.
 
 Repository-defined `tasks` preserve canonical gates such as type-checking,
 package validation, tests, or builds. Tasks run during `quality check`, support
@@ -607,9 +635,15 @@ deployed. It follows the workspace and Turborepo graph, builds the selected apps
 Turbo run, and then runs your own deploy commands in order:
 
 ```bash
+quality deploy audit  # Find checks or builds repeated during deployment
 quality deploy plan   # Show what needs a deployment, and why
 quality deploy run    # Build, deploy, and record it
 ```
+
+[Quality 6](docs/quality-6.md) enforces the audit by default. Run `quality ci github`
+to generate CI without flags. pnpm projects get the shared workflow unless they need a
+native runner or setup. Pre-push leaves matching source checks to CI only for pushes to
+github.com that the workflow checks out, and deployment can reuse a verified site build.
 
 Set `revision_file: apps/site/dist/release.json` on a deploy target to write the planned
 commit as `{"revision":"<commit>"}` after the shared build, just before step 1. If a custom
@@ -619,8 +653,8 @@ The output directory must already exist inside the repository. Pair the file wit
 
 In Quality 5, each `check.revision_url` needs a `revision_file` or an explicit
 `external_revision: true` for a marker served by your platform. Preview old shell
-steps with `quality deploy migrate`, then run `quality deploy migrate --write` to
-convert recognized steps. [Migrate custom steps by hand](apps/site/src/content/docs/deployments.md#migrate-revision-checks-to-quality-5).
+steps with `quality migrate`, then run `quality migrate --write` to
+convert recognized steps in Quality 6. [Migrate custom steps by hand](apps/site/src/content/docs/deployments.md#migrate-revision-checks-to-quality-5).
 
 A failed target stays pending until it succeeds. See the
 [deployments guide](https://quality.santi020k.com/deployments/).
@@ -669,7 +703,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v5.3.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v6.0.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:
@@ -803,6 +837,7 @@ playground workflow automatically.
 
 | Resource                                                                      | Use it for                                              |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------- |
+| [Upgrade to Quality 6](https://quality.santi020k.com/upgrading-to-quality-6/) | Moving a repository from Quality 5.x to 6.0.            |
 | [Upgrade to Quality 5](https://quality.santi020k.com/upgrading-to-quality-5/) | Moving a repository from Quality 4.x to 5.0.            |
 | [Upgrade to Quality 4](https://quality.santi020k.com/upgrading-to-quality-4/) | Moving a repository from Quality 3.x to 4.0.            |
 | [Releases](https://quality.santi020k.com/releases/)                           | Versioning, tagging, and publishing packages.           |

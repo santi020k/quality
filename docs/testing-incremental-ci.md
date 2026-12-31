@@ -26,7 +26,7 @@ repository root, because the `impact` graph is resolved from there, as in CI.
       "name": "failed action job reruns despite a documentation change",
       "changed": ["docs/incremental-ci.md"],
       "failed": ["action"],
-      "run": ["action", "security", "versions", "analyzers", "release"]
+      "run": ["action", "security", "analyzers", "release"]
     }
   ]
 }

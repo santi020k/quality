@@ -1,6 +1,6 @@
 //! A trusted job output binds the exact file set to the workflow run.
 //! Neither the digest nor the identity comes from the downloaded archive.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -10,7 +10,56 @@ use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
+use super::DeploySettings;
 use crate::cli::ArtifactOperation;
+
+/// A digest from the trusted build job covers one complete site. A plan can
+/// select several targets, so never let one digest suppress an unrelated build.
+pub(super) fn reuse_site(
+    root: &Path,
+    settings: &DeploySettings,
+    selected: &BTreeSet<String>,
+    head: &str,
+) -> Result<bool> {
+    if env::var_os("QUALITY_ARTIFACT_DIGEST").is_none() {
+        return Ok(false);
+    }
+    let id = selected
+        .first()
+        .filter(|_| selected.len() == 1)
+        .context("QUALITY_ARTIFACT_DIGEST needs exactly one selected site. Use --target ID")?;
+    let target = &settings.targets[id];
+    let directory = target
+        .revision_file
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|path| !path.as_os_str().is_empty())
+        .context(
+            "set revision_file inside the site output directory to reuse its verified build",
+        )?;
+    ensure!(
+        target.revision_before_step.unwrap_or(1) == 1,
+        "publish the restored site without rebuilding it before writing the revision"
+    );
+    ensure!(
+        env::var("GITHUB_SHA").as_deref() == Ok(head),
+        "the checked-out revision does not match the artifact's GITHUB_SHA"
+    );
+    super::timing::measure("artifact-verify", id, || {
+        verify(&digest(root, directory, &[])?)
+    })?;
+    Ok(true)
+}
+
+fn verify(actual: &str) -> Result<()> {
+    let expected = env::var("QUALITY_ARTIFACT_DIGEST")
+        .context("missing trusted QUALITY_ARTIFACT_DIGEST job output")?;
+    ensure!(
+        actual == expected,
+        "artifact does not match the trusted build, revision and workflow run"
+    );
+    Ok(())
+}
 
 fn digest(root: &Path, dir: &Path, require: &[PathBuf]) -> Result<String> {
     let revision = env::var("GITHUB_SHA").context("missing GITHUB_SHA")?;
@@ -98,14 +147,7 @@ pub fn run(
                 let mut out = OpenOptions::new().create(true).append(true).open(path)?;
                 writeln!(out, "digest={actual}")?;
             }
-            ArtifactOperation::Verify => {
-                let expected = env::var("QUALITY_ARTIFACT_DIGEST")
-                    .context("missing trusted QUALITY_ARTIFACT_DIGEST job output")?;
-                ensure!(
-                    actual == expected,
-                    "artifact does not match the trusted build, revision and workflow run"
-                );
-            }
+            ArtifactOperation::Verify => verify(&actual)?,
         }
         println!("Artifact {phase} passed for {}", dir.display());
         Ok(true)

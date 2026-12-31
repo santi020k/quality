@@ -4,7 +4,7 @@ Follow the repository’s `AGENTS.md`. Use `pnpm quality --version` and
 `pnpm quality <command>` for this checkout, including suggested reruns.
 Preview checks with `pnpm quality check --dry-run --format json`, iterate with
 `pnpm quality check --quick --format agent` and run `pnpm check` before handoff.
-See `apps/site/src/content/docs/ai-agents.md` for the v5 workflow.
+See `docs/quality-6.md` for the v6 workflow and `docs/check-performance.md` for profiling.
 
 <!-- commitprompt:start -->
 ## Commit generation

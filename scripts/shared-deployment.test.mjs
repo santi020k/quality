@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { parse } from "yaml";
 
 const workflow = (name) => readFileSync(new URL(`../.github/workflows/reusable-${name}.yml`, import.meta.url), "utf8");
 
@@ -23,25 +24,26 @@ test("review is opt-in, read-only, and never runs a pull request checkout", () =
   }
   assert.doesNotMatch(review, /checkout|: write|pull_request_target|run:|secrets: inherit/);
   assert.match(review, /publish-review: "false"/);
-  // This revision is the first with the review exclusion fixes.
-  const pin = "santi020k/quality/actions/review@2c429c2562f2617a80c4b60552097b6f6f292031";
+  // Quality 5.3.0 keeps the review exclusion fixes.
+  const pin = "santi020k/quality/actions/review@f453f04baa50a91d6ba47a37ff853fc64fe1c82a";
   assert.deepEqual(
     [...review.matchAll(/uses: (santi020k\/quality\/actions\/review@\S+)/gu)].map((match) => match[1]),
     [pin],
   );
 });
 
-test("the reusable title check defaults to the package's npm major", () => {
+test("the reusable title check defaults to the exact Quality release", () => {
   const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const major = version.split(".")[0];
   const title = workflow("pr-title");
-  assert.ok(title.includes(`"package=@santi020k/quality@" + (version ?? "${major}")`));
+  assert.ok(title.includes(`const released = "${version}";`));
+  assert.ok(title.includes('"package=@santi020k/quality@" + (version ?? released)'));
+  assert.ok(title.includes('"version=" + (version ?? released)'));
   assert.match(title, /if \(file !== "\.quality-version"\)/u);
 });
 
 test("planning, building and publishing use the reviewed Quality 5 pin resolver", () => {
-  // This revision introduced BOM handling and strict SemVer in setup-quality.
-  const setup = "santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f";
+  // Quality 5.3.0 keeps BOM handling and strict SemVer in setup-quality.
+  const setup = "santi020k/quality/actions/setup-quality@f453f04baa50a91d6ba47a37ff853fc64fe1c82a";
   for (const [name, count] of [
     ["deploy-plan", 1],
     ["deploy", 2],
@@ -55,10 +57,40 @@ test("planning, building and publishing use the reviewed Quality 5 pin resolver"
   }
 });
 
+test("the shared deployment checks the successful CI revision before building, even on force", () => {
+  const ci = parse(workflow("pnpm-ci"));
+  assert.equal(ci.on.workflow_call.outputs["validated-sha"].value, `\${{ jobs.ci.outputs.validated-sha }}`);
+  const job = ci.jobs.ci;
+  assert.equal(job.outputs["validated-sha"], `\${{ steps.validated.outputs.sha }}`);
+  const command = job.steps.findIndex((step) => step.name === "Run repository command");
+  assert.ok(command >= 0);
+  assert.equal(job.steps[command + 1].name, "Protect the Pawl policy");
+  const marker = job.steps[command + 2];
+  assert.equal(marker.id, "validated");
+  assert.equal(marker.if, undefined);
+  assert.equal(marker.run, 'echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"');
+  const deploy = parse(workflow("deploy"));
+  assert.equal(deploy.on.workflow_call.inputs["validated-sha"].required, true);
+  const guard = deploy.jobs.build.steps[0];
+  assert.equal(guard.env.VALIDATED_SHA, `\${{ inputs.validated-sha }}`);
+  assert.equal(guard.if, undefined);
+  assert.equal(deploy.jobs.deploy.needs, "build");
+  const sha = "a".repeat(40);
+  for (const validated of ["", "b".repeat(40), sha]) {
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", guard.run], {
+      env: { GITHUB_SHA: sha, VALIDATED_SHA: validated, FORCE: "true" },
+    });
+    assert.equal(result.status, validated === sha ? 0 : 1);
+  }
+});
+
 test("deployment credentials are scoped to publication after artifact and revision checks", () => {
   const plan = workflow("deploy-plan");
   assert.match(plan, /github.ref == 'refs\/heads\/main'/);
   assert.match(plan, /deployments: read/);
+  assert.match(plan, /fetch-depth: 0/);
+  assert.ok(plan.includes(`filter: \${{ github.event.repository.visibility == 'public' && 'blob:none' || '' }}`));
+  assert.match(plan, /persist-credentials: false/);
   assert.doesNotMatch(plan, /: write|secrets\./);
   const deploy = workflow("deploy");
   const [before, publish] = deploy.split("      - name: Publish,");
@@ -180,7 +212,7 @@ test("website restore fails closed on missing outputs, changed refs and unauthor
 
 test("manual PR checks bind the title and policy to one verified base response", (t) => {
   const source = composite("check-pr-title");
-  const script = source.split("      run: |\n")[1].split("    - uses:")[0].replaceAll(/^ {8}/gm, "");
+  const script = source.split("      run: |\n")[1].split("\n    - ")[0].replaceAll(/^ {8}/gm, "");
   for (const name of ["pr-title", "reusable-pr-title"]) {
     const caller = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
     assert.ok(
@@ -218,4 +250,81 @@ test("manual PR checks bind the title and policy to one verified base response",
   assert.equal(run({ ANSWER: JSON.stringify({ baseRefOid: "main", title }) }).status, 1);
   assert.equal(run({ GITHUB_EVENT_NAME: "pull_request_target" }).status, 1);
   assert.equal(run({ GITHUB_EVENT_NAME: "pull_request", BASE: base, ANSWER: "" }).status, 0);
+});
+
+test("metadata checks gate the build artifact and deployment timings survive failures", () => {
+  const { build, deploy } = parse(workflow("deploy")).jobs;
+  const index = build.steps.findIndex((step) => step.env?.METADATA_SCRIPT);
+  assert.ok(index > build.steps.findIndex((step) => step.id === "timed"));
+  assert.ok(index < build.steps.findIndex((step) => step.id === "evidence"));
+  assert.equal(build.permissions.contents, "read");
+  assert.equal(build.permissions.deployments, undefined);
+  const check = build.steps[index];
+  for (const script of ["audit:seo", "--help", "audit; exit 0", "two scripts"]) {
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", `pnpm() { echo "$@"; }\n${check.run}`], {
+      env: { METADATA_SCRIPT: script },
+      encoding: "utf8",
+    });
+    assert.equal(result.status === 0, script === "audit:seo");
+    assert.equal(result.stdout, script === "audit:seo" ? "run audit:seo\n" : "");
+  }
+  for (const job of [build, deploy]) {
+    const timed = job.steps.find((step) => step.id === "timed");
+    const save = job.steps.find((step) => step.with?.path === timed.env.QUALITY_DEPLOY_TIMINGS && step.with?.path);
+    assert.match(save.if, /always\(\)/u);
+    assert.match(save.with.name, /github.run_attempt/u);
+    assert.match(save.with.path, /runner.temp/u);
+  }
+});
+
+test("verification retries require the receipt and run without provider secrets", () => {
+  const pilot = readFileSync(new URL("../.github/workflows/deploy-site.yml", import.meta.url), "utf8");
+  for (const file of [workflow("deploy"), pilot]) {
+    const { steps } = parse(file).jobs.deploy;
+    const publish = steps.find((step) => step.env?.QUALITY_DEPLOY_RECEIPT_DIR && step.id !== "recheck");
+    const save = steps.find((step) => step.name === "Upload publication receipt");
+    const download = steps.find((step) => step.name === "Download publication receipt");
+    const verify = steps.find((step) => step.id === "recheck");
+    assert.match(publish.if, /github.run_attempt == '1'/u);
+    assert.match(save.if, /always\(\)/u);
+    assert.equal(save.with.name, download.with.name);
+    assert.equal(download.if, verify.if);
+    assert.match(verify.if, /github.run_attempt != '1'/u);
+    assert.ok(steps.indexOf(download) < steps.indexOf(verify));
+    assert.equal(verify.env.QUALITY_ARTIFACT_DIGEST, publish.env.QUALITY_ARTIFACT_DIGEST);
+    assert.doesNotMatch(JSON.stringify(verify), /CLOUDFLARE|secrets\./u);
+    assert.match(verify.run, /--verify-only/u);
+  }
+});
+
+test("a same-run CI build needs both outputs and skips only the duplicate build and transfer", () => {
+  const ci = parse(workflow("pnpm-ci"));
+  const deploy = parse(workflow("deploy"));
+  const build = deploy.jobs.build;
+  for (const key of ["site-id", "site-digest"]) {
+    assert.ok(ci.on.workflow_call.outputs[key]);
+    assert.equal(deploy.on.workflow_call.inputs[key].default, "");
+  }
+  const producer = ci.jobs.ci.steps.find((step) => step.id === "site");
+  assert.match(producer.if, /refs\/heads\/main/);
+  assert.match(producer.run, /quality deploy artifact create/);
+  const guard = build.steps.find((step) => step.name === "Require matching CI evidence");
+  for (const [id, digest, ok] of [
+    ["", "", true],
+    ["4", "", false],
+    ["", "a".repeat(64), false],
+    ["4", "a".repeat(64), true],
+    ["1,2", "a".repeat(64), false],
+  ]) {
+    const result = spawnSync("bash", ["-e", "-c", guard.run], {
+      env: { SITE_DIR: "apps/docs/dist", ID: id, DIGEST: digest },
+    });
+    assert.equal(result.status === 0, ok);
+  }
+  const verify = build.steps.findIndex((step) => step.run?.includes("artifact verify"));
+  assert.ok(verify > 0 && verify < build.steps.findIndex((step) => step.env?.METADATA_SCRIPT));
+  for (const id of ["timed", "evidence", "upload"])
+    assert.equal(build.steps.find((step) => step.id === id).if, "inputs.site-id == ''");
+  assert.match(build.outputs.digest, /inputs.site-digest/);
+  assert.match(build.outputs["artifact-id"], /inputs.site-id/);
 });

@@ -1,7 +1,11 @@
 name: CI
+run-name: Check code quality · ${{ github.event.pull_request.number && format('PR {0}', github.event.pull_request.number) || github.ref_name }}
 
 on:
   pull_request:
+  # An approving review reruns the gate so it can accept a reviewed Pawl policy change.
+  pull_request_review:
+    types: [submitted]
   merge_group:
   push:
     branches: [main]

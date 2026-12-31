@@ -14,9 +14,9 @@ import {
   releaseBaseUrl,
   releaseRepository,
   releaseTarget,
+  requireSupportedRelease,
   resolveProjectPath,
   resolveReleaseVersion,
-  sarifOption,
   sha256,
   summarizeSarifReport,
   verifyBinaryVersion,
@@ -97,6 +97,7 @@ async function run(): Promise<void> {
       },
       readVersionFile,
     );
+    requireSupportedRelease(version, actionPackage.version);
     const explicitBase = core.getInput("base");
     const pullRequestBase = process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "";
     const base = explicitBase || pullRequestBase;
@@ -138,7 +139,6 @@ async function run(): Promise<void> {
       timeoutSeconds: core.getInput("timeout-seconds"),
       maxOutputBytes: core.getInput("max-output-bytes"),
       noCache: core.getBooleanInput("no-cache"),
-      sarifFlag: sarifOption(version),
     });
     const binary = await installQuality(version);
     const result = await exec.getExecOutput(binary, args, {

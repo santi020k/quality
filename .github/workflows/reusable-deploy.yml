@@ -3,6 +3,18 @@ name: Build and deploy a verified site
 on:
   workflow_call:
     inputs:
+      validated-sha:
+        description: Commit output by the required CI job after successful validation.
+        type: string
+        required: true
+      site-id:
+        description: Optional same-run artifact ID from the required CI job.
+        type: string
+        default: ""
+      site-digest:
+        description: Trusted Quality digest from the same CI job. Supply both outputs or neither.
+        type: string
+        default: ""
       target:
         type: string
         required: true
@@ -19,6 +31,14 @@ on:
       build-filter:
         type: string
         default: ""
+      retry-verification:
+        description: Require a Quality 6 publication receipt on retries and only repeat verification.
+        type: boolean
+        default: false
+      metadata-script:
+        description: Root pnpm script that inspects the built site offline, before the artifact is signed off.
+        type: string
+        default: ""
       deploy-filter:
         type: string
         required: true
@@ -31,6 +51,7 @@ on:
 permissions: {}
 
 env:
+  QUALITY_DEPLOY_ENVIRONMENT_LABEL: ${{ inputs.environment }}
   TARGET: ${{ inputs.target }}
   SITE_DIR: ${{ inputs.directory }}
 
@@ -52,26 +73,79 @@ jobs:
     permissions:
       contents: read
     outputs:
-      digest: ${{ steps.evidence.outputs.digest }}
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ inputs.site-digest || steps.evidence.outputs.digest }}
+      artifact-id: ${{ inputs.site-id || steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify CI revision
+        env:
+          VALIDATED_SHA: ${{ inputs.validated-sha }}
+        run: |
+          if [[ "$VALIDATED_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Require successful CI for this exact revision before building."
+            exit 1
+          fi
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f # Quality 5 pin resolver
-      - uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
+      - name: Install Quality
+        uses: santi020k/quality/actions/setup-quality@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+      - name: Set up the pnpm workspace
+        if: inputs.site-id == '' || inputs.metadata-script != ''
+        uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
         with:
+          node-version: 26
           cache-save: default-branch
           install-filter: ${{ inputs.build-filter }}
-      - name: Build selected site
+      - name: Require matching CI evidence
+        env:
+          ID: ${{ inputs.site-id }}
+          DIGEST: ${{ inputs.site-digest }}
         run: |
           [[ "$SITE_DIR" =~ ^[a-zA-Z0-9_./-]+$ && "$SITE_DIR" != /* && "$SITE_DIR" != *..* ]]
-          quality deploy build "--target=$TARGET" --force
+          if [[ -n "$ID" || -n "$DIGEST" ]]; then
+            [[ "$ID" =~ ^[1-9][0-9]*$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          fi
+      - name: Restore the site artifact from required CI
+        if: inputs.site-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.site-id }}
+          path: ${{ inputs.directory }}
+          merge-multiple: true
+      - name: Verify the CI site before inspecting metadata
+        if: inputs.site-id != ''
+        env:
+          QUALITY_ARTIFACT_DIGEST: ${{ inputs.site-digest }}
+        run: quality deploy artifact verify "$SITE_DIR"
+      - name: Build selected site
+        if: inputs.site-id == ''
+        id: timed
+        env:
+          QUALITY_DEPLOY_TIMINGS: ${{ runner.temp }}/quality-timings.jsonl
+        run: quality deploy build "--target=$TARGET" --force
+      - name: Upload build timings
+        if: always() && steps.timed.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-${{ inputs.target }}-build-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-timings.jsonl
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Check built metadata before publication
+        if: inputs.metadata-script != ''
+        env:
+          METADATA_SCRIPT: ${{ inputs.metadata-script }}
+        run: |
+          [[ "$METADATA_SCRIPT" =~ ^[a-zA-Z0-9][a-zA-Z0-9:._-]*$ ]] || exit 1
+          pnpm run "$METADATA_SCRIPT"
       - name: Bind the directory to this commit and run
         id: evidence
+        if: inputs.site-id == ''
         run: quality deploy artifact create "$SITE_DIR"
       - name: Transfer site
         id: upload
+        if: inputs.site-id == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site-${{ inputs.target }}-${{ github.run_attempt }}
@@ -93,12 +167,16 @@ jobs:
       contents: read
       deployments: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: santi020k/quality/actions/setup-quality@730b5eeea18786a07406971627b54774333bf45f # Quality 5 pin resolver
-      - uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
+      - name: Install Quality
+        uses: santi020k/quality/actions/setup-quality@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+      - name: Set up the pnpm workspace
+        uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
         with:
+          node-version: 26
           cache-save: default-branch
           install-filter: ${{ inputs.deploy-filter }}
       - name: Restore only the selected artifact
@@ -115,7 +193,12 @@ jobs:
           quality deploy artifact verify "$SITE_DIR"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
       - name: Publish, verify the live revision and record success
+        id: timed
+        if: github.run_attempt == '1' || !inputs.retry-verification
         env:
+          QUALITY_DEPLOY_RECEIPT_DIR: ${{ inputs.retry-verification && format('{0}/publication', runner.temp) || '' }}
+          QUALITY_DEPLOY_TIMINGS: ${{ runner.temp }}/quality-timings.jsonl
+          QUALITY_ARTIFACT_DIGEST: ${{ needs.build.outputs.digest }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           GH_TOKEN: ${{ github.token }}
@@ -123,3 +206,35 @@ jobs:
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           test -n "$CLOUDFLARE_API_TOKEN"
           quality deploy run "--target=$TARGET" --force --skip-build --require-revision-check
+      # Only the protected publisher creates this same-run artifact after upload.
+      - name: Upload publication receipt
+        if: always() && inputs.retry-verification && github.run_attempt == '1' && steps.timed.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publication-${{ inputs.target }}
+          path: ${{ runner.temp }}/publication/*.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Download publication receipt
+        if: inputs.retry-verification && github.run_attempt != '1'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: publication-${{ inputs.target }}
+          path: ${{ runner.temp }}/publication
+      - name: Verify the published revision without another upload
+        id: recheck
+        if: inputs.retry-verification && github.run_attempt != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALITY_ARTIFACT_DIGEST: ${{ needs.build.outputs.digest }}
+          QUALITY_DEPLOY_RECEIPT_DIR: ${{ runner.temp }}/publication
+          QUALITY_DEPLOY_TIMINGS: ${{ runner.temp }}/quality-timings.jsonl
+        run: quality deploy run "--target=$TARGET" --force --skip-build --require-revision-check --verify-only
+      - name: Upload deploy timings
+        if: always() && (steps.timed.outcome != 'skipped' || steps.recheck.outcome != 'skipped')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-${{ inputs.target }}-deploy-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-timings.jsonl
+          if-no-files-found: warn
+          retention-days: 14

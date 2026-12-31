@@ -1,9 +1,12 @@
 ## Code quality
 
 - Use the repository's CLI command for every example and suggested rerun. Check
-  `quality --version` against `.quality-version` before using v5 flags. Prefer the
+  `quality --version` against `.quality-version` before using v6 flags. Prefer the
   project's installed CLI over an older global binary.
 - Read `quality --help` and `quality <command> --help` instead of guessing commands or flags.
+- Preview onboarding with `quality init --dry-run`. Apply it only when asked, with
+  `quality init --setup`, and leave parts out with `--skip pin,hooks`. It never replaces an existing
+  pin, unmanaged hook or unmanaged AGENTS.md guidance.
 - Run `quality doctor` after changing quality tooling or `quality.yml`.
 - Run `quality hooks status` after changing hook steps and `quality hooks install`
   once after cloning the repository.
@@ -24,6 +27,18 @@
 - Audit upgrades with `quality migrate --dry-run --format json`. Review findings before
   applying `quality migrate --write`.
 
+## Handoff
+
+- Run `quality check` on the final state. Report both the exit status and validation
+  coverage. In JSON, check `ok` and `validation.complete`. A quick or focused pass
+  still needs the regular check before handoff. Review each newly disabled check
+  and its reason. The impact plan lists CI work without running the jobs.
+- Say which checks ran, which were skipped or not run and why, and any diagnostic left with
+  its file and message. Do not report a check as passed from an earlier revision.
+- Name every file written by `--write`, `quality init --setup`, `quality fix` or
+  `quality format`, and any hook launchers installed or updated.
+- When `quality migrate` reports findings, list them instead of applying `--write` unasked.
+
 ## Permissions
 
 - Checks, hooks, `quality ci local`, `quality impact run --base origin/main` and
@@ -43,7 +58,7 @@
 - Run `quality ci incremental test` for built-in examples. Use `--fixtures` with
   project scenarios to test the repository's own rules offline.
 - Check readiness with `quality release doctor`. Preview revision changes with
-  `quality deploy migrate`. `quality deploy plan` may query remote history.
+  `quality migrate`. `quality deploy plan` may query remote history.
 
 ## Pull requests
 

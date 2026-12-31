@@ -10,7 +10,18 @@ import headingAnchors from "./scripts/heading-anchors.mjs";
 export default defineConfig({
   site: "https://quality.santi020k.com",
   outDir: "./.astro-dist",
-  integrations: [santiSite()],
+  integrations: [
+    santiSite(),
+    {
+      name: "quality-site:sync-cache",
+      hooks: {
+        // Parallel astro check and astro build would rename the same data-store.json.tmp file.
+        "astro:config:setup": ({ command, config, updateConfig }) => {
+          if (command === "sync") updateConfig({ cacheDir: new URL("./node_modules/.astro-sync/", config.root) });
+        },
+      },
+    },
+  ],
   markdown: {
     processor: satteri({
       // `:::flow` and `:::history` draw the guides' diagrams. Astro restores other `:name` text as written.

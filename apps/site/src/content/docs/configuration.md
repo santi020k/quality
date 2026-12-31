@@ -40,8 +40,11 @@ profile: recommended
 Quality includes the [Way preset](https://github.com/santi020k/quality/blob/main/crates/quality-cli/templates/santi020k-v1.yml)
 for the seven-tool stack. This name always uses the policy compiled into Quality,
 even if the Way agent installer is present in `node_modules`. Quote the name because YAML reserves the leading `@`.
-Use `@santi020k/way@1` to pin version 1. The aliases `santi020k` and
-`santi020k@1` also work.
+Use `"@santi020k/way@1"` to pin version 1. The aliases `santi020k`,
+`santi020k@1` and `npm:@santi020k/way` still work in Quality 5. Quality 6
+rejects them. Run `quality migrate --write` to
+replace them with `"@santi020k/way@1"`. See
+[Upgrade to Quality 6](/upgrading-to-quality-6/).
 It requires Actionlint and Tilde, adds the Pawl task, validates commit messages
 and checks whitespace before a pull. It leaves build order, release gates and
 deployments to each repository. Use `quality stack check` to check required tools.
@@ -95,6 +98,8 @@ extends: "@team/quality-preset"
 Quote scoped names in YAML. Both `"@team/quality-preset"` and
 `"npm:@team/quality-preset"` read `node_modules/@team/quality-preset/quality.yml`.
 Quality reserves `@santi020k/way` for its bundled policy, even with the prefix.
+The prefixed form `npm:@santi020k/way` is one of the old aliases that Quality 6
+rejects.
 
 Use `npm:team-preset` for an unscoped package. A bare `team-preset` selects
 `quality-presets/team-preset.yml` in the repository. Paths ending in `.yml`
@@ -122,7 +127,7 @@ Run these commands against the original file. The second prints a proposed
 file. Review comments and formatting separately, then compare `quality config show`
 and `quality check --full --dry-run` before and after applying the preview.
 Run `quality config simplify` again to remove redundant overrides.
-Adding a profile to a legacy repository can add checks, so review that change separately.
+Changing the profile can add or remove automatic checks, so review that change separately.
 
 ## Compact workflows
 
@@ -136,10 +141,10 @@ Compact output keeps header comments only. Copy over any explanations you need.
 version: 1
 tools:
   actionlint: required
-  astro-check: reported
+  astro-check: { check: false, reason: The verify task runs it. }
 tasks:
   verify: [pnpm, run, verify]
-  auto-cargo-test: off
+  auto-cargo-test: { enabled: false, reason: CI runs the Rust tests. }
 hooks:
   pre-commit:
     - uses: pawl-changed
@@ -175,10 +180,10 @@ deploy:
   `working_directory`. The expanded `command` and `args` form also works.
   Both list forms replace inherited arguments, even when the list contains
   only the executable.
-- Set a task to `off` to disable it. This sets only `enabled: false` and
-  keeps other settings inherited from a preset.
-- `required` enables a tool and requires it. `reported` also sets `check: false`.
-  Use it when a task already runs that analyzer. `off` sets `enabled: false`.
+- Disable a task with `{ enabled: false, reason: … }`. This keeps other
+  settings inherited from a preset. The `off` shorthand needs a reason from the preset.
+- `required` enables a tool and requires it. The `reported` shorthand for `check: false`
+  also needs a reason from the preset.
 - `pawl-changed` runs Pawl on changed files and reads its JSON diagnostics.
   `commit-check` passes Git’s message file to `quality commit check`.
   `whitespace-check` runs `git diff --check HEAD --` before a pull.
@@ -210,16 +215,19 @@ version: 1
 profile: recommended
 ```
 
-- Without a `quality.yml`, Quality uses `recommended`.
-- A `quality.yml` without `profile` keeps its existing behavior. Run
-  `quality init --upgrade` to preview the opt-in and add `--write` to save it.
-  `quality doctor` suggests this when it finds checks to add.
-- `recommended` and `strict` add automatic checks. `minimal` adds none.
+- Without a `profile`, Quality uses `recommended`. This includes an existing
+  `quality.yml` without the key, and `profile: null`, which also replaces a
+  profile inherited through `extends`. Run `quality migrate` to preview what an older
+  file gains, and `quality init --upgrade --write` to record the profile.
+- `recommended` and `strict` add automatic checks. Set `profile: minimal` to
+  opt out of all of them, with a `profile_reason` that says why. Quality
+  rejects `profile: minimal` without one and `profile_reason` with another
+  profile. `quality init --profile minimal` writes a reason you can edit.
 - When Pawl manages the JavaScript, every profile adds a `pawl` task unless a
   configured task already runs Pawl.
 
-Automatic checks run code from the repository. Enable them only in
-repositories you trust, and preview them first with `quality check --dry-run`.
+Automatic checks run code from the repository. Use them only in repositories
+you trust, and preview them first with `quality check --dry-run`.
 
 ### What Quality discovers
 
@@ -233,13 +241,16 @@ repositories you trust, and preview them first with `quality check --dry-run`.
 | `pytest.ini` or pytest configuration in `pyproject.toml`                                 | `auto-pytest`                                                          | `python3 -m pytest` (`python` on Windows)            |
 | `go.mod`                                                                                 | `auto-go-vet`, `auto-go-test`, `auto-go-build`                         | `go vet ./...`, `go test ./...`, `go build ./...`    |
 | `Package.swift`                                                                          | `auto-swift-build`, `auto-swift-test`                                  | `swift build`, and `swift test` when `Tests/` exists |
+| A `stack` section in `quality.yml`                                                       | `auto-stack`                                                           | `quality stack check`                                |
+| A `release` section in `quality.yml`                                                     | `auto-release`                                                         | `quality release sync --check`                       |
 
 With no configured tasks, Quality looks for `verify:quality`, `verify`, `validate`, or `check` first.
 Script names are `typecheck`, `type-check`, `check:types`, or `types:check` for
 type checks, `lint` for linting, `test`, `test:unit`, or `tests` for tests, and
 `build` for builds. The package manager comes from `packageManager` or the
 lockfile, with npm as the fallback. Test tasks run with `CI=true` so runners
-such as Vitest and Jest exit after one run.
+such as Vitest and Jest exit after one run. On a `release/*` branch,
+`auto-release` runs `quality release check` instead.
 
 Quality skips a script if it meets one of these conditions.
 
@@ -251,13 +262,21 @@ Quality skips a script if it meets one of these conditions.
 - It repeats a command that an enabled task already runs
 
 A task ID that `quality.yml` already names keeps its settings. Override a
-discovered check by declaring its ID, or turn it off as shown below.
+discovered check by declaring its ID, or turn it off with a reason as shown below.
 
 ```yaml
 tasks:
   auto-build:
     enabled: false
+    reason: The deploy job builds the site.
 ```
+
+Every task or tool with `enabled: false` or `required: false`, and every
+built-in tool with `check: false`, needs a `reason` that is not blank. Tasks
+have no `check` key. A `reason` without one of these exceptions is an error.
+The `off` and `reported` shorthands work only when the policy inherits
+a reason through `extends`. The CLI checks the merged policy.
+Check reports list each disabled check with its reason.
 
 ### Scope
 
@@ -292,11 +311,19 @@ With the `recommended` profile, `quality check` uses the following scope rules.
 - `--full` checks the entire project.
 
 `strict` checks the full project unless `--quick` or `--changed` is given.
+`--quick` and `profile: minimal` skip discovery entirely.
+
+When the repository has [`quality-impact.json`](https://github.com/santi020k/quality/blob/main/docs/impact-pipelines.md), a regular
+`quality check` also plans which CI nodes your change affects, including
+uncommitted edits. The plan appears in the report. Quality runs none of its
+commands.
 
 ### Default hooks
 
-When `quality.yml` sets `profile`, `quality hooks install` adds two hooks
-unless `hooks` already configures those events.
+By default, `quality hooks install` adds these two hooks for a `quality.yml`.
+An existing policy that lists its own hooks and omits `profile` keeps exactly
+those events. Quality installs hooks only when you run that command or
+`quality init --setup`.
 
 ```yaml
 hooks:
@@ -315,7 +342,7 @@ The default pre-commit hook selects staged paths and reads their working-tree co
 Quality also adds the hooks it detects, such as a `commit-msg` check for
 commitlint or Commitprompt and a Pawl `pre-commit` step. A detected hook takes
 the place of the default for its event. A repository without `quality.yml` gets
-no default hooks.
+default hooks only if it has `.github/workflows/quality.yml`.
 
 ### Limits
 
@@ -328,6 +355,8 @@ no default hooks.
 Each built-in adapter accepts:
 
 - `enabled`: include or exclude the tool
+- `reason`: why the tool is off, unchecked or optional, required with
+  `enabled: false`, `check: false` or `required: false`
 - `check`: participate in `quality check`; set false to retain format and fix operations
 - `required`: fail if its executable is unavailable
 - `command`: override executable resolution
@@ -337,7 +366,7 @@ Each built-in adapter accepts:
 - `fix_args`: replace fix arguments
 - `timeout_seconds`: stop an invocation that exceeds this duration
 
-Set `required: false` when a tool is useful locally but should not make every environment fail.
+Set `required: false`, with a `reason`, when a tool is useful locally but should not make every environment fail.
 
 ## Repository-local commands
 
@@ -376,10 +405,12 @@ Tasks run concurrently with built-in adapters. Set
 the task. A task with none of these filters stays selected on every run.
 
 Tasks also replace the Quality 4 `custom` section for external analyzers. Run
-`quality migrate --write` to convert existing entries. Besides `args` for
+`quality migrate --write` to convert existing entries. Quality 5 still reads
+`custom`, and Quality 6 rejects it. Besides `args` for
 `quality check`, a task accepts:
 
-- `enabled`: set to `false` to keep the task in `quality.yml` without running it.
+- `enabled`: set to `false` with a `reason` to keep the task in `quality.yml`
+  without running it. `required: false` also needs a `reason`.
 - `file_mode`: `project` runs the command as configured. `append`
   adds the selected source paths to the arguments, so a changed-file run passes
   only the files that changed. Both modes require a matching source extension when
@@ -638,8 +669,8 @@ so.
 
 During initialization, a canonical root package script is imported when
 available: as ordered tasks when it is a pure serial chain, otherwise as one
-`repository-check` task. Detected analyzers receive `check: false`
-so that script remains the source of truth without sacrificing `quality
+`repository-check` task. Detected analyzers receive `check: false`, with a
+generated `reason`, so that script remains the source of truth without sacrificing `quality
 format` or `quality fix`. If no composite script exists, `typecheck` or
 `type-check` is imported separately and analyzers continue to check normally.
 

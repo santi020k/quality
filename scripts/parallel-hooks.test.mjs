@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { cachedCheck, parallelChecks, pushKey } from "../crates/quality-cli/templates/parallel-hooks.mjs";
+import {
+  cachedCheck,
+  inputs,
+  parallelChecks,
+  pushKey,
+  verifiedPushBranch,
+} from "../crates/quality-cli/templates/parallel-hooks.mjs";
 
 test("bounded groups drain after failure and return the first failure in declaration order", async () => {
   let active = 0;
@@ -167,6 +173,7 @@ test("prerequisites order dependents and skip only those whose prerequisite fail
   assert.deepEqual(new Set(started), new Set(["build", "lint", "types", "bundle"]));
   assert.ok(finished.indexOf("types") < started.indexOf("bundle"));
   assert.deepEqual(writes.sort(), [
+    "Failed parallel checks: build (exit 4), lint (exit 6)\n",
     "Skipping docs: prerequisite lint did not pass\n",
     "Skipping e2e: prerequisite test did not pass\n",
     "Skipping test: prerequisite build did not pass\n",
@@ -187,6 +194,34 @@ test("prerequisites order dependents and skip only those whose prerequisite fail
   );
   assert.deepEqual(chain.started, ["a", "b", "c"]);
   assert.deepEqual(chain.finished, ["a", "b", "c"]);
+});
+
+test("named groups end with one sanitized summary of failed checks only", async () => {
+  const capture = async (options, members) => {
+    const writes = [];
+    const original = process.stderr.write;
+    process.stderr.write = (chunk) => writes.push(String(chunk));
+    try {
+      return { status: await parallelChecks(members, observe().run, 2, options), writes };
+    } finally {
+      process.stderr.write = original;
+    }
+  };
+  const checks = [
+    { name: "slow", ticks: 5 },
+    { name: "cargo\u001b[31m\u202e\n", code: 101 },
+    { name: "after", needs: ["cargo\u001b[31m\u202e\n"] },
+    { name: "lint", code: 3, ticks: 2 },
+  ];
+  assert.deepEqual(await capture(deviceOptions, checks), {
+    status: 101,
+    writes: [
+      "Skipping after: prerequisite cargo?[31m?? did not pass\n",
+      "Failed parallel checks: cargo?[31m?? (exit 101), lint (exit 3)\n",
+    ],
+  });
+  assert.deepEqual(await capture({}, checks.slice(0, 2)), { status: 101, writes: [] });
+  assert.deepEqual(await capture(deviceOptions, [{ name: "ok" }]), { status: 0, writes: [] });
 });
 
 test("estimates still order ready checks when resources and prerequisites apply", async () => {
@@ -329,6 +364,68 @@ test("a nested working directory keys and checks the whole repository", (t) => {
   assert.equal(identity(), undefined);
 });
 
+test("exact independent files are opt-in, strictly validated and keep shared inputs", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-files-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cwd = join(directory, "repo");
+  mkdirSync(join(cwd, "tests"), { recursive: true });
+  mkdirSync(join(cwd, "docs"));
+  const git = (...params) => execFileSync("git", params, { cwd, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "topic");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  const commit = (path, content = path) => {
+    writeFileSync(join(cwd, path), content);
+    git("add", path);
+    git("commit", "-qm", "change");
+  };
+  for (const path of ["shared", "source", "tests/unit.test.mjs", "docs/guide.md", "docs/other.md"]) commit(path);
+  const env = { QUALITY_HOOK: "pre-push" };
+  const args = ["check"];
+  const key = (independentFiles) => {
+    const head = git("rev-parse", "HEAD");
+    const record = `refs/heads/topic ${head} refs/heads/topic ${"0".repeat(head.length)}\n`;
+    return pushKey({ cwd, env, args, runtime: () => 1, record, independentFiles });
+  };
+  const sha = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const scope = ["create", "refs/heads/topic", "refs/heads/topic"];
+  // Without opting in, the key is unchanged and still pins the exact revision.
+  assert.equal(key(undefined).key, sha([scope, args, 1, [], git("rev-parse", "HEAD")]));
+  assert.equal(key([]).key, key(undefined).key);
+  const files = ["tests/unit.test.mjs", "docs/guide.md"];
+  const run = (status) => cachedCheck({ directory, args, identity: () => key(files), maxAge: 60000 }, () => status);
+  assert.equal(run(0), 0);
+  commit("tests/unit.test.mjs", "edited");
+  commit("docs/guide.md", "edited");
+  assert.equal(run(7), 0);
+  commit("docs/other.md", "edited");
+  assert.equal(run(7), 7);
+  commit("source", "edited");
+  assert.equal(run(8), 8);
+  // A missing file or a directory keeps the exact revision instead of omitting anything.
+  for (const listed of [["missing"], ["docs"]])
+    assert.equal(key(listed).key, sha([scope, args, 1, [], git("rev-parse", "HEAD"), listed]));
+  for (const invalid of [
+    "docs/*.md",
+    "docs/guide.md/",
+    "/shared",
+    "./shared",
+    "docs/../shared",
+    "docs//guide.md",
+    "docs\\guide.md",
+    ":(glob)shared",
+    "docs/guide.[mt]d",
+    " shared",
+    "",
+    1,
+  ])
+    assert.throws(() => key([invalid]), /Invalid independent files/, JSON.stringify(invalid));
+  assert.throws(() => key("shared"), /Invalid independent files/);
+  assert.throws(() => key(["shared", "shared"]), /Invalid independent files/);
+  const nested = { cwd, env: {}, args, runtime: () => 1, independent: ["docs"], independentFiles: ["docs/guide.md"] };
+  assert.throws(() => pushKey(nested), /Invalid independent files/);
+});
+
 test("parallel retries retain a passing sibling and invalidate failures and changed inputs", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "quality-siblings-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -456,6 +553,647 @@ test("retry evidence includes every prerequisite at the same revision before and
   dependency = { head: "a", key: "changed" };
   cachedCheck(config, live);
   assert.equal(runs, 5);
+});
+
+// Runs `action` while collecting what it writes to stdout.
+const stdoutOf = (action) => {
+  const writes = [];
+  const original = process.stdout.write;
+  process.stdout.write = (chunk) => writes.push(String(chunk));
+  try {
+    return { value: action(), writes };
+  } finally {
+    process.stdout.write = original;
+  }
+};
+
+const lineageRepository = (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-lineage-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cwd = join(directory, "repo");
+  mkdirSync(join(cwd, "docs"), { recursive: true });
+  const git = (...params) => execFileSync("git", params, { cwd, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "topic");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  let revision = 0;
+  const commit = (path) => {
+    revision++;
+    writeFileSync(join(cwd, path), `${path} ${revision}`);
+    git("add", path);
+    git("commit", "-qm", "change");
+    return git("rev-parse", "HEAD");
+  };
+  commit("shared");
+  commit("docs/guide.md");
+  // A verified push as Quality presents it: Git's record plus the range Quality exported.
+  const push = (base, extra = {}) => {
+    const head = git("rev-parse", "HEAD");
+    const remote = base ?? "0".repeat(head.length);
+    return {
+      record: `refs/heads/topic ${head} refs/heads/topic ${remote}\n`,
+      env: base
+        ? { QUALITY_HOOK: "pre-push", QUALITY_PUSH_BASE: base, QUALITY_PUSH_HEAD: head, ...extra }
+        : { QUALITY_HOOK: "pre-push", ...extra },
+    };
+  };
+  return { directory, cwd, git, commit, push };
+};
+
+test("lineage reuses an independent pass across successive verified pushes to one branch", (t) => {
+  const { directory, cwd, git, commit, push } = lineageRepository(t);
+  const args = ["lint"];
+  let current = push();
+  const identity = (explain) =>
+    pushKey({ cwd, ...current, args, runtime: () => "node 24", independent: ["docs"], lineage: true, explain });
+  let runs = 0;
+  const run = (status) =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge: 60000, explain: true }, () => {
+        runs++;
+        return status;
+      }),
+    );
+  const first = git("rev-parse", "HEAD");
+  assert.deepEqual(run(0), { value: 0, writes: ["Running lint: no previous pass is recorded\n"] });
+  // The branch now points at `first`. Only an independent file changed in the next push.
+  const second = commit("docs/guide.md");
+  current = push(first);
+  assert.deepEqual(run(7), {
+    value: 0,
+    writes: [`Reusing passed lint: inputs unchanged since verified ${first.slice(0, 12)} on this branch\n`],
+  });
+  // A retry of the same push now matches the moved evidence at this exact commit.
+  assert.deepEqual(run(7).writes, [`Reusing passed lint: same inputs at ${second.slice(0, 12)}\n`]);
+  commit("docs/guide.md");
+  current = push(second);
+  assert.equal(run(7).value, 0);
+  assert.equal(runs, 1);
+  // A later step failed, so the remote still has the same base. Preserve this source pass.
+  commit("docs/guide.md");
+  current = push(second);
+  assert.equal(run(7).value, 0);
+  assert.equal(runs, 1);
+  // A different base that is neither the last verified commit nor its base runs live.
+  commit("docs/guide.md");
+  current = push(first);
+  const stale = run(7);
+  assert.equal(stale.value, 7);
+  assert.match(stale.writes[0], /^Running lint: the last pass was at [0-9a-f]{12}, not this push's base /);
+  // The failure removed the evidence, so the retry runs live too, and then records a pass.
+  assert.deepEqual(run(0).writes, ["Running lint: no previous pass is recorded\n"]);
+  const verified = git("rev-parse", "HEAD");
+  commit("shared");
+  current = push(verified);
+  assert.deepEqual(run(0).writes, ["Running lint: inputs, command or runtime changed since the last pass\n"]);
+  assert.equal(runs, 4);
+});
+
+test("without lineage, a pass never carries over to the next push on the branch", (t) => {
+  const { directory, cwd, git, commit, push } = lineageRepository(t);
+  const args = ["lint"];
+  let current = push();
+  const identity = () => pushKey({ cwd, ...current, args, runtime: () => 1, independent: ["docs"] });
+  let runs = 0;
+  const run = () =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge: 60000 }, () => {
+        runs++;
+        return 0;
+      }),
+    );
+  run();
+  const first = git("rev-parse", "HEAD");
+  commit("docs/guide.md");
+  current = push(first);
+  assert.deepEqual(run().writes, []);
+  // Same push retried: the existing exact reuse and its unchanged line.
+  assert.deepEqual(run().writes, ["Reusing passed lint\n"]);
+  assert.equal(runs, 2);
+});
+
+test("lineage refuses unverified, mismatched and multi-ref pushes and explains why", (t) => {
+  const { cwd, git, commit, push } = lineageRepository(t);
+  const first = git("rev-parse", "HEAD");
+  commit("docs/guide.md");
+  const key = (pushed, record = pushed.record) => {
+    const reasons = [];
+    const value = pushKey({
+      cwd,
+      env: pushed.env,
+      record,
+      args: ["lint"],
+      runtime: () => 1,
+      lineage: true,
+      explain: (reason) => reasons.push(reason),
+    });
+    return { value, reasons };
+  };
+  const verified = push(first);
+  assert.equal(key(verified).value.base, first);
+  assert.equal(key(verified).value.lineage, true);
+  const refused = "the push is not one verified branch creation or fast-forward update of HEAD";
+  const cases = [
+    // Quality did not export this range, or exported another one.
+    { env: { QUALITY_HOOK: "pre-push" }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_BASE: "0".repeat(40) }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_HEAD: first }, record: verified.record },
+    // A creation must not carry a range, and more than one ref never qualifies.
+    { env: { ...push().env, QUALITY_PUSH_BASE: first, QUALITY_PUSH_HEAD: first }, record: push().record },
+    { env: verified.env, record: `${verified.record}${verified.record}` },
+    { env: verified.env, record: verified.record.trimEnd() },
+    { env: verified.env, record: verified.record.replace("refs/heads/topic ", "refs/tags/topic ") },
+  ];
+  for (const pushed of cases) assert.deepEqual(key(pushed), { value: undefined, reasons: [refused] });
+  // A base that is not an ancestor of HEAD never vouches for anything.
+  git("checkout", "-q", "--orphan", "other");
+  const unrelated = commit("shared");
+  git("checkout", "-q", "topic");
+  const forged = push(unrelated);
+  assert.deepEqual(key(forged), { value: undefined, reasons: [refused] });
+  writeFileSync(join(cwd, "untracked"), "dirty");
+  assert.deepEqual(key(verified).reasons, ["the working tree has uncommitted or untracked files"]);
+  rmSync(join(cwd, "untracked"));
+  assert.deepEqual(key({ env: {} }, verified.record).reasons, ["not running in the pre-push hook"]);
+  const options = { cwd, env: verified.env, record: verified.record, args: ["lint"], runtime: () => 1 };
+  assert.throws(() => pushKey({ ...options, lineage: "yes" }), /Invalid push key lineage/);
+  assert.throws(() => pushKey({ ...options, explain: "yes" }), /Invalid push key explain/);
+  assert.throws(() => cachedCheck({ directory: cwd, args: ["lint"], identity: () => undefined, explain: 1 }, () => 0));
+  // A throwing reason sink never changes the result.
+  assert.equal(
+    pushKey({
+      ...options,
+      env: {},
+      lineage: true,
+      explain: () => {
+        throw new Error("sink");
+      },
+    }),
+    undefined,
+  );
+});
+
+test("verifiedPushBranch names only the branch of one verified fast-forward update", (t) => {
+  const { directory, cwd, git, commit, push } = lineageRepository(t);
+  const first = git("rev-parse", "HEAD");
+  commit("docs/guide.md");
+  const verified = push(first);
+  assert.equal(verifiedPushBranch(cwd, verified.env, verified.record), "refs/heads/topic");
+  const destination = (ref) => verified.record.replace(" refs/heads/topic ", ` ${ref} `);
+  assert.equal(verifiedPushBranch(cwd, verified.env, destination("refs/heads/release/v1")), "refs/heads/release/v1");
+  // A pushed branch name says nothing about the working tree, which stays pushKey's job.
+  writeFileSync(join(cwd, "untracked"), "dirty");
+  assert.equal(verifiedPushBranch(cwd, verified.env, verified.record), "refs/heads/topic");
+  rmSync(join(cwd, "untracked"));
+  const created = push();
+  git("checkout", "-q", "--orphan", "other");
+  const unrelated = commit("shared");
+  git("checkout", "-q", "topic");
+  const forged = push(unrelated);
+  const cases = [
+    // Wrong or missing hook.
+    { env: { ...verified.env, QUALITY_HOOK: "pre-commit" }, record: verified.record },
+    { env: { ...verified.env, QUALITY_HOOK: undefined }, record: verified.record },
+    // Missing, empty or mismatched exported range.
+    { env: { QUALITY_HOOK: "pre-push" }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_BASE: "" }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_BASE: "0".repeat(40) }, record: verified.record },
+    { env: { ...verified.env, QUALITY_PUSH_HEAD: first }, record: verified.record },
+    // A branch creation has no verified base, even with a stray range.
+    { env: created.env, record: created.record },
+    { env: { ...created.env, QUALITY_PUSH_BASE: first, QUALITY_PUSH_HEAD: first }, record: created.record },
+    // Multiple refs, a malformed record or a non-branch destination.
+    { env: verified.env, record: `${verified.record}${verified.record}` },
+    { env: verified.env, record: verified.record.trimEnd() },
+    { env: verified.env, record: undefined },
+    { env: verified.env, record: destination("refs/tags/topic") },
+    { env: verified.env, record: destination("refs/heads/broken..name") },
+    // A base that is not an ancestor of HEAD.
+    { env: forged.env, record: forged.record },
+  ];
+  for (const { env, record } of cases) assert.equal(verifiedPushBranch(cwd, env, record), undefined);
+  // An unreadable checkout fails closed instead of throwing.
+  assert.equal(verifiedPushBranch(join(directory, "missing"), verified.env, verified.record), undefined);
+});
+
+test("lineage evidence and plain evidence never satisfy each other", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-lineage-evidence-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["check"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  const head = "a".repeat(40);
+  const base = "b".repeat(40);
+  let calls = 0;
+  const run = (identity) =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge: 60000 }, () => {
+        calls++;
+        return 3;
+      }),
+    ).value;
+  const now = Date.now();
+  writeFileSync(file, `shared ${now}`);
+  assert.equal(
+    run(() => ({ head, base, key: "shared", lineage: true })),
+    3,
+  );
+  writeFileSync(file, `shared ${now} ${base} -`);
+  assert.equal(
+    run(() => ({ head: "revision", key: "shared" })),
+    3,
+  );
+  // Malformed lineage identities are not evidence at all.
+  for (const identity of [
+    { head: "revision", key: "shared", lineage: true },
+    { head, base: "b".repeat(64), key: "shared", lineage: true },
+    { head, base: "short", key: "shared", lineage: true },
+    { head, key: "shared", lineage: "true" },
+  ]) {
+    writeFileSync(file, `shared ${now} ${base} -`);
+    assert.equal(
+      run(() => identity),
+      3,
+      JSON.stringify(identity),
+    );
+  }
+  assert.equal(calls, 6);
+  // The original pass time survives a lineage move, so expiry still counts from the live run.
+  const old = now - 50000;
+  writeFileSync(file, `shared ${old} ${base} -`);
+  assert.equal(
+    run(() => ({ head, base, key: "shared", lineage: true })),
+    0,
+  );
+  assert.equal(readFileSync(file, "utf8"), `shared ${old} ${head} ${base}`);
+  assert.equal(calls, 6);
+});
+
+test("passTime dates fresh evidence from older inputs and never extends expiry", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-pass-time-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["screenshots"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  const identity = () => ({ head: "revision", key: "shared" });
+  let runs = 0;
+  let calls = 0;
+  const run = (passTime, status = 0, wrap = (value) => value, maxAge = 60000) =>
+    cachedCheck({ directory, args, identity, maxAge, passTime }, () => {
+      runs++;
+      return wrap(status);
+    });
+  const at = (time) => () => {
+    calls++;
+    return time;
+  };
+  t.mock.method(Date, "now", () => 1700000000000);
+  const old = Date.now() - 50000;
+  assert.equal(run(at(old)), 0);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old}`);
+  // Hits never call passTime and keep the original time.
+  assert.equal(run(at(Date.now())), 0);
+  assert.equal(calls, 1);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old}`);
+  // Old evidence is still bounded by maxAge from its original time.
+  assert.equal(run(at(old), 0, undefined, 40000), 0);
+  assert.equal(runs, 2);
+  assert.throws(() => readFileSync(file));
+  assert.equal(await run(at(old), 0, Promise.resolve.bind(Promise)), 0);
+  assert.equal(runs, 3);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old}`);
+  // Failed checks, throwing callbacks and invalid, future or expired times save nothing.
+  const invalid = [
+    () => {
+      throw new Error("clock");
+    },
+    () => Date.now() + 60000,
+    () => Date.now() - 120000,
+    () => old + 0.5,
+    () => -1,
+    () => String(old),
+    () => Number.NaN,
+  ];
+  rmSync(file, { force: true });
+  for (const passTime of invalid) {
+    assert.equal(run(passTime), 0);
+    assert.throws(() => readFileSync(file));
+  }
+  // Each asynchronous check must run live. None may leave reusable evidence behind.
+  const asyncRuns = runs;
+  const results = await Promise.all(invalid.map((passTime) => run(passTime, 0, Promise.resolve.bind(Promise))));
+  assert.deepEqual(
+    results,
+    invalid.map(() => 0),
+  );
+  assert.equal(runs, asyncRuns + invalid.length);
+  assert.throws(() => readFileSync(file));
+  calls = 0;
+  assert.equal(run(at(old), 5), 5);
+  assert.equal(await run(at(old), 5, Promise.resolve.bind(Promise)), 5);
+  assert.equal(calls, 0);
+  assert.throws(() => readFileSync(file));
+  assert.throws(() => cachedCheck({ directory, args, identity, maxAge: 60000, passTime: old }, () => 0), /passTime/);
+  // Changed identities during the run skip passTime as well.
+  let key = "shared";
+  cachedCheck(
+    { directory, args, identity: () => ({ head: "revision", key }), maxAge: 60000, passTime: at(old) },
+    () => {
+      key = "later";
+      return 0;
+    },
+  );
+  assert.equal(calls, 0);
+});
+
+test("lineage handoff keeps the passTime of the original live run", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-pass-time-lineage-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["screenshots"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  const [first, second, third] = ["a", "b", "c"].map((digit) => digit.repeat(40));
+  let current = { head: first, key: "shared", lineage: true };
+  let calls = 0;
+  const run = () =>
+    stdoutOf(() =>
+      cachedCheck(
+        {
+          directory,
+          args,
+          identity: () => current,
+          maxAge: 60000,
+          passTime: () => {
+            calls++;
+            return old;
+          },
+        },
+        () => 3,
+      ),
+    ).value;
+  t.mock.method(Date, "now", () => 1700000000000);
+  const old = Date.now() - 30000;
+  writeFileSync(file, "stale");
+  assert.equal(
+    cachedCheck({ directory, args, identity: () => current, maxAge: 60000, passTime: () => old }, () => 0),
+    0,
+  );
+  assert.equal(readFileSync(file, "utf8"), `shared ${old} ${first} -`);
+  current = { head: second, base: first, key: "shared", lineage: true };
+  assert.equal(run(), 0);
+  current = { head: third, base: second, key: "shared", lineage: true };
+  assert.equal(run(), 0);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old} ${third} ${second}`);
+  assert.equal(calls, 0);
+});
+
+test("onReuse verifies each hit before its original pass time carries forward", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-on-reuse-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["screenshots"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  t.mock.method(Date, "now", () => 1700000000000);
+  const old = Date.now() - 30000;
+  const plain = { head: "revision", key: "shared" };
+  let current = plain;
+  let calls = [];
+  const check = (onReuse) =>
+    stdoutOf(() =>
+      cachedCheck(
+        {
+          directory,
+          args,
+          identity: () => current,
+          maxAge: 60000,
+          onReuse,
+          passTime: () => {
+            calls.push("passTime");
+            return old;
+          },
+        },
+        () => {
+          calls.push("run");
+          return 0;
+        },
+      ),
+    ).value;
+  // A verified hit calls only this, with no arguments, after the record has been removed.
+  const verify =
+    (produce = () => 0) =>
+    (...params) => {
+      calls.push(`onReuse(${params.length})`);
+      assert.throws(() => readFileSync(file));
+      return produce();
+    };
+  assert.equal(check(verify()), 0);
+  assert.deepEqual(calls, ["run", "passTime"]);
+  calls = [];
+  assert.equal(check(verify()), 0);
+  assert.equal(await check(verify(() => Promise.resolve(0))), 0);
+  assert.deepEqual(calls, ["onReuse(0)", "onReuse(0)"]);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old}`);
+  // Failures, throws, rejections and changed identities leave no evidence, so the next check runs live.
+  const mismatch = new Error("mismatch");
+  const checkFailure = async (produce, expected) => {
+    calls = [];
+    let result;
+    try {
+      result = await check(verify(produce));
+    } catch (error) {
+      result = error;
+    }
+    assert.equal(result, expected);
+    assert.throws(() => readFileSync(file));
+    current = plain;
+    assert.equal(check(verify()), 0);
+    assert.deepEqual(calls, ["onReuse(0)", "run", "passTime"]);
+  };
+  await checkFailure(() => 4, 4);
+  await checkFailure(() => {
+    throw mismatch;
+  }, mismatch);
+  await checkFailure(() => Promise.resolve(4), 4);
+  await checkFailure(() => Promise.reject(mismatch), mismatch);
+  await checkFailure(() => {
+    current = { ...plain, key: "later" };
+    return 0;
+  }, 0);
+  // Lineage evidence moves to the new commit only after a successful verification.
+  const [first, second] = ["a", "b"].map((digit) => digit.repeat(40));
+  current = { head: second, base: first, key: "shared", lineage: true };
+  calls = [];
+  writeFileSync(file, `shared ${old} ${first} -`);
+  assert.equal(check(verify(() => 4)), 4);
+  assert.throws(() => readFileSync(file));
+  writeFileSync(file, `shared ${old} ${first} -`);
+  assert.equal(await check(verify(() => Promise.resolve(0))), 0);
+  assert.equal(readFileSync(file, "utf8"), `shared ${old} ${second} ${first}`);
+  assert.deepEqual(calls, ["onReuse(0)", "onReuse(0)"]);
+  assert.throws(
+    () => cachedCheck({ directory, args, identity: () => current, maxAge: 60000, onReuse: 0 }, () => 0),
+    /onReuse/,
+  );
+});
+
+test("only an explicit null maxAge keeps verified evidence without expiry", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-no-expiry-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const args = ["check"];
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  let now = 1700000000000;
+  t.mock.method(Date, "now", () => now);
+  let key = "shared";
+  let identity = () => ({ head: "revision", key });
+  let runs = 0;
+  const run = (maxAge, status = 7, extra = {}) =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge, explain: true, ...extra }, () => {
+        runs++;
+        return status;
+      }),
+    );
+  const reused = ["Reusing passed check: same inputs at this revision\n"];
+  const expired = ["Running check: the previous pass expired\n"];
+  const invalid = ["Running check: the previous pass has an invalid timestamp\n"];
+  // Old evidence: a pass from a year ago is reused only with an explicit null window.
+  assert.equal(run(null, 0).value, 0);
+  const passed = now;
+  assert.equal(readFileSync(file, "utf8"), `shared ${passed}`);
+  now += 365 * 24 * 3600000;
+  assert.deepEqual(run(null), { value: 0, writes: reused });
+  assert.equal(readFileSync(file, "utf8"), `shared ${passed}`);
+  assert.equal(runs, 1);
+  // Changed inputs still run live, whatever the window.
+  key = "changed";
+  assert.deepEqual(run(null).writes, ["Running check: inputs, command or runtime changed since the last pass\n"]);
+  assert.equal(runs, 2);
+  assert.throws(() => readFileSync(file));
+  key = "shared";
+  // Numeric windows keep their exact boundary, including an infinite one.
+  writeFileSync(file, `shared ${now - 59999}`);
+  assert.deepEqual(run(60000), { value: 0, writes: reused });
+  writeFileSync(file, `shared ${now - 60000}`);
+  assert.deepEqual(run(60000), { value: 7, writes: expired });
+  writeFileSync(file, `shared ${passed}`);
+  assert.deepEqual(run(Number.POSITIVE_INFINITY), { value: 0, writes: reused });
+  // An omitted or zero window never reuses, as before.
+  for (const maxAge of [undefined, 0]) {
+    writeFileSync(file, `shared ${now}`);
+    assert.deepEqual(run(maxAge), { value: 7, writes: expired }, String(maxAge));
+  }
+  assert.equal(runs, 5);
+  // Zero, future and out-of-range times are never evidence, even without expiry.
+  for (const time of ["0", "0000000000000000", String(now + 1), "9999999999999999"])
+    for (const maxAge of [null, Number.POSITIVE_INFINITY]) {
+      writeFileSync(file, `shared ${time}`);
+      assert.deepEqual(run(maxAge), { value: 7, writes: invalid }, `${time} ${maxAge}`);
+    }
+  assert.equal(runs, 13);
+  writeFileSync(file, `shared ${now}`);
+  assert.deepEqual(run(null), { value: 0, writes: reused });
+  // passTime is still validated when no expiry applies.
+  for (const passTime of [() => 0, () => now + 1, () => Number.MAX_SAFE_INTEGER + 1, () => now - 0.5]) {
+    rmSync(file, { force: true });
+    assert.equal(run(null, 0, { passTime }).value, 0);
+    assert.throws(() => readFileSync(file));
+  }
+  assert.equal(run(null, 0, { passTime: () => 1 }).value, 0);
+  assert.equal(readFileSync(file, "utf8"), "shared 1");
+  // An unavailable identity fails closed: it runs live, removes the record and saves nothing.
+  identity = () => {
+    throw new Error("identity unavailable");
+  };
+  assert.deepEqual(run(null), { value: 7, writes: ["Running check: no verified identity\n"] });
+  assert.equal(run(null, 0).value, 0);
+  assert.throws(() => readFileSync(file));
+});
+
+test("an explicit null maxAge keeps lineage reuse bound to the verified branch", (t) => {
+  const { directory, cwd, git, commit, push } = lineageRepository(t);
+  const args = ["lint"];
+  let now = 1700000000000;
+  t.mock.method(Date, "now", () => now);
+  let current = push();
+  let runtime = () => "node 24";
+  const identity = (explain) =>
+    pushKey({ cwd, ...current, args, runtime, independent: ["docs"], lineage: true, explain });
+  let runs = 0;
+  const run = (status = 7, maxAge = null) =>
+    stdoutOf(() =>
+      cachedCheck({ directory, args, identity, maxAge, explain: true }, () => {
+        runs++;
+        return status;
+      }),
+    );
+  const file = join(directory, createHash("sha256").update(JSON.stringify(args)).digest("hex"));
+  const first = git("rev-parse", "HEAD");
+  assert.equal(run(0).value, 0);
+  const passed = now;
+  now += 365 * 24 * 3600000;
+  const second = commit("docs/guide.md");
+  assert.equal(inputs(cwd, first, ["docs"], []), inputs(cwd, second, ["docs"], []));
+  assert.notEqual(inputs(cwd, first, [], []), inputs(cwd, second, [], []));
+  current = push(first);
+  assert.deepEqual(run().writes, [
+    `Reusing passed lint: inputs unchanged since verified ${first.slice(0, 12)} on this branch\n`,
+  ]);
+  // The move keeps the original pass time instead of renewing it.
+  assert.equal(readFileSync(file, "utf8").split(" ")[1], String(passed));
+  assert.equal(runs, 1);
+  // A numeric window still expires the same lineage record.
+  const record = readFileSync(file, "utf8");
+  commit("docs/guide.md");
+  current = push(second);
+  assert.deepEqual(run(7, 60000).writes, ["Running lint: the previous pass expired\n"]);
+  writeFileSync(file, record);
+  assert.equal(run().value, 0);
+  assert.equal(runs, 2);
+  // A push from an unrelated base runs live even without expiry.
+  commit("docs/guide.md");
+  current = push(first);
+  assert.match(run().writes[0], /^Running lint: the last pass was at [0-9a-f]{12}, not this push's base /);
+  assert.equal(run(0).value, 0);
+  // A changed shared input runs live.
+  const verified = git("rev-parse", "HEAD");
+  commit("shared");
+  current = push(verified);
+  assert.deepEqual(run().writes, ["Running lint: inputs, command or runtime changed since the last pass\n"]);
+  assert.equal(run(0).value, 0);
+  assert.equal(runs, 6);
+  // An unknown runtime gives no identity, so the check runs live and saves nothing.
+  runtime = () => undefined;
+  assert.deepEqual(run().writes, ["Running lint: no verified identity (the runtime version is unknown)\n"]);
+  assert.equal(run(0).value, 0);
+  assert.throws(() => readFileSync(file));
+});
+
+test("explained plain checks state why they run live", () => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-explain-"));
+  try {
+    const args = ["check"];
+    const missing = stdoutOf(() =>
+      cachedCheck(
+        {
+          directory,
+          args,
+          maxAge: 60000,
+          explain: true,
+          identity: (explain) => pushKey({ cwd: directory, env: {}, args, runtime: () => 1, explain }),
+        },
+        () => 0,
+      ),
+    );
+    assert.deepEqual(missing.writes, ["Running check: no verified identity (not running in the pre-push hook)\n"]);
+    const identity = () => ({ head: "revision", key: "shared" });
+    stdoutOf(() => cachedCheck({ directory, args, identity, maxAge: 60000, explain: true }, () => 0));
+    assert.deepEqual(
+      stdoutOf(() => cachedCheck({ directory, args, identity, maxAge: 60000, explain: true }, () => 0)).writes,
+      ["Reusing passed check: same inputs at this revision\n"],
+    );
+    assert.deepEqual(
+      stdoutOf(() => cachedCheck({ directory, args, identity, maxAge: 0, explain: true }, () => 0)).writes,
+      ["Running check: the previous pass expired\n"],
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("a group retry runs failed and blocked checks while reusing only an independent pass", async (t) => {

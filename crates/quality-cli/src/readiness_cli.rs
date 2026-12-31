@@ -49,9 +49,15 @@ fn version(root: &Path, tool: &str) -> Option<String> {
     if !result.status.success() {
         return None;
     }
-    let line = String::from_utf8(result.stdout).ok()?;
-    let pattern = regex::Regex::new(r"[0-9]+(?:\.[0-9]+)+").ok()?;
-    Some(pattern.find(line.lines().next()?)?.as_str().to_owned())
+    reported_version(&String::from_utf8(result.stdout).ok()?)
+}
+
+/// The version on the first line of a tool's output, keeping its prerelease so an exact
+/// comparison can tell `rustc 1.93.0-nightly (…)` from `1.93.0`. Build metadata is dropped.
+fn reported_version(output: &str) -> Option<String> {
+    let pattern =
+        regex::Regex::new(r"[0-9]+(?:\.[0-9]+)+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?").ok()?;
+    Some(pattern.find(output.lines().next()?)?.as_str().to_owned())
 }
 
 fn query<T: DeserializeOwned>(root: &Path, endpoint: &str, filter: &str) -> Result<T> {
@@ -666,4 +672,36 @@ pub fn report(root: &Path, args: ReadinessArgs, doctor: bool) -> Result<bool> {
         reports.push(report);
     }
     emit(&policies, reports, args.options.format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reported_version as probed;
+
+    #[test]
+    fn a_probed_version_keeps_its_prerelease() {
+        assert_eq!(
+            probed("rustc 1.93.0-nightly (abc123 2026-01-01)").as_deref(),
+            Some("1.93.0-nightly")
+        );
+        assert_eq!(
+            probed("quality 6.0.0-rc.1+build.5").as_deref(),
+            Some("6.0.0-rc.1")
+        );
+        assert_eq!(probed("v22.1.0\n").as_deref(), Some("22.1.0"));
+        assert_eq!(
+            probed("rustc 1.92.0 (abc 2026-01-01)").as_deref(),
+            Some("1.92.0")
+        );
+        assert_eq!(
+            probed("git version 2.50.1 (Apple Git-155)").as_deref(),
+            Some("2.50.1")
+        );
+        assert_eq!(
+            probed("go version go1.22.0 darwin/arm64").as_deref(),
+            Some("1.22.0")
+        );
+        assert_eq!(probed("tool 1.2.3-").as_deref(), Some("1.2.3"));
+        assert_eq!(probed("no version here"), None);
+    }
 }

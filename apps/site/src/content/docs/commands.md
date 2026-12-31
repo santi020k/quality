@@ -6,14 +6,20 @@ description: Every Quality CLI command, from init and check to hooks, release, a
 
 ## `quality migrate`
 
-Run `quality migrate` with Quality 5 before changing a 4.x pin.
-The audit checks the pin, configuration, custom adapters, deploy markers, Knip,
+Run `quality migrate` with Quality 6 before changing a 5.x pin, or with
+Quality 5 before changing a 4.x pin. The audit checks the pin, configuration,
+custom adapters, new automatic checks, disabled checks, deploy markers, Knip,
 incremental CI, managed hook launchers, root npm dependencies and scripts,
 and `santi020k/quality` workflow pins and inputs. It previews by default and
 works even with an invalid pin. Use `quality migrate --write` to convert
-`custom` adapters into tasks.
-Use `--format json` for automation. Exit code 1 means there are actions to
-take. Review items need a manual check even when the exit code is 0.
+`custom` adapters into tasks. In Quality 6, `--write` also converts old Way
+aliases and recognized deploy marker steps.
+
+| Exit code | What to do                                                |
+| --------- | --------------------------------------------------------- |
+| `0`       | Read any nonblocking `review` findings before proceeding. |
+| `1`       | Resolve the `action` findings and repeat the audit.       |
+| `2`       | Fix the error that prevented the audit from running.      |
 
 ```bash
 quality migrate
@@ -21,12 +27,50 @@ quality migrate --format json
 quality migrate --write
 ```
 
-Migrations such as `quality migrate`, `quality deploy migrate` and
+For automation, use `quality migrate --write --format json`. Check `written`
+for edits and `ready` for remaining blockers. The command can convert
+`quality.yml` successfully and still exit with code 1 while the pin names
+Quality 5. Inspect `findings` for the next steps.
+
+Migrations such as `quality migrate` and
 `quality baseline migrate` preview unless you pass `--write`. Commands that write
 by default, such as `quality init` and `quality preset apply`, take `--dry-run`
 for a preview.
 
-Follow [Upgrade to Quality 5](/upgrading-to-quality-5/) to apply the changes.
+For step-by-step instructions, see [Upgrade to Quality 6](/upgrading-to-quality-6/).
+For a 4.x pin, start with [Upgrade to Quality 5](/upgrading-to-quality-5/).
+
+### Prepare for Quality 6
+
+Quality 6 rejects legacy adapters and preset aliases. Run `quality migrate`
+with the Quality 6 binary before updating the pin to `6.0.0` to preview the
+following conversions.
+
+- `custom` adapters become `tasks`.
+- The Way aliases `santi020k`, `santi020k@1` and `npm:@santi020k/way` become
+  `"@santi020k/way@1"`.
+- Shell steps that write a deploy revision marker become `revision_file`.
+
+The audit also lists the automatic checks that a `quality.yml` without
+`profile` gains in Quality 6, with their commands, and runs none of them. It
+flags each `enabled: false`, `check: false`, `required: false`, `off`,
+`reported` and `profile: minimal` without a reason. `--write` never fills in a
+reason.
+
+Legacy adapters, removed aliases and missing reasons block the upgrade.
+If a conversion needs a manual edit, `--write` leaves the whole file unchanged.
+Make that edit first and rerun the command. Only `quality.yml` can change.
+Update the pin, scripts and workflow references yourself.
+
+Check your configuration with the [`quality.yml` schema](/quality.schema.json),
+also published as [`quality-v6.schema.json`](/quality-v6.schema.json).
+Quality 6 rejects `custom` and the old aliases in normal commands.
+`quality migrate` still reads them to convert the file. `"@santi020k/way"` and
+`"@santi020k/way@1"` keep working. `quality deploy migrate` is removed in
+Quality 6. Reinstall hook launchers that rely on `GIT_EXEC_PATH` with
+`quality hooks install`, then run `quality hooks status`. See
+[Prepare for Quality 6](https://github.com/santi020k/quality/blob/main/docs/migrate.md#prepare-for-quality-6)
+for history, Cargo, Action and incremental CI changes.
 
 ## `quality init`
 
@@ -43,8 +87,22 @@ the next steps toward parallel, cached runs.
 Otherwise, a root `typecheck` or `type-check` script becomes a change-aware
 task.
 
-Use `quality init --dry-run` to print the generated policy without creating or
-replacing `quality.yml`.
+Plain `quality init` writes only `quality.yml`. Preview or apply the complete
+setup with these commands.
+
+```bash
+quality init --dry-run                      # preview every part, write nothing
+quality init --setup                        # apply every part
+quality init --setup --skip pin,hooks       # leave out selected parts
+```
+
+The setup has four parts. `policy` is `quality.yml`, `pin` is
+`.quality-version`, `instructions` is the managed section of `AGENTS.md` and
+`hooks` installs the Git hooks. `--skip` takes a comma-separated list of parts.
+`--dry-run` prints the policy on standard output and the other details on
+standard error. `--setup` checks every part first and writes nothing when one
+would overwrite unmanaged instructions or hooks. It preserves an existing
+policy unless you pass `--force` and refuses to replace a different pin.
 
 Choose the canonical repository gate explicitly when a project exposes both a
 fast local workflow and a complete release workflow:
@@ -54,19 +112,21 @@ quality init --gate fast
 quality init --gate full
 ```
 
-Add [automatic checks](/configuration/#profiles-and-automatic-checks) to an
-existing `quality.yml`:
+A `quality.yml` without `profile` already runs the
+[automatic checks](/configuration/#profiles-and-automatic-checks). Record the
+profile explicitly with these commands.
 
 ```bash
 quality init --upgrade                              # print the result and the discovered checks
 quality init --upgrade --write                      # save profile: recommended
-quality init --upgrade --profile strict --write     # save another profile
+quality init --upgrade --profile minimal --write    # opt out of automatic checks
 ```
 
 `--upgrade` previews by default and leaves the rest of the file as written. It
 adds a root `profile` key when the file has none. When the file already sets a
 profile, `--profile` must match it. `--write` requires `--upgrade`, and
-`--upgrade` conflicts with `--force`, `--install`, `--expanded`, and `--gate`.
+`--upgrade` conflicts with `--force`, `--install`, `--expanded`, `--gate`,
+`--setup` and `--skip`.
 
 ## `quality preset`
 
@@ -160,7 +220,7 @@ Prettier show as run by Pawl rather than not detected.
 
 Run all applicable analyzers concurrently and normalize their diagnostics.
 
-With a `profile`, or without a `quality.yml`, the run also includes
+Unless `quality.yml` sets `profile: minimal`, the run also includes
 [automatic checks](/configuration/#profiles-and-automatic-checks) and picks its
 scope from the branch:
 
@@ -171,7 +231,29 @@ quality check --full    # the entire project
 ```
 
 `--full` conflicts with `--quick` and `--changed`. Automatic checks run the
-repository's scripts, so use them only in repositories you trust.
+repository's scripts, so use them only in repositories you trust. With
+`quality-impact.json`, the report also lists the CI nodes your change affects.
+Quality plans them and runs none.
+
+Human, agent and JSON check reports include a validation section. It tells you whether the run
+covered the whole applicable gate.
+
+| Coverage     | Meaning                                                                     |
+| ------------ | --------------------------------------------------------------------------- |
+| `complete`   | Every applicable check ran and produced a result                            |
+| `quick`      | `--quick` left out tests and builds                                         |
+| `narrowed`   | An explicit filter limited the run or `--fail-level error` allowed warnings |
+| `empty`      | No check ran                                                                |
+| `incomplete` | A check failed, was missing, did not start or had truncated output          |
+
+A regular `quality check` follows the automatic scope and can be complete.
+A run you narrow yourself is always partial. The report suggests a next step,
+usually `quality check` or `quality doctor`. The section also lists
+disabled checks with their reasons and marks those disabled since the comparison
+base when Quality can read it. JSON reports carry the same data in `validation`,
+with `complete`, `coverage`, `reasons`, `next_command`, `disabled`,
+`comparison_base` and `impact`. Run `quality check` before handoff and confirm
+it is complete.
 
 Preview the exact invocation inputs without starting analyzers:
 
@@ -431,7 +513,7 @@ quality hooks status --format json
 quality hooks uninstall
 ```
 
-When `quality.yml` sets `profile`, Quality adds `pre-commit` running
+By default, Quality adds `pre-commit` running
 `quality check --quick` and `pre-push` running `quality check --full` for
 events that `hooks` does not configure. See [default
 hooks](/configuration/#default-hooks).
@@ -441,8 +523,10 @@ untracked `node_modules/.bin/quality`, the per-user version cache and then
 `PATH` entries outside the checkout. If no exact match exists, it prefers
 a newer release. See [pinning the CLI](/local-ci/#pin-the-project-cli).
 `quality hooks status` warns about launchers written by an older release. Run
-`quality hooks install` once with Quality 5 to update them; it reports each one as
+`quality hooks install` once with the current release to update them; it reports each one as
 `Updated` and removes a leftover managed `pre-pull` launcher, which Git never runs.
+Launchers that rely on `GIT_EXEC_PATH` need the same reinstall before
+[Quality 6](#prepare-for-quality-6).
 See [Upgrading Git hooks](https://github.com/santi020k/quality/blob/main/docs/hook-upgrade.md).
 
 Git calls `quality hooks run <event>` through the managed launchers. Hook steps
@@ -570,7 +654,8 @@ quality ci incremental test --fixtures ci/scenarios.json
 
 `plan` reads `.github/incremental-ci.json` and needs read access to Actions and
 contents. Successful results stay reusable for `maxAgeHours`, from 1 to 168 and
-four by default. See [incremental CI](/github-actions/#test-before-pushing) and
+four by default. With Quality 6, prefer `baseFromPlanStep` to
+`baseFromRunName`, which stays supported. See [incremental CI](/github-actions/#test-before-pushing) and
 the [configuration reference](https://github.com/santi020k/quality/blob/main/docs/incremental-ci.md).
 
 ## `quality ci readiness`, `ci parity`, `ci diagnose` and `release doctor`
@@ -589,7 +674,10 @@ quality ci diagnose --evidence jobs.json --format json
 conditional jobs and runtime names. If discovery omits a workflow, select
 workflows explicitly with repeated `--workflow` flags before writing.
 Add `--force` with `--write` to replace a policy. `--pr` reads the pull request through the authenticated GitHub CLI.
-`--policy PATH` selects another policy file. These reports never run checks or
+`--policy PATH` selects another policy file. A job with `"required": false` is
+diagnosed with its rerun command but only warns when it fails. Required jobs that
+it blocks still fail the report. Generation never marks a job optional.
+These reports never run checks or
 change a pull request. Exit code 1 means blocking findings, 2 an input or
 collection error. See
 [release readiness](https://github.com/santi020k/quality/blob/main/docs/release-readiness.md).
@@ -629,9 +717,11 @@ quality impact run --full --cache --jobs 4
 Computes the same plan as `quality impact plan` and runs its selected nodes in
 dependency order through the worker pool. Dependents of a failed node are
 skipped and the run fails. `--plan` and `--results` write the inputs of
-`quality impact verify`. `--cache` is opt-in and reuses clean passes of nodes
-whose inputs, global inputs, and impact configuration are unchanged; `always`
-nodes and nodes without inputs run every time.
+`quality impact verify`. In 5.x, pass `--cache` to reuse clean passes for nodes
+whose inputs, global inputs and impact configuration are unchanged. Quality 6
+enables reuse by default unless you request `--results`.
+Use `--no-cache` to disable reads and writes for a run. Nodes with `always`
+and nodes without inputs run every time.
 
 `--results` requires a clean committed checkout at the planned HEAD both before
 execution and before writing artifacts. Tracked edits, unexpected untracked
@@ -741,8 +831,8 @@ failed GitHub requests exit `2`. `quality check` never runs any of these command
 Supporting commands:
 
 ```bash
-quality deploy migrate                   # Preview revision marker conversions for Quality 5
-quality deploy migrate --write           # Convert recognized steps to revision_file
+quality migrate                          # Preview revision marker conversions
+quality migrate --write                  # Convert recognized steps to revision_file
 quality deploy artifact create dist      # Bind a built site to this revision and run
 quality deploy artifact verify dist      # Verify it before deploying in another job
 quality deploy history today.jsonl       # Summarize phase timings and repeated work
@@ -750,7 +840,9 @@ quality deploy cache-key --dependency wrangler --importer .  # Key a deploy tool
 ```
 
 See [migrate revision checks](/deployments/#migrate-revision-checks-to-quality-5)
-and the [deployments guide](/deployments/) for each one.
+and the [deployments guide](/deployments/) for each one. In Quality 6,
+`quality migrate` converts the same marker steps. `quality deploy migrate` is
+removed in [Quality 6](#prepare-for-quality-6).
 
 ## `quality ci github`
 
@@ -762,7 +854,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v5.3.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v6.0.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

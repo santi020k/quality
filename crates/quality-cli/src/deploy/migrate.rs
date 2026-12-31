@@ -1,9 +1,11 @@
-//! `quality deploy migrate`: replaces a shell step that writes `QUALITY_DEPLOY_REVISION` to a
-//! JSON file with the target's `revision_file` and `revision_before_step`.
+//! The deploy conversion of `quality migrate`: replaces a shell step that writes
+//! `QUALITY_DEPLOY_REVISION` to a JSON file with the target's `revision_file` and
+//! `revision_before_step`.
 //!
 //! quality.yml is read without validation, because newer rules reject the legacy layout that
-//! this command converts. Each edit is made to the text, so comments and layout stay, and the
-//! edited text must parse to exactly the intended configuration before anything is written.
+//! this converts. Each edit is made to the text, so comments and layout stay, and the edited
+//! text must parse to exactly the intended configuration. `quality migrate` verifies and writes
+//! the result; nothing is written here.
 
 use std::path::{Component, Path};
 
@@ -15,33 +17,8 @@ use crate::config::Config;
 
 const VARIABLE: &str = "QUALITY_DEPLOY_REVISION";
 
-/// Returns whether nothing is left for a person to convert.
-pub fn run(root: &Path, write: bool) -> Result<bool> {
-    let path = root.join("quality.yml");
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("could not read {}", path.display()))?;
-    let report = migrate(&text)?;
-    if !report.manual.is_empty() {
-        print!("{}", report.render(false));
-        println!(
-            "No changes written. Resolve the manual steps first. For a platform-managed marker, set `external_revision: true` instead of `revision_file`."
-        );
-        return Ok(false);
-    }
-    Config::from_text(&report.text, &path).context("cannot migrate an invalid configuration")?;
-    if write && report.text != text {
-        anyhow::ensure!(
-            !path.is_symlink(),
-            "refusing to replace a symbolic link to quality.yml"
-        );
-        crate::atomic::write(&path, report.text.as_bytes())
-            .with_context(|| format!("could not write {}", path.display()))?;
-    }
-    print!("{}", report.render(write));
-    Ok(true)
-}
-
-/// What the conversion would do, for `quality migrate --dry-run`. Nothing is written.
+/// What the conversion would do, for `quality migrate`, which also applies it with `--write`.
+/// Nothing is written here.
 pub(crate) struct Preview {
     /// The converted text, or the original when nothing converts.
     pub text: String,
@@ -49,60 +26,6 @@ pub(crate) struct Preview {
     pub targets: Vec<String>,
     /// Targets left for a person, with guidance.
     pub manual: Vec<String>,
-}
-
-pub(crate) fn preview(text: &str) -> Result<Preview> {
-    let report = migrate(text)?;
-    Ok(Preview {
-        text: report.text,
-        targets: report
-            .changes
-            .into_iter()
-            .map(|change| change.target)
-            .collect(),
-        manual: report.manual,
-    })
-}
-
-#[derive(Debug)]
-struct Report {
-    text: String,
-    changes: Vec<Change>,
-    manual: Vec<String>,
-}
-
-#[derive(Debug)]
-struct Change {
-    target: String,
-    removed: Vec<String>,
-    added: Vec<String>,
-}
-
-impl Report {
-    fn render(&self, write: bool) -> String {
-        let mut out = String::new();
-        for change in &self.changes {
-            out.push_str(&format!("deploy target `{}`:\n", change.target));
-            for line in &change.removed {
-                out.push_str(&format!("-{line}\n"));
-            }
-            for line in &change.added {
-                out.push_str(&format!("+{line}\n"));
-            }
-        }
-        for reason in &self.manual {
-            out.push_str(&format!("Manual: {reason}\n"));
-        }
-        if !self.manual.is_empty() {
-            return out;
-        }
-        out.push_str(match (self.changes.is_empty(), write) {
-            (true, _) => "No legacy revision steps to convert.\n",
-            (false, true) => "Updated quality.yml.\n",
-            (false, false) => "Preview only. Run `quality deploy migrate --write` to apply it.\n",
-        });
-        out
-    }
 }
 
 /// One legacy step and the file it writes, relative to the repository.
@@ -127,12 +50,12 @@ impl Plan {
     }
 }
 
-fn migrate(text: &str) -> Result<Report> {
+pub(crate) fn preview(text: &str) -> Result<Preview> {
     // Legacy input only: validation would reject what this command exists to convert.
     let config = Config::parse_yaml(text).context("invalid configuration in quality.yml")?;
-    let mut report = Report {
+    let mut report = Preview {
         text: text.to_owned(),
-        changes: Vec::new(),
+        targets: Vec::new(),
         manual: Vec::new(),
     };
     let Some(deploy) = &config.deploy else {
@@ -150,7 +73,7 @@ fn migrate(text: &str) -> Result<Report> {
                 continue;
             }
         };
-        let Some((edited, change)) = edit(&report.text, id, &plan) else {
+        let Some(edited) = edit(&report.text, id, &plan) else {
             report.manual.push(format!(
                 "deploy target `{id}` uses a layout that cannot be edited safely (comments, flow style, tabs, quoted keys or anchors); {}",
                 plan.guidance()
@@ -172,7 +95,7 @@ fn migrate(text: &str) -> Result<Report> {
         }
         expected = candidate;
         report.text = edited;
-        report.changes.push(change);
+        report.targets.push(id.clone());
     }
     Ok(report)
 }
@@ -446,7 +369,7 @@ fn block_end(lines: &[String], header: usize) -> usize {
 }
 
 /// Removes the legacy step and adds the native settings above `steps:`.
-fn edit(text: &str, id: &str, plan: &Plan) -> Option<(String, Change)> {
+fn edit(text: &str, id: &str, plan: &Plan) -> Option<String> {
     if text.contains(['\t', '\r']) {
         return None;
     }
@@ -495,7 +418,7 @@ fn edit(text: &str, id: &str, plan: &Plan) -> Option<(String, Change)> {
     if lines[start..stop].iter().any(|line| line.contains('#')) {
         return None;
     }
-    let removed: Vec<String> = lines.drain(start..stop).collect();
+    lines.drain(start..stop);
 
     // Comments directly above `steps:` describe the steps, so the new keys go above them.
     let mut at = steps;
@@ -508,15 +431,8 @@ fn edit(text: &str, id: &str, plan: &Plan) -> Option<(String, Change)> {
     if plan.step > 0 {
         added.push(format!("{pad}revision_before_step: {}", plan.step + 1));
     }
-    lines.splice(at..at, added.iter().cloned());
-    Some((
-        lines.join("\n"),
-        Change {
-            target: id.to_owned(),
-            removed,
-            added,
-        },
-    ))
+    lines.splice(at..at, added);
+    Some(lines.join("\n"))
 }
 
 /// A YAML scalar for the path: plain when that is unambiguous, otherwise double-quoted.
@@ -633,7 +549,7 @@ deploy:
 
     #[test]
     fn converts_the_step_and_keeps_the_rest_of_the_file() {
-        let report = migrate(LEGACY).unwrap();
+        let report = preview(LEGACY).unwrap();
         assert!(report.manual.is_empty(), "{:?}", report.manual);
         assert_eq!(
             report.text,
@@ -661,10 +577,10 @@ deploy:
         let target = &deploy.targets["site"];
         assert_eq!(target.steps.len(), 2);
         assert_eq!(target.steps[1].command, "wrangler");
-        assert!(report.render(false).contains("Preview only"));
+        assert_eq!(report.targets, ["site"]);
         // A converted file has nothing left to convert.
-        let again = migrate(&report.text).unwrap();
-        assert!(again.changes.is_empty() && again.manual.is_empty());
+        let again = preview(&report.text).unwrap();
+        assert!(again.targets.is_empty() && again.manual.is_empty());
         assert_eq!(again.text, report.text);
     }
 
@@ -697,9 +613,9 @@ deploy:
             "        # Publish\n",
             &format!("{verify}        # Publish\n"),
         );
-        let report = migrate(&text).unwrap();
+        let report = preview(&text).unwrap();
         assert!(report.manual.is_empty(), "{:?}", report.manual);
-        assert_eq!(report.changes.len(), 1);
+        assert_eq!(report.targets.len(), 1);
         assert!(
             report.text.contains(
                 "revision_file: apps/site/dist/release.json\n      revision_before_step: 2\n"
@@ -719,8 +635,8 @@ deploy:
             "        # Publish\n",
             &format!("{custom}        # Publish\n"),
         );
-        let report = migrate(&text).unwrap();
-        assert!(report.changes.is_empty());
+        let report = preview(&text).unwrap();
+        assert!(report.targets.is_empty());
         assert_eq!(report.text, text);
         assert!(
             report.manual.join("\n").contains("steps 2, 3"),
@@ -732,7 +648,7 @@ deploy:
     #[test]
     fn a_first_step_uses_the_default_position() {
         let text = "version: 1\ndeploy:\n  targets:\n    site:\n      inputs: [site]\n      steps:\n      - command: sh\n        args: [-c, 'echo \"{\\\"revision\\\":\\\"$QUALITY_DEPLOY_REVISION\\\"}\" > out/release.json']\n      - command: wrangler\n";
-        let report = migrate(text).unwrap();
+        let report = preview(text).unwrap();
         assert!(report.manual.is_empty(), "{:?}", report.manual);
         assert_eq!(
             report.text,
@@ -776,9 +692,9 @@ deploy:
             let text = format!(
                 "version: 1\ndeploy:\n  targets:\n    a: {{inputs: [a], {extra}steps: {steps}}}\n"
             );
-            let report = migrate(&text).unwrap();
+            let report = preview(&text).unwrap();
             assert_eq!(report.text, text);
-            assert!(report.changes.is_empty());
+            assert!(report.targets.is_empty());
             let manual = report.manual.join("\n");
             assert!(manual.contains(expected), "{expected}: {manual}");
         }
@@ -787,50 +703,34 @@ deploy:
     #[test]
     fn leaves_custom_commands_and_native_targets_unchanged() {
         let text = "version: 1\ndeploy:\n  targets:\n    a:\n      inputs: [a]\n      revision_file: a.json\n      steps:\n        - command: sh\n          args: [-c, 'grep -q \"$QUALITY_DEPLOY_REVISION\" a.json']\n";
-        let report = migrate(text).unwrap();
-        assert!(report.changes.is_empty() && report.manual.is_empty());
+        let report = preview(text).unwrap();
+        assert!(report.targets.is_empty() && report.manual.is_empty());
         assert_eq!(report.text, text);
-        assert!(
-            migrate("version: 1\n")
-                .unwrap()
-                .render(true)
-                .contains("No legacy")
-        );
+        let empty = preview("version: 1\n").unwrap();
+        assert!(empty.targets.is_empty() && empty.manual.is_empty());
+        assert_eq!(empty.text, "version: 1\n");
     }
 
     #[test]
-    fn refuses_partial_edits_and_honors_external_markers() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("quality.yml");
+    fn previews_partial_edits_as_manual_and_honors_external_markers() {
+        // A convertible target beside one that needs a person is reported for both;
+        // `quality migrate --write` then refuses to write either.
         let mixed = format!(
             "{LEGACY}    api:\n      package: api\n      check: {{revision_url: https://example.org/current}}\n"
         );
-        std::fs::write(&path, &mixed).unwrap();
-        assert!(!run(directory.path(), true).unwrap());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), mixed);
+        let mixed = preview(&mixed).unwrap();
+        assert_eq!(mixed.targets, ["site"]);
+        assert!(
+            mixed.manual.join("\n").contains("deploy target `api`"),
+            "{:?}",
+            mixed.manual
+        );
         let external = LEGACY.replace(
             "      steps:",
             "      external_revision: true\n      steps:",
         );
-        std::fs::write(&path, &external).unwrap();
-        assert!(run(directory.path(), true).unwrap());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
-        let invalid = LEGACY.replace("version: 1", "version: 99");
-        std::fs::write(&path, &invalid).unwrap();
-        assert!(run(directory.path(), true).is_err());
-        assert_eq!(std::fs::read_to_string(path).unwrap(), invalid);
-    }
-
-    #[test]
-    fn previews_by_default_and_writes_on_request() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("quality.yml");
-        std::fs::write(&path, LEGACY).unwrap();
-        assert!(run(directory.path(), false).unwrap());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), LEGACY);
-        run(directory.path(), true).unwrap();
-        let written = std::fs::read_to_string(&path).unwrap();
-        assert!(written.contains("revision_file: apps/site/dist/release.json"));
-        assert!(!written.contains("printf"));
+        let unchanged = preview(&external).unwrap();
+        assert!(unchanged.targets.is_empty() && unchanged.manual.is_empty());
+        assert_eq!(unchanged.text, external);
     }
 }

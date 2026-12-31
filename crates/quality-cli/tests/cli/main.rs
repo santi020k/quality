@@ -13,6 +13,8 @@ mod preview;
 mod public_api;
 mod reports;
 mod repositories;
+mod repository_defaults;
+mod setup;
 mod stack;
 mod support;
 mod version_resolution;

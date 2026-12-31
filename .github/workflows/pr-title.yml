@@ -1,4 +1,9 @@
 name: PR Title
+# Only runs that actually validate a title can provide evidence. Quote the
+# complete title so trailing whitespace or a truncated display name cannot match.
+run-name: &title-proof >-
+  ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'autorelease: pending') &&
+  format('PR {0} at {1} · {2}', github.event.pull_request.number, github.event.pull_request.base.sha, toJSON(github.event.pull_request.title)) || 'PR Title' }}
 
 on:
   pull_request:
@@ -9,7 +14,8 @@ on:
 
 concurrency:
   group: pr-title-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # An unrelated edit should wait for the active verdict instead of cancelling it.
+  cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.changes.title != null || github.event.changes.base != null }}
 
 permissions: {}
 
@@ -19,9 +25,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     steps:
+      - name: Look for an identical successful title check
+        id: previous
+        shell: bash
+        if: github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.action != 'synchronize'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PROOF: *title-proof
+        run: |
+          if [[ "$PROOF" != "PR Title" ]] &&
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pr-title.yml/runs?event=pull_request&head_sha=$HEAD_SHA&status=success&per_page=30" |
+            jq -es 'length == 1 and any(.[0].workflow_runs[];
+              .event == "pull_request" and .conclusion == "success" and
+              .head_sha == env.HEAD_SHA and .head_repository.full_name == env.HEAD_REPO and
+              .display_title == env.PROOF)' > /dev/null; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+            echo "Reused the successful title check for this PR, head, base and title." >> "$GITHUB_STEP_SUMMARY"
+          fi
       # Quality checks its own titles with the Quality built from the base revision: the commit
       # rules and the CLI both come from already merged code, so a pull request cannot loosen the
       # rules for its own title, and no code from it is built or run. Building the base also keeps
@@ -29,7 +55,7 @@ jobs:
       - name: Resolve the pull request base revision
         id: policy
         if: >-
-          !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
+          steps.previous.outputs.passed != 'true' && !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -48,20 +74,22 @@ jobs:
           esac
           [[ "$BASE" =~ ^[a-f0-9]{40}$ ]] || exit 1
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: >-
-          !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
+          steps.previous.outputs.passed != 'true' && !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
         with:
           ref: ${{ steps.policy.outputs.base }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         if: >-
-          !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
+          steps.previous.outputs.passed != 'true' && !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
       # The squash commit takes the title, so it follows the same rules as `quality commit check`
       # in the commit-msg hook. No build cache is restored, so only base sources reach the binary.
       - name: Validate pull request title
         if: >-
-          !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
+          steps.previous.outputs.passed != 'true' && !contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
         shell: bash
         env:
           BASE: ${{ steps.policy.outputs.base }}

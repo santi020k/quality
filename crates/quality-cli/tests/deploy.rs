@@ -367,6 +367,52 @@ fn compares_inherited_target_settings_at_each_commit() {
 }
 
 #[test]
+fn reads_old_way_aliases_in_history_under_v6() {
+    let repository = fixture();
+    let root = repository.path();
+    write(
+        root,
+        "quality.yml",
+        &format!("extends: santi020k\n{CONFIG}"),
+    );
+    commit(root, "Use the old Way alias");
+    let current = format!("extends: \"@santi020k/way@1\"\n{CONFIG}");
+    write(root, "quality.yml", &current);
+    commit(root, "Migrate to the canonical Way name");
+    write(
+        root,
+        "quality.yml",
+        &current.replace("name: Upload", "name: Publish"),
+    );
+    commit(root, "Change how web is deployed");
+    // Renaming the preset alone changes no settings. A later change still selects web.
+    for (head, expected) in [("HEAD~1", &[][..]), ("HEAD", &["web"][..])] {
+        let output = command(
+            root,
+            &[
+                "plan", "--base", "HEAD~2", "--head", head, "--format", "json",
+            ],
+        )
+        .output()
+        .unwrap();
+        assert!(output.status.success(), "{head}: {output:?}");
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("deprecated"),
+            "{output:?}"
+        );
+        let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let deployed: Vec<_> = plan["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|target| target["deploy"] == true)
+            .map(|target| target["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(deployed, expected, "{head}");
+    }
+}
+
+#[test]
 fn explains_problems_before_deploying() {
     let repository = fixture();
     let root = repository.path();
@@ -465,6 +511,8 @@ case "$2" in
     printf '}}}' ;;
   --method)
     case "$4" in
+      repos/owner/app/git/ref/heads/main)
+        printf '{"object":{"sha":"%s"}}' "$FAKE_MAIN" ;;
       repos/owner/app/deployments)
         [ ! -e "$FAKE/no-record" ] || { echo "gh: HTTP 403" >&2; exit 1; }
         echo "$(field environment) $(field task) PENDING $(field ref)" >> "$FAKE/deployments"
@@ -565,6 +613,143 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
             write(self.root(), path, path);
             commit(self.root(), path)
         }
+    }
+
+    #[test]
+    fn retry_verifies_the_original_publication_without_a_second_upload() {
+        let remote = Remote::new();
+        let root = remote.root();
+        write(root, "quality.yml", &CONFIG.replace(
+            "      after: [api]",
+            "      after: [api]\n      revision_file: apps/web/dist/release.json\n      check: {revision_url: https://example.com/release.json}",
+        ));
+        let sha = commit(root, "Publish the verified directory");
+        write(root, "apps/web/dist/index.html", "checked bytes");
+        let output = remote.tools.path().join("digest");
+        let create = remote
+            .prepare(&["artifact", "create", "apps/web/dist"])
+            .env("GITHUB_OUTPUT", &output)
+            .env("GITHUB_SHA", &sha)
+            .env("GITHUB_RUN_ID", "42")
+            .output()
+            .unwrap();
+        assert!(create.status.success(), "{create:?}");
+        let evidence = fs::read_to_string(output).unwrap();
+        let digest = evidence.trim().strip_prefix("digest=").unwrap();
+        let run = |args: &[&str]| {
+            let mut cmd = remote.prepare(&["run", "--force", "--format", "json"]);
+            cmd.args(args)
+                .env("GITHUB_SHA", &sha)
+                .env("GITHUB_RUN_ID", "42")
+                .env("QUALITY_ARTIFACT_DIGEST", digest)
+                .env("GITHUB_REPOSITORY", "owner/app")
+                .env("GITHUB_RUN_ATTEMPT", "1")
+                .env("FAKE_MAIN", &sha)
+                .env(
+                    "QUALITY_DEPLOY_RECEIPT_DIR",
+                    remote.tools.path().join("receipts"),
+                );
+            cmd
+        };
+        let web = ["--target", "web"];
+        write(remote.tools.path(), "live-status", "403");
+        write(remote.tools.path(), "live-body", "");
+        assert!(!run(&web).status().unwrap().success());
+        fs::remove_file(root.join("apps/web/dist/release.json")).unwrap();
+        let retry = || {
+            let mut cmd = run(&web);
+            cmd.arg("--verify-only").env("GITHUB_RUN_ATTEMPT", "2");
+            cmd
+        };
+        assert!(
+            !retry()
+                .env("FAKE_MAIN", "d".repeat(40))
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        write(remote.tools.path(), "live-status", "200");
+        write(
+            remote.tools.path(),
+            "live-body",
+            &format!(r#"{{"revision":"{sha}"}}"#),
+        );
+        for _ in 0..2 {
+            let output = retry().output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let calls = remote.calls();
+        assert_eq!(calls.iter().filter(|v| v.starts_with("step ")).count(), 1);
+        assert_eq!(calls.iter().filter(|v| v.starts_with("record ")).count(), 1);
+        assert_eq!(calls.iter().filter(|v| v.starts_with("check ")).count(), 3);
+    }
+
+    #[test]
+    fn v6_uses_verified_site_bytes_once_and_refuses_stale_or_ambiguous_evidence() {
+        let remote = Remote::new();
+        let root = remote.root();
+        write(root, "quality.yml", &CONFIG.replace(
+            "      after: [api]",
+            "      after: [api]\n      revision_file: apps/web/dist/release.json\n      check: {revision_url: https://example.com/release.json}",
+        ));
+        let sha = commit(root, "Publish the verified directory");
+        write(root, "apps/web/dist/index.html", "checked bytes");
+        let output = remote.tools.path().join("digest");
+        let create = remote
+            .prepare(&["artifact", "create", "apps/web/dist"])
+            .env("GITHUB_OUTPUT", &output)
+            .env("GITHUB_SHA", &sha)
+            .env("GITHUB_RUN_ID", "42")
+            .output()
+            .unwrap();
+        assert!(create.status.success(), "{create:?}");
+        let evidence = fs::read_to_string(output).unwrap();
+        let digest = evidence.trim().strip_prefix("digest=").unwrap();
+        let run = |args: &[&str]| {
+            let mut cmd = remote.prepare(&["run", "--force", "--format", "json"]);
+            cmd.args(args)
+                .env("GITHUB_SHA", &sha)
+                .env("GITHUB_RUN_ID", "42")
+                .env("QUALITY_ARTIFACT_DIGEST", digest);
+            cmd
+        };
+        let web = ["--target", "web"];
+        assert!(error(&run(&[]).output().unwrap()).contains("exactly one"));
+        assert!(
+            error(
+                &run(&web)
+                    .env("GITHUB_SHA", "f".repeat(40))
+                    .output()
+                    .unwrap()
+            )
+            .contains("GITHUB_SHA")
+        );
+        assert!(
+            error(&run(&web).env("GITHUB_RUN_ID", "43").output().unwrap()).contains("artifact")
+        );
+        write(root, "apps/web/dist/index.html", "wrong");
+        assert!(error(&run(&web).arg("--skip-build").output().unwrap()).contains("artifact"));
+        assert!(remote.calls().is_empty());
+        write(root, "apps/web/dist/index.html", "checked bytes");
+        write(remote.tools.path(), "live-status", "200");
+        write(
+            remote.tools.path(),
+            "live-body",
+            &format!(r#"{{"revision":"{sha}"}}"#),
+        );
+        let out = run(&web).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["build"], "prebuilt");
+        assert_eq!(
+            remote.calls(),
+            [
+                "step web",
+                "check https://example.com/release.json",
+                "record production-web"
+            ]
+        );
     }
 
     #[test]
@@ -921,6 +1106,9 @@ fn phase_timings_preserve_plan_json_and_protected_deploys_fail_before_publish() 
     let log = dir.path().join(".git/timing.jsonl");
     let out = command(root, &["plan", "--base", "HEAD", "--format", "json"])
         .env("QUALITY_DEPLOY_TIMINGS", &log)
+        .env("GITHUB_RUN_ID", "987")
+        .env("GITHUB_RUN_ATTEMPT", "2")
+        .env("QUALITY_ARTIFACT_DIGEST", "a".repeat(64))
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -930,6 +1118,10 @@ fn phase_timings_preserve_plan_json_and_protected_deploys_fail_before_publish() 
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
+    assert_eq!(rows[0]["schema_version"], 1);
+    assert_eq!(rows[0]["run_id"], 987);
+    assert_eq!(rows[0]["attempt"], 2);
+    assert_eq!(rows[0]["artifact_digest"], "a".repeat(64));
     assert_eq!(rows[0]["target_count"], 0);
     assert_eq!(rows[1]["skip_reason"], "unchanged");
     let output = command(
@@ -1019,21 +1211,44 @@ fn migrate_recovers_a_legacy_config_before_normal_validation() {
     let invalid = command(root.path(), &["plan", "--force"]).output().unwrap();
     let reason = error(&invalid);
     assert!(
-        reason.contains("docs") && reason.contains("quality deploy migrate"),
+        reason.contains("docs") && reason.contains("quality migrate"),
         "{reason}"
     );
 
-    let preview = command(root.path(), &["migrate"]).output().unwrap();
-    assert!(preview.status.success(), "{preview:?}");
-    assert!(String::from_utf8_lossy(&preview.stdout).contains("docs"));
-    assert_eq!(fs::read_to_string(&file).unwrap(), source);
-    let apply = || {
-        command(root.path(), &["migrate", "--write"])
+    // A pin must not hand this removed command to an older binary that can still write.
+    let pin = root.path().join(".quality-version");
+    fs::write(&pin, "5.3.0\n").unwrap();
+    for args in [&["migrate"][..], &["migrate", "--write"]] {
+        let removed = command(root.path(), args).output().unwrap();
+        assert_eq!(removed.status.code(), Some(2), "{removed:?}");
+        let reason = error(&removed);
+        assert!(reason.contains("removed in Quality 6"), "{reason}");
+        assert!(reason.contains("quality migrate --write"), "{reason}");
+        assert!(!reason.contains("deprecated"), "{reason}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    }
+
+    // `quality migrate` previews and then converts the same markers.
+    let migrate = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_quality"))
+            .env("QUALITY_AGENT", "0")
+            .arg("--root")
+            .arg(root.path())
+            .arg("migrate")
+            .args(args)
             .output()
             .unwrap()
     };
-    let first = apply();
-    assert!(first.status.success(), "{first:?}");
+    let preview = migrate(&["--format", "json"]);
+    let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(report["dry_run"], true, "{report}");
+    assert_eq!(report["target_major"], 6, "{report}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+    let first = migrate(&["--write", "--format", "json"]);
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first.status.code(), Some(1), "{report}");
+    assert_eq!(fs::read_to_string(&pin).unwrap(), "5.3.0\n");
+    assert_eq!(report["written"].as_array().unwrap().len(), 1, "{report}");
     let migrated = fs::read_to_string(&file).unwrap();
     assert!(migrated.contains("# Preserve the workspace build and upload order."));
     let mut expected: Value = yaml_serde::from_str(source).unwrap();
@@ -1042,7 +1257,10 @@ fn migrate_recovers_a_legacy_config_before_normal_validation() {
     docs["revision_file"] = "apps/docs/dist/release.json".into();
     docs["revision_before_step"] = 2.into();
     assert_eq!(yaml_serde::from_str::<Value>(&migrated).unwrap(), expected);
-    assert!(apply().status.success());
+    // A second write has nothing left to convert.
+    let again = migrate(&["--write", "--format", "json"]);
+    let report: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert!(report["written"].as_array().unwrap().is_empty(), "{report}");
     assert_eq!(fs::read_to_string(file).unwrap(), migrated);
 }
 
@@ -1059,7 +1277,10 @@ fn migration_leaves_custom_marker_commands_untouched() {
     ] {
         assert_ne!(source, original);
         fs::write(&file, &source).unwrap();
-        let output = command(root.path(), &["migrate", "--write"])
+        let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(root.path())
+            .args(["migrate", "--write"])
             .output()
             .unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
@@ -1296,4 +1517,516 @@ fn compact_deploy_syntax_preserves_the_plan_and_detects_changed_arguments() {
     );
     commit(root, "Replace the deploy script");
     assert!(ids(root).contains(&"api".to_owned()));
+}
+
+#[test]
+fn v6_rejects_source_validation_before_deploy_or_release_and_reports_all_locations() {
+    let temp = fixture();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"name":"app","version":"1.0.0","scripts":{"prepare-release":"pnpm run validate"}}"#,
+    );
+    write(
+        root,
+        "quality.yml",
+        r#"version: 1
+release:
+  packages: {app: {version: package.json}}
+  before_publish:
+    - command: pnpm
+      args: [run, prepare-release]
+deploy:
+  targets:
+    docs:
+      inputs: [manual]
+      steps:
+        - command: pnpm
+          args: [test]
+"#,
+    );
+    write(
+        root,
+        ".github/workflows/publish.yml",
+        r#"jobs:
+  ci:
+    steps:
+      - run: pnpm test
+  deploy:
+    needs: ci
+    steps:
+      - run: pnpm run lint --token private-value
+      - run: quality deploy run --target docs
+"#,
+    );
+    let audit = command(root, &["audit", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(audit.status.code(), Some(1), "{audit:?}");
+    let data: Value = serde_json::from_slice(&audit.stdout).unwrap();
+    assert_eq!(data["ok"], false);
+    assert_eq!(data["findings"].as_array().unwrap().len(), 3, "{data}");
+    let text = data.to_string();
+    assert!(
+        text.contains("docs") && text.contains("before_publish") && text.contains("publish.yml")
+    );
+    assert!(!text.contains("private-value"));
+
+    for args in [
+        &["deploy", "plan", "--force"][..],
+        &["deploy", "build", "--force"],
+        &["deploy", "run", "--force", "--skip-build", "--no-record"],
+        &["release", "publish", "--dry-run"],
+        &["release", "check"],
+        &["check", "--quick", "--no-cache", "--format", "pretty"],
+        &["check", "--dry-run"],
+        &["ci", "local"],
+        &["impact", "run", "--full"],
+        &["doctor", "--format", "pretty"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        if args[0] == "doctor" || (args[0] == "check" && !args.contains(&"--dry-run")) {
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+            let report = String::from_utf8_lossy(&out.stdout);
+            for location in ["docs", "before_publish", "publish.yml"] {
+                assert!(report.contains(location), "{args:?}: {report}");
+            }
+            assert!(!report.contains("private-value"));
+            continue;
+        }
+        let message = error(&out);
+        assert!(
+            message.contains("deployment policy failed"),
+            "{args:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn v6_allows_separate_validation_and_keeps_live_checks_and_dry_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        ".github/workflows/deploy.yaml",
+        r#"jobs:
+  ci:
+    steps:
+      - run: pnpm test
+      - run: pnpm exec wrangler deploy --dry-run
+  publish:
+    needs: ci
+    steps:
+      - run: pnpm run check:security
+      - run: quality deploy run --target docs --skip-build
+      - run: pnpm run test:smoke
+      - run: curl --fail https://example.com
+"#,
+    );
+    let output = command(root, &["audit", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data["ok"], true);
+    assert!(data["findings"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn v6_audit_ignores_validation_that_cannot_run_with_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let findings = |check: &str, publish: &str, extra: &str| {
+        write(
+            root,
+            ".github/workflows/ci.yml",
+            &format!(
+                "jobs:
+  ci:
+    steps:
+      - if: {check}
+        run: quality check
+      - if: {publish}
+        run: npm publish
+{extra}"
+            ),
+        );
+        let out = command(root, &["audit", "--format", "json"])
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.success(), report["ok"] == true, "{out:?}");
+        report["findings"].as_array().unwrap().len()
+    };
+    let pull = "github.event_name == 'pull_request'";
+    let push = "github.event_name == 'push'";
+    assert_eq!(findings(pull, push, ""), 0);
+    assert_eq!(findings(&format!("\"${{{{ {pull} }}}}\""), push, ""), 0);
+    assert_eq!(findings("\"github.event_name != 'push'\"", push, ""), 0);
+    assert_eq!(findings(pull, "false", ""), 0);
+    assert_eq!(findings(pull, "\"github.event_name == 'PUSH'\"", ""), 0);
+
+    assert_eq!(findings(push, "\"github.event_name == 'PUSH'\"", ""), 1);
+    assert_eq!(findings(pull, &format!("\"{push} || always()\""), ""), 1);
+    assert_eq!(
+        findings("\"env.KIND == 'a'\"", "\"env.KIND == 'b'\"", ""),
+        1
+    );
+    assert_eq!(findings(pull, &format!("\"({push})\""), ""), 1);
+    assert_eq!(findings(pull, push, "      - run: npm publish\n"), 1);
+    assert_eq!(
+        findings(
+            pull,
+            push,
+            &format!("      - if: {pull}\n        run: npm publish\n")
+        ),
+        1
+    );
+}
+
+#[test]
+fn v6_prebuilt_runs_reject_tracked_edits_before_publishing() {
+    let temp = fixture();
+    let root = temp.path();
+    let fake = root.join(".git");
+    let run = || {
+        command(
+            root,
+            &[
+                "run",
+                "--force",
+                "--skip-build",
+                "--no-record",
+                "--target",
+                "docs",
+            ],
+        )
+        .env("FAKE", &fake)
+        .output()
+        .unwrap()
+    };
+    write(root, "README.md", "unstaged\n");
+    assert!(error(&run()).contains("commit or stash"));
+    git(root, &["add", "README.md"]);
+    assert!(error(&run()).contains("commit or stash"));
+    assert!(!fake.join("calls").exists());
+
+    git(root, &["commit", "--quiet", "--message", "Update README"]);
+    write(root, "dist/index.html", "built\n");
+    let output = run();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(fake.join("calls")).unwrap(),
+        "step docs\n"
+    );
+}
+
+#[test]
+fn v6_audit_follows_package_scripts_once_and_respects_the_build_owner() {
+    let temp = fixture();
+    let root = temp.path();
+    write(
+        root,
+        "apps/web/package.json",
+        r#"{
+      "name": "@app/web",
+      "scripts": {
+        "predeploy": "pnpm run verify-source",
+        "verify-source": "pnpm run verify-source && pnpm exec quality check",
+        "deploy": "pnpm run build && wrangler deploy"
+      }
+    }"#,
+    );
+    let inspect = |extra: &str| {
+        write(
+            root,
+            "quality.yml",
+            &format!(
+                "version: 1\ndeploy:\n  targets:\n    web:\n      package: '@app/web'\n{extra}"
+            ),
+        );
+        let out = command(root, &["audit", "--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["findings"].as_array().unwrap().len()
+    };
+    assert_eq!(inspect(""), 2);
+    assert_eq!(inspect("      build: false\n"), 1);
+}
+
+#[test]
+fn v6_prevents_hidden_quality_runs_from_deploy_scripts() {
+    let temp = tempfile::tempdir().unwrap();
+    for args in [
+        &["check"][..],
+        &["perf", "check"],
+        &["ci", "local"],
+        &["impact", "run", "--full"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_quality"))
+            .arg("--root")
+            .arg(temp.path())
+            .args(args)
+            .env("QUALITY_DEPLOY_REVISION", "a".repeat(40))
+            .output()
+            .unwrap();
+        assert!(
+            error(&output).contains("move source validation"),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn deploy_policy_protects_plain_package_scripts_without_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"deploy":"pnpm run bundle && wrangler deploy","bundle":"pnpm test && vite build"}}"#,
+    );
+    let audit = command(root, &["audit", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(audit.status.code(), Some(1), "{audit:?}");
+    let report: Value = serde_json::from_slice(&audit.stdout).unwrap();
+    assert!(
+        report["findings"][0]
+            .as_str()
+            .unwrap()
+            .contains("package.json")
+    );
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"deploy":"wrangler deploy && pnpm run test:smoke"}}"#,
+    );
+    assert!(command(root, &["audit"]).output().unwrap().status.success());
+}
+
+/// Run the audit and return its findings, asserting that the exit status agrees.
+fn audit_findings(root: &Path) -> Vec<String> {
+    let out = command(root, &["audit", "--format", "json"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.success(), report["ok"] == true, "{out:?}");
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn v6_audits_root_deploy_scripts_alongside_unrelated_targets_once() {
+    let temp = fixture();
+    let root = temp.path();
+    // The fixture's targets run their own steps and never reach the root scripts.
+    write(
+        root,
+        "package.json",
+        r#"{"name":"root","private":true,"scripts":{"deploy":"pnpm test && wrangler deploy"}}"#,
+    );
+    let findings = audit_findings(root);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("package.json"), "{findings:?}");
+
+    let target = |manager: &str| {
+        write(
+            root,
+            "quality.yml",
+            &format!(
+                "version: 1\ndeploy:\n  targets:\n    docs:\n      inputs: [manual]\n      steps:\n        - command: {manager}\n          args: [run, deploy]\n"
+            ),
+        );
+        audit_findings(root)
+    };
+    // The target runs the same root script, so its finding already covers it.
+    let findings = target("pnpm");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("`docs`"), "{findings:?}");
+
+    write(
+        root,
+        "package.json",
+        r#"{"name":"root","private":true,"scripts":{"predeploy":"pnpm test","deploy":"wrangler deploy"}}"#,
+    );
+    // npm runs predeploy with the target, so the target reports it once.
+    let findings = target("npm");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("`docs`"), "{findings:?}");
+    // pnpm does not, so the target is clean and the root lifecycle is reported.
+    let findings = target("pnpm");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("package.json"), "{findings:?}");
+}
+
+#[test]
+fn v6_follows_npm_lifecycle_scripts_of_nested_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let scripts = |run: &str| {
+        write(
+            root,
+            "package.json",
+            &format!(
+                r#"{{"scripts":{{"deploy":"{run} ship","ship":"{run} ship && wrangler deploy","preship":"npm test","postship":"npm run deploy"}}}}"#
+            ),
+        );
+        audit_findings(root)
+    };
+    // deploy -> npm run ship -> preship: npm test, through a cycle back to deploy.
+    let findings = scripts("npm run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("package.json"), "{findings:?}");
+    assert_eq!(scripts("npm run-script").len(), 1);
+
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"deploy":"npm run ship","ship":"wrangler deploy","postship":"npm test"}}"#,
+    );
+    assert_eq!(audit_findings(root).len(), 1);
+
+    // Only infer npm lifecycle hooks when the invocation enables them.
+    for run in [
+        "pnpm run",
+        "yarn run",
+        "bun run",
+        "npm --ignore-scripts run",
+        "npm --ignore-scripts=true run",
+    ] {
+        assert_eq!(scripts(run), Vec::<String>::new(), "{run}");
+    }
+}
+
+fn publishing_job(root: &Path, first: &str, last: &str) -> Vec<String> {
+    write(
+        root,
+        ".github/workflows/publish.yml",
+        &format!(
+            "on: push\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {first}\n      - run: {last}\n"
+        ),
+    );
+    audit_findings(root)
+}
+
+#[test]
+fn workflow_install_does_not_run_the_package_ci_script() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"ci":"npm test","install":"echo installed"}}"#,
+    );
+    for install in ["npm ci", "npm ci --ignore-scripts", "npm --silent ci"] {
+        assert!(
+            publishing_job(root, install, "npm publish").is_empty(),
+            "{install}"
+        );
+    }
+    for check in ["npm run ci", "npm run-script ci"] {
+        assert_eq!(
+            publishing_job(root, check, "npm publish").len(),
+            1,
+            "{check}"
+        );
+    }
+}
+
+#[test]
+fn workflow_scripts_use_the_selected_package_in_both_directions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"private":true,"workspaces":["apps/*"],"scripts":{"verify:web":"echo ok","prepare:web":"npm test"}}"#,
+    );
+    git(root, &["init", "--quiet"]);
+    write(root, "pnpm-workspace.yaml", "packages: ['apps/*']\n");
+    write(
+        root,
+        "apps/web/package.json",
+        r#"{"name":"@team/web","scripts":{"verify:web":"npm run unit","unit":"npm test","prepare:web":"echo ok","ship":"npm publish"}}"#,
+    );
+    for prefix in [
+        "pnpm --dir apps/web",
+        "pnpm --dir=apps/web",
+        "pnpm --filter ./apps/web",
+        "pnpm -C apps/web",
+        "npm --prefix apps/web",
+        "pnpm --filter @team/web",
+        "npm --workspace @team/web",
+        "yarn workspace @team/web",
+    ] {
+        let findings = publishing_job(root, &format!("{prefix} run verify:web"), "npm publish");
+        assert_eq!(findings.len(), 1, "{prefix}: {findings:?}");
+        assert!(
+            publishing_job(root, &format!("{prefix} run prepare:web"), "npm publish").is_empty(),
+            "{prefix}"
+        );
+        assert_eq!(
+            publishing_job(root, "npm test", &format!("{prefix} run ship")).len(),
+            1,
+            "{prefix}"
+        );
+    }
+    assert_eq!(
+        publishing_job(
+            root,
+            "npm run verify:web --workspace=@team/web",
+            "npm publish"
+        )
+        .len(),
+        1
+    );
+    for prefix in ["pnpm --filter missing", "pnpm --dir missing"] {
+        assert!(
+            publishing_job(root, &format!("{prefix} run prepare:web"), "npm publish").is_empty(),
+            "{prefix}"
+        );
+    }
+}
+
+#[test]
+fn workflow_publication_follows_package_scripts_and_respects_guards() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"ship":"npm run release:site","release:site":"npm publish","preview":"npm publish --dry-run","loop":"npm run loop"}}"#,
+    );
+    for publisher in ["npm run ship", "npm run release:site"] {
+        let findings = publishing_job(root, "npm test", publisher);
+        assert_eq!(findings.len(), 1, "{publisher}: {findings:?}");
+        assert!(findings[0].contains("step 1"));
+    }
+    for script in ["npm run preview", "npm run loop", "echo npm publish"] {
+        assert!(
+            publishing_job(root, "npm test", script).is_empty(),
+            "{script}"
+        );
+    }
+    assert!(
+        publishing_job(
+            root,
+            "npm test\n        if: github.event_name == 'pull_request'",
+            "npm run ship\n        if: github.event_name == 'push'"
+        )
+        .is_empty()
+    );
 }

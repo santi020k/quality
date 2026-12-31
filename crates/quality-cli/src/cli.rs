@@ -39,13 +39,22 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Prepare automatic checks or preview an upgrade to an existing configuration.
+    ///
+    /// `--dry-run` also previews the recommended setup: quality.yml, the `.quality-version`
+    /// pin, the managed AGENTS.md section and Git hooks. `--setup` applies it.
     Init {
-        /// Add automatic checks to an existing policy. Preview unless --write is set.
-        #[arg(long, conflicts_with_all = ["force", "install", "expanded", "gate"])]
+        /// Record a profile in an existing policy. Preview unless --write is set.
+        #[arg(long, conflicts_with_all = ["force", "install", "expanded", "gate", "setup", "skip"])]
         upgrade: bool,
         /// Save the reviewed upgrade.
         #[arg(long, requires = "upgrade", conflicts_with = "dry_run")]
         write: bool,
+        /// Apply the reviewed setup. Stops before writing anything when a part conflicts.
+        #[arg(long, conflicts_with_all = ["install", "write"])]
+        setup: bool,
+        /// Leave parts out of the setup, comma-separated.
+        #[arg(long, value_enum, value_delimiter = ',', conflicts_with = "install")]
+        skip: Vec<SetupPart>,
         /// Write the detected tool settings explicitly.
         #[arg(long, conflicts_with = "install")]
         expanded: bool,
@@ -120,7 +129,7 @@ pub enum Command {
         #[command(subcommand)]
         command: StackCommand,
     },
-    /// Preview the upgrade to Quality 5, or apply safe configuration changes.
+    /// Audit the upgrade to this major release or apply safe configuration changes.
     Migrate {
         /// Preview only (the default).
         #[arg(long, conflicts_with = "write")]
@@ -130,6 +139,11 @@ pub enum Command {
         write: bool,
         #[arg(long, value_enum, default_value_t = AdoptionFormat::Pretty)]
         format: AdoptionFormat,
+    },
+    /// Profile a real check and compare it with profiles retained in this worktree.
+    Perf {
+        #[command(subcommand)]
+        command: PerfCommand,
     },
     /// Plan affected validation and verify complete, revision-bound results.
     Impact {
@@ -155,6 +169,11 @@ pub enum Command {
     Tasks {
         #[command(subcommand)]
         command: TasksCommand,
+    },
+    /// Inspect working tree contents and duplicate file data without writing a cache.
+    Snapshot {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
     },
     /// Inspect, prune, or clear the result cache.
     Cache {
@@ -222,6 +241,127 @@ pub struct CheckArgs {
     /// Run selected checks without reading or writing the result cache.
     #[arg(long)]
     pub no_cache: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PerfCommand {
+    /// Run the check and report where its time went.
+    Check(PerfCheckArgs),
+    /// List retained profiles, newest first.
+    History {
+        /// Maximum number of profiles to display.
+        #[arg(long, default_value = "10")]
+        limit: NonZeroUsize,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Compare two retained profiles (`latest`, `previous`, or a run ID).
+    Compare {
+        /// Defaults to the newest earlier profile that selected the same tasks.
+        base: Option<String>,
+        /// Defaults to `latest`.
+        head: Option<String>,
+        /// Percentage a slowdown must exceed to count as a regression.
+        #[arg(long, value_name = "PERCENT", default_value_t = 10)]
+        threshold: u32,
+        /// Exit unsuccessfully when the head regressed.
+        #[arg(long)]
+        fail_on_regression: bool,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
+    /// Combine a pre-push report and GitHub Actions jobs into one release timeline.
+    /// Reads only the given files; runs nothing and contacts no service.
+    Release(PerfReleaseArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PerfReleaseArgs {
+    /// A pre-push report, from `quality ci show latest --hook pre-push --format json`.
+    #[arg(long, value_name = "FILE")]
+    pub pre_push: Option<PathBuf>,
+    /// Jobs of a CI run, from `gh api --paginate --slurp repos/OWNER/REPO/actions/runs/ID/jobs`.
+    /// Repeat it for several workflows.
+    #[arg(long, value_name = "FILE", required = true)]
+    pub ci: Vec<PathBuf>,
+    /// Jobs of a publication or deployment run, in the same form. Repeat it for several.
+    #[arg(long, value_name = "FILE")]
+    pub publish: Vec<PathBuf>,
+    /// Require every job to describe this commit (at least 7 hexadecimal characters).
+    #[arg(long, value_name = "SHA")]
+    pub sha: Option<String>,
+    /// Fail when the verified release reaches DURATION, for example 15m or 1h30m.
+    #[arg(long, value_name = "DURATION", value_parser = crate::perf::parse_budget)]
+    pub budget: Option<std::time::Duration>,
+    #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+    pub format: CiOutputFormat,
+}
+
+#[derive(Debug, Args)]
+pub struct PerfCheckArgs {
+    /// Check the entire project even when a local branch comparison is available.
+    #[arg(long, conflicts_with_all = ["changed", "quick"])]
+    pub full: bool,
+    /// Run the editing loop without inferred tests and builds.
+    #[arg(long)]
+    pub quick: bool,
+    /// Check files changed since BASE. With no BASE, include local changes since HEAD.
+    #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "BASE")]
+    pub changed: Option<String>,
+    #[command(flatten)]
+    pub adapters: AdapterSelection,
+    #[command(flatten)]
+    pub execution: ExecutionOptions,
+    /// Stop scheduling on failure and finish active checks.
+    #[arg(long)]
+    pub fail_fast: bool,
+    /// Lowest diagnostic severity that makes the command fail.
+    #[arg(long, value_enum, default_value_t = Severity::Warning)]
+    pub fail_level: Severity,
+    /// Fail on every visible diagnostic, missing analyzer or truncated result.
+    #[arg(long, conflicts_with = "fail_level")]
+    pub strict: bool,
+    /// Fail when no check adapters are configured.
+    #[arg(long)]
+    pub require_checks: bool,
+    /// Run selected checks without reading or writing the result cache.
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Fail when the profiled run reaches DURATION, for example 90s, 2m or 1m30s.
+    #[arg(long, value_name = "DURATION", value_parser = crate::perf::parse_budget)]
+    pub budget: Option<std::time::Duration>,
+    /// Percentage a slowdown must exceed to be reported as a regression.
+    #[arg(long, value_name = "PERCENT", default_value_t = 10)]
+    pub threshold: u32,
+    /// Do not retain this profile in the worktree's Git directory.
+    #[arg(long)]
+    pub no_history: bool,
+    #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+    pub format: CiOutputFormat,
+}
+
+impl PerfCheckArgs {
+    /// The `quality check` this profile runs.
+    pub fn check_args(&self) -> CheckArgs {
+        CheckArgs {
+            full: self.full,
+            quick: self.quick,
+            dry_run: false,
+            explain: false,
+            github_output: false,
+            adapters: self.adapters.clone(),
+            execution: self.execution,
+            format: None,
+            report: None,
+            fail_fast: self.fail_fast,
+            changed: self.changed.clone(),
+            report_level: Severity::Warning,
+            fail_level: self.fail_level,
+            strict: self.strict,
+            require_checks: self.require_checks,
+            no_cache: self.no_cache,
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -503,6 +643,11 @@ pub enum ArtifactOperation {
 
 #[derive(Debug, Subcommand)]
 pub enum DeployCommand {
+    /// Check deployment and publication for repeated validation or builds, without running them.
+    Audit {
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
     /// Fingerprint a single frozen pnpm deployment dependency and its transitive graph.
     CacheKey {
         /// Lockfile importer directory.
@@ -517,15 +662,20 @@ pub enum DeployCommand {
         /// Quality deployment timing logs, oldest first.
         #[arg(value_name = "JSONL")]
         files: Vec<PathBuf>,
-        /// Read main-branch workflow history using gh (opt in).
+        /// Read main-branch workflow history using gh (opt in). Repeat for several.
         #[arg(long, value_name = "OWNER/REPO", requires = "workflow")]
-        repository: Option<String>,
-        /// Map a workflow to a target. Use ci=ci.yml for validation only.
+        repository: Vec<String>,
+        /// Map a workflow to a target in every repository, or in one with
+        /// OWNER/REPO:TARGET=FILE.yml. Use ci=ci.yml for validation only.
         #[arg(long, value_name = "TARGET=FILE.yml", requires = "repository")]
         workflow: Vec<String>,
-        /// Number of completed runs per workflow.
-        #[arg(long, default_value_t=10,value_parser=clap::value_parser!(u8).range(1..=100))]
-        limit: u8,
+        /// Number of completed runs per workflow [default: 10, or 100 with --latest].
+        #[arg(long, value_parser=clap::value_parser!(u8).range(1..=100))]
+        limit: Option<u8>,
+        /// Keep the latest N distinct runs across workflows, excluding skips and plan-only runs.
+        #[arg(long, value_name = "N", requires = "repository",
+              value_parser=clap::value_parser!(u8).range(1..=100))]
+        latest: Option<u8>,
         #[arg(long, value_enum,default_value_t=CiOutputFormat::Pretty)]
         format: CiOutputFormat,
     },
@@ -572,6 +722,9 @@ pub enum DeployCommand {
         /// Require a production revision check on every selected target before deploying.
         #[arg(long)]
         require_revision_check: bool,
+        /// Recheck an earlier publication from this run without running build or publish steps.
+        #[arg(long)]
+        verify_only: bool,
         /// Do not record the deployments on GitHub. The next run repeats them.
         #[arg(long)]
         no_record: bool,
@@ -579,10 +732,11 @@ pub enum DeployCommand {
         #[arg(short, long, value_name = "COUNT")]
         jobs: Option<NonZeroUsize>,
     },
-    /// Convert shell steps that write QUALITY_DEPLOY_REVISION to `revision_file`.
-    /// Shows the changes without writing them unless --write is given.
+    /// Removed in Quality 6. Use `quality migrate` to preview revision markers and other upgrades.
+    /// Hidden, and kept only so old scripts get that guidance instead of a parse error.
+    #[command(hide = true)]
     Migrate {
-        /// Write the converted quality.yml.
+        /// Accepted so old invocations get the same guidance.
         #[arg(long)]
         write: bool,
     },
@@ -638,6 +792,20 @@ pub enum TasksCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ImpactCommand {
+    /// Replay recent commits against the current impact policy without running checks.
+    Audit {
+        /// Path to the impact configuration to evaluate.
+        #[arg(long, default_value = "quality-impact.json", value_name = "PATH")]
+        config: PathBuf,
+        /// Maximum number of first-parent commits to inspect.
+        #[arg(long, default_value = "50", value_name = "COUNT")]
+        last: usize,
+        /// Estimate task time from a successful, uncached `impact run --full --format json` report.
+        #[arg(long, value_name = "PATH")]
+        timings: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
+        format: CiOutputFormat,
+    },
     /// Plan committed changes without executing commands or reading local source edits.
     Plan {
         /// Impact configuration that declares the nodes, their inputs, and global inputs.
@@ -680,9 +848,13 @@ pub enum ImpactCommand {
         full: bool,
         #[command(flatten)]
         execution: ExecutionOptions,
-        /// Reuse clean passes of nodes whose declared and global inputs are unchanged.
+        /// Reuse passing nodes with unchanged inputs, including with --results.
+        /// Quality 6 enables reuse by default for runs without --results.
         #[arg(long)]
         cache: bool,
+        /// Run fresh checks without reading or populating the impact cache.
+        #[arg(long, conflicts_with = "cache")]
+        no_cache: bool,
         /// Write the executed plan for `quality impact verify`.
         #[arg(long, value_name = "PATH")]
         plan: Option<PathBuf>,
@@ -721,16 +893,16 @@ pub struct GithubWorkflowOptions {
     /// Command CI should run to install quality (for example, a pinned Cargo --git command).
     #[arg(long, value_name = "COMMAND", conflicts_with = "shared_ref")]
     pub install: Option<String>,
-    /// Version tag or immutable commit for the shared santi020k/quality pnpm workflow.
+    /// Shared pnpm workflow tag or commit. Defaults to the running version for pnpm projects.
     #[arg(long, value_name = "REF", conflicts_with = "install")]
     pub shared_ref: Option<String>,
-    /// Trusted repository command executed by the shared pnpm workflow.
+    /// Trusted repository command for shared CI. Defaults to quality check --full --require-checks.
     #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
     pub command: Option<String>,
     /// Trusted command for pull requests. Other events use --command.
     #[arg(long, value_name = "COMMAND", requires = "shared_ref")]
     pub pull_request_command: Option<String>,
-    /// Restore .turbo/cache and save task outputs on the default branch.
+    /// Require Turbo caching. Quality 6 detects turbo.json or turbo.jsonc automatically.
     #[arg(long, requires = "shared_ref")]
     pub turbo_cache: bool,
 }
@@ -806,6 +978,9 @@ pub enum CiCommand {
         /// Maximum number of runs to display.
         #[arg(long, default_value = "10")]
         limit: NonZeroUsize,
+        /// Compare each run of one hook with a wall-clock budget (pretty output only).
+        #[arg(long, value_name = "SECONDS", requires = "hook")]
+        budget_seconds: Option<NonZeroU64>,
         #[arg(long, value_enum, default_value_t = CiOutputFormat::Pretty)]
         format: CiOutputFormat,
     },
@@ -890,6 +1065,19 @@ pub enum PresetCommand {
         #[arg(long)]
         install: bool,
     },
+}
+
+/// A part of the setup that `quality init --setup` applies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum SetupPart {
+    /// The recommended quality.yml.
+    Policy,
+    /// The `.quality-version` pin.
+    Pin,
+    /// The managed Quality section of AGENTS.md.
+    Instructions,
+    /// Managed Git hook launchers.
+    Hooks,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, ValueEnum)]

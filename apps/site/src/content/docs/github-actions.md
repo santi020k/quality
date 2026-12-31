@@ -30,7 +30,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v5.3.0
+      - uses: santi020k/quality@v6.0.0
         id: quality
         with:
           changed-only: true
@@ -48,17 +48,23 @@ jobs:
 Starting with Quality 5.1, a checkout without `quality.yml` uses the recommended
 profile. It can run repository scripts for tests, builds and type checks. Install
 dependencies before the Action and run these scripts only in trusted environments.
+Quality 6 also uses it for a `quality.yml` without `profile`.
 Preview the commands locally with `quality check --dry-run`. To disable automatic
-task discovery, set `profile: minimal` in `quality.yml`.
+task discovery, set `profile: minimal` in `quality.yml` with a `profile_reason`
+that says why. Quality 6 refuses `profile: minimal` without one.
 
 Omitting `version` installs the release that `version-file` names. It defaults
 to `.quality-version` in `working-directory`; when that default file is absent,
-the Action installs its own release, so `santi020k/quality@v5.3.0` installs
+the Action installs its own release, so `santi020k/quality@v6.0.0` installs
 the CLI with that same version. A `version-file` you set must exist. An explicit `version` must be one
-exact release, with or without the `v` prefix (for example `v5.3.0`); prerelease
+exact release, with or without the `v` prefix (for example `v6.0.0`); prerelease
 and build identifiers are supported. Quality 5 no longer accepts `latest`.
 Downloaded and cached exact-version binaries are checked with `quality --version`
 before checks run.
+
+The Quality 6 root Action requires CLI 5 or later. A pin below 5 fails before
+the Action downloads or runs a binary. Upgrade the pin before moving the Action
+to `@v6`, or stay on `@v5` until then. See [Upgrade to Quality 6](/upgrading-to-quality-6/).
 
 `report-level` and `fail-level` default to `warning`, so warnings appear and fail
 the job, including those from an analyzer that exits successfully. Set
@@ -89,7 +95,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v5.3.0
+- uses: santi020k/quality@v6.0.0
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -120,7 +126,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v5.3.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v6.0.0 --locked'
 ```
 
 The generated workflow:
@@ -140,7 +146,10 @@ The generated workflow:
 ## Reuse pnpm CI
 
 The repository also publishes a reusable pnpm workflow for build, test and browser
-jobs. Generate a compact caller with the CLI:
+jobs. Without flags, `quality ci github` chooses it for a root pnpm lockfile only when it
+covers the project's setup. Projects that require macOS, Rust, Java, Tilde,
+actionlint or the Swift analyzers keep the native workflow. So do projects that
+specify their Node.js version only in `.nvmrc`. Generate a compact caller with the CLI:
 
 ```bash
 quality ci github \
@@ -161,15 +170,16 @@ quality ci github \
 The generated caller fetches full Git history and passes `version`, read
 from `.quality-version` or else the running Quality release, so CI installs the
 same Quality that hooks and contributors run. A commit `--shared-ref` gets the
-release as a comment beside it, such as `@<sha> # v5.0.0`, which
+release as a comment beside it, such as `@<sha> # v6.0.0`, which
 [`quality stack check`](/stack/) reads. For the PR command the shared workflow sets `TURBO_SCM_BASE` to the event's base commit and `TURBO_SCM_HEAD` to the checked-out merge commit. Pushes to main and merge-queue checks run the full command. The cache option restores `.turbo/cache`, keys it on the root `turbo.json` or `turbo.jsonc`, and saves it on the default branch. Adjust the generated path if your workspace sets a custom Turbo cache directory. [Turborepo affected runs](https://turborepo.dev/docs/reference/run#--affected)
 
 Or call `.github/workflows/reusable-pnpm-ci.yml` directly from a job. The workflow
 reads the pnpm version from `packageManager`, installs frozen dependencies, runs a
 trusted repository command and can install cached Playwright browsers or upload
 failure diagnostics. Repositories without a `packageManager` declaration must pass
-the workflow's `pnpm-version` input; generated callers add a pinned fallback. Use a
-caller matrix to shard browser jobs.
+the workflow's `pnpm-version` input. Generated callers use pnpm 12.31.0 when
+`packageManager` is absent and Node.js 26 when there is no `.node-version` file.
+Use a caller matrix to shard browser jobs.
 
 For a job that builds a single workspace, set `install-filter: "@scope/site..."`
 on the reusable workflow or `setup-pnpm`. The frozen install includes that
@@ -209,8 +219,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v5.0.0
+    uses: santi020k/quality/.github/workflows/reusable-pr-title.yml@<reviewed-release-commit-sha> # v6.0.0
 ```
+
+`reusable-pr-title.yml` checks the title with the release that its `version` input or the
+base revision's `version-file` names. Only when `version` is empty and the default
+`.quality-version` is absent does it use the Quality release that published the
+workflow, so the pinned commit decides that fallback.
 
 A job from a reusable workflow reports its check as `<caller job> / <called job>`, such as
 `title / Lint PR title`. If branch protection requires the old check names, update the
@@ -225,7 +240,7 @@ jobs:
       actions: read
       contents: read
       security-events: write
-    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v5.0.0
+    uses: santi020k/quality/.github/workflows/reusable-codeql.yml@<reviewed-release-commit-sha> # v6.0.0
     with:
       languages: '["javascript-typescript", "actions"]'
 ```
@@ -241,7 +256,7 @@ Keep repository-specific commands, conditions, matrices, credentials and deploym
 gates in the consuming workflow:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
+- uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
   with:
     node-version-file: .node-version
 
@@ -275,9 +290,9 @@ reviewed commit, configure the registry without a token, and expose the token on
 to the publishing step:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@730b5eeea18786a07406971627b54774333bf45f # Quality 5
+- uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
   with:
-    node-version: 24
+    node-version: 26
     registry-url: https://registry.npmjs.org
 
 - name: Publish package
@@ -304,6 +319,8 @@ name: CI
 
 on:
   pull_request:
+  pull_request_review:
+    types: [submitted]
   push:
     branches: [main]
 
@@ -371,9 +388,21 @@ jobs:
 - **Changed-file checks**: `pull-request-command` replaces `command` on
   `pull_request` events. `QUALITY_BASE_REF` is `origin/<base branch>`;
   `fetch-depth: 0` makes that history available.
+- **Pawl policy protection** (`pawl-policy-protection`, default `auto`): on
+  `pull_request` and `pull_request_review` events, a repository that uses Pawl 2
+  runs the full `pawl check --ci` and then
+  `pawl check --ci --format json --since <base commit> --protect-policy`. A
+  weaker policy or a larger baseline fails unless a reviewer other than the
+  author approves the latest commit. Add `pull_request_review: {types: [submitted]}`
+  to the caller's triggers so that the approval reruns the gate. A commit trailer
+  never counts as an approval. The step fails when the base commit or its
+  history is missing, when the pull request removes Pawl, or when it moves Pawl
+  back to version 1. Pawl 1 passes with a warning, and `required` fails without
+  Pawl 2. Require a code owner's review of `.github/workflows/` and the Pawl
+  configuration, so that a pull request cannot remove the step.
 - **`version`** or **`version-file`** installs that exact release on Linux,
   macOS, or Windows after verifying the archive checksum. `version` takes one
-  exact release, such as `5.0.0`, and wins over the file. Leave both empty when
+  exact release, such as `6.0.0`, and wins over the file. Leave both empty when
   the repository installs Quality itself. They replace the Quality 4
   `quality-version` input.
 
@@ -412,12 +441,12 @@ release that `.quality-version` pins, so the version lives in one file:
 
 The action downloads the release for the runner, checks its SHA-256 checksum, and
 fails unless `quality --version` reports that release. A prerelease pin, such as
-`5.0.0-rc.1`, installs that prerelease. Set `version: 5.0.0` to install another release, or `version-file` to read another file. It runs on Linux,
+`5.0.0-rc.1`, installs that prerelease. Set `version: 6.0.0` to install another release, or `version-file` to read another file. It runs on Linux,
 macOS, and Windows runners, and its `version` output names the release.
 
 Every Action and reusable workflow that installs Quality, including the root
 Action, `setup-quality`, `check-pr-title` and the reusable workflows, takes the
-same `version` and `version-file` inputs and reads the pin as Quality 5 does. A
+same `version` and `version-file` inputs and reads the pin as the CLI does. A
 `v` prefix or leading zeros in the file, such as `v5.0.0` or `05.0.0-rc.01`, fail
 the job before Quality is installed. You can keep the `v` prefix when setting
 `version` explicitly.
@@ -447,7 +476,7 @@ problem fails the deployment that caused it:
 - **`og-version`** is the `@santi020k/og` version or range to run, `2` by default.
   The action runs it with `npx`, so the repository does not need it as a dependency.
   The repository's `node_modules` and `.npmrc` do not affect it.
-- **`node-version`** sets up Node.js 24 by default. Leave it empty when an earlier
+- **`node-version`** sets up Node.js 26 by default. Leave it empty when an earlier
   step, such as `setup-pnpm`, has already set up Node.js.
 
 A problem that does not come from a deploy, such as a changed CDN or an expired

@@ -41,6 +41,15 @@ pub(crate) fn run_json(report: &RunReport, fail_level: Severity) -> Result<Strin
     ))?)
 }
 
+/// The validation section of a `quality check` report, or nothing for other commands.
+fn validation_text(report: &RunReport, markdown: bool) -> String {
+    report
+        .validation
+        .as_ref()
+        .map(|validation| crate::runner::validation::render(validation, markdown))
+        .unwrap_or_default()
+}
+
 /// The JSON that `quality doctor --format json` prints.
 pub(crate) fn doctor_json(report: &DoctorReport) -> Result<String> {
     Ok(serde_json::to_string_pretty(&Outcome::new(
@@ -59,6 +68,7 @@ pub fn print_run(
 ) -> Result<()> {
     match format {
         OutputFormat::Pretty => {
+            print!("{}", validation_text(report, false));
             if crate::term::terminal().rich {
                 print_rich_run(report, report_level, fail_level, root);
             } else {
@@ -150,6 +160,17 @@ pub fn print_doctor(report: &DoctorReport, format: DoctorFormat) -> Result<()> {
                 println!();
                 println!("  ! {notice}");
             }
+            if !report.deployment_findings.is_empty() {
+                println!();
+                println!("Deployment policy:");
+                for finding in &report.deployment_findings {
+                    println!("  ✗ {}", terminal_line(finding));
+                }
+                println!(
+                    "    Run `{}` after fixing these findings.",
+                    crate::runner::DEPLOY_AUDIT_COMMAND
+                );
+            }
             if let Some(preset) = &report.preset {
                 println!();
                 match preset.state.as_str() {
@@ -199,6 +220,16 @@ pub fn print_doctor(report: &DoctorReport, format: DoctorFormat) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Untrusted text on one terminal line: control characters, escape sequences
+/// included, become spaces and each run of whitespace becomes one space.
+fn terminal_line(value: &str) -> String {
+    value
+        .split(|character: char| character.is_control() || character.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The run's wall time and the summed time of its tasks, in seconds.
@@ -354,6 +385,74 @@ mod tests {
             (counted.passed, counted.failed, counted.optional),
             (0, 1, 1)
         );
+    }
+
+    pub(super) fn doctor_report(deployment_findings: Vec<String>) -> DoctorReport {
+        DoctorReport {
+            environment: Vec::new(),
+            schema_version: crate::runner::OK_REPORT_SCHEMA_VERSION,
+            root: "/project".to_owned(),
+            config: "quality.yml".to_owned(),
+            tools: Vec::new(),
+            preset: None,
+            pawl: false,
+            inactive_hooks: Vec::new(),
+            config_improvements: Vec::new(),
+            deployment_findings,
+        }
+    }
+
+    #[test]
+    fn doctor_json_omits_empty_deployment_findings_and_fails_on_any() {
+        let value: serde_json::Value =
+            serde_json::from_str(&doctor_json(&doctor_report(Vec::new())).unwrap()).unwrap();
+        assert_eq!(value["ok"], true);
+        assert!(value.get("deployment_findings").is_none());
+
+        let blocked = doctor_report(vec!["Deploys skip the audit.".to_owned()]);
+        let value: serde_json::Value =
+            serde_json::from_str(&doctor_json(&blocked).unwrap()).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(
+            value["deployment_findings"],
+            serde_json::json!(["Deploys skip the audit."])
+        );
+    }
+
+    #[test]
+    fn deployment_failures_report_code_errors_outside_the_baseline() {
+        let report = RunReport::deployment_failure(
+            vec!["First finding.".to_owned(), "Second finding.".to_owned()],
+            crate::runner::ExecutionSettings::default(),
+        );
+        assert_eq!(report.results.len(), 1);
+        let result = &report.results[0];
+        assert_eq!(result.tool, crate::runner::DEPLOY_AUDIT_TOOL);
+        assert!(matches!(result.status, Status::Failed));
+        assert!(matches!(result.failure_kind, Some(FailureKind::Code)));
+        assert!(result.executed && !result.baseline_safe && !result.owns_baseline);
+        assert!(result.output.is_empty());
+        assert_eq!(
+            result
+                .diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.severity.as_str(), diagnostic.message.as_str()))
+                .collect::<Vec<_>>(),
+            [("error", "First finding."), ("error", "Second finding.")]
+        );
+        assert!(result.diagnostics.iter().all(|diagnostic| {
+            diagnostic.path.is_none() && diagnostic.line.is_none() && diagnostic.column.is_none()
+        }));
+        assert_eq!((report.summary.failed, report.summary.errors), (1, 2));
+        assert!(report.summary.files.is_empty());
+        for level in [Severity::Info, Severity::Warning, Severity::Error] {
+            assert!(report.failed_at(level));
+        }
+    }
+
+    #[test]
+    fn terminal_lines_drop_control_sequences() {
+        assert_eq!(terminal_line("a\u{1b}[2J\n  b\tc"), "a [2J b c");
     }
 
     #[test]

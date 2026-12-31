@@ -207,6 +207,12 @@ not depend on the failure still runs. The group returns the exit code of the
 first check in declaration order that ran and failed, as before. Ready checks
 start in estimate order, or in declaration order without `estimate`.
 
+With `name`, a group that has failures ends with one stderr line such as
+`Failed parallel checks: cargo-test (exit 101), lint (exit 1)`. It lists each
+check that ran and failed, in declaration order, so a failure stays visible
+after long output from slower siblings. Control and formatting characters in names print as `?`.
+Groups without `name` print no summary.
+
 Validation fails closed. The group rejects before any check starts in these
 cases: an unknown option, a non-function option, `needs` without `name`, or a
 missing, blank or duplicate name. It also rejects non-string or blank entries,
@@ -217,12 +223,19 @@ For checks that produce no required outputs, wrap the command in
 `cachedCheck({directory, args, identity, maxAge}, run)`. Choose a private ignored
 directory, unique command arguments and an expiry in milliseconds. Define
 `identity` as a function returning
-`pushKey({cwd, env: process.env, args, runtime, record, independent})`.
+`pushKey({cwd, env: process.env, args, runtime, record, independent, independentFiles})`.
 Enable `expose_push_range` and pass the original Git stdin string as `record`
 for branch creation. Supply a function returning all relevant tool versions
 and settings as `runtime`. Default reuse requires the same revision. Listing
 unrelated repository directories in `independent` permits reuse when only
-those files change. Include all transitive inputs, including scripts and
+those files change. To omit single files instead, such as unrelated tests or
+docs for a source-only check, pass their exact repository-relative paths as
+`independentFiles`. Each entry uses only letters, digits and `_ . @ + -`
+segments separated by `/`, with no globs, pathspec magic, `.` or `..`, and must
+not repeat or lie inside an `independent` directory. Invalid entries throw, so
+nothing is reused. If an entry is not a tracked regular file, the key keeps the
+exact revision. Every other path stays an input, and omitting the option keeps
+the existing key. Include all transitive inputs, including scripts and
 fixtures. Keep audits, release decisions and output preparation live.
 
 ### Retrying safely with `cachedCheck`
@@ -241,14 +254,109 @@ checks run live. Reuse is safe because of these rules:
   files. Cache the dependents only.
 - Keep the `maxAge` short for checks that rely on external state, such as
   simulators. Remove the cache directory to force every check to run live.
+- A pass is reused only while it is younger than a numeric `maxAge`. Pass
+  `maxAge: null` explicitly to reuse verified evidence without expiry, for
+  checks whose result depends only on the keyed inputs. Any other value keeps
+  its existing behavior, and an omitted `maxAge` never reuses. A record with a
+  zero, future or out-of-range time is never reused, whatever the window, and
+  an unavailable identity always runs live.
 - A cached pass counts as passed for `needs`. Only cache a prerequisite whose
   dependents need its result and not its files.
+
+When a live check verifies older evidence, such as screenshots that Lumen's
+retry reused, pass `passTime: () => capturedAt` in milliseconds. `cachedCheck`
+calls it only after a live pass whose identities did not change, and records
+that time instead of now, so `maxAge` counts from the oldest input. A throwing
+callback or a time that is not a positive whole number, is in the future or has
+already expired saves nothing and keeps the live result. With `maxAge: null` the
+time must still be valid and in the past. Reuse never calls it.
+
+When reused evidence must still be checked against current references, such
+as Lumen comparing reused screenshots, pass
+`cachedCheck({directory, args, identity, maxAge, onReuse}, run)`. A miss calls
+only `run()`. A verified hit calls only `onReuse()`, with no arguments, instead
+of returning 0 directly. The helper removes the record before calling it, and
+saves it again only when the callback returns status 0, directly or through a
+Promise, and the identities still match. The saved record keeps the original
+pass time, so `maxAge` still counts from the last live run, and `passTime` is
+never called on a hit. A non-zero status, a throw, a rejected Promise or a
+changed identity leaves no record, so the next check runs live. Lineage
+evidence moves to the new commit only after the callback succeeds. Without
+`onReuse`, a hit returns 0 as before.
 
 Pass `dependencies: [buildIdentity, toolchainIdentity]` to `cachedCheck` to
 bind a result to additional input identities. Each function follows the same
 contract as `identity`. Include every transitive dependency. Missing identities,
 different revisions or changed keys prevent reuse. Scheduling with `needs`
 only orders execution and does not infer cache inputs.
+
+### Reusing passes across successive pushes with `lineage`
+
+By default a key for a branch update includes the pushed base, so a pass never
+carries over to the next push. For a check that reads the whole tree and never
+the push range, pass `lineage: true` to `pushKey` to reuse its pass on the next
+verified push to the same branch when only `independent` or
+`independentFiles` paths changed.
+
+```js
+const identity = (explain) =>
+  pushKey({ cwd, env: process.env, args, runtime, record, independent: ["docs"], lineage: true, explain });
+const status = await cachedCheck({ directory, args, identity, maxAge: 30 * 60000, explain: true }, run);
+```
+
+The exported `inputs(cwd, head, independent, independentFiles)` computes the
+same tracked source identity for other local checks. Supply a verified commit
+and reviewed exclusions. It does not check the working tree, runtime, branch
+or push range. Keep using `pushKey` for push verification.
+
+A lineage key replaces the push range with the destination branch and keeps
+the command `args`, `runtime`, `independent`, `independentFiles` and every other
+tracked input. It is produced only for one ref in `record`, either a branch
+creation without an exported range, or a fast-forward update whose base and
+head match `QUALITY_PUSH_BASE` and `QUALITY_PUSH_HEAD`, which requires
+`expose_push_range: true`. The helper confirms again that the base is an
+ancestor of `HEAD`. Its identity also carries `lineage: true` and the verified
+`base`.
+
+The exported `verifiedPushBranch(cwd, env, record)` returns the destination
+branch, such as `refs/heads/topic`, only for that verified fast-forward update
+in the pre-push hook, and `undefined` otherwise, including for a branch
+creation. Use it to share captures across local branch names. It is not proof
+of clean inputs by itself, so keep a `pushKey` or `inputs` identity alongside.
+
+A lineage pass records the commit it verified and the push base. Reuse requires
+a matching key and an unexpired pass. The new push must have the same base
+(a retry, possibly with an unrelated fix) or start from the recorded commit
+(the next fast-forward push). Reuse moves
+the record to the new commit but keeps the original pass time, so `maxAge` still
+counts from the last live run. A mismatched base, an unverified push or any
+changed shared input runs the check live. Without independent paths the key
+keeps the exact revision, so every new commit runs live.
+
+Keep push-range checks on the default key. If a check selects work dynamically,
+include the complete selection and its comparison revision in `runtime`.
+When either cannot be verified, return `undefined` to run live.
+Put any fixed selection, such as a package filter, in `args`, and
+every setting that changes the result, including environment variables, in
+`runtime`.
+
+With `explain: true`, `cachedCheck` prints one stdout line per check:
+`Running <args>: <reason>` for a live run, such as `no previous pass is
+recorded`, `the previous pass expired`, `the previous pass has an invalid
+timestamp` or `inputs, command or runtime changed since the last pass`, or `Reusing passed <args>: <reason>`. It passes a reason
+sink to `identity`, and `pushKey({explain})` reports why no key was produced,
+such as `the working tree has uncommitted or untracked files`. Without
+`explain`, only lineage reuse adds its reason to the existing
+`Reusing passed <args>` line. Reasons never change a result.
+
+### Checking a hook against a time budget
+
+`quality ci history --hook pre-push --budget-seconds 900` compares each local
+pre-push run with a 15-minute target. Only complete passing runs count.
+Runs that reach or exceed the limit show the slowest step and its share of
+elapsed time. Use the ID of a known retry because the history records no reason
+for the run. The flag requires `--hook` and pretty output. See the
+[local CI guide](../apps/site/src/content/docs/local-ci.md).
 
 ### Check GitHub access before expensive checks
 

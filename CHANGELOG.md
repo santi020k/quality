@@ -3,6 +3,70 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 6.0.0
+
+Start with the [Quality 6 upgrade guide](https://quality.santi020k.com/upgrading-to-quality-6/).
+Run the Quality 6 binary from the repository root while the project still pins
+5.x. `quality migrate` previews the changes without running project scripts.
+
+### Major Changes
+
+- **Convert legacy configuration.** Quality 6 rejects `custom` adapters and the old Way aliases. Replace `quality deploy migrate` with `quality migrate`. Use `quality migrate --write` to convert adapters, aliases and supported deployment revision steps together. Review the diff even if the audit exits with code 1. The command only edits `quality.yml`, and an old pin still blocks the upgrade.
+
+- **Review automatic checks.** An omitted or null `profile` inherits the preset's profile or defaults to `recommended`. Automatic checks can run repository scripts, so review the migration preview before running checks in a trusted checkout. To opt out, set `profile: minimal` and explain why in `profile_reason`.
+
+- **Explain exceptions.** Tasks and tools need a `reason` that is not blank for `enabled: false` or `required: false`. The same applies to `check: false` on built-in tools. The `off` and `reported` shorthands require an inherited reason. The migration reports missing reasons and leaves them for you to write.
+
+- **Move repeated validation into required CI.** Run `quality deploy audit` to find source checks and duplicate builds in publication jobs. Establish CI coverage before removing those checks. Callers of `reusable-deploy.yml` must pass `validated-sha` from a required CI job. The shared pnpm CI workflow returns it after the configured command passes. Deployment verifies the restored site's digest against the checkout and workflow run before reuse.
+
+- **Refresh hooks and integrations.** Run `quality hooks install` in each clone to replace launchers that rely on `GIT_EXEC_PATH` and install default hooks. Policies with an explicit hook list and no profile keep those events. The root Action requires CLI 5 or later and writes reports with `--sarif`. Local CI writes version 2 run files and still reads version 1.
+
+- **Review reuse on retries.** Generated CI workflows enable caches automatically. `quality impact run` reuses passing checks with unchanged declared inputs by default. Use `--no-cache` for a fresh run. Runs with `--results` require explicit `--cache` for reuse.
+
+### Minor Changes
+
+- **Reuse validated sites.** The shared pnpm CI workflow can hand its checked site to deployment with `site-id` and `site-digest`. The new `actions/reuse-site` action verifies a release build for a separate deployment on the same main commit.
+
+- Compare first attempts and retries across repositories with `quality deploy history --latest`. The shared site workflow can check built metadata before publishing and save a receipt for `quality deploy run --verify-only`. Recheck the live revision without uploading the site again.
+
+- Preview the policy, CLI pin, managed `AGENTS.md` section and hooks with `quality init --dry-run`. Apply them with `quality init --setup` or omit parts with `--skip`. Setup preserves unmanaged hooks and instructions. Plain `quality init` writes only the policy.
+
+- A configured `stack` adds `auto-stack`, and a configured `release` adds `auto-release`. With `quality-impact.json`, a regular check plans affected CI nodes including uncommitted edits without running those nodes. Human, agent and JSON reports show coverage, disabled checks, reasons and the next command. Run `quality check` before handoff and confirm coverage is complete.
+
+- Use `quality perf release` to measure a pre-push hook, CI and publication together. The report counts overlapping jobs once, shows queue times and identifies the longest jobs and their slowest steps. It reads the files you supply and can enforce a time budget on passing runs for one commit.
+
+- Give GitHub Actions readable names, flag unnamed steps during migration and show linked short commit IDs. Incremental CI can now verify the base in a planning step and keep run titles free of hashes.
+
+- Declare required build files with `outputs` in `quality-impact.json`. Quality runs these nodes whenever selected and fails them if a declared file is missing, even when the command exits successfully. The incremental CI planner also validates output paths and rejects multiple producers for the same file.
+
+- The parallel hook helper can reuse a passing whole-tree check on the next verified push to the same branch when only declared independent files changed (`pushKey({lineage: true})`). `verifiedPushBranch(cwd, env, record)` returns the destination branch of that verified fast-forward update so captures can be shared across local branch names, but it is not proof of clean inputs by itself. With `explain: true`, `cachedCheck` states why each check ran live or was reused. `passTime` dates a fresh pass from older evidence, such as reused screenshots, so `maxAge` and lineage reuse never make old inputs look newer. An optional `onReuse` callback verifies each reused pass against current references before it counts. Only a status of 0 keeps the original pass time, and only then does lineage evidence move to the new commit. Pass `maxAge: null` to reuse verified evidence without expiry. Numeric windows keep their behavior, and records with a zero, future or out-of-range time are never reused. Failed `quality ci local` and hook runs now end with the stopping step, the number of later steps that did not run and a rerun for that step only. Runs of two or more steps also name the slowest step.
+
+  Compare local hook runs with a time budget using `quality ci history --hook pre-push --budget-seconds 900`. Only complete passing runs count. Runs that reach or exceed the limit show the slowest step and its share of elapsed time.
+
+- Use `cargo install quality --locked` for new Rust installs. The `quality-cli` alias and incremental CI's `baseFromRunName` are deprecated. Use `baseFromPlanStep` for new workflows.
+
+- Profile checks with `quality perf check`, review earlier runs with `quality perf history` and compare timings with `quality perf compare`. Inspect the working tree with `quality snapshot` and see which paths trigger full validation with `quality impact audit`. Checks that share inputs can now reuse file discovery and hashing during cache planning.
+
+- Show how to reproduce failed conditional CI jobs without requiring skipped lanes. Named parallel hooks now report failed checks together. Source checks can reuse a pass across edits to explicitly unrelated files.
+
+- The reusable pnpm workflow protects the Pawl policy on pull requests. With Pawl 2 it runs `pawl check --ci`, then compares the policy and baseline with the base commit using `--since <base> --protect-policy`. A weaker policy or larger baseline fails unless a reviewer other than the author approves the latest commit, so generated workflows now rerun on `pull_request_review`. The step also fails when the base commit or its history is missing, or when a pull request removes Pawl or moves it back to Pawl 1. Pawl 1 repositories pass with a warning. Set `pawl-policy-protection: required` to require Pawl 2. `docs/pawl-policy-protection.md` describes the contract that Pawl 2 must meet.
+
+### Patch Changes
+
+- Quality now recommends Lumen UI 7.2.0 in the stack check.
+
+- Exact tool version checks now distinguish local prereleases such as 1.93.0-nightly from stable releases.
+
+- Generated pnpm workflows now use Node.js 26 and pnpm 12.31.0 by default. To choose your own versions, set `.node-version` and `packageManager`. Without flags, `quality ci github` chooses the shared pnpm workflow only when it covers the project's setup. Projects that need macOS, Rust, Java, Tilde or the Swift analyzers, or name Node.js only in `.nvmrc`, keep the native workflow. The recommended and strict JavaScript presets now install Knip 6.59.0.
+
+- Pre-push leaves a check to CI only for a push to github.com and only through workflow steps after one unconditional checkout of the pushed commit. Reused local passes also bind every inherited environment variable and the toolchain files a step resolves, and the step runs fresh when those files cannot identify the toolchain.
+
+- The shared deployment planner now fetches historical files on demand for public repositories. It keeps the complete commit history for comparisons with the last deployment. Private repositories retain the full checkout.
+
+- `quality deploy audit` now allows validation on pull requests and publication on pushes in the same job when their step conditions are mutually exclusive. The audit still flags validation if any publisher could run with it.
+
+- Deployment history recognizes the named setup, checkout and artifact steps in the shared workflows. The deployment audit also recognizes Quality invoked by path or with a project root. In Quality 6, a deployment policy violation produces a failed check report, including requested SARIF output, and appears in the doctor report before any configured checks run.
+
 ## 5.3.0
 
 ### Minor Changes

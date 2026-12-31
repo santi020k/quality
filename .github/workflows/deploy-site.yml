@@ -49,15 +49,19 @@ jobs:
     steps:
       # workflow_run uses the current default-branch SHA. Bind it once so docs
       # merged during a release can deploy after that release is verified.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           # The last deployed commit can be many commits back.
           fetch-depth: 0
+          # Public repositories can fetch older manifests on demand after checkout drops credentials.
+          filter: ${{ github.event.repository.visibility == 'public' && 'blob:none' || '' }}
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
       - name: Require a verified stable release
         id: release
         env:
@@ -86,7 +90,8 @@ jobs:
           install -m 755 "$dir/quality" target/debug/quality
           test "$(target/debug/quality --version)" = "quality ${TAG#v}"
       # Later main revisions may require behavior missing from the last release.
-      - id: toolchain
+      - name: Install the Rust toolchain
+        id: toolchain
         uses: dtolnay/rust-toolchain@4c1076c8ca0c844a9e464ff36e47574445b0b40a # 1.101.0
         if: steps.release.outputs.eligible == 'true' && steps.release.outputs.reuse_cli != 'true'
       # Like release.yml: the key names the toolchain and the lockfile, an older lockfile's
@@ -122,7 +127,8 @@ jobs:
             args+=(--force)
           fi
           target/debug/quality "${args[@]}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.site == 'true'
         with:
           name: quality-cli
@@ -144,23 +150,68 @@ jobs:
 
   build:
     name: Build site
+    permissions:
+      contents: read
+      actions: read
     needs: plan
     if: github.ref == 'refs/heads/main' && needs.plan.outputs.deploy == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.evidence.outputs.digest }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      - uses: ./actions/setup-pnpm
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         with:
-          node-version: 24
+          node-version: 26
           install-filter: "@quality/site..."
-      - run: pnpm --filter @quality/site build
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Use the same CLI that the plan job built or verified against the release tag.
+      - name: Download the Quality CLI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: quality-site
+          name: quality-cli
+          path: ${{ runner.temp }}/quality-cli
+      - name: Make the verified CLI executable
+        run: chmod +x "$RUNNER_TEMP/quality-cli/quality"
+      - name: Reuse the validated site on the release commit
+        id: prior
+        uses: ./actions/reuse-site
+        with:
+          workflow: .github/workflows/release.yml
+          target: site
+          directory: apps/site/.astro-dist
+          cli: ${{ runner.temp }}/quality-cli/quality
+      - name: Validate the selected site revision
+        if: steps.prior.outputs.reused != 'true'
+        run: |
+          pnpm --filter @quality/site check
+          pnpm --filter @quality/site test
+      - name: Build the website
+        if: steps.prior.outputs.reused != 'true'
+        run: pnpm --filter @quality/site build
+      # The inspect job runs this inspector on the live site, after publication. Running it on the
+      # built files first keeps a page that would fail there from being published: the same pinned
+      # @santi020k/og, the production origin, every sitemap route, and warnings fail like errors.
+      # Requests are answered from the build, so the step reads no network and holds no token.
+      - name: Inspect the built site's metadata offline
+        run: node scripts/inspect-built-metadata.mjs --dist apps/site/.astro-dist --site apps/site --origin https://quality.santi020k.com --og-version 2.0.1
+      # Binds the exact file set to this revision and run. The digest leaves as a job
+      # output, never inside the artifact, and the deploy job checks it before any secret.
+      - name: Bind the website build to this commit and run
+        id: evidence
+        run: |
+          "$RUNNER_TEMP/quality-cli/quality" deploy artifact create apps/site/.astro-dist --require quality.schema.json
+      - name: Upload the website build
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-site-${{ github.run_attempt }}
           path: apps/site/.astro-dist
           include-hidden-files: true
           if-no-files-found: error
@@ -174,7 +225,8 @@ jobs:
     outputs:
       digest: ${{ steps.verify.outputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
@@ -193,15 +245,17 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .deploy/wrangler-toolchain.tar
-          key: quality-deploy-toolchain-v3-${{ runner.os }}-${{ runner.arch }}-node-24-${{ needs.plan.outputs.toolchain }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+          key: quality-deploy-toolchain-v3-${{ runner.os }}-${{ runner.arch }}-node-26-${{ needs.plan.outputs.toolchain }}
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.deploy-toolchain-cache.outputs.cache-hit == 'true'
         with:
-          node-version: 24
-      - uses: ./actions/setup-pnpm
+          node-version: 26
+      - name: Set up the pnpm workspace
+        uses: ./actions/setup-pnpm
         if: steps.deploy-toolchain-cache.outputs.cache-hit != 'true'
         with:
-          node-version: 24
+          node-version: 26
           install: "false"
       - name: Install lockfile-pinned deploy toolchain
         if: steps.deploy-toolchain-cache.outputs.cache-hit != 'true'
@@ -238,7 +292,8 @@ jobs:
         with:
           path: .deploy/wrangler-toolchain.tar
           key: ${{ steps.deploy-toolchain-cache.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload the deployment tools
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deploy-toolchain
           path: .deploy/wrangler-toolchain.tar
@@ -260,7 +315,8 @@ jobs:
     steps:
       # Only the files that Quality and Wrangler read. No source code runs next to the
       # secrets, and the plan job already compared with the last deployment.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
@@ -272,11 +328,29 @@ jobs:
             package.json
             turbo.json
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      # Fail closed: without an ID the download would fetch every artifact of the run, and
+      # without a digest nothing would tie the files to the trusted build.
+      - name: Require the trusted website handoff
+        env:
+          SITE_ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+          SITE_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          if ! [[ "$SITE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::The build job reported no website artifact ID."
+            exit 1
+          fi
+          if ! [[ "$SITE_DIGEST" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::The build job reported no website digest."
+            exit 1
+          fi
+      - name: Download the website build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: quality-site
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: apps/site/.astro-dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          merge-multiple: true
+      - name: Download the Quality CLI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: quality-cli
           path: ${{ runner.temp }}/quality-cli
@@ -285,9 +359,10 @@ jobs:
         with:
           name: deploy-toolchain
           path: .deploy
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
       # Nothing from the archive is extracted, and no secret loads, unless it is the archive
       # that the preparation job verified.
       - name: Verify prepared deploy toolchain digest
@@ -309,6 +384,12 @@ jobs:
           chmod +x "$RUNNER_TEMP/quality-cli/quality"
           echo "$GITHUB_WORKSPACE/.deploy/node_modules/.bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/quality-cli" >> "$GITHUB_PATH"
+      # The digest covers the files, this commit and this run, so a build from another
+      # revision or run fails here, before any secret loads.
+      - name: Verify the website build for this commit and run
+        env:
+          QUALITY_ARTIFACT_DIGEST: ${{ needs.build.outputs.digest }}
+        run: quality deploy artifact verify apps/site/.astro-dist --require quality.schema.json
       - name: Check deployment is still current
         id: current
         env:
@@ -324,7 +405,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Load production deployment secrets from Infisical
-        if: steps.current.outputs.ready == 'true'
+        if: steps.current.outputs.ready == 'true' && github.run_attempt == '1'
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
         with:
           method: oidc
@@ -333,15 +414,43 @@ jobs:
           env-slug: prod
           secret-path: /github/deploy-site
       # Runs the steps of the `site` target in quality.yml, checks that the live site
-      # serves this commit, and records the deployment for the next plan.
+      # serves this commit, and records the deployment for the next plan. The digest makes
+      # the run verify the files again before it writes the revision and publishes them.
       - name: Deploy to Cloudflare Workers
-        if: steps.current.outputs.ready == 'true'
+        id: publish
+        if: steps.current.outputs.ready == 'true' && github.run_attempt == '1'
         env:
+          QUALITY_DEPLOY_RECEIPT_DIR: ${{ runner.temp }}/publication
           GH_TOKEN: ${{ github.token }}
+          QUALITY_ARTIFACT_DIGEST: ${{ needs.build.outputs.digest }}
         run: |
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           test -n "$CLOUDFLARE_API_TOKEN"
-          quality deploy run --target site --skip-build --force
+          quality deploy run --target site --skip-build --force --require-revision-check
+      # Only the protected publisher creates this same-run artifact after upload.
+      - name: Upload publication receipt
+        if: always() && github.run_attempt == '1' && steps.publish.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publication-site
+          path: ${{ runner.temp }}/publication/*.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Download publication receipt
+        if: github.run_attempt != '1' && steps.current.outputs.ready == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: publication-site
+          path: ${{ runner.temp }}/publication
+      - name: Verify the published revision without another upload
+        id: recheck
+        if: github.run_attempt != '1' && steps.current.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALITY_ARTIFACT_DIGEST: ${{ needs.build.outputs.digest }}
+          QUALITY_DEPLOY_RECEIPT_DIR: ${{ runner.temp }}/publication
+          QUALITY_DEPLOY_TIMINGS: ${{ runner.temp }}/quality-timings.jsonl
+        run: quality deploy run --target site --force --skip-build --require-revision-check --verify-only
 
   inspect:
     name: Inspect live metadata
@@ -352,15 +461,28 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           sparse-checkout: /actions/inspect-metadata/
           sparse-checkout-cone-mode: false
       # The deploy job waited until the site served this commit. Every page in the sitemap
-      # is checked, and a warning fails the job like an error.
-      - uses: ./actions/inspect-metadata
+      # is checked, and a warning fails the job like an error. The version matches the one
+      # that apps/site pins and the build job's offline inspection runs.
+      - name: Verify the public revision before repeating metadata checks
+        if: github.run_attempt != '1'
+        env:
+          SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$SOURCE_SHA"
+          curl -fsS --max-time 20 -H 'Cache-Control: no-cache' https://quality.santi020k.com/release.json |
+            jq -e --arg sha "$SOURCE_SHA" '.revision == $sha'
+      - name: Inspect project metadata
+        uses: ./actions/inspect-metadata
         with:
           urls: https://quality.santi020k.com/
           sitemap: true
+          og-version: "2.0.1"

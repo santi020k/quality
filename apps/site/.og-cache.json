@@ -114,6 +114,12 @@
       "digest": "b1ad7999b69da7d42549424076db3233381f9497c6f30d870532a54fbd48d8d7",
       "fingerprint": "3aa772240b3825f150e4607fd5eeed81787a7390b50fe973a227bd39901625d1",
       "output": "upgrading-to-quality-5.webp"
+    },
+    "upgrading-to-quality-6.webp": {
+      "baseDirectory": "public/og/pages",
+      "digest": "526389ef6020abd30f2924866ec2c7318a35861c43e02b3a3c30008cd5a4e598",
+      "fingerprint": "a56696c16747910dc33bbbe7503cf1d7ccffa5bf920c8aea149539109873ee7b",
+      "output": "upgrading-to-quality-6.webp"
     }
   },
   "generatorVersion": "2.0.1",

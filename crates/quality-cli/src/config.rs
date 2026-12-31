@@ -20,6 +20,9 @@ pub struct Config {
     pub extends: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::cli::PresetProfile>,
+    /// Why the policy uses `profile: minimal`. Required, and must not be blank, with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stack: Option<crate::stack::StackPolicy>,
     pub output: OutputFormat,
@@ -31,11 +34,12 @@ pub struct Config {
     pub hooks: BTreeMap<String, HookConfig>,
     /// Quality 4 `custom` adapters. Loading quality.yml turns each one into a task with
     /// `file_mode`, and `quality migrate --write` rewrites the file the same way.
-    #[serde(rename = "custom", skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) legacy_custom: BTreeMap<String, LegacyCustomTool>,
-    /// The tasks that came from a Quality 4 `custom` section, for upgrade guidance.
-    #[serde(skip)]
-    pub(crate) migrated_custom: Vec<String>,
+    #[serde(
+        rename = "custom",
+        deserialize_with = "read_custom",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) legacy_custom: Option<BTreeMap<String, LegacyCustomTool>>,
     /// Result-cache policy for tasks that declare `inputs`.
     #[serde(skip_serializing_if = "CacheConfig::is_default")]
     pub cache: CacheConfig,
@@ -94,14 +98,14 @@ impl Default for Config {
             version: 1,
             extends: None,
             profile: None,
+            profile_reason: None,
             stack: None,
             output: OutputFormat::Pretty,
             baseline: PathBuf::from(".quality-baseline.json"),
             tools: BTreeMap::new(),
             tasks: BTreeMap::new(),
             hooks: BTreeMap::new(),
-            legacy_custom: BTreeMap::new(),
-            migrated_custom: Vec::new(),
+            legacy_custom: None,
             cache: CacheConfig::default(),
             commit: None,
             release: None,
@@ -121,6 +125,10 @@ pub struct ToolConfig {
     pub requires_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Why the tool is off, left out of `quality check`, or optional. Required, and must not be
+    /// blank, when `enabled`, `check` or `required` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Participate in `quality check`. Formatting and fixes remain available when false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<bool>,
@@ -187,6 +195,10 @@ pub struct LegacyCustomTool {
     pub enabled: bool,
     #[serde(default = "enabled_by_default")]
     pub required: bool,
+    /// Why the adapter is off or optional. Carried into the task, where Quality 6 requires it
+    /// when `enabled` or `required` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -222,6 +234,7 @@ impl LegacyCustomTool {
             working_directory: self.working_directory,
             enabled: self.enabled,
             required: self.required,
+            reason: self.reason,
             extensions: self.extensions,
             config_files: self.config_files,
             file_mode: Some(self.file_mode),
@@ -290,6 +303,10 @@ pub struct TaskConfig {
     /// Set to false to keep the task in quality.yml without running it.
     #[serde(default = "enabled_by_default", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Why the task is off or optional. Required, and must not be blank, when `enabled` or
+    /// `required` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Makes the task file-scoped. `append` passes the changed files to the command,
     /// `project` runs it on the whole project when one of them changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,6 +349,7 @@ impl Default for TaskConfig {
             inputs: Vec::new(),
             cache: None,
             enabled: true,
+            reason: None,
             file_mode: None,
             format_check_args: None,
             format_args: None,
@@ -394,6 +412,120 @@ fn enabled_by_default() -> bool {
     true
 }
 
+fn blank(reason: Option<&str>) -> bool {
+    reason.is_none_or(|reason| reason.trim().is_empty())
+}
+
+/// An exception to the default policy that Quality 6 requires a `reason` for: the key set to
+/// false, what it does, the shorthand that sets it, and what removing it does.
+struct Exception {
+    key: &'static str,
+    effect: &'static str,
+    shorthand: Option<&'static str>,
+    undo: &'static str,
+}
+
+static DISABLED: Exception = Exception {
+    key: "enabled",
+    effect: "disabled",
+    shorthand: Some("off"),
+    undo: "run it",
+};
+static UNCHECKED: Exception = Exception {
+    key: "check",
+    effect: "left out of `quality check`",
+    shorthand: Some("reported"),
+    undo: "check it",
+};
+static OPTIONAL: Exception = Exception {
+    key: "required",
+    effect: "optional",
+    shorthand: None,
+    undo: "require it",
+};
+
+impl TaskConfig {
+    /// The first exception this task makes, if any.
+    fn exception(&self) -> Option<&'static Exception> {
+        [(!self.enabled, &DISABLED), (!self.required, &OPTIONAL)]
+            .into_iter()
+            .find_map(|(set, exception)| set.then_some(exception))
+    }
+}
+
+impl ToolConfig {
+    /// The first exception this tool makes, if any.
+    fn exception(&self) -> Option<&'static Exception> {
+        [
+            (self.enabled, &DISABLED),
+            (self.check, &UNCHECKED),
+            (self.required, &OPTIONAL),
+        ]
+        .into_iter()
+        .find_map(|(value, exception)| (value == Some(false)).then_some(exception))
+    }
+}
+
+/// Checks the documented reason Quality 6 requires for a task or built-in tool that is disabled,
+/// left out of `quality check`, or optional. `section` is `tasks` or `tools`.
+fn validate_reason(
+    section: &str,
+    id: &str,
+    exception: Option<&Exception>,
+    reason: Option<&str>,
+) -> Result<()> {
+    let kind = section.trim_end_matches('s');
+    if let Some(exception) = exception.filter(|_| blank(reason)) {
+        let Exception {
+            key, effect, undo, ..
+        } = *exception;
+        let shorthand = exception
+            .shorthand
+            .map(|shorthand| format!(" (the `{shorthand}` shorthand cannot carry one)"))
+            .unwrap_or_default();
+        anyhow::bail!(
+            "{kind} `{id}` is {effect} without a reason; document why with `{section}.{id}: {{ {key}: false, reason: \"…\" }}`{shorthand}, or remove `{key}: false` to {undo}"
+        );
+    }
+    if exception.is_none() && reason.is_some() {
+        let keys = if section == "tools" {
+            "`enabled: false`, `check: false` or `required: false`"
+        } else {
+            "`enabled: false` or `required: false`"
+        };
+        anyhow::bail!(
+            "{kind} `{id}` has a `reason` but no exception to document; `reason` documents {keys}, so remove it or set one of them"
+        );
+    }
+    Ok(())
+}
+
+// A missing section, an empty mapping, and an invalid null must stay distinct.
+fn read_custom<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, LegacyCustomTool>>, D::Error> {
+    BTreeMap::deserialize(deserializer).map(Some)
+}
+
+/// How loading treats the Quality 4 spellings that Quality 6 removes: a `custom` section and
+/// the `santi020k`, `santi020k@1` and `npm:@santi020k/way` aliases for the bundled Way policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Legacy {
+    /// Refuse them with guidance. Every command except `quality migrate` does this.
+    Reject,
+    /// Accept them silently. `quality migrate` and reads of historical Git revisions use this
+    /// to convert or compare old input.
+    Accept,
+}
+
+/// The error for `custom` adapters under Quality 6.
+fn custom_error(ids: &[String]) -> anyhow::Error {
+    anyhow::anyhow!(
+        "`custom` ({}) was removed in Quality 6. Run `quality migrate --write` to move each entry into `tasks` with the same ID, or move it by hand: rename `check_args` to `args` and add `file_mode: append` unless the entry sets `file_mode`.",
+        ids.join(", ")
+    )
+}
+
 impl Config {
     pub fn load_or_default(root: &Path) -> Result<Self> {
         let path = root.join("quality.yml");
@@ -406,12 +538,18 @@ impl Config {
     }
 
     /// Loads quality.yml text read from `path`, expanding presets and validating the result.
+    /// The spellings that Quality 6 removed are rejected with guidance.
     pub(crate) fn from_text(text: &str, path: &Path) -> Result<Self> {
+        Self::from_text_with(text, path, Legacy::Reject)
+    }
+
+    /// [`Config::from_text`] with an explicit policy for removed spellings.
+    pub(crate) fn from_text_with(text: &str, path: &Path, legacy: Legacy) -> Result<Self> {
         let root = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut config = Self::parse_effective(text, root)
+        let mut config = Self::parse_effective_with(text, root, legacy)
             .with_context(|| format!("invalid configuration in {}", path.display()))?;
         if config.version != 1 {
             anyhow::bail!(
@@ -419,19 +557,87 @@ impl Config {
                 config.version
             );
         }
-        config.absorb_legacy_custom()?;
+        config.absorb_legacy_custom_with(legacy)?;
         config.link_artifacts()?;
         config.validate()?;
+        // Quality 5 policies and historical revisions may disable checks without a reason.
+        if legacy == Legacy::Reject {
+            config.validate_opt_outs()?;
+        }
         Ok(config)
+    }
+
+    /// Requires a reason for `profile: minimal` and for every task and built-in tool that is
+    /// disabled, left out of `quality check`, or optional. This runs on the resolved
+    /// configuration, so a reason inherited through `extends` or `uses` counts.
+    pub(crate) fn validate_opt_outs(&self) -> Result<()> {
+        let minimal = self.profile == Some(crate::cli::PresetProfile::Minimal);
+        if minimal && blank(self.profile_reason.as_deref()) {
+            anyhow::bail!(
+                "`profile: minimal` turns off the automatic checks without a reason; document why with `profile_reason: \"…\"` beside it, or remove `profile` to run them"
+            );
+        }
+        if !minimal && self.profile_reason.is_some() {
+            anyhow::bail!(
+                "`profile_reason` documents `profile: minimal`, but the profile is `{}`; remove it or set `profile: minimal`",
+                self.profile
+                    .unwrap_or(crate::cli::PresetProfile::Recommended)
+            );
+        }
+        for (id, task) in &self.tasks {
+            validate_reason("tasks", id, task.exception(), task.reason.as_deref())?;
+        }
+        for (id, tool) in &self.tools {
+            validate_reason("tools", id, tool.exception(), tool.reason.as_deref())?;
+        }
+        Ok(())
+    }
+
+    /// Exceptions without a reason: `profile` for `profile: minimal`, then tasks and built-in
+    /// tools as `tasks.<id>` or `tools.<id>`.
+    pub(crate) fn undocumented_opt_outs(&self) -> Vec<String> {
+        let profile = (self.profile == Some(crate::cli::PresetProfile::Minimal)
+            && blank(self.profile_reason.as_deref()))
+        .then(|| "profile".to_owned());
+        let tasks = self
+            .tasks
+            .iter()
+            .filter(|(_, task)| task.exception().is_some() && blank(task.reason.as_deref()))
+            .map(|(id, _)| format!("tasks.{id}"));
+        let tools = self
+            .tools
+            .iter()
+            .filter(|(_, tool)| tool.exception().is_some() && blank(tool.reason.as_deref()))
+            .map(|(id, _)| format!("tools.{id}"));
+        profile.into_iter().chain(tasks).chain(tools).collect()
     }
 
     /// Loads each Quality 4 `custom` adapter as the task that runs the same command, so a
     /// repository keeps working until `quality migrate --write` rewrites quality.yml.
     pub(crate) fn absorb_legacy_custom(&mut self) -> Result<()> {
+        self.absorb_legacy_custom_with(Legacy::Accept)
+    }
+
+    /// [`Config::absorb_legacy_custom`], or rejecting the section when `legacy` says so.
+    /// A rejected section is never dropped, so no check is lost silently.
+    fn absorb_legacy_custom_with(&mut self, legacy: Legacy) -> Result<()> {
+        let Some(custom) = &self.legacy_custom else {
+            return Ok(());
+        };
+        if custom.is_empty() {
+            if legacy == Legacy::Reject {
+                anyhow::bail!("Remove the empty `custom` section. Quality 6 no longer accepts it.");
+            }
+            self.legacy_custom = None;
+            return Ok(());
+        }
+        if legacy == Legacy::Reject {
+            let ids: Vec<String> = custom.keys().cloned().collect();
+            return Err(custom_error(&ids));
+        }
         self.validate_legacy_custom()?;
-        for (id, tool) in std::mem::take(&mut self.legacy_custom) {
-            self.tasks.insert(id.clone(), tool.into_task());
-            self.migrated_custom.push(id);
+        for (id, tool) in self.legacy_custom.take().into_iter().flatten() {
+            self.tasks.insert(id, tool.into_task());
         }
         Ok(())
     }
@@ -442,7 +648,7 @@ impl Config {
             .into_iter()
             .map(|tool| tool.id)
             .collect();
-        for (id, tool) in &self.legacy_custom {
+        for (id, tool) in self.legacy_custom.iter().flatten() {
             if supported.contains(&id.as_str()) {
                 anyhow::bail!(
                     "custom tool `{id}` conflicts with a built-in tool; configure the built-in under `tools` instead"
@@ -484,7 +690,13 @@ impl Config {
 
     /// Deserializes quality.yml text with its `extends` preset merged underneath, without
     /// validating it. Text without `extends` parses exactly like [`Config::parse_yaml`].
+    /// A removed Way alias in `extends` fails with guidance.
     pub(crate) fn parse_effective(text: &str, root: &Path) -> Result<Self> {
+        Self::parse_effective_with(text, root, Legacy::Reject)
+    }
+
+    /// [`Config::parse_effective`] with an explicit policy for the removed Way aliases.
+    pub(crate) fn parse_effective_with(text: &str, root: &Path, legacy: Legacy) -> Result<Self> {
         if !text.contains("extends") {
             return Self::parse_yaml(text);
         }
@@ -492,7 +704,7 @@ impl Config {
         let Ok(local) = yaml_serde::from_str::<yaml_serde::Value>(text) else {
             return Self::parse_yaml(text);
         };
-        let (merged, inherited) = crate::extends::resolve(root, local)?;
+        let (merged, inherited) = crate::extends::resolve_with(root, local, legacy)?;
         let Some(inherited) = inherited else {
             return Self::parse_yaml(text);
         };
@@ -548,7 +760,7 @@ impl Config {
             Some(&inherited.reference),
         );
         let mut merged = inherited.base.clone();
-        crate::extends::merge(&mut merged, layer.clone());
+        crate::extends::merge_policy(&mut merged, layer.clone());
         let mut reloaded = Self::from_value(merged)?;
         reloaded.link_artifacts()?;
         let expected = serde_json::to_value(self)?;
@@ -615,7 +827,7 @@ impl Config {
             .into_iter()
             .map(|tool| tool.id.to_owned())
             .chain(self.tasks.keys().cloned())
-            .chain(self.legacy_custom.keys().cloned())
+            .chain(self.legacy_custom.iter().flat_map(BTreeMap::keys).cloned())
             .collect();
         for id in ids {
             if supported.contains(id) {
@@ -675,7 +887,7 @@ impl Config {
                 && self.tools.get(id).and_then(|tool| tool.enabled) != Some(false)
             {
                 anyhow::bail!(
-                    "task `{id}` has the same ID as the built-in `{id}` adapter; rename the task, for example to `{id}-task`, or set `tools.{id}.enabled: false` so the task replaces the adapter"
+                    "task `{id}` has the same ID as the built-in `{id}` adapter; rename the task, for example to `{id}-task`, or set `tools.{id}: {{ enabled: false, reason: \"…\" }}` so the task replaces the adapter"
                 );
             }
             validate_custom_id(id, "task")?;
@@ -1009,6 +1221,7 @@ pub fn merge_preset_text_with_gate(
     let mut config = Config::load_or_default(&project.root)?;
     if !project.root.join("quality.yml").exists() {
         config.profile = Some(profile);
+        config.profile_reason = generated_profile_reason(profile);
     }
     let gate_tasks = detect_gate_tasks(project, gate, &config);
     let canonical_script_detected = gate_tasks.is_some();
@@ -1020,6 +1233,7 @@ pub fn merge_preset_text_with_gate(
             (*id).to_owned(),
             ToolConfig {
                 enabled: Some(false),
+                reason: Some("The preset checks spelling with another adapter.".to_owned()),
                 ..ToolConfig::default()
             },
         );
@@ -1031,6 +1245,15 @@ pub fn merge_preset_text_with_gate(
         if !config.tools.contains_key(id) && canonical_script_detected {
             tool.check = Some(false);
         }
+        // Enabling and requiring the tool removes those exceptions; an unchecked tool keeps the
+        // repository's reason for leaving it out of `quality check`.
+        tool.reason = if tool.check == Some(false) {
+            tool.reason
+                .filter(|reason| !reason.trim().is_empty())
+                .or_else(|| Some(SCRIPT_CHECKS.to_owned()))
+        } else {
+            None
+        };
         config.tools.insert(id.clone(), tool);
     }
     let mut split = None;
@@ -1078,6 +1301,20 @@ pub fn merge_preset_text_with_gate(
     Ok(text)
 }
 
+/// The reason a generated policy gives for leaving an adapter out of `quality check`.
+const SCRIPT_CHECKS: &str = "A repository script runs this check. The adapter stays available to `quality format` and `quality fix`.";
+/// The reason a generated policy gives for an optional actionlint.
+const UNCONFIGURED_ACTIONLINT: &str =
+    "Optional until the repository adds an actionlint configuration.";
+
+/// The reason a generated policy records for the profile the owner chose, which only
+/// `minimal` needs. It is plain YAML, so it can be written without quoting.
+pub(crate) fn generated_profile_reason(profile: crate::cli::PresetProfile) -> Option<String> {
+    (profile == crate::cli::PresetProfile::Minimal).then(|| {
+        "Run only explicitly selected tasks and skip automatic script discovery.".to_owned()
+    })
+}
+
 fn policy_text_with_tools(
     project: &Project,
     gate: GateProfile,
@@ -1090,12 +1327,20 @@ fn policy_text_with_tools(
     let mut tools = BTreeMap::new();
     for tool in crate::tools::catalog() {
         if selected_tools.contains(tool.id) {
+            let required = tool.default_required(project);
+            let reason = match (canonical_script_detected, required) {
+                (true, true) => Some(SCRIPT_CHECKS.to_owned()),
+                (true, false) => Some(format!("{SCRIPT_CHECKS} {UNCONFIGURED_ACTIONLINT}")),
+                (false, false) => Some(UNCONFIGURED_ACTIONLINT.to_owned()),
+                (false, true) => None,
+            };
             tools.insert(
                 tool.id.to_owned(),
                 ToolConfig {
                     enabled: Some(true),
+                    reason,
                     check: canonical_script_detected.then_some(false),
-                    required: Some(tool.default_required(project)),
+                    required: Some(required),
                     timeout_seconds: None,
                     ..ToolConfig::default()
                 },
@@ -1111,11 +1356,16 @@ fn policy_text_with_tools(
         tasks.insert("typecheck".to_owned(), task);
     }
     let hooks = detect_repository_hooks(project);
+    let profile_reason = generated_profile_reason(profile);
     if !expanded && tasks.is_empty() && hooks.is_empty() {
-        return Ok(format!("version: 1\nprofile: {profile}\n"));
+        let reason = profile_reason
+            .map(|reason| format!("profile_reason: {reason}\n"))
+            .unwrap_or_default();
+        return Ok(format!("version: 1\nprofile: {profile}\n{reason}"));
     }
     let config = Config {
         profile: Some(profile),
+        profile_reason,
         tools,
         tasks,
         hooks,
@@ -1650,7 +1900,7 @@ fn invokes_local_ci_words(words: &[&str]) -> bool {
 /// Splits a script into words as a POSIX shell would: quoted spans and
 /// escaped characters stay in their word, and the control operators
 /// `; & | ( )` separate words like whitespace does.
-fn shell_words(command: &str) -> Vec<String> {
+pub(crate) fn shell_words(command: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
@@ -1789,6 +2039,7 @@ output: json
 tools:
   cspell: &policy
     enabled: false
+    reason: Spelling and linting run in the editor.
     required: true
   eslint: *policy
 tasks:
@@ -1796,6 +2047,7 @@ tasks:
     command: node
     args: ['on', 'off', 'true', 'null', '0123', '${{ github.ref }}', 'hello world']
     required: false
+    reason: The example is informational.
 hooks:
   pre-push:
     steps:
@@ -1867,7 +2119,8 @@ hooks:
             ),
         ] {
             fs::write(&path, text).unwrap();
-            let error = Config::load_or_default(directory.path()).unwrap_err();
+            // `custom` is accepted explicitly, so this runs the same way on Quality 6.
+            let error = Config::from_text_with(text, &path, Legacy::Accept).unwrap_err();
             assert!(
                 format!("{error:#}").contains(&format!(
                     "max_output_bytes for `{id}` must be greater than zero"
@@ -1880,15 +2133,17 @@ hooks:
     #[test]
     fn legacy_custom_adapters_load_as_file_scoped_tasks() {
         let text = "version: 1\ncustom:\n  acme:\n    name: ACME\n    command: ./acme\n    enabled: false\n    required: false\n    extensions: [acme]\n    config_files: [acme.toml]\n    parser: github-annotations\n    check_args: [scan]\n    format_check_args: [verify]\n    format_args: [format]\n    fix_args: [fix]\n    install_hint: Install ACME.\n    timeout_seconds: 30\n    max_output_bytes: 100\n";
-        let config = Config::from_text(text, Path::new("quality.yml")).unwrap();
-        assert!(config.legacy_custom.is_empty());
-        assert_eq!(config.migrated_custom, ["acme"]);
+        // `quality migrate` reads old input this way to convert it.
+        let load =
+            |text: &str| Config::from_text_with(text, Path::new("quality.yml"), Legacy::Accept);
+        let config = load(text).unwrap();
+        assert!(config.legacy_custom.is_none());
         let expected: TaskConfig = yaml_serde::from_str(
             "name: ACME\ncommand: ./acme\nenabled: false\nrequired: false\nextensions: [acme]\nconfig_files: [acme.toml]\nparser: github-annotations\nargs: [scan]\nfile_mode: append\nformat_check_args: [verify]\nformat_args: [format]\nfix_args: [fix]\ninstall_hint: Install ACME.\ntimeout_seconds: 30\nmax_output_bytes: 100\n",
         )
         .unwrap();
         assert_eq!(config.tasks["acme"], expected);
-        // The loaded configuration writes the Quality 5 form.
+        // The loaded configuration writes the Quality 6 form.
         let yaml = config.to_yaml().unwrap();
         assert!(
             !yaml.contains("custom") && yaml.contains("file_mode: append"),
@@ -1896,7 +2151,7 @@ hooks:
         );
 
         let project = "version: 1\ncustom:\n  scan:\n    command: scan\n    file_mode: project\n";
-        let config = Config::from_text(project, Path::new("quality.yml")).unwrap();
+        let config = load(project).unwrap();
         assert_eq!(config.tasks["scan"].file_mode, Some(FileMode::Project));
         assert!(config.tasks["scan"].enabled);
 
@@ -1914,9 +2169,176 @@ hooks:
                 "custom tool `scan` must define a non-empty command",
             ),
         ] {
-            let error = Config::from_text(text, Path::new("quality.yml")).unwrap_err();
+            let error = load(text).unwrap_err();
             assert!(format!("{error:#}").contains(message), "{error:#}");
         }
+    }
+
+    #[test]
+    fn quality_6_rejects_custom_and_way_aliases_with_guidance() {
+        let path = Path::new("quality.yml");
+        let custom = "version: 1\ncustom:\n  acme-lint:\n    command: ./acme-lint\n";
+        let error = format!(
+            "{:#}",
+            Config::from_text_with(custom, path, Legacy::Reject).unwrap_err()
+        );
+        for expected in [
+            "acme-lint",
+            "removed in Quality 6",
+            "quality migrate --write",
+        ] {
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        // Normal loading rejects it; only `quality migrate` accepts it to convert it.
+        assert!(Config::from_text(custom, path).is_err());
+        let config = Config::from_text_with(custom, path, Legacy::Accept).unwrap();
+        assert!(config.legacy_custom.is_none());
+        let task = &config.tasks["acme-lint"];
+        assert_eq!(task.command, Path::new("./acme-lint"));
+        assert_eq!(task.file_mode, Some(FileMode::Append));
+        let empty = "version: 1\ncustom: {}\n";
+        assert!(
+            format!("{:#}", Config::from_text(empty, path).unwrap_err())
+                .contains("Remove the empty `custom` section")
+        );
+        assert!(Config::from_text_with(empty, path, Legacy::Accept).is_ok());
+
+        for alias in crate::extends::LEGACY_WAY_ALIASES {
+            let text = format!("version: 1\nextends: '{alias}'\n");
+            let error = format!(
+                "{:#}",
+                Config::from_text_with(&text, path, Legacy::Reject).unwrap_err()
+            );
+            assert!(
+                error.contains(crate::extends::CANONICAL_WAY),
+                "{alias}: {error}"
+            );
+            assert!(Config::from_text(&text, path).is_err(), "{alias}");
+            let accepted = Config::from_text_with(&text, path, Legacy::Accept).unwrap();
+            assert!(accepted.tasks.contains_key("pawl"), "{alias}");
+        }
+        for name in ["@santi020k/way", crate::extends::CANONICAL_WAY] {
+            let text = format!("version: 1\nextends: '{name}'\n");
+            assert!(Config::from_text_with(&text, path, Legacy::Reject).is_ok());
+        }
+    }
+
+    #[test]
+    fn disabled_tools_and_tasks_need_a_reason_except_for_historical_reads() {
+        let path = Path::new("quality.yml");
+        for (text, message) in [
+            (
+                "tools:\n  eslint: off\n",
+                "tool `eslint` is disabled without a reason",
+            ),
+            (
+                "tools:\n  eslint: {enabled: false, reason: ' '}\n",
+                "tools.eslint: {",
+            ),
+            (
+                "tasks:\n  lint: off\n",
+                "task `lint` is disabled without a reason",
+            ),
+            (
+                "tools:\n  eslint: {reason: Covered by Pawl.}\n",
+                "tool `eslint` has a `reason`",
+            ),
+            (
+                "tools:\n  biome: reported\n",
+                "tool `biome` is left out of `quality check` without a reason; document why with `tools.biome: { check: false, reason: \"…\" }` (the `reported` shorthand",
+            ),
+            (
+                "tools:\n  biome: {required: false, reason: ''}\n",
+                "tool `biome` is optional without a reason",
+            ),
+            (
+                "tasks:\n  lint: {command: make, required: false}\n",
+                "task `lint` is optional without a reason; document why with `tasks.lint: { required: false, reason: \"…\" }`",
+            ),
+            (
+                "tasks:\n  lint: {command: make, required: true, reason: Kept.}\n",
+                "task `lint` has a `reason`",
+            ),
+            (
+                "profile: minimal\n",
+                "`profile: minimal` turns off the automatic checks without a reason",
+            ),
+            (
+                "profile: minimal\nprofile_reason: '  '\n",
+                "`profile_reason: \"…\"`",
+            ),
+            (
+                "profile: strict\nprofile_reason: Kept.\n",
+                "but the profile is `strict`",
+            ),
+            (
+                "profile_reason: Kept.\n",
+                "but the profile is `recommended`",
+            ),
+        ] {
+            let text = format!("version: 1\n{text}");
+            let error = format!("{:#}", Config::from_text(&text, path).unwrap_err());
+            assert!(error.contains(message), "{message}: {error}");
+            assert!(
+                Config::from_text_with(&text, path, Legacy::Accept).is_ok(),
+                "{text}"
+            );
+        }
+        let documented = "version: 1\nprofile: minimal\nprofile_reason: CI runs the repository checks.\ntools:\n  eslint: {enabled: false, reason: Pawl lints the JavaScript.}\n  biome: {required: false, check: false, reason: The format script checks it.}\ntasks:\n  lint: {enabled: false, reason: The editor runs it.}\n  e2e: {command: make, required: false, reason: The browsers are flaky.}\n";
+        let config = Config::from_text(documented, path).unwrap();
+        assert_eq!(
+            config.tool("eslint").reason.as_deref(),
+            Some("Pawl lints the JavaScript.")
+        );
+        assert_eq!(config.tool("biome").check, Some(false));
+        assert_eq!(
+            config.profile_reason.as_deref(),
+            Some("CI runs the repository checks.")
+        );
+        assert!(config.undocumented_opt_outs().is_empty());
+        // Explicit defaults and an implicit profile need no reason.
+        let defaults = "version: 1\nprofile: recommended\ntools:\n  biome: {enabled: true, check: true, required: true}\ntasks:\n  lint: {command: make, required: true}\n";
+        assert!(Config::from_text(defaults, path).is_ok());
+    }
+
+    #[test]
+    fn generated_policies_document_their_exceptions() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("package.json"),
+            r#"{"scripts":{"verify":"eslint ."},"devDependencies":{"eslint":"9.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join("eslint.config.js"),
+            "export default [];\n",
+        )
+        .unwrap();
+        fs::create_dir_all(directory.path().join(".github/workflows")).unwrap();
+        fs::write(
+            directory.path().join(".github/workflows/ci.yml"),
+            "on: push\njobs: {}\n",
+        )
+        .unwrap();
+        let project = Project::discover(directory.path()).unwrap();
+        for profile in [
+            crate::cli::PresetProfile::Minimal,
+            crate::cli::PresetProfile::Recommended,
+        ] {
+            for expanded in [false, true] {
+                let text = starter(&project, GateProfile::Auto, profile, expanded).unwrap();
+                assert!(text.contains("check: false"), "{text}");
+                let config = Config::from_text(&text, Path::new("quality.yml"))
+                    .unwrap_or_else(|error| panic!("{error:#}\n{text}"));
+                assert!(config.undocumented_opt_outs().is_empty(), "{text}");
+                assert_eq!(config.tool("actionlint").required, Some(false), "{text}");
+            }
+        }
+        let text = format!(
+            "version: 1\nprofile: minimal\nprofile_reason: {}\n",
+            generated_profile_reason(crate::cli::PresetProfile::Minimal).unwrap()
+        );
+        assert!(Config::from_text(&text, Path::new("quality.yml")).is_ok());
     }
 
     #[test]
@@ -1978,7 +2400,13 @@ hooks:
                 "schema lacks tasks.*.{field}"
             );
         }
-        assert_eq!(schema["properties"]["custom"]["deprecated"], true);
+        assert!(schema["properties"].get("custom").is_none());
+        assert!(schema["$defs"].get("customTool").is_none());
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            schema["properties"]["extends"]["not"]["enum"],
+            serde_json::json!(crate::extends::LEGACY_WAY_ALIASES)
+        );
     }
 
     #[test]

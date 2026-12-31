@@ -20,8 +20,10 @@ use crate::project::Project;
 use crate::tools::{self, Invocation};
 
 mod resources;
+pub(crate) mod validation;
 
 use resources::Allocation;
+use validation::Validation;
 
 /// The first bytes of one stream.
 #[derive(Clone, Default)]
@@ -50,6 +52,12 @@ pub const REPORT_SCHEMA_VERSION: u8 = 1;
 /// The version of reports whose contract Quality 5 changed to require `ok`: `check`, `format`,
 /// `fix`, `doctor`, `repositories`, and `stack check`.
 pub const OK_REPORT_SCHEMA_VERSION: u8 = 2;
+
+/// The result ID of the built-in deployment policy. It is not an adapter, so
+/// `--only` cannot select it; [`DEPLOY_AUDIT_COMMAND`] reruns it.
+pub const DEPLOY_AUDIT_TOOL: &str = "deploy-audit";
+/// The command that reruns the deployment policy.
+pub const DEPLOY_AUDIT_COMMAND: &str = "quality deploy audit";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Operation {
@@ -140,6 +148,8 @@ pub struct RunReport {
     pub schema_version: u8,
     pub results: Vec<ToolResult>,
     pub summary: RunSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validation: Option<Validation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<RunScope>,
     #[serde(default)]
@@ -244,6 +254,7 @@ impl RunReport {
             schema_version: OK_REPORT_SCHEMA_VERSION,
             results,
             summary: RunSummary::default(),
+            validation: None,
             scope,
             suppressed: 0,
             skipped: Vec::new(),
@@ -346,6 +357,41 @@ impl RunReport {
                 .any(|result| Self::result_failed_at(result, level))
     }
 
+    /// A run of the built-in deployment policy that found problems: one failed
+    /// `deploy-audit` result with one general error per finding. The policy always
+    /// executes, its findings are about the repository, and no baseline hides them.
+    pub fn deployment_failure(findings: Vec<String>, settings: ExecutionSettings) -> Self {
+        let diagnostics = findings
+            .into_iter()
+            .map(|message| Diagnostic {
+                tool: DEPLOY_AUDIT_TOOL.to_owned(),
+                path: None,
+                line: None,
+                column: None,
+                severity: "error".to_owned(),
+                message,
+                rule: Some("deployment-policy".to_owned()),
+            })
+            .collect();
+        let result = ToolResult {
+            tool: DEPLOY_AUDIT_TOOL.to_owned(),
+            name: "Deployment policy".to_owned(),
+            status: Status::Failed,
+            failure_kind: Some(FailureKind::Code),
+            duration_ms: 0,
+            command: DEPLOY_AUDIT_COMMAND.to_owned(),
+            diagnostics,
+            output: String::new(),
+            output_truncated: false,
+            guidance: None,
+            cached: false,
+            baseline_safe: false,
+            owns_baseline: false,
+            executed: true,
+        };
+        Self::new(vec![result], None, settings)
+    }
+
     pub fn cached(&self) -> usize {
         self.results.iter().filter(|result| result.cached).count()
     }
@@ -397,6 +443,9 @@ pub struct DoctorReport {
     pub inactive_hooks: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub config_improvements: Vec<String>,
+    /// Deployment policy findings. Unlike hooks, they block the report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deployment_findings: Vec<String>,
 }
 
 impl DoctorReport {
@@ -424,9 +473,15 @@ impl DoctorReport {
 
 impl DoctorReport {
     pub fn has_errors(&self) -> bool {
+        self.missing_required() > 0 || !self.deployment_findings.is_empty()
+    }
+
+    /// Enabled, required tools that are unavailable.
+    pub fn missing_required(&self) -> usize {
         self.tools
             .iter()
-            .any(|entry| entry.check_enabled && entry.required && !entry.available)
+            .filter(|entry| entry.check_enabled && entry.required && !entry.available)
+            .count()
     }
 }
 
@@ -555,6 +610,7 @@ pub fn doctor(project: &Project, config: &Config) -> DoctorReport {
         } else {
             crate::hooks::inactive(&project.root, config).unwrap_or_default()
         },
+        deployment_findings: Vec::new(),
     }
 }
 
@@ -704,6 +760,7 @@ pub fn execute(
         .filter(|_| matches!(operation, Operation::Check))
         .map(|directory| TaskCache::new(&project.root, directory));
     let prerequisites = prerequisite_graph(&invocations);
+    crate::perf::phase("prepare_tasks", started.elapsed());
     let execution = run_invocations(&project.root, invocations, failures, settings, cache);
     let mut report = RunReport::new(execution.results, scope, settings);
     report.execution.prerequisites = prerequisites;
@@ -805,10 +862,12 @@ pub(crate) fn run_invocations(
         settles,
     } = failures;
     let present: BTreeSet<String> = invocations.iter().map(|item| item.id.clone()).collect();
+    crate::perf::plan(&invocations, &present);
     let mut hits = cache
         .as_ref()
-        .map(|cache| plan_cache(root, cache, &invocations, &present))
+        .map(|cache| plan_cache(root, cache, &invocations))
         .unwrap_or_default();
+    let execution_start = Instant::now();
     let cache = cache.map(Arc::new);
     crate::progress::plan(
         invocations
@@ -897,12 +956,17 @@ pub(crate) fn run_invocations(
                     let invocation = waiting.remove(index);
                     passed.insert(invocation.id.clone());
                     passed_keys.insert(invocation.id.clone(), key);
+                    crate::perf::finish(&invocation.id);
                     crate::progress::finished(&invocation.id, true, 0, true);
                     results.push(cached_result(invocation, &entry));
                     progressed = true;
-                } else if running >= workers {
-                    index += 1;
                 } else {
+                    // A ready task may spend several scheduling passes waiting for a worker.
+                    crate::perf::ready(&waiting[index].id);
+                    if running >= workers {
+                        index += 1;
+                        continue;
+                    }
                     let invocation = waiting.remove(index);
                     let dependency_keys = invocation.cache.as_ref().and_then(|_| {
                         invocation
@@ -911,6 +975,7 @@ pub(crate) fn run_invocations(
                             .map(|id| passed_keys.get(id).cloned())
                             .collect()
                     });
+                    crate::perf::start(&invocation.id);
                     crate::progress::started(&invocation.id);
                     match job_sender.send((invocation, dependency_keys)) {
                         Ok(()) => running += 1,
@@ -936,6 +1001,7 @@ pub(crate) fn run_invocations(
             break;
         };
         running -= 1;
+        crate::perf::finish(&result.tool);
         let settled = settle(&mut result, fail_level, strict_results, settles);
         if matches!(result.status, Status::Missing) {
             crate::progress::skipped(&result.tool);
@@ -985,6 +1051,7 @@ pub(crate) fn run_invocations(
     }));
     results.sort_by(|left, right| left.tool.cmp(&right.tool));
     skipped.sort_by(|left, right| left.tool.cmp(&right.tool));
+    crate::perf::phase("workers", execution_start.elapsed());
     Execution { results, skipped }
 }
 
@@ -1032,47 +1099,21 @@ fn plan_cache(
     root: &std::path::Path,
     cache: &TaskCache,
     invocations: &[Invocation],
-    present: &BTreeSet<String>,
 ) -> BTreeMap<String, (String, CacheEntry)> {
-    let mut keys: BTreeMap<String, String> = BTreeMap::new();
-    let mut settled: BTreeSet<&str> = BTreeSet::new();
-    while settled.len() < invocations.len() {
-        let mut progressed = false;
-        for invocation in invocations {
-            if settled.contains(invocation.id.as_str())
-                || !invocation.depends_on.iter().all(|dependency| {
-                    !present.contains(dependency) || settled.contains(dependency.as_str())
-                })
-            {
-                continue;
-            }
-            settled.insert(&invocation.id);
-            progressed = true;
-            // A dependency outside this run was not verified, so the result is not reusable.
-            let dependency_keys: Option<Vec<String>> = invocation
-                .depends_on
-                .iter()
-                .map(|dependency| keys.get(dependency).cloned())
-                .collect();
-            if let (Some(_), Some(dependency_keys)) = (&invocation.cache, dependency_keys) {
-                match cache.key(invocation, &dependency_keys) {
-                    Ok(key) => {
-                        keys.insert(invocation.id.clone(), key);
-                    }
-                    Err(error) => crate::progress::note(&format!(
-                        "Note: `{}` is not cached this run: {error:#}",
-                        invocation.id
-                    )),
-                }
-            }
-        }
-        if !progressed {
-            break;
-        }
-    }
+    let keys = cache.planning_keys(invocations);
+    let lookup = Instant::now();
     let mut hits: BTreeMap<String, (String, CacheEntry)> = keys
         .into_iter()
         .filter_map(|(id, key)| {
+            let key = match key {
+                Ok(key) => key,
+                Err(error) => {
+                    crate::progress::note(&format!(
+                        "Note: `{id}` is not cached this run: {error:#}"
+                    ));
+                    return None;
+                }
+            };
             let entry = cache.lookup(&key, &id)?;
             Some((id, (key, entry)))
         })
@@ -1112,6 +1153,7 @@ fn plan_cache(
             hits.remove(id);
         }
     }
+    crate::perf::phase("cache_lookup", lookup.elapsed());
     hits
 }
 

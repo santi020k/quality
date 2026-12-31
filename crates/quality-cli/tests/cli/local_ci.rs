@@ -181,7 +181,16 @@ fn ci_local_reports_failure_timing_and_supports_a_focused_rerun() {
     assert!(stdout.contains("command exited with code 7"));
     assert!(stdout.contains("src/app.ts:4:5 error: broken check [local-rule]"));
     assert!(stdout.contains("quality ci local --hook pre-push --step 1"));
-    assert!(stdout.contains("wall time"));
+    assert!(stdout.contains("Stopped at step 1/2 (Failing check) with exit code 7 after "));
+    assert!(stdout.contains(". One later step did not run.\nRetry only this step: "));
+    assert!(
+        stdout
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .contains("wall time")
+    );
     assert!(!temp.path().join("focused-rerun.txt").exists());
     let report: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(temp.path().join("local-ci.json")).unwrap())
@@ -252,7 +261,13 @@ fn ci_history_shows_and_compares_metadata_only_runs() {
     .unwrap();
 
     assert!(quality(temp.path(), &["ci", "local"]).status.success());
-    assert!(quality(temp.path(), &["ci", "local"]).status.success());
+    let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .arg("--root")
+        .arg(temp.path())
+        .args(["ci", "local"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 
     let history = quality(
         temp.path(),
@@ -276,10 +291,19 @@ fn ci_history_shows_and_compares_metadata_only_runs() {
     let id = entries["runs"][0]["id"].as_str().unwrap();
     let retained: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join(format!("{id}.json"))).unwrap()).unwrap();
-    assert_eq!(retained["schema_version"], 1);
-    assert!(retained.get("ok").is_none());
+    // Every new run is written in report schema 2; Quality 6 never writes schema 1.
+    let previous = entries["runs"][1]["id"].as_str().unwrap();
+    let previous: serde_json::Value =
+        serde_json::from_slice(&fs::read(directory.join(format!("{previous}.json"))).unwrap())
+            .unwrap();
+    assert_eq!(previous["schema_version"], 2);
+    assert_eq!(previous["ok"], true);
+    assert_eq!(retained["schema_version"], 2);
+    assert_eq!(retained["ok"], true);
+    assert!(!retained.to_string().contains("private command output"));
     let latest: serde_json::Value =
         serde_json::from_slice(&fs::read(directory.join("latest.json")).unwrap()).unwrap();
+    assert_eq!(latest, retained);
     assert_eq!(latest["schema_version"], 2);
     assert_eq!(latest["ok"], true);
 
@@ -301,6 +325,24 @@ fn ci_history_shows_and_compares_metadata_only_runs() {
     assert_matches_published_schema(
         &comparison,
         include_str!("../../../../apps/site/public/quality-local-ci-comparison.schema.json"),
+    );
+
+    // A run that Quality 5 retained in report schema 1 is still read and shown as schema 2,
+    // and the file on disk is left as it was.
+    let legacy = r#"{"schema_version":1,"hook":"pre-push","started_at_unix_ms":1,"duration_ms":4,"status":"passed","steps":[]}"#;
+    fs::write(directory.join("run-1.json"), legacy).unwrap();
+    let shown = quality(temp.path(), &["ci", "show", "run-1", "--format", "json"]);
+    assert!(
+        shown.status.success(),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(report["schema_version"], 2);
+    assert_eq!(report["ok"], true);
+    assert_eq!(
+        fs::read_to_string(directory.join("run-1.json")).unwrap(),
+        legacy
     );
 }
 

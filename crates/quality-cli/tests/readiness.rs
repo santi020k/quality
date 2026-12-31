@@ -136,6 +136,82 @@ fn evidence_must_be_complete_current_and_successful() {
 }
 
 #[test]
+fn optional_jobs_warn_with_commands_and_only_block_through_required_jobs() {
+    let (dir, head) = repo();
+    let root = dir.path();
+    let mut optional = policy();
+    optional["jobs"] = json!([
+        {"name":"Check","rerun":["pnpm","test"]},
+        {"name":"Lint","rerun":["pnpm","lint"],"required":false},
+        {"name":"Smoke","hosted_only":true,"required":false},
+        {"name":"Gate","hosted_only":true,"needs":["Check","Lint"]}
+    ]);
+    fs::write(root.join("quality-readiness.json"), optional.to_string()).unwrap();
+    let path = root.join(".git/evidence.json");
+    let mut run = json!({"schema_version":1,"workflow":policy()["workflow"],"revision":head,"created_at":now(root),
+        "jobs":[{"name":"Check","status":"success"},{"name":"Lint","status":"failure","failing_step":"ESLint"},
+                {"name":"Gate","status":"success"}],
+        "tools":{"quality":env!("CARGO_PKG_VERSION")}});
+    fs::write(&path, run.to_string()).unwrap();
+    let args = |command: &'static str| {
+        let mut args = vec![command];
+        args.push(if command == "release" {
+            "doctor"
+        } else {
+            "diagnose"
+        });
+        args.extend(["--evidence", ".git/evidence.json"]);
+        args
+    };
+    let release = |command, code| report(execute(root, &args(command)), code);
+    let doctor = release("release", 0);
+    let ci = &doctor["workflows"][".github/workflows/ci.yml"];
+    let lint = ci["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "optional-job-failed")
+        .expect("the optional failure is reported");
+    assert_eq!(lint["severity"], "warning");
+    assert_eq!(lint["subject"], "Lint");
+    assert_eq!(lint["reproduce"], json!(["pnpm", "lint"]));
+
+    run["jobs"][2]["status"] = json!("skipped");
+    fs::write(&path, run.to_string()).unwrap();
+    assert_eq!(release("release", 1)["ok"], false);
+    let diagnosed = release("ci", 1);
+    let ci = &diagnosed["workflows"][".github/workflows/ci.yml"];
+    assert_eq!(ci["diagnosis"]["upstream"][0]["name"], "Lint");
+    assert_eq!(ci["diagnosis"]["upstream"][0]["required"], false);
+    assert_eq!(
+        ci["diagnosis"]["upstream"][0]["reproduce"],
+        json!(["pnpm", "lint"])
+    );
+    assert_eq!(ci["diagnosis"]["downstream"][0]["name"], "Gate");
+    assert_eq!(ci["diagnosis"]["downstream"][0]["required"], true);
+    assert_eq!(ci["findings"][0]["code"], "job-blocked");
+    assert_eq!(ci["findings"][0]["severity"], "error");
+    assert_eq!(ci["findings"][0]["subject"], "Gate");
+    assert!(
+        ci["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["subject"] != "Smoke"),
+        "an absent optional job adds no finding"
+    );
+
+    // A policy whose every job opts out has no gate and is refused.
+    for job in optional["jobs"].as_array_mut().unwrap() {
+        job["required"] = json!(false);
+    }
+    fs::write(root.join("quality-readiness.json"), optional.to_string()).unwrap();
+    let output = execute(root, &args("release"));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("at least one required job"));
+}
+
+#[test]
 fn parity_respects_exact_versions_and_never_runs_policy_commands() {
     let (dir, _) = repo();
     let root = dir.path();

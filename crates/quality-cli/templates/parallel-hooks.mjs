@@ -17,6 +17,9 @@ const estimated = (estimate, check) => {
   }
 };
 
+// Replace control, format (including bidirectional) and line separator characters.
+const printable = (label) => label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
+
 const OPTIONS = new Set(["estimate", "name", "resources", "needs"]);
 
 // Resources and prerequisites decide correctness, so unlike estimates they fail closed: any
@@ -121,7 +124,9 @@ export async function parallelChecks(checks, run, jobs = Math.min(2, availablePa
         const failed = prerequisites[index].find((other) => state[other] === "failed" || state[other] === "blocked");
         if (failed === undefined) continue;
         state[index] = "blocked";
-        process.stderr.write(`Skipping ${labels[index]}: prerequisite ${labels[failed]} did not pass\n`);
+        process.stderr.write(
+          `Skipping ${printable(labels[index])}: prerequisite ${printable(labels[failed])} did not pass\n`,
+        );
       }
       // Scan in priority order so a check waiting for a device never delays an unrelated one.
       for (const index of order) {
@@ -146,7 +151,7 @@ export async function parallelChecks(checks, run, jobs = Math.min(2, availablePa
             state[index] = status === 0 ? "passed" : "failed";
             for (const resource of held[index]) busy.delete(resource);
             active--;
-            pump();
+            return pump();
           })
           .catch(reject);
       }
@@ -154,6 +159,14 @@ export async function parallelChecks(checks, run, jobs = Math.min(2, availablePa
     };
     pump();
   });
+  // Named groups end with one line naming every failed check, so a failure stays visible
+  // after long sibling output. Blocked checks already printed their own line.
+  if (options.name) {
+    const failed = labels.flatMap((label, index) =>
+      state[index] === "failed" ? [`${printable(label)} (exit ${results[index]})`] : [],
+    );
+    if (failed.length) process.stderr.write(`Failed parallel checks: ${failed.join(", ")}\n`);
+  }
   const failure = results.find((status) => status !== undefined && status !== 0);
   // A skipped check always has a failed ancestor; fail closed if that ever stops holding.
   return failure ?? (state.every((value) => value === "passed") ? 0 : 1);
@@ -184,85 +197,289 @@ function pushScope(cwd, env, head, record) {
 }
 
 // Include every tracked path by default, including new files, modes, shared scripts and pins.
-// Only explicitly independent directories can be omitted by a source-only check.
-function inputs(cwd, head, independent) {
-  if (!independent.length) return head;
+// Only explicitly independent directories and exact files can be omitted by a source-only check.
+export function inputs(cwd, head, independent, independentFiles) {
+  if (!independent.length && !independentFiles.length) return head;
   // A nested working directory must still hash the whole repository with root-relative paths.
   const files = git(cwd, "ls-tree", "--full-tree", "-rz", head).split("\0");
   // Links may point into an omitted tree. Keep the exact revision in that case.
   if (files.some((entry) => entry.startsWith("120000 ") || entry.startsWith("160000 "))) return head;
+  const path = (entry) => entry.slice(entry.indexOf("\t") + 1);
+  // Every listed file must be a tracked regular file, or the key keeps the exact revision.
+  if (independentFiles.length) {
+    const regular = new Set(files.filter((entry) => /^100(?:644|755) blob /.test(entry)).map(path));
+    if (!independentFiles.every((file) => regular.has(file))) return head;
+  }
+  const omitted = new Set(independentFiles);
   return digest(
     files.filter((entry) => {
-      const path = entry.slice(entry.indexOf("\t") + 1);
-      return !independent.some((directory) => path.startsWith(`${directory}/`));
+      const file = path(entry);
+      return !omitted.has(file) && !independent.some((directory) => file.startsWith(`${directory}/`));
     }),
   );
 }
 
-export function pushKey({ cwd, env, args, runtime, record, independent = [] }) {
-  if (env.QUALITY_HOOK !== "pre-push") return;
+// Exact repository-relative paths only: no globs, pathspec magic, escapes, `.` or `..` segments.
+const EXACT_FILE = /^[\w.@+-]+(?:\/[\w.@+-]+)*$/;
+function exactFiles(files, independent) {
+  if (
+    !Array.isArray(files) ||
+    files.some(
+      (file) =>
+        typeof file !== "string" ||
+        !EXACT_FILE.test(file) ||
+        file.split("/").some((part) => part === "." || part === "..") ||
+        independent.some((directory) => file.startsWith(`${directory}/`)),
+    ) ||
+    new Set(files).size !== files.length
+  )
+    throw new Error("Invalid independent files");
+  return [...files];
+}
+
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+// Lineage keys name the destination branch instead of the push range, so successive pushes to
+// one branch can share a key. Only one branch creation, or one fast-forward update that Quality
+// verified and exported, qualifies. Returns `[scope, base]`, with no base for a creation.
+function lineageScope(cwd, env, head, record) {
+  if (typeof record !== "string" || !/^[^\n]*\n$/.test(record)) return;
+  const fields = record.slice(0, -1).split(" ");
+  if (fields.length !== 4) return;
+  const [local, tip, remote, base] = fields;
+  if (tip !== head || !remote.startsWith("refs/heads/")) return;
+  if (local !== "HEAD" && !local.startsWith("refs/heads/")) return;
+  git(cwd, "check-ref-format", remote);
+  if (local !== "HEAD" && git(cwd, "symbolic-ref", "HEAD").trim() !== local) return;
+  if (base === "0".repeat(head.length)) {
+    if (env.QUALITY_PUSH_BASE || env.QUALITY_PUSH_HEAD) return;
+    return [["lineage", remote]];
+  }
+  if (
+    base.length !== head.length ||
+    !OBJECT_ID.test(base) ||
+    env.QUALITY_PUSH_BASE !== base ||
+    env.QUALITY_PUSH_HEAD !== head
+  )
+    return;
+  // Quality already verified this; repeat it so a stray variable can never vouch for a base.
+  try {
+    git(cwd, "merge-base", "--is-ancestor", base, head);
+  } catch {
+    return;
+  }
+  return [["lineage", remote], base];
+}
+
+// Names the destination branch of one verified fast-forward update of HEAD. It is not proof of
+// clean inputs by itself, so pair it with `pushKey` or another verified source identity.
+export function verifiedPushBranch(cwd, env, record) {
+  if (env.QUALITY_HOOK !== "pre-push" || !env.QUALITY_PUSH_BASE) return;
   try {
     const head = git(cwd, "rev-parse", "--verify", "HEAD").trim();
-    const scope = pushScope(cwd, env, head, record);
-    if (!scope || git(cwd, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")) return;
+    return lineageScope(cwd, env, head, record)?.[0][1];
+  } catch {
+    // Only share captures across local branch names after verifying Git's update.
+  }
+}
+
+export function pushKey({
+  cwd,
+  env,
+  args,
+  runtime,
+  record,
+  independent = [],
+  independentFiles = [],
+  lineage = false,
+  explain,
+}) {
+  const omittedFiles = exactFiles(independentFiles, independent);
+  if (typeof lineage !== "boolean") throw new Error("Invalid push key lineage");
+  if (explain !== undefined && typeof explain !== "function") throw new Error("Invalid push key explain");
+  const fresh = (reason) => {
+    try {
+      explain?.(reason);
+    } catch {
+      // A reason is informational only.
+    }
+  };
+  if (env.QUALITY_HOOK !== "pre-push") return fresh("not running in the pre-push hook");
+  try {
+    const head = git(cwd, "rev-parse", "--verify", "HEAD").trim();
+    let scope;
+    let base;
+    if (lineage) {
+      const found = lineageScope(cwd, env, head, record);
+      if (!found) return fresh("the push is not one verified branch creation or fast-forward update of HEAD");
+      [scope, base] = found;
+    } else {
+      scope = pushScope(cwd, env, head, record);
+      if (!scope) return fresh("the push is not one verified branch creation or update of HEAD");
+    }
+    if (git(cwd, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"))
+      return fresh("the working tree has uncommitted or untracked files");
     if (
       // `:/` covers every tracked path, even when the hook runs from a nested directory.
       git(cwd, "ls-files", "-v", "-z", "--", ":/")
         .split("\0")
         .some((entry) => entry && !entry.startsWith("H "))
     )
-      return;
+      return fresh("index flags can hide edits to tracked files");
     // An unknown runtime would collide with every other unknown runtime. Run live instead.
     const version = runtime();
-    if (version === undefined || version === null) return;
-    const key = digest([scope, args, version, independent, inputs(cwd, head, independent)]);
-    if (head === git(cwd, "rev-parse", "HEAD").trim()) return { key, head };
+    if (version === undefined || version === null) return fresh("the runtime version is unknown");
+    const parts = [scope, args, version, independent, inputs(cwd, head, independent, omittedFiles)];
+    // Consumers that do not opt in keep their existing key.
+    if (omittedFiles.length) parts.push(omittedFiles);
+    const key = digest(parts);
+    if (head !== git(cwd, "rev-parse", "HEAD").trim()) return fresh("HEAD changed while reading inputs");
+    if (!lineage) return { key, head };
+    return base ? { key, head, lineage, base } : { key, head, lineage };
   } catch {
     // An unavailable tool or unreadable checkout must run live.
+    return fresh("the checkout or runtime could not be verified");
   }
 }
 
 // Identity is evidence only. A failing or malformed identity disables reuse and never fails a check.
-function readIdentity(identity) {
+function readIdentity(identity, note) {
   try {
-    const value = identity();
+    const value = note ? identity(note) : identity();
     if (!value || typeof value.head !== "string" || !value.head) return;
-    if (typeof value.key === "string" && /^\S+$/.test(value.key)) return value;
+    if (typeof value.key !== "string" || !/^\S+$/.test(value.key)) return;
+    if (value.lineage === undefined) return value;
+    // Lineage evidence names commits, so both must be real object IDs of the same kind.
+    if (value.lineage !== true || !OBJECT_ID.test(value.head)) return;
+    if (value.base !== undefined && (!OBJECT_ID.test(value.base) || value.base.length !== value.head.length)) return;
+    return value;
   } catch {
     // Run live without saving evidence.
   }
 }
 
 // Re-read every dependency before saving. A missing or mixed revision disables reuse.
-function combinedIdentity(identity, dependencies) {
-  const own = readIdentity(identity);
+function combinedIdentity(identity, dependencies, note) {
+  const own = readIdentity(identity, note);
   if (!own || !Array.isArray(dependencies)) return;
   if (!dependencies.length) return own;
   const keys = [own.key];
   for (const dependency of dependencies) {
-    const evidence = readIdentity(dependency);
+    const evidence = readIdentity(dependency, note);
     if (!evidence || evidence.head !== own.head) return;
     keys.push(evidence.key);
   }
-  return { head: own.head, key: digest(keys) };
+  return { ...own, key: digest(keys) };
 }
 
-export function cachedCheck({ directory, args, identity, maxAge, dependencies = [] }, run) {
-  const file = join(directory, digest(args));
-  const before = combinedIdentity(identity, dependencies);
-  if (before) {
+const short = (id) => id.slice(0, 12);
+
+// Plain evidence is `<key> <milliseconds>`. Lineage evidence adds the verified commit that passed:
+// `<key> <milliseconds> <commit> <base or ->`. A failure later in the hook leaves
+// the remote base unchanged. Retaining that base also permits the old same-base retry.
+function previousPass(file, before, maxAge) {
+  let content;
+  try {
+    content = readFileSync(file, "utf8");
+  } catch {
+    return { reason: "no previous pass is recorded" };
+  }
+  const match = before.lineage
+    ? /^(\S+) (\d{1,16}) ([0-9a-f]{40}|[0-9a-f]{64}) (-|[0-9a-f]{40}|[0-9a-f]{64})$/.exec(content)
+    : /^(\S+) (\d{1,16})$/.exec(content);
+  if (!match) return { reason: "the previous record is not valid evidence" };
+  if (match[1] !== before.key) return { reason: "inputs, command or runtime changed since the last pass" };
+  // Only an explicit `null` window keeps verified evidence without expiry. A record from the
+  // future or outside the safe integer range is never evidence, whatever the window.
+  const time = Number(match[2]);
+  const now = Date.now();
+  if (!Number.isSafeInteger(time) || time <= 0 || time > now)
+    return { reason: "the previous pass has an invalid timestamp" };
+  if (maxAge !== null && !(now - time < maxAge)) return { reason: "the previous pass expired" };
+  if (!before.lineage) return { time: match[2], reason: "same inputs at this revision" };
+  const passed = match[3];
+  const previousBase = match[4] === "-" ? undefined : match[4];
+  if (passed.length !== before.head.length || (previousBase && previousBase.length !== before.head.length))
+    return { reason: "the previous record is not valid evidence" };
+  if (passed === before.head && previousBase === before.base)
+    return { time: match[2], reason: `same inputs at ${short(passed)}` };
+  if (passed === before.base)
+    return { time: match[2], passed, reason: `inputs unchanged since verified ${short(passed)} on this branch` };
+  if (previousBase === before.base)
+    return { time: match[2], passed, reason: "same inputs on a retry of the same push range" };
+  return {
+    reason: before.base
+      ? `the last pass was at ${short(passed)}, not this push's base ${short(before.base)}`
+      : `the last pass was at ${short(passed)}, and a new branch has no verified base`,
+  };
+}
+
+function writeEvidence(directory, file, content) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(temporary, content);
+    renameSync(temporary, file);
+  } catch {
+    // If saving fails, keep the result of the live check.
     try {
-      // Accept only the exact `<key> <decimal milliseconds>` record this helper writes.
-      const match = /^(\S+) (\d{1,16})$/.exec(readFileSync(file, "utf8"));
-      const age = match ? Date.now() - Number(match[2]) : Number.NaN;
-      if (match?.[1] === before.key && age >= 0 && age < maxAge) {
-        process.stdout.write(`Reusing passed ${args.join(" ")}\n`);
-        return 0;
-      }
+      rmSync(temporary, { force: true });
     } catch {
-      // No readable previous pass.
+      // Nothing else to clean up.
     }
   }
+}
+
+// `passTime` dates the evidence when the live check began from older inputs, such as a reused
+// capture. Without a valid, past and unexpired time, nothing is saved. A `null` `maxAge` still
+// requires a valid, past time.
+function evidenceTime(passTime, maxAge) {
+  let time;
+  try {
+    time = passTime === undefined ? Date.now() : passTime();
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  if (Number.isSafeInteger(time) && time > 0 && time <= now && (maxAge === null || now - time < maxAge)) return time;
+}
+
+export function cachedCheck(
+  { directory, args, identity, maxAge, dependencies = [], explain = false, passTime, onReuse },
+  run,
+) {
+  if (typeof explain !== "boolean") throw new Error("Invalid cached check explain");
+  if (passTime !== undefined && typeof passTime !== "function") throw new Error("Invalid cached check passTime");
+  if (onReuse !== undefined && typeof onReuse !== "function") throw new Error("Invalid cached check onReuse");
+  const file = join(directory, digest(args));
+  const label = args.join(" ");
+  let noted;
+  const note = explain
+    ? (message) => {
+        noted ??= printable(String(message));
+      }
+    : undefined;
+  const before = combinedIdentity(identity, dependencies, note);
+  let reused;
+  let reason = `no verified identity${noted ? ` (${noted})` : ""}`;
+  if (before) {
+    const previous = previousPass(file, before, maxAge);
+    if (previous.time) {
+      // Lineage reuse moves the evidence to this commit but keeps the original pass time, so
+      // `maxAge` still counts from the last live run and a chain of reuses never extends it.
+      if (!onReuse && previous.passed)
+        writeEvidence(directory, file, `${before.key} ${previous.time} ${before.head} ${before.base ?? "-"}`);
+      process.stdout.write(
+        explain || previous.passed ? `Reusing passed ${label}: ${previous.reason}\n` : `Reusing passed ${label}\n`,
+      );
+      if (!onReuse) return 0;
+      // Some consumers still need to check the reused output against current references.
+      // Remove the record first. Only a successful comparison may carry its original time forward.
+      reused = previous.time;
+    }
+    reason = previous.reason;
+  }
+  if (explain && !reused) process.stdout.write(`Running ${label}: ${reason}\n`);
   try {
     rmSync(file, { force: true });
   } catch {
@@ -272,25 +489,20 @@ export function cachedCheck({ directory, args, identity, maxAge, dependencies = 
   const save = (status) => {
     if (status === 0 && before) {
       const after = combinedIdentity(identity, dependencies);
-      if (after?.key === before.key && after.head === before.head) {
-        const temporary = `${file}.${process.pid}.tmp`;
-        try {
-          mkdirSync(directory, { recursive: true });
-          writeFileSync(temporary, `${before.key} ${Date.now()}`);
-          renameSync(temporary, file);
-        } catch {
-          // If saving fails, keep the result of the live check.
-          try {
-            rmSync(temporary, { force: true });
-          } catch {
-            // Nothing else to clean up.
-          }
-        }
-      }
+      const time =
+        after?.key === before.key && after.head === before.head && after.base === before.base
+          ? evidenceTime(reused ? () => Number(reused) : passTime, maxAge)
+          : undefined;
+      if (time !== undefined)
+        writeEvidence(
+          directory,
+          file,
+          before.lineage ? `${before.key} ${time} ${before.head} ${before.base ?? "-"}` : `${before.key} ${time}`,
+        );
     }
     return status;
   };
-  const result = run();
+  const result = reused ? onReuse() : run();
   return result instanceof Promise ? result.then(save) : save(result);
 }
 

@@ -1,6 +1,8 @@
+import { crc32 } from "node:zlib";
 import { defineConfig } from "@playwright/test";
 
-const port = 4494;
+// Spread parallel worktrees across stable ports below the macOS ephemeral range.
+const port = 20_000 + (crc32(import.meta.dirname) % 28_000);
 export default defineConfig({
   testDir: "./tests",
   fullyParallel: true,
@@ -24,7 +26,8 @@ export default defineConfig({
     // Applies public/_headers, so a policy that blocks a script or style fails here before a deploy.
     command: `node tests/serve-static.mjs ${port}`,
     url: `http://127.0.0.1:${port}`,
-    reuseExistingServer: !process.env.CI,
+    // Fail on a collision to avoid testing a different checkout.
+    reuseExistingServer: false,
     timeout: 60_000,
   },
 });

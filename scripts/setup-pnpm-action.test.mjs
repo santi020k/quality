@@ -88,6 +88,12 @@ test("the release pull request job gives its token only to the step that pushes"
   const workflow = await readFile(".github/workflows/release-pr.yml", "utf8");
   const steps = workflow.split(/(?=^ {6}- )/m).slice(1);
   const last = steps.at(-1);
+  assert.match(steps[1], /for note in \.changeset\/\*\.md/);
+  assert.match(
+    steps[2],
+    /if: &prepare-release github.event_name == 'workflow_dispatch' \|\| steps.notes.outputs.pending == 'true'/,
+  );
+  for (const step of steps.slice(3)) assert.match(step, /if: \*prepare-release/);
   assert.match(steps[0], /uses: actions\/checkout@[0-9a-f]{40} .*\n(?: {8}.*\n)*? {10}persist-credentials: false\n/);
   for (const step of steps.slice(0, -1)) {
     assert.doesNotMatch(step, /github\.token|secrets\.|GH_TOKEN|GITHUB_TOKEN/);
@@ -138,7 +144,19 @@ test("the PR title check builds Quality from the trusted base revision only", as
   assert.equal(checkouts.length, 1);
   assert.match(checkouts[0], /ref: \$\{\{ steps\.policy\.outputs\.base \}\}\n/);
   assert.match(checkouts[0], /persist-credentials: false\n/);
-  assert.doesNotMatch(workflow, /pull_request_target|pull_request\.head|github\.sha|github\.head_ref/);
+  // The head identifies a prior verdict only. Never use it to select code or policy.
+  const [lookup, validation] = workflow.split("      - name: Resolve the pull request base revision");
+  assert.ok(validation);
+  assert.deepEqual(
+    lookup.split("\n").filter((line) => line.includes("pull_request.head")),
+    [
+      `          HEAD_SHA: \${{ github.event.pull_request.head.sha }}`,
+      `          HEAD_REPO: \${{ github.event.pull_request.head.repo.full_name }}`,
+    ],
+  );
+  assert.doesNotMatch(lookup, /uses:|git checkout|git fetch/);
+  assert.doesNotMatch(validation, /pull_request\.head|HEAD_SHA|HEAD_REPO/);
+  assert.doesNotMatch(workflow, /pull_request_target|github\.sha|github\.head_ref/);
   assert.doesNotMatch(workflow, /uses: \.\//, "A local Action would load the pull request's files.");
   assert.doesNotMatch(workflow, /actions\/cache|npm exec|@santi020k\/quality@/);
   assert.match(workflow, /\[\[ "\$\(git rev-parse HEAD\)" == "\$BASE" \]\] \|\| exit 1\n/);
@@ -196,8 +214,8 @@ test("shared pnpm automation restores caches without letting other refs save the
 
   assert.match(action, /^ {2}task-cache-save:\n {4}description: .+\n {4}default: always$/m);
   assert.match(action, /^ {2}quality-cache:\n {4}description: .+\n {4}default: "false"$/m);
-  assert.match(reusableWorkflow, /^ {6}task-cache-save:\n {8}description: .+\n {8}default: always$/m);
-  assert.match(reusableWorkflow, /^ {6}quality-cache:\n {8}description: .+\n {8}default: false$/m);
+  assert.match(reusableWorkflow, /^ {6}task-cache-save:\n {8}description: .+\n {8}default: default-branch$/m);
+  assert.match(reusableWorkflow, /^ {6}quality-cache:\n {8}description: .+\n {8}default: true$/m);
   for (const output of ["quality-cache-hit", "playwright-version", "playwright-cache-hit"]) {
     assert.match(action, new RegExp(`^  ${output}:$`, "m"));
   }
@@ -227,7 +245,15 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   );
   assert.ok(reusableWorkflow.includes('export TURBO_SCM_BASE="$QUALITY_PR_BASE_SHA" TURBO_SCM_HEAD="$GITHUB_SHA"'));
   // setup-quality-action.test.mjs runs the resolver against the shared one.
-  assert.match(reusableWorkflow, /if: inputs\.version != '' \|\| inputs\.version-file != ''\n/);
+  assert.ok(
+    reusableWorkflow.includes(
+      "if: inputs.version != '' || inputs.version-file != '' || inputs.command == '' || inputs.command == 'quality check --full --require-checks'",
+    ),
+  );
+  assert.match(reusableWorkflow, /^ {6}command:\n {8}description: .+\n {8}default: ""$/m);
+  assert.match(reusableWorkflow, /^ {6}fetch-depth:\n {8}description: .+\n {8}default: 0$/m);
+  assert.ok(reusableWorkflow.includes("export QUALITY_VERSION_FILE=.quality-version"));
+  assert.ok(reusableWorkflow.includes('export QUALITY_VERSION="$QUALITY_DEFAULT_VERSION"'));
   assert.match(reusableWorkflow, /if: steps\.quality-release\.outputs\.version != '' && runner\.os != 'Windows'/);
   assert.match(reusableWorkflow, /installed="\$\("\$HOME\/\.local\/bin\/quality" --version\)"/);
   const windowsInstall = reusableWorkflow.split("- name: Install quality on Windows\n")[1]?.split("- name:")[0];
@@ -415,6 +441,34 @@ test("the reusable workflow bounds the Quality cache before it is saved", async 
   assert.match(reusableWorkflow, /quality cache prune \|\| true/);
 });
 
+test("only omitted commands default to changed checks on pull requests", async (t) => {
+  const workflow = await readFile(reusableWorkflowPath, "utf8");
+  const script = workflow.split("- name: Run repository command\n")[1]?.split("- name:")[0].split("run: |\n")[1];
+  assert.ok(script);
+  const bin = await mkdtemp(join(tmpdir(), "quality-ci-command-"));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  await writeFile(join(bin, "quality"), '#!/bin/sh\necho "$*"\n', { mode: 0o755 });
+  const full = "check --full --require-checks";
+  for (const [base, command, expected] of [
+    ["origin/main", `quality ${full}`, full],
+    ["origin/main", "", "check --changed origin/main --require-checks"],
+    ["", "", full],
+  ]) {
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+        QUALITY_CI_COMMAND: command,
+        QUALITY_BASE_REF: base,
+        QUALITY_PR_BASE_SHA: "",
+        RESOLVED_QUALITY_CACHE_DIR: "",
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+  }
+});
+
 test("the reusable workflow scopes the Quality cache by installed Node.js and shares its path with pruning", async (t) => {
   const workflow = await readFile(reusableWorkflowPath, "utf8");
   const steps = workflow.split(/(?=^ {6}- name: )/m);
@@ -503,9 +557,12 @@ test("shared pnpm automation can save the pnpm store only on the default branch"
   const prefix = `pnpm-store-\${{ runner.os }}-\${{ runner.arch }}-`;
   const key = `${prefix}\${{ hashFiles(inputs.cache-dependency-path) }}`;
 
-  // The default keeps actions/setup-node saving the store on every ref, as before.
+  // The standalone action saves on every ref. Shared CI only saves on the default branch.
   assert.match(action, /^ {2}cache-save:\n {4}description: .+\n {4}default: always$/m);
-  assert.match(reusableWorkflow, /^ {6}cache-save:\n {8}description: .+\n {8}default: always\n {8}type: string$/m);
+  assert.match(
+    reusableWorkflow,
+    /^ {6}cache-save:\n {8}description: .+\n {8}default: default-branch\n {8}type: string$/m,
+  );
 
   // With default-branch, actions/setup-node must not cache: it would save the store from every ref.
   const actionNodeSteps = action

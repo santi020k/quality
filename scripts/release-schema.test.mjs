@@ -105,13 +105,69 @@ test("replace_all accepts a file or files and excludes conflicting selectors", (
   }
 });
 
-test("compact tasks follow the same schema with or without a base policy", () => {
+test("compact exceptions can inherit a reason only with a base policy", () => {
   for (const base of [{}, { extends: "team" }]) {
-    assert.equal(validateConfig({ ...base, tasks: { verify: ["make", "test"], "auto-cargo-test": "off" } }), true);
+    const disabled = { enabled: false, reason: "The workspace runs these tests." };
+    assert.equal(validateConfig({ ...base, tasks: { verify: ["make", "test"], "auto-cargo-test": disabled } }), true);
+    assert.equal(validateConfig({ ...base, tools: { eslint: disabled } }), true);
+    const blank = { enabled: false, reason: "  " };
+    assert.equal(validateConfig({ ...base, tasks: { verify: blank } }), false);
+    assert.equal(validateConfig({ ...base, tools: { eslint: blank } }), false);
+    assert.equal(validateConfig({ ...base, tasks: { verify: "reported" } }), false);
+    assert.equal(validateConfig({ ...base, tools: { eslint: "required" } }), true);
+    // A preset can supply the exception or its reason, so only a local file must document both.
+    const inherited = "extends" in base;
+    for (const task of ["off", { enabled: false }, { command: "make", reason: "unused" }]) {
+      assert.equal(validateConfig({ ...base, tasks: { verify: task } }), inherited, JSON.stringify(task));
+      assert.equal(validateConfig({ ...base, tools: { eslint: task } }), inherited, JSON.stringify(task));
+    }
     for (const verify of [[], [true], "make test", false, ["make", 1]]) {
       assert.equal(validateConfig({ ...base, tasks: { verify } }), false);
     }
   }
+});
+
+test("check: false, required: false and profile: minimal need a reason", () => {
+  const reason = "The repository script runs it.";
+  for (const base of [{}, { extends: "team" }]) {
+    // With extends, the preset can supply the reason for a local exception.
+    const inherited = "extends" in base;
+    for (const exception of [{ check: false }, { required: false }, { check: false, required: false }]) {
+      assert.equal(validateConfig({ ...base, tools: { eslint: { ...exception, reason } } }), true);
+      assert.equal(validateConfig({ ...base, tools: { eslint: exception } }), inherited);
+      assert.equal(validateConfig({ ...base, tools: { eslint: { ...exception, reason: " " } } }), false);
+    }
+    assert.equal(validateConfig({ ...base, tools: { eslint: "reported" } }), inherited);
+    const enabled = { enabled: true, check: true, required: true, reason };
+    assert.equal(validateConfig({ ...base, tools: { eslint: enabled } }), false);
+    const enabledTask = { enabled: true, required: true, reason };
+    assert.equal(validateConfig({ ...base, tasks: { e2e: { command: "make", ...enabledTask } } }), false);
+    assert.equal(validateConfig({ ...base, tasks: { e2e: { command: "make", required: false, reason } } }), true);
+    assert.equal(validateConfig({ ...base, tasks: { e2e: { command: "make", required: false } } }), inherited);
+    assert.equal(validateConfig({ ...base, tasks: { e2e: { required: false, reason: " " } } }), false);
+    assert.equal(validateConfig({ ...base, profile: "minimal", profile_reason: reason }), true);
+    assert.equal(validateConfig({ ...base, profile: "minimal" }), inherited);
+    assert.equal(validateConfig({ ...base, profile: "recommended" }), true);
+    for (const policy of [
+      { profile: "minimal", profile_reason: "  " },
+      { profile: "strict", profile_reason: reason },
+    ]) {
+      assert.equal(validateConfig({ ...base, ...policy }), false, JSON.stringify(policy));
+    }
+  }
+  // Only an inherited profile can make a reason without a local profile valid.
+  assert.equal(validateConfig({ profile_reason: reason }), false);
+  assert.equal(validateConfig({ extends: "team", profile_reason: reason }), true);
+});
+
+test("a null profile is accepted like an omitted one, as the CLI reads it", () => {
+  const reason = "The repository script runs it.";
+  for (const base of [{}, { extends: "team" }]) {
+    assert.equal(validateConfig({ ...base, profile: null }), true, JSON.stringify(validateConfig.errors));
+    // A null profile replaces an inherited one, so nothing is left for a reason to document.
+    assert.equal(validateConfig({ ...base, profile: null, profile_reason: reason }), false);
+  }
+  assert.equal(validateConfig({ profile: "default" }), false);
 });
 
 test("hook and release steps accept literal argument lists alongside named commands", () => {

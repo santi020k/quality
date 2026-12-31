@@ -2,17 +2,17 @@
   "$comment": "Offline scenarios for .github/incremental-ci.json. See docs/testing-incremental-ci.md.",
   "scenarios": [
     {
-      "name": "site source reruns only the site",
+      "name": "site source reuses version contracts",
       "changed": ["apps/site/src/pages/index.astro"],
-      "run": ["site", "security", "versions", "analyzers", "release"]
+      "run": ["site", "security", "analyzers", "release"]
     },
     {
-      "name": "documentation reuses every selectable job",
+      "name": "documentation reuses builds and version contracts",
       "changed": ["docs/testing-incremental-ci.md"],
-      "run": ["security", "versions", "analyzers", "release"]
+      "run": ["security", "analyzers", "release"]
     },
     {
-      "name": "rust source reruns only rust",
+      "name": "rust source reruns rust and version contracts",
       "changed": ["crates/quality-cli/src/config.rs"],
       "run": ["rust", "security", "versions", "analyzers", "release"]
     },
@@ -25,7 +25,7 @@
       "name": "failed action job reruns despite a documentation change",
       "changed": ["docs/incremental-ci.md"],
       "failed": ["action"],
-      "run": ["action", "security", "versions", "analyzers", "release"]
+      "run": ["action", "security", "analyzers", "release"]
     },
     {
       "name": "lockfile change reruns every job",

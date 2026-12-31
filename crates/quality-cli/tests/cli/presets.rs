@@ -103,6 +103,12 @@ fn javascript_presets_run_pawl() {
         let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
         assert!(config.contains(&format!("Generated from the `{profile}` preset")));
         let config: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+        // The owner chose `minimal`, so the generated policy records why.
+        assert_eq!(
+            config.get("profile_reason").is_some(),
+            profile == "minimal",
+            "{config}"
+        );
         assert_eq!(config["tasks"]["pawl"]["parser"], "pawl-json");
         assert_eq!(
             config["tasks"]["pawl"]["args"],
@@ -151,7 +157,7 @@ fn presets_replace_the_eslint_files_they_generated_before() {
         ("eslint.config.mjs", "outdated\n"),
         (
             "quality.yml",
-            "version: 1\ntools:\n  eslint: { enabled: true, required: true }\n  biome: { enabled: false }\ntasks:\n  pawl: { command: make, args: [pawl] }\n",
+            "version: 1\ntools:\n  eslint: { enabled: true, required: true }\n  biome: { enabled: false, reason: Pawl formats the JavaScript. }\ntasks:\n  pawl: { command: make, args: [pawl] }\n",
         ),
         (
             ".quality-preset.json",
@@ -178,6 +184,10 @@ fn presets_replace_the_eslint_files_they_generated_before() {
             .unwrap();
     assert!(config["tools"].get("eslint").is_none());
     assert_eq!(config["tools"]["biome"]["enabled"], false);
+    assert_eq!(
+        config["tools"]["biome"]["reason"],
+        "Pawl formats the JavaScript."
+    );
     // Its own task stays too.
     assert_eq!(config["tasks"]["pawl"]["command"], "make");
 }
@@ -282,6 +292,11 @@ fn preset_updates_leave_one_spelling_adapter_when_tilde_arrives() {
             let config: serde_json::Value = yaml_serde::from_str(&config).unwrap();
             assert_eq!(config["tools"]["tilde"]["enabled"], true);
             assert_eq!(config["tools"][adapter]["enabled"], false, "{adapter}");
+            assert_eq!(
+                config["tools"][adapter]["reason"],
+                "The preset checks spelling with another adapter.",
+                "{adapter}"
+            );
         }
     }
 }
@@ -627,7 +642,7 @@ fn preset_merges_editorconfig_and_quality_configuration() {
     .unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: json\ntasks:\n  existing:\n    command: 'true'\nhooks:\n  pre-commit:\n    steps:\n      - command: 'true'\ncustom:\n  internal:\n    command: 'true'\n",
+        "version: 1\noutput: json\ntasks:\n  existing:\n    command: 'true'\n  internal:\n    command: 'true'\n    file_mode: append\nhooks:\n  pre-commit:\n    steps:\n      - command: 'true'\n",
     )
     .unwrap();
 

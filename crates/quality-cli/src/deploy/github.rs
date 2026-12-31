@@ -117,29 +117,71 @@ impl<'a> GitHub<'a> {
         Ok(())
     }
 
+    /// `owner/name`, as configured or read from the checkout.
+    pub fn repository(&self) -> &str {
+        &self.repository
+    }
+
+    /// The commit at the tip of `branch` on GitHub, so a retry can tell that a newer
+    /// commit has landed since it published.
+    pub fn branch_tip(&self, branch: &str) -> Result<String> {
+        let endpoint = format!("repos/{}/git/ref/heads/{branch}", self.repository);
+        let answer = self
+            .get(&endpoint)
+            .with_context(|| format!("could not read the tip of `{branch}` from GitHub"))?;
+        let sha = answer["object"]["sha"]
+            .as_str()
+            .filter(|sha| sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit()))
+            .with_context(|| format!("GitHub returned no commit for `{branch}`"))?;
+        Ok(sha.to_ascii_lowercase())
+    }
+
+    /// Whether Quality already recorded `target` at `commit`, so a retry does not record
+    /// it twice.
+    pub fn recorded_at(&self, target: &str, commit: &str) -> Result<bool> {
+        let target = target.to_owned();
+        let last = self.deployed(std::iter::once(&target))?;
+        Ok(last
+            .get(&target)
+            .is_some_and(|recorded| recorded.eq_ignore_ascii_case(commit)))
+    }
+
     fn post(&self, path: &str, body: &Value) -> Result<Value> {
         let endpoint = format!("repos/{}/{path}", self.repository);
         self.request(&["--method", "POST", &endpoint], body)
     }
 
+    fn get(&self, endpoint: &str) -> Result<Value> {
+        self.call(&["--method", "GET", endpoint], None)
+    }
+
     fn request(&self, args: &[&str], body: &Value) -> Result<Value> {
+        self.call(args, Some(body))
+    }
+
+    fn call(&self, args: &[&str], body: Option<&Value>) -> Result<Value> {
         let program = which::which("gh").context(
             "the GitHub CLI `gh` is required to read and record deployments; use `--base <commit>` to plan without it",
         )?;
-        let mut child = crate::gh::command(&program, self.root)
-            .arg("api")
-            .args(args)
-            .args(["--input", "-"])
-            .stdin(Stdio::piped())
+        let mut command = crate::gh::command(&program, self.root);
+        command.arg("api").args(args);
+        if body.is_some() {
+            command.args(["--input", "-"]).stdin(Stdio::piped());
+        } else {
+            command.stdin(Stdio::null());
+        }
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .context("could not start `gh`")?;
-        child
-            .stdin
-            .take()
-            .context("could not write to `gh`")?
-            .write_all(body.to_string().as_bytes())?;
+        if let Some(body) = body {
+            child
+                .stdin
+                .take()
+                .context("could not write to `gh`")?
+                .write_all(body.to_string().as_bytes())?;
+        }
         let output = child.wait_with_output()?;
         if !output.status.success() {
             bail!("gh failed: {}", reason(&output));

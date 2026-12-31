@@ -7,6 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use yaml_serde::{Mapping, Value};
 
+use crate::config::Legacy;
+
 /// A preset is configuration, so anything larger is not one.
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -45,22 +47,89 @@ pub(crate) fn reference(local: &Value) -> Result<Option<String>> {
 }
 
 /// quality.yml with its preset merged underneath, and the preset, when it names one.
-pub(crate) fn resolve(root: &Path, mut local: Value) -> Result<(Value, Option<Inherited>)> {
+pub(crate) fn resolve(root: &Path, local: Value) -> Result<(Value, Option<Inherited>)> {
+    resolve_with(root, local, Legacy::Reject)
+}
+
+/// [`resolve`] with an explicit policy for the removed Way aliases.
+pub(crate) fn resolve_with(
+    root: &Path,
+    mut local: Value,
+    legacy: Legacy,
+) -> Result<(Value, Option<Inherited>)> {
     crate::compact::expand(&mut local)?;
     let Some(reference) = reference(&local)? else {
         return Ok((local, None));
     };
-    let inherited = load(root, &reference)?;
+    let inherited = load_with(root, &reference, legacy)?;
     let mut merged = inherited.base.clone();
-    merge(&mut merged, local);
+    merge_policy(&mut merged, local);
     Ok((merged, Some(inherited)))
 }
 
+/// [`merge`] for a whole quality.yml. A local `enabled: true`, `check: true` or `required: true`
+/// without its own `reason` that leaves an inherited task or tool with no exception, or a local
+/// `profile` other than `minimal` without its own `profile_reason`, removes the exception the
+/// preset's reason documented, so that reason no longer applies.
+pub(crate) fn merge_policy(base: &mut Value, local: Value) {
+    const EXCEPTIONS: [&str; 3] = ["enabled", "check", "required"];
+    let mut overridden = Vec::new();
+    for section in ["tasks", "tools"] {
+        let entries = local.get(section).and_then(Value::as_mapping);
+        for (id, entry) in entries.into_iter().flatten() {
+            let restores = EXCEPTIONS
+                .iter()
+                .any(|key| entry.get(*key) == Some(&Value::Bool(true)));
+            if restores && entry.get("reason").is_none() {
+                overridden.push((section, id.clone()));
+            }
+        }
+    }
+    let profile = local.get("profile").is_some() && local.get("profile_reason").is_none();
+    merge(base, local);
+    for (section, id) in overridden {
+        let entry = base
+            .get_mut(section)
+            .and_then(|entries| entries.get_mut(&id));
+        if let Some(entry) = entry.and_then(Value::as_mapping_mut) {
+            let exception = EXCEPTIONS
+                .iter()
+                .any(|key| entry.get(*key) == Some(&Value::Bool(false)));
+            if !exception {
+                entry.shift_remove("reason");
+            }
+        }
+    }
+    let minimal = base.get("profile").and_then(Value::as_str) == Some("minimal");
+    if profile
+        && !minimal
+        && let Some(policy) = base.as_mapping_mut()
+    {
+        policy.shift_remove("profile_reason");
+    }
+}
+
+/// The canonical name of the bundled Way v1 policy that `quality migrate` writes.
+pub(crate) const CANONICAL_WAY: &str = "@santi020k/way@1";
+
+/// Original spellings of the bundled Way v1 policy. Quality 6 rejects them during normal use. They never resolve to a repository file or an installed package.
+pub(crate) const LEGACY_WAY_ALIASES: [&str; 3] = ["santi020k", "santi020k@1", "npm:@santi020k/way"];
+
 /// Names for the bundled Way v1 policy, including the original aliases.
 pub(crate) fn is_bundled(reference: &str) -> bool {
-    matches!(
-        reference,
-        "@santi020k/way" | "@santi020k/way@1" | "santi020k" | "santi020k@1" | "npm:@santi020k/way"
+    matches!(reference, "@santi020k/way" | CANONICAL_WAY) || is_legacy_alias(reference)
+}
+
+/// Whether `reference` is a removed alias of the bundled Way v1 policy.
+pub(crate) fn is_legacy_alias(reference: &str) -> bool {
+    LEGACY_WAY_ALIASES.contains(&reference)
+}
+
+/// The error for a Way alias under Quality 6. It names the replacement and never falls back to
+/// a repository preset or an installed package with a similar name.
+pub(crate) fn alias_error(reference: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "`extends: {reference}` is a removed alias of the bundled Way v1 policy. Write `extends: \"{CANONICAL_WAY}\"` (or `@santi020k/way`) to keep the same checks, or run `quality migrate --write`; Quality does not resolve the old name to another preset."
     )
 }
 
@@ -109,8 +178,17 @@ pub(crate) fn same_preset(left: &str, right: &str) -> Result<bool> {
     Ok(matches!((package(left)?, package(right)?), (Some(a), Some(b)) if a == b))
 }
 
-/// Reads and checks the preset that `reference` names.
+/// Reads and checks the preset that `reference` names. A removed Way alias is rejected.
 pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
+    load_with(root, reference, Legacy::Reject)
+}
+
+/// [`load`] with an explicit policy for the removed Way aliases. `quality migrate` and reads of
+/// historical revisions use [`Legacy::Accept`], so old input can still be converted.
+pub(crate) fn load_with(root: &Path, reference: &str, legacy: Legacy) -> Result<Inherited> {
+    if is_legacy_alias(reference) && legacy == Legacy::Reject {
+        return Err(alias_error(reference));
+    }
     let installed = package(reference)?;
     let (source, cached, text) = match reference {
         name if is_bundled(name) => (
@@ -170,7 +248,7 @@ pub(crate) fn load(root: &Path, reference: &str) -> Result<Inherited> {
     );
     ensure!(
         !mapping.contains_key("custom"),
-        "{shown} uses the deprecated `custom` section; a preset defines `tasks` instead"
+        "{shown} uses the removed `custom` section. Define preset checks under `tasks`."
     );
     ensure!(
         installed.is_none() || !mapping.contains_key("deploy"),
@@ -461,5 +539,86 @@ mod tests {
         );
         fs::write(root.join("presets/nested.yml"), "extends: santi020k\n").unwrap();
         assert!(load(root, "presets/nested.yml").is_err());
+    }
+
+    #[test]
+    fn legacy_way_aliases_are_accepted_or_rejected_but_never_resolved_elsewhere() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        // Look-alike presets that an alias must never fall back to.
+        fs::create_dir_all(root.join("quality-presets")).unwrap();
+        fs::write(
+            root.join("quality-presets/santi020k.yml"),
+            "version: 1\ntools: {eslint: {enabled: false, reason: A look-alike that aliases skip.}}\n",
+        )
+        .unwrap();
+        let shadow = root.join("node_modules/@santi020k/way");
+        fs::create_dir_all(&shadow).unwrap();
+        fs::write(shadow.join("quality.yml"), "version: 1\n").unwrap();
+
+        let bundled = load_with(root, CANONICAL_WAY, Legacy::Reject).unwrap().base;
+        assert_eq!(
+            load_with(root, "@santi020k/way", Legacy::Reject)
+                .unwrap()
+                .base,
+            bundled
+        );
+        for alias in LEGACY_WAY_ALIASES {
+            assert!(is_bundled(alias) && is_legacy_alias(alias), "{alias}");
+            let inherited = load_with(root, alias, Legacy::Accept).unwrap();
+            assert_eq!(inherited.base, bundled, "{alias}");
+            assert!(inherited.source.is_none(), "{alias}");
+            for error in [
+                load_with(root, alias, Legacy::Reject).unwrap_err(),
+                load(root, alias).unwrap_err(),
+            ] {
+                let error = error.to_string();
+                assert!(error.contains(CANONICAL_WAY), "{error}");
+                assert!(error.contains("quality migrate --write"), "{error}");
+            }
+        }
+        for name in ["@santi020k/way", CANONICAL_WAY] {
+            assert!(is_bundled(name) && !is_legacy_alias(name));
+        }
+        let local = yaml("version: 1\nextends: santi020k@1\n");
+        assert!(resolve_with(root, local.clone(), Legacy::Reject).is_err());
+        let (merged, inherited) = resolve_with(root, local, Legacy::Accept).unwrap();
+        assert_eq!(inherited.unwrap().reference, "santi020k@1");
+        assert!(merged["tasks"]["pawl"].is_mapping());
+    }
+
+    #[test]
+    fn turning_an_inherited_opt_out_back_on_drops_its_reason() {
+        let mut base = yaml(
+            "tools:\n  eslint: {enabled: false, reason: Pawl lints it.}\n  tsc: {enabled: false, reason: Builds type-check.}\ntasks:\n  e2e: {enabled: false, reason: Runs nightly.}\n",
+        );
+        let local = yaml(
+            "tools:\n  eslint: {enabled: true}\n  tsc: {required: false}\ntasks:\n  e2e: {enabled: true, reason: Kept.}\n",
+        );
+        merge_policy(&mut base, local);
+        assert_eq!(base["tools"]["eslint"], yaml("enabled: true"));
+        assert_eq!(base["tools"]["tsc"]["reason"], yaml("Builds type-check."));
+        // A local reason is kept, so validation still reports the contradiction.
+        assert_eq!(base["tasks"]["e2e"]["reason"], yaml("Kept."));
+    }
+
+    #[test]
+    fn requiring_or_checking_an_inherited_exception_drops_its_reason() {
+        let mut base = yaml(
+            "profile: minimal\nprofile_reason: Checks run in CI.\ntools:\n  knip: {check: false, reason: A script runs it.}\n  tilde: {check: false, required: false, reason: Optional.}\ntasks:\n  e2e: {required: false, reason: Flaky.}\n",
+        );
+        let local = yaml(
+            "profile: recommended\ntools:\n  knip: {check: true}\n  tilde: {check: true}\ntasks:\n  e2e: {required: true}\n",
+        );
+        merge_policy(&mut base, local);
+        assert!(base.get("profile_reason").is_none(), "{base:?}");
+        assert_eq!(base["tools"]["knip"], yaml("check: true"));
+        // `required: false` is still an exception, so the inherited reason stays.
+        assert_eq!(base["tools"]["tilde"]["reason"], yaml("Optional."));
+        assert_eq!(base["tasks"]["e2e"], yaml("required: true"));
+
+        let mut base = yaml("profile: minimal\nprofile_reason: Checks run in CI.\n");
+        merge_policy(&mut base, yaml("output: json\n"));
+        assert_eq!(base["profile_reason"], yaml("Checks run in CI."));
     }
 }

@@ -7,6 +7,7 @@ import { delimiter, dirname, join, matchesGlob, relative, resolve, sep } from "n
 import test from "node:test";
 import { parse } from "yaml";
 import { gate, loadConfig, plan, pullRequestContext } from "../crates/quality-cli/templates/incremental-ci.mjs";
+import { rustTasks } from "./check-rust.mjs";
 import { fullPlan } from "./full-impact-plan.mjs";
 
 const repository = resolve(import.meta.dirname, "..");
@@ -33,17 +34,18 @@ test("release and pre-push gates stay full", () => {
   assert.ok(hookCommands.includes(`${scripts.quality} stack check`));
   assert.ok(hookCommands.some((command) => command.includes(`${scripts.quality} release check`)));
   assert.doesNotMatch(scripts.validate, /impact/);
-  assert.match(scripts.validate, / && pnpm run build && /);
+  // check:action-dist owns the fresh bundle and comparison, including on a warm Turbo cache.
+  const workspaceBuild = `${scripts.build} --filter='!@quality/action'`;
   // Release validation is `pnpm validate` minus the release build of the CLI, which the Linux
   // native release build compiles instead. Every other step stays, in the same order.
   const local = scripts.validate.split(" && ");
   const release = scripts["validate:release"].split(" && ");
-  const cliBuild = local.indexOf("pnpm run build");
+  const cliBuild = local.indexOf(workspaceBuild);
   assert.ok(cliBuild >= 0);
-  assert.deepEqual(release, local.with(cliBuild, `${scripts.build} --filter='!@quality/cli'`));
+  assert.deepEqual(release, local.with(cliBuild, `${workspaceBuild} --filter='!@quality/cli'`));
   assert.equal(scripts.build, "turbo run build");
   const workflow = read(".github/workflows/release.yml");
-  assert.match(workflow, /^ {6}- run: pnpm run validate:release\n {8}env:\n {10}QUALITY_CHECK_FAIL_FAST: "true"\n/m);
+  assert.match(workflow, /^ {8}run: pnpm run validate:release\n {8}env:\n {10}QUALITY_CHECK_FAIL_FAST: "true"\n/m);
   assert.doesNotMatch(workflow, /run: pnpm (?:run )?validate\n/);
 });
 
@@ -89,6 +91,8 @@ test("the daily check keeps all required analyzers and runs each workspace gate 
     "actionlint",
     "astro-check@apps/site",
     "astro-doctor",
+    "auto-release",
+    "auto-stack",
     "cargo-clippy",
     "cargo-fmt",
     "pawl",
@@ -123,16 +127,106 @@ test("the complete impact graph covers every part of the validation gate", () =>
     (path) => JSON.parse(read(`${path}/package.json`)).name,
   );
   for (const name of workspaces) {
-    assert.ok(commands.includes(`pnpm exec turbo run check test build --filter=${name}`), name);
+    if (name === "@quality/cli") {
+      assert.ok(commands.includes("node scripts/check-rust.mjs"));
+      assert.deepEqual(rustTasks({}), ["run", "check", "test", "build", "--filter=@quality/cli"]);
+      continue;
+    }
+    const tasks = name === "@quality/action" ? "check test" : "check test build";
+    assert.ok(commands.includes(`pnpm exec turbo run ${tasks} --filter=${name}`), name);
   }
-  // Turbo's `test` and `build` are the workspace commands above.
+  // Turbo's test and filtered build run in the workspace nodes above.
   const parts = scripts.validate.split(" && ").map((part) => part.replace(/^pnpm run /, ""));
-  for (const part of parts.filter((name) => !["test", "build"].includes(name))) {
+  for (const part of parts.filter((name) => !["test", `${scripts.build} --filter='!@quality/action'`].includes(name))) {
     assert.ok(commands.includes(`pnpm run ${part}`), part);
   }
   assert.equal(scripts.test, "turbo run test && pnpm playground:verify");
   assert.ok(commands.includes("pnpm run playground:verify"));
   assert.ok(commands.includes("pnpm test:site"));
+  assert.deepEqual(impact.nodes["site-browser"].depends_on, ["site-build"]);
+  assert.ok(impact.nodes["site-build"].outputs.includes("apps/site/.astro-dist/index.html"));
+});
+
+test("only hosted PRs leave optimized compilation to the release and local gates", () => {
+  const pr = { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request" };
+  assert.deepEqual(rustTasks(pr), ["run", "check", "test", "--filter=@quality/cli"]);
+  for (const event of ["workflow_dispatch", "push"]) {
+    assert.deepEqual(rustTasks({ ...pr, GITHUB_EVENT_NAME: event }), rustTasks({}));
+  }
+  assert.deepEqual(rustTasks({ GITHUB_EVENT_NAME: "pull_request" }), rustTasks({}));
+  assert.ok(impact.nodes.rust.inputs.includes("scripts/check-rust.mjs"));
+});
+
+test("duplicate title events need identical successful evidence", () => {
+  const workflow = parse(read(".github/workflows/pr-title.yml"));
+  const title = workflow.jobs.title;
+  assert.equal(title.name, "Lint PR title");
+  assert.ok(workflow.on.pull_request.types.includes("synchronize"));
+  assert.ok(workflow.concurrency["cancel-in-progress"].includes("github.event.changes.title"));
+  const [previous, ...validation] = title.steps;
+  assert.equal(previous.env.PROOF, workflow["run-name"]);
+  for (const key of ["number", "base.sha", "title", "labels"])
+    assert.ok(previous.env.PROOF.includes(`pull_request.${key}`));
+  for (const step of validation) assert.ok(step.if.includes("steps.previous.outputs.passed != 'true'"));
+  const run = {
+    event: "pull_request",
+    conclusion: "success",
+    head_sha: head,
+    head_repository: { full_name: "owner/repo" },
+    display_title: 'PR 1 at base · "fix: title"',
+  };
+  const script = `gh() { cat; }
+GITHUB_OUTPUT=$(mktemp)
+trap 'rm -f "$GITHUB_OUTPUT"' EXIT
+${previous.run}
+cat "$GITHUB_OUTPUT"`;
+  const check = (overrides) => {
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+      input: JSON.stringify({ workflow_runs: [{ ...run, ...overrides }] }),
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_REPOSITORY: "owner/repo",
+        HEAD_SHA: head,
+        HEAD_REPO: "owner/repo",
+        PROOF: run.display_title,
+        GITHUB_STEP_SUMMARY: "/dev/null",
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  assert.equal(check({}), "passed=true\n");
+  for (const change of [
+    { event: "workflow_dispatch" },
+    { conclusion: "failure" },
+    { head_sha: "other" },
+    { head_repository: null },
+    { display_title: "PR Title" },
+    { display_title: `${run.display_title}x` },
+  ])
+    assert.equal(check(change), "");
+});
+
+test("only action-dist builds the Action and verifies its committed output", () => {
+  for (const validation of [scripts.validate, scripts["validate:release"]]) {
+    const builds = validation.split(" && ").filter((step) => /\bbuild\b|action-dist/.test(step));
+    assert.equal(builds.length, 2);
+    assert.ok(builds[0].includes("--filter='!@quality/action'"));
+    assert.equal(builds[1], "pnpm run check:action-dist");
+  }
+  assert.deepEqual(impact.nodes.action.args, ["exec", "turbo", "run", "check", "test", "--filter=@quality/action"]);
+  assert.deepEqual(impact.nodes["action-dist"].depends_on, ["action"]);
+  assert.deepEqual(impact.nodes["action-dist"].outputs, [
+    "packages/action/dist/index.js",
+    "packages/action/dist/review/index.js",
+  ]);
+  assert.deepEqual(impact.nodes["action-dist"].args, ["run", "check:action-dist"]);
+  assert.deepEqual(scripts["check:action-dist"].split(" && "), [
+    "pnpm --filter @quality/action run build",
+    "git diff --exit-code -- packages/action/dist",
+    'test -z "$(git ls-files --others --exclude-standard packages/action/dist)"',
+  ]);
 });
 
 // Turbo hashes only the package folder by default, so a file that the Rust
@@ -217,6 +311,7 @@ const runnerActions = new Set([
 ]);
 const workflowScripts = {
   plan: [
+    `echo "Comparing against [\${BASE_SHA:0:8}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$BASE_SHA)." >> "$GITHUB_STEP_SUMMARY"`,
     'if [[ "$QUALITY_CI_FULL_GRAPH" == true || "$FORCE_FULL" == true ]]; then',
     'echo "full=true" >> "$GITHUB_OUTPUT"',
     'node scripts/full-impact-plan.mjs > "$RUNNER_TEMP/quality-impact-plan.json"',
@@ -284,6 +379,15 @@ function checkWorkflowCoverage({ jobs }) {
 
 test("PR checks run through the same graph as pre-push", () => {
   checkWorkflowCoverage(parse(ciWorkflow));
+});
+
+test("the analyzer job restores Quality passes and only the default branch can save them", () => {
+  const setup = parse(ciWorkflow).jobs.analyzers.steps.find((step) => step.uses === "./actions/setup-pnpm");
+  assert.equal(setup.with["quality-cache"], "true");
+  assert.equal(setup.with["quality-cache-save"], "default-branch");
+  const { tasks } = parse(read("quality.yml"));
+  assert.deepEqual(tasks["astro-doctor"].inputs, ["apps/site/"]);
+  assert.deepEqual(tasks["action-typecheck"].inputs, ["packages/action/"]);
 });
 
 test("a new job, shell check or action outside the shared graph fails validation", () => {
@@ -367,8 +471,9 @@ test("every graph node belongs to exactly one CI job", () => {
   assert.deepEqual(ownersOf("site-browser"), ["site"]);
   assert.deepEqual(ownersOf("action-dist"), ["action"]);
   assert.deepEqual(ownersOf("playground"), ["rust"]);
-  for (const id of ["security", "versions", "analyzers", "release"]) assert.equal(ciConfig.jobs[id].fresh, true, id);
-  for (const id of ["site", "action", "rust"]) assert.equal(ciConfig.jobs[id].fresh, false, id);
+  for (const id of ["security", "release"]) assert.equal(ciConfig.jobs[id].fresh, true, id);
+  for (const id of ["site", "action", "rust", "versions", "analyzers"])
+    assert.equal(ciConfig.jobs[id].fresh, false, id);
 });
 
 test("CI declares each selectable job with the configured name and plan condition", () => {
@@ -449,6 +554,17 @@ test("CI runs graph commands instead of copies of them", () => {
   assert.equal(scripts["ci:plan"], "cargo run --locked --quiet --package quality -- impact plan");
 });
 
+test("action steps have readable names in workflows and composite actions", () => {
+  for (const path of globSync([".github/workflows/*.yml", "actions/*/action.yml", "action.yml"], { cwd: repository })) {
+    const workflow = parse(read(path));
+    for (const job of workflow.jobs ? Object.values(workflow.jobs) : [workflow.runs]) {
+      for (const step of job.steps ?? []) {
+        if (step.uses) assert.ok(step.name?.trim(), `${path} needs a name for ${step.uses}`);
+      }
+    }
+  }
+});
+
 test("PR workflows keep least privilege, pinned actions and caches", () => {
   const pins = new Set([
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -470,7 +586,22 @@ test("PR workflows keep least privilege, pinned actions and caches", () => {
     for (const [id, job] of Object.entries(jobs)) {
       assert.equal(/actions: read/.test(job), id === "plan", `${path} ${id}`);
       assert.doesNotMatch(job, /github\.token/, `${path} ${id}`);
-      assert.equal(/secrets\./.test(job), id === "review", `${path} ${id}`);
+      if (path === ciPath && ["site", "action", "rust", "analyzers"].includes(id)) {
+        // PRs retain the local fallback. Only a manual run of main receives cache credentials.
+        const secretLines = job
+          .split("\n")
+          .filter((line) => line.includes("secrets."))
+          .map((line) => line.trim());
+        assert.deepEqual(
+          secretLines,
+          ["TEAM", "TOKEN"].map(
+            (key) =>
+              `TURBO_${key}: \${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.TURBO_${key} || '' }}`,
+          ),
+        );
+      } else {
+        assert.equal(/secrets\./.test(job), id === "review", `${path} ${id}`);
+      }
       assert.equal(/: write/.test(job), id === "review", `${path} ${id}`);
       for (const checkout of job.matchAll(/uses: actions\/checkout@.*\n(?: {8}.*\n)*/g)) {
         assert.match(checkout[0], /persist-credentials: false/, `${path} ${id}`);
@@ -725,6 +856,14 @@ test("the graph runner executes a job's nodes in order and stops on the first fa
         first: step("echo first"),
         second: step("echo 'second arg'"),
         nested: { ...step('basename "$PWD"'), working_directory: "nested" },
+        build: {
+          command: "sh",
+          args: ["-c", "echo built > index.html"],
+          working_directory: "nested",
+          outputs: ["nested/index.html"],
+        },
+        missing: { ...step("echo missing"), outputs: ["missing.html"] },
+        directory: { ...step("echo directory"), outputs: ["nested"] },
         broken: { command: "sh", args: ["-c", "exit 3"] },
       },
     }),
@@ -744,6 +883,17 @@ test("the graph runner executes a job's nodes in order and stops on the first fa
   assert.equal(passed.status, 0, passed.stderr);
   assert.equal(passed.log, "first\nnested\nsecond arg\n");
   assert.match(passed.stdout, /::group::first/);
+
+  const built = await runNodes(["build", "second"]);
+  assert.equal(built.status, 0, built.stderr);
+  assert.equal(built.log, "second arg\n");
+  const missing = await runNodes(["missing", "second"]);
+  const directoryOutput = await runNodes(["directory", "second"]);
+  for (const [id, result] of Object.entries({ missing, directory: directoryOutput })) {
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /did not produce declared output/);
+    assert.equal(result.log, `${id}\n`);
+  }
 
   const failed = await runNodes(["first", "broken", "second"]);
   assert.equal(failed.status, 3);
@@ -785,16 +935,6 @@ function prContext(overrides = {}) {
   };
 }
 
-// Evaluates a workflow's pull request run-name the way GitHub does for pull request 7.
-function runName(workflowText, runBase) {
-  const line = parse(workflowText)["run-name"];
-  const format = line?.match(
-    /format\('([^']*)', github\.event\.pull_request\.number, github\.event\.pull_request\.base\.sha\)/,
-  )?.[1];
-  assert.ok(format, "The workflow names pull request runs after their number and base.");
-  return format.replace("{0}", "7").replace("{1}", runBase);
-}
-
 // The live Actions API reports each run's own head_sha, but run.pull_requests always carries the
 // pull request's current head and base, whichever commit the run tested.
 function priorRun(workflow, id, sha, branch, displayTitle) {
@@ -814,22 +954,35 @@ function priorRun(workflow, id, sha, branch, displayTitle) {
 function mockApi(config, runs, branch) {
   const query = `event=pull_request&branch=${encodeURIComponent(branch)}&per_page=30`;
   const workflowText = config.workflow === ciConfig.workflow ? ciWorkflow : platformWorkflow;
+  const workflow = parse(workflowText);
+  const title = workflow["run-name"];
+  assert.ok(title.includes("format('PR {0}'") && !title.includes("sha"));
+  const planner = workflow.jobs.plan;
+  const proof = planner.steps.find((step) => step.name?.startsWith("Record PR base "));
+  const baseExpression = `\${{ github.event.pull_request.base.sha }}`;
+  assert.equal(proof.name, `Record PR base ${baseExpression}`);
   const responses = {
     [`${prefix}/actions/workflows/${config.workflow}/runs?${query}`]: {
-      workflow_runs: runs.map(({ id, sha, runBase = base }) =>
-        priorRun(config.workflow, id, sha, branch, runName(workflowText, runBase)),
-      ),
+      workflow_runs: runs.map(({ id, sha }) => priorRun(config.workflow, id, sha, branch, title)),
     },
   };
-  for (const { id, sha, conclusions, changed } of runs) {
+  for (const { id, sha, conclusions, changed, runBase = base } of runs) {
     responses[`${prefix}/actions/runs/${id}/jobs?filter=latest&per_page=100`] = {
-      total_count: Object.keys(conclusions).length,
-      jobs: Object.entries(conclusions).map(([name, conclusion]) => ({
-        name,
-        conclusion,
-        head_sha: sha,
-        steps: Object.values(config.jobs.test?.steps ?? {}).map((step) => ({ name: step.name, conclusion })),
-      })),
+      total_count: Object.keys(conclusions).length + 1,
+      jobs: [
+        {
+          name: planner.name,
+          head_sha: sha,
+          conclusion: "success",
+          steps: [{ name: proof.name.replace(baseExpression, runBase), conclusion: "success" }],
+        },
+        ...Object.entries(conclusions).map(([name, conclusion]) => ({
+          name,
+          conclusion,
+          head_sha: sha,
+          steps: Object.values(config.jobs.test?.steps ?? {}).map((step) => ({ name: step.name, conclusion })),
+        })),
+      ],
     };
     if (changed) {
       responses[`${prefix}/compare/${sha}...${head}`] = {
@@ -865,7 +1018,7 @@ const heavyReused = {
   action: false,
   rust: false,
   security: true,
-  versions: true,
+  versions: false,
   analyzers: true,
   release: true,
 };
@@ -873,18 +1026,29 @@ const heavyReused = {
 test("CI follow-up commits rerun only the jobs whose inputs changed", async () => {
   await Promise.all(
     [
-      ["apps/site/src/pages/index.astro", "site"],
+      ["apps/site/src/pages/index.astro", "site", false],
       ["packages/action/src/main.ts", "action"],
       ["actions/review/action.yml", "action"],
       ["crates/quality-cli/src/check.rs", "rust"],
-      ["playground/verify.sh", "rust"],
-    ].map(async ([file, rerun]) => {
+      ["crates/quality-cli/templates/parallel-hooks.mjs", "rust"],
+      ["playground/verify.sh", "rust", false],
+    ].map(async ([file, rerun, versions = true]) => {
       const result = await planFor(ciConfig, { changed: [file] });
       assert.equal(result.full, false, file);
-      assert.deepEqual(result.jobs, { ...heavyReused, [rerun]: true }, file);
+      assert.deepEqual(result.jobs, { ...heavyReused, versions, [rerun]: true }, file);
       assert.match(result.reasons[rerun], new RegExp(`${file} changed since ccccccc`), file);
     }),
   );
+  await Promise.all(
+    [".github/ISSUE_TEMPLATE/bug.yml", "scripts/release-performance.mjs", "actions/reuse-site/find.sh"].map(
+      async (file) => {
+        const result = await planFor(ciConfig, { changed: [file] });
+        assert.deepEqual(result.jobs, { ...heavyReused, versions: true }, file);
+      },
+    ),
+  );
+  const same = await planFor(ciConfig, { changed: [] });
+  assert.deepEqual(same.jobs, { ...heavyReused, analyzers: false });
   const docs = await planFor(ciConfig, { changed: ["docs/quality-ci.md", "CHANGELOG.md", ".changeset/next.md"] });
   assert.deepEqual(docs.jobs, heavyReused);
   assert.match(docs.reasons.rust, /Reusing the success of ccccccc in run 800/);
@@ -1105,7 +1269,9 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
   });
   assert.deepEqual(failedLane.jobs, { test: true });
   assert.deepEqual(failedLane.matrix.test.include, [{ lane: "windows", os: "windows-2022" }]);
-  const launcher = await planFor(platformConfig, { changed: ["install.ps1"] });
+  const deployment = ["actions/reuse-site/action.yml", "actions/reuse-site/find.sh"];
+  assert.deepEqual((await planFor(platformConfig, { changed: deployment })).jobs, { test: false });
+  const launcher = await planFor(platformConfig, { changed: ["install.ps1", ...deployment] });
   assert.deepEqual(launcher.steps.test.linux, { cli: false, action: false, launcher: true, types: false });
   // GitHub reports a matrix skipped by its condition once, under the job id.
   const skipped = await planFor(platformConfig, {
@@ -1160,7 +1326,7 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
 
 for (const config of [ciConfig, platformConfig]) {
   test(`${config.workflow} rejects older successes across a base change`, async () => {
-    assert.equal(config.baseFromRunName, true);
+    assert.equal(config.baseFromPlanStep, true);
     const passed = { conclusions: conclusionsFor(config), changed: ["docs/quality-ci.md"] };
     const moved = await planFor(config, {
       runs: [

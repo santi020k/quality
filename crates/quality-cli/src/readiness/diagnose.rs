@@ -105,7 +105,8 @@ impl Diagnosis {
         if !self.upstream.is_empty() {
             out.push_str("\nRoot causes, fix these first:\n");
             for job in &self.upstream {
-                let _ = writeln!(out, "  {}: {}", text::clean(&job.name), outcome(job));
+                let label = if job.required { "" } else { " (not required)" };
+                let _ = writeln!(out, "  {}{label}: {}", text::clean(&job.name), outcome(job));
                 if let Some(url) = &job.url {
                     let _ = writeln!(out, "    log: {}", text::clean(url));
                 }
@@ -151,7 +152,7 @@ fn diagnosed(
         failing_step: job.failing_step.clone(),
         reason: job.reason.clone(),
         url: job.url.clone(),
-        required: policy_job.is_some(),
+        required: policy_job.is_some_and(|job| job.required),
         hosted_only: policy_job.is_some_and(|job| job.hosted_only),
         blocked_by,
         reproduce,
@@ -233,7 +234,9 @@ pub(super) fn describe_failure(
     message
 }
 
-/// Findings for every required job, shared by `release doctor` and `ci diagnose`.
+/// Findings for every policy job, shared by `release doctor` and `ci diagnose`. Required jobs gate
+/// readiness. Optional jobs (`required: false`) and jobs the policy does not list never produce an
+/// error themselves, but a required job that they block is still an error.
 pub(super) fn job_findings(
     policy: &Policy,
     evidence: &Evidence,
@@ -241,6 +244,10 @@ pub(super) fn job_findings(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for job in &policy.jobs {
+        if !job.required {
+            findings.extend(optional_job_finding(job, evidence));
+            continue;
+        }
         let name = Some(job.name.as_str());
         let reproduce = job.rerun_argv();
         let Some(result) = evidence.job(&job.name) else {
@@ -259,17 +266,26 @@ pub(super) fn job_findings(
             .iter()
             .find(|blocked| blocked.name == job.name)
         {
+            let required_cause =
+                |cause: &str| policy.job(cause).is_some_and(|cause| cause.required);
+            let causes: Vec<String> = blocked
+                .blocked_by
+                .iter()
+                .map(|cause| {
+                    if required_cause(cause) {
+                        cause.clone()
+                    } else {
+                        format!("{cause} (not required)")
+                    }
+                })
+                .collect();
+            let message = format!(
+                "{} because {} failed; rerun it after fixing that",
+                status_phrase(result.status),
+                causes.join(", ")
+            );
             findings.push(
-                Finding::error(
-                    FindingCode::JobBlocked,
-                    name,
-                    format!(
-                        "{} because {} failed; rerun it after fixing that",
-                        status_phrase(result.status),
-                        blocked.blocked_by.join(", ")
-                    ),
-                )
-                .with_reproduce(reproduce),
+                Finding::error(FindingCode::JobBlocked, name, message).with_reproduce(reproduce),
             );
             continue;
         }
@@ -319,27 +335,52 @@ pub(super) fn job_findings(
         };
         findings.push(finding);
     }
-    for job in &diagnosis.upstream {
-        if !job.required {
-            findings.push(
-                Finding::new(
-                    FindingCode::OptionalJobFailed,
-                    Severity::Warning,
-                    Some(job.name.as_str()),
-                    format!(
-                        "{}; the policy does not require it",
-                        describe_failure(
-                            job.status,
-                            job.failing_step.as_deref(),
-                            job.reason.as_deref()
-                        )
-                    ),
-                )
-                .with_rerun_in_ci(job.rerun_in_ci.clone()),
-            );
-        }
+    // A failed lane that is not required is a warning with the commands that reproduce it. Only
+    // root causes are reported here; a lane that something else blocked points at that cause.
+    for job in diagnosis.upstream.iter().filter(|job| !job.required) {
+        findings.push(
+            Finding::new(
+                FindingCode::OptionalJobFailed,
+                Severity::Warning,
+                Some(job.name.as_str()),
+                format!(
+                    "{}; it is not required",
+                    describe_failure(
+                        job.status,
+                        job.failing_step.as_deref(),
+                        job.reason.as_deref()
+                    )
+                ),
+            )
+            .with_reproduce(job.reproduce.clone())
+            .with_rerun_in_ci(job.rerun_in_ci.clone()),
+        );
     }
     findings
+}
+
+/// An optional job never blocks readiness. A missing or skipped optional lane is expected and
+/// produces no finding, and its failure is reported with the root causes, so only an unfinished
+/// result or a hosted-only success is noted here.
+fn optional_job_finding(job: &PolicyJob, evidence: &Evidence) -> Option<Finding> {
+    let name = Some(job.name.as_str());
+    let result = evidence.job(&job.name)?;
+    match result.status {
+        JobStatus::Success if job.hosted_only => Some(Finding::new(
+            FindingCode::HostedOnly,
+            Severity::Note,
+            name,
+            "passed in CI; it runs only on the hosted runner, so local runs cannot reproduce it",
+        )),
+        JobStatus::Success | JobStatus::Skipped => None,
+        status if status.is_failure() => None,
+        status => Some(Finding::new(
+            FindingCode::JobIncomplete,
+            Severity::Note,
+            name,
+            format!("is {}; it is not required", status.as_str()),
+        )),
+    }
 }
 
 fn status_phrase(status: JobStatus) -> String {
@@ -353,8 +394,191 @@ fn status_phrase(status: JobStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::evidence::tests::evidence;
-    use super::super::policy::tests::policy;
+    use super::super::policy::tests::{optional_policy, policy};
     use super::*;
+
+    fn argv(words: &[&str]) -> Option<Vec<String>> {
+        Some(words.iter().map(|word| (*word).to_owned()).collect())
+    }
+
+    #[test]
+    fn failed_optional_lanes_warn_with_commands_and_still_block_required_aggregates() {
+        let evidence = evidence(
+            r#"[
+                {"name":"Build","status":"success"},
+                {"name":"Lint","status":"failure","failing_step":"ESLint"},
+                {"name":"Fuzz","status":"timed_out"},
+                {"name":"Aggregate","status":"skipped"},
+                {"name":"Bench","status":"skipped"}
+            ]"#,
+        );
+        let report = ci_diagnose(&optional_policy(), &evidence);
+        assert!(!report.ok, "{}", report.render_human());
+        let diagnosis = report.diagnosis.as_ref().expect("diagnosis");
+        let upstream: Vec<(&str, bool)> = diagnosis
+            .upstream
+            .iter()
+            .map(|job| (job.name.as_str(), job.required))
+            .collect();
+        assert_eq!(upstream, [("Lint", false), ("Fuzz", false)]);
+        assert_eq!(diagnosis.upstream[0].reproduce, argv(&["pnpm", "lint"]));
+        assert_eq!(diagnosis.upstream[0].rerun_in_ci, None);
+        assert_eq!(diagnosis.upstream[1].reproduce, None);
+        assert_eq!(
+            diagnosis.upstream[1].rerun_in_ci,
+            argv(&["gh", "run", "rerun", "42", "--failed"])
+        );
+        assert_eq!(diagnosis.downstream.len(), 1);
+        let aggregate = &diagnosis.downstream[0];
+        assert_eq!(aggregate.name, "Aggregate");
+        assert!(aggregate.required);
+        assert_eq!(aggregate.blocked_by, ["Lint".to_owned()]);
+
+        let summary: Vec<(FindingCode, Severity, Option<&str>)> = report
+            .findings
+            .iter()
+            .map(|finding| (finding.code, finding.severity, finding.subject.as_deref()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (FindingCode::JobBlocked, Severity::Error, Some("Aggregate")),
+                (
+                    FindingCode::OptionalJobFailed,
+                    Severity::Warning,
+                    Some("Lint")
+                ),
+                (
+                    FindingCode::OptionalJobFailed,
+                    Severity::Warning,
+                    Some("Fuzz")
+                ),
+            ]
+        );
+        let blocked = &report.findings[0];
+        assert_eq!(
+            blocked.message,
+            "was skipped because Lint (not required) failed; rerun it after fixing that"
+        );
+        let lint = &report.findings[1];
+        assert_eq!(lint.reproduce, argv(&["pnpm", "lint"]));
+        assert_eq!(
+            lint.message,
+            "failed at step \"ESLint\"; it is not required"
+        );
+        let fuzz = &report.findings[2];
+        assert_eq!(fuzz.reproduce, None);
+        assert_eq!(
+            fuzz.rerun_in_ci,
+            argv(&["gh", "run", "rerun", "42", "--failed"])
+        );
+
+        let human = report.render_human();
+        assert!(human.contains("Lint (not required): failed at step \"ESLint\""));
+        assert!(human.contains("reproduce: pnpm lint"));
+        assert!(human.contains("Aggregate: skipped, blocked by Lint"));
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(json["diagnosis"]["upstream"][0]["required"], false);
+        assert_eq!(json["diagnosis"]["downstream"][0]["required"], true);
+    }
+
+    #[test]
+    fn optional_lanes_alone_do_not_block_readiness() {
+        // Lint fails, but the aggregate runs with `if: always()` and passes; Fuzz and Docs are
+        // absent, Bench is skipped and nothing that is required depends on them.
+        let lanes = evidence(
+            r#"[
+                {"name":"Build","status":"success"},
+                {"name":"Lint","status":"failure"},
+                {"name":"Aggregate","status":"success","needs":["Build","Lint"]},
+                {"name":"Bench","status":"skipped"}
+            ]"#,
+        );
+        let report = ci_diagnose(&optional_policy(), &lanes);
+        assert!(report.ok, "{}", report.render_human());
+        let summary: Vec<(FindingCode, Severity, Option<&str>)> = report
+            .findings
+            .iter()
+            .map(|finding| (finding.code, finding.severity, finding.subject.as_deref()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    FindingCode::OptionalJobFailed,
+                    Severity::Warning,
+                    Some("Lint")
+                ),
+                (FindingCode::HostedOnly, Severity::Note, Some("Aggregate")),
+            ],
+            "absent (Fuzz, Docs) and skipped (Bench) optional lanes add no findings"
+        );
+        assert_eq!(report.findings[0].message, "failed; it is not required");
+        assert_eq!(report.findings[0].reproduce, argv(&["pnpm", "lint"]));
+
+        let pending = evidence(
+            r#"[
+                {"name":"Build","status":"success"},
+                {"name":"Lint","status":"in_progress"},
+                {"name":"Aggregate","status":"success"}
+            ]"#,
+        );
+        let report = ci_diagnose(&optional_policy(), &pending);
+        assert!(report.ok, "{}", report.render_human());
+        assert!(report.findings.iter().any(|finding| {
+            finding.code == FindingCode::JobIncomplete && finding.severity == Severity::Note
+        }));
+    }
+
+    #[test]
+    fn required_jobs_keep_every_gate_next_to_optional_ones() {
+        let evidence = evidence(
+            r#"[
+                {"name":"Build","status":"failure"},
+                {"name":"Lint","status":"success"},
+                {"name":"Aggregate","status":"skipped"},
+                {"name":"Bench","status":"skipped"}
+            ]"#,
+        );
+        let report = ci_diagnose(&optional_policy(), &evidence);
+        assert!(!report.ok);
+        let diagnosis = report.diagnosis.as_ref().expect("diagnosis");
+        assert_eq!(diagnosis.upstream[0].name, "Build");
+        let downstream: Vec<(&str, bool)> = diagnosis
+            .downstream
+            .iter()
+            .map(|job| (job.name.as_str(), job.required))
+            .collect();
+        assert_eq!(downstream, [("Aggregate", true), ("Bench", false)]);
+        let errors: Vec<FindingCode> = report
+            .findings
+            .iter()
+            .filter(|finding| finding.severity == Severity::Error)
+            .map(|finding| finding.code)
+            .collect();
+        assert_eq!(errors, [FindingCode::JobFailed, FindingCode::JobBlocked]);
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|finding| finding.subject.as_deref() == Some("Bench")),
+            "a blocked optional lane points at its cause instead of adding a finding"
+        );
+
+        // A required job that is missing or skipped still blocks, even beside optional jobs.
+        let missing = evidence_without_aggregate();
+        let report = ci_diagnose(&optional_policy(), &missing);
+        assert!(!report.ok);
+        assert!(report.findings.iter().any(|finding| {
+            finding.code == FindingCode::JobMissing
+                && finding.severity == Severity::Error
+                && finding.subject.as_deref() == Some("Aggregate")
+        }));
+    }
+
+    fn evidence_without_aggregate() -> Evidence {
+        evidence(r#"[{"name":"Build","status":"success"},{"name":"Lint","status":"success"}]"#)
+    }
 
     #[test]
     fn separates_root_causes_from_blocked_jobs() {

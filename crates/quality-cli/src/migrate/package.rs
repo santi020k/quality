@@ -1,5 +1,6 @@
-//! The root package.json can keep a Quality 5 project on Quality 4: a direct `@santi020k/quality`
-//! dependency whose range only allows an older major, and npm scripts that run the copied
+//! The root package.json can hold a project on an older Quality release: a direct
+//! `@santi020k/quality` entry in `dependencies`, `devDependencies` or `optionalDependencies`
+//! whose range only allows a major below the target, and npm scripts that run the copied
 //! incremental CI planner, gate or planner tests with Node.js. Ranges this audit cannot read
 //! exactly, such as `>=4`, `4 || 5`, `workspace:` or `catalog:`, are left alone.
 
@@ -8,14 +9,15 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{Finding, TARGET_MAJOR, Version};
+use super::{Finding, Version};
 
 const AREA: &str = "package";
 const PACKAGE: &str = "@santi020k/quality";
-const FIELDS: [&str; 2] = ["dependencies", "devDependencies"];
+const FIELDS: [&str; 3] = ["dependencies", "devDependencies", "optionalDependencies"];
 
 /// Inspect only a readable root manifest. Never execute repository scripts.
-pub(super) fn audit(root: &Path, target: &str) -> Vec<Finding> {
+/// `target` is the release to suggest, and `major` the release line older ranges are compared with.
+pub(super) fn audit(root: &Path, target: &str, major: u64) -> Vec<Finding> {
     let Some(manifest) = fs::read_to_string(root.join("package.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -26,7 +28,7 @@ pub(super) fn audit(root: &Path, target: &str) -> Vec<Finding> {
         .iter()
         .filter_map(|field| {
             let spec = manifest.get(field)?.get(PACKAGE)?.as_str()?;
-            older(spec).then(|| format!("package.json: `{field}.{PACKAGE}` is `{spec}`"))
+            older(spec, major).then(|| format!("package.json: `{field}.{PACKAGE}` is `{spec}`"))
         })
         .collect();
     let mut scripts: Vec<String> = manifest
@@ -46,7 +48,7 @@ pub(super) fn audit(root: &Path, target: &str) -> Vec<Finding> {
         findings.push(Finding::action(
             AREA,
             format!(
-                "package.json depends on a release older than Quality {TARGET_MAJOR}:\n{}",
+                "package.json depends on a release older than Quality {major}:\n{}",
                 dependencies.join("\n")
             ),
             format!(
@@ -68,7 +70,7 @@ pub(super) fn audit(root: &Path, target: &str) -> Vec<Finding> {
         findings.push(Finding::ready(
             AREA,
             format!(
-                "package.json neither pins `{PACKAGE}` older than Quality {TARGET_MAJOR} nor runs a copied incremental CI script."
+                "package.json neither pins `{PACKAGE}` older than Quality {major} nor runs a copied incremental CI script."
             ),
         ));
     }
@@ -77,7 +79,8 @@ pub(super) fn audit(root: &Path, target: &str) -> Vec<Finding> {
 
 /// Whether an exact version or a simple `^`, `~` or `x` range such as `4.7.0`, `^4.7.0`, `~4.x`
 /// or `4` only allows releases older than the target major. Anything else is not compared.
-fn older(spec: &str) -> bool {
+fn older(spec: &str, major: u64) -> bool {
+    let target = major;
     let spec = spec.trim();
     let spec = spec.strip_prefix(['^', '~', '=']).unwrap_or(spec);
     let spec = spec.strip_prefix('v').unwrap_or(spec);
@@ -85,7 +88,7 @@ fn older(spec: &str) -> bool {
         return false;
     }
     if spec.contains(['-', '+']) {
-        return Version::parse(spec).is_ok_and(|version| version.major < TARGET_MAJOR);
+        return Version::parse(spec).is_ok_and(|version| version.major < target);
     }
     let parts: Vec<&str> = spec.split('.').collect();
     if parts.len() > 3 || !parts[0].bytes().all(|b| b.is_ascii_digit()) {
@@ -98,7 +101,7 @@ fn older(spec: &str) -> bool {
         matches!(*part, "x" | "X" | "*")
             || (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
     });
-    rest_valid && major < TARGET_MAJOR
+    rest_valid && major < target
 }
 
 /// Whether a shell command runs `node <path>/incremental-ci.mjs plan|gate` or
@@ -136,7 +139,27 @@ mod tests {
     fn run(manifest: &str) -> Vec<Finding> {
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("package.json"), manifest).unwrap();
-        audit(directory.path(), "5.0.0")
+        audit(directory.path(), "5.0.0", 5)
+    }
+
+    fn older(spec: &str) -> bool {
+        super::older(spec, 5)
+    }
+
+    #[test]
+    fn quality_6_flags_quality_5_ranges() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("package.json"),
+            r#"{"devDependencies": {"@santi020k/quality": "^5.3.0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(audit(directory.path(), "5.3.0", 5)[0].status, Status::Ready);
+        let findings = audit(directory.path(), "6.0.0", 6);
+        assert_eq!(findings[0].status, Status::Action);
+        assert!(findings[0].message.contains("older than Quality 6"));
+        assert!(findings[0].fix.as_deref().unwrap().contains("`6.0.0`"));
+        assert!(super::older("5.x", 6) && !super::older("^6.0.0", 6));
     }
 
     #[test]
@@ -156,6 +179,20 @@ mod tests {
                 .contains("`devDependencies.@santi020k/quality` is `^4.7.0`")
         );
         assert!(findings[0].fix.as_deref().unwrap().contains("`5.0.0`"));
+    }
+
+    #[test]
+    fn flags_older_optional_dependency() {
+        let findings = run(r#"{"optionalDependencies": {"@santi020k/quality": "^4.7.0"}}"#);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].status, Status::Action);
+        assert!(
+            findings[0]
+                .message
+                .contains("`optionalDependencies.@santi020k/quality` is `^4.7.0`")
+        );
+        let ready = run(r#"{"optionalDependencies": {"@santi020k/quality": "^5.0.0"}}"#);
+        assert_eq!(ready[0].status, Status::Ready);
     }
 
     #[test]
@@ -238,8 +275,8 @@ mod tests {
     #[test]
     fn nothing_without_a_manifest() {
         let directory = tempfile::tempdir().unwrap();
-        assert!(audit(directory.path(), "5.0.0").is_empty());
+        assert!(audit(directory.path(), "5.0.0", 5).is_empty());
         fs::write(directory.path().join("package.json"), "{").unwrap();
-        assert!(audit(directory.path(), "5.0.0").is_empty());
+        assert!(audit(directory.path(), "5.0.0", 5).is_empty());
     }
 }
