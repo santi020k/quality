@@ -20,7 +20,8 @@ import {
 const root = fileURLToPath(new URL("..", import.meta.url));
 const configPath = ".github/incremental-ci.json";
 const fixturesPath = "scripts/fixtures/quality-incremental-ci.json";
-const fresh = ["security", "versions", "analyzers", "release"];
+const withContracts = ["security", "versions", "analyzers", "release"];
+const withoutContracts = ["security", "analyzers", "release"];
 
 function sink() {
   const output = { text: "", write: (chunk) => (output.text += chunk) };
@@ -43,22 +44,24 @@ test("the real Quality fixtures pass against the real configuration", async () =
   assert.ok(results.length >= 5);
   for (const result of results) assert.ok(result.passed, formatResult(result));
   const byName = Object.fromEntries(results.map((result) => [result.name, result.actual]));
-  assert.deepEqual(byName["site source reruns only the site"], ["site", ...fresh]);
-  assert.deepEqual(byName["documentation reuses every selectable job"], fresh);
-  assert.deepEqual(byName["rust source reruns only rust"], ["rust", ...fresh]);
-  assert.deepEqual(byName["failed action job reruns despite a documentation change"], ["action", ...fresh]);
-  assert.deepEqual(byName["lockfile change reruns every job"], ["site", "action", "rust", ...fresh]);
+  assert.deepEqual(byName["site source reuses version contracts"], ["site", ...withoutContracts]);
+  assert.deepEqual(byName["documentation reuses builds and version contracts"], withoutContracts);
+  assert.deepEqual(byName["rust source reruns rust and version contracts"], ["rust", ...withContracts]);
+  assert.deepEqual(byName["failed action job reruns despite a documentation change"], ["action", ...withoutContracts]);
+  assert.deepEqual(byName["lockfile change reruns every job"], ["site", "action", "rust", ...withContracts]);
 });
 
 test("the command line reports success with exit code 0", async () => {
   const stdout = sink();
   assert.equal(await main(["--config", configPath, "--fixtures", fixturesPath], { root, stdout }), 0);
-  assert.match(stdout.text, /^ok - site source reruns only the site$/mu);
+  assert.match(stdout.text, /^ok - site source reuses version contracts$/mu);
   assert.match(stdout.text, / 0 failed\n$/u);
 });
 
 test("a wrong expectation fails with exit code 1 and explains the difference", async () => {
-  const fixtures = { scenarios: [{ name: "rust claimed for docs", changed: ["docs/x.md"], run: ["rust", ...fresh] }] };
+  const fixtures = {
+    scenarios: [{ name: "rust claimed for docs", changed: ["docs/x.md"], run: ["rust", ...withoutContracts] }],
+  };
   await withFixtures(fixtures, async (path) => {
     const stdout = sink();
     assert.equal(await main(["--config", configPath, "--fixtures", path], { root, stdout }), 1);
