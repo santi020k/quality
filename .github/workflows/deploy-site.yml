@@ -168,6 +168,10 @@ jobs:
         with:
           node-version: 26
           install-filter: "@quality/site..."
+      - name: Validate the selected site revision
+        run: |
+          pnpm --filter @quality/site check
+          pnpm --filter @quality/site test
       - name: Build the website
         run: pnpm --filter @quality/site build
       # Use the same CLI that the plan job built or verified against the release tag.

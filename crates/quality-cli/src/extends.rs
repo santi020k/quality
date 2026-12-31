@@ -67,26 +67,45 @@ pub(crate) fn resolve_with(
     Ok((merged, Some(inherited)))
 }
 
-/// [`merge`] for a whole quality.yml. A local `enabled: true` without its own `reason` turns an
-/// inherited task or tool back on, so the preset's reason for disabling it no longer applies.
+/// [`merge`] for a whole quality.yml. A local `enabled: true`, `check: true` or `required: true`
+/// without its own `reason` that leaves an inherited task or tool with no exception, or a local
+/// `profile` other than `minimal` without its own `profile_reason`, removes the exception the
+/// preset's reason documented, so that reason no longer applies.
 pub(crate) fn merge_policy(base: &mut Value, local: Value) {
-    let mut enabled = Vec::new();
+    const EXCEPTIONS: [&str; 3] = ["enabled", "check", "required"];
+    let mut overridden = Vec::new();
     for section in ["tasks", "tools"] {
         let entries = local.get(section).and_then(Value::as_mapping);
         for (id, entry) in entries.into_iter().flatten() {
-            if entry.get("enabled") == Some(&Value::Bool(true)) && entry.get("reason").is_none() {
-                enabled.push((section, id.clone()));
+            let restores = EXCEPTIONS
+                .iter()
+                .any(|key| entry.get(*key) == Some(&Value::Bool(true)));
+            if restores && entry.get("reason").is_none() {
+                overridden.push((section, id.clone()));
             }
         }
     }
+    let profile = local.get("profile").is_some() && local.get("profile_reason").is_none();
     merge(base, local);
-    for (section, id) in enabled {
+    for (section, id) in overridden {
         let entry = base
             .get_mut(section)
             .and_then(|entries| entries.get_mut(&id));
         if let Some(entry) = entry.and_then(Value::as_mapping_mut) {
-            entry.shift_remove("reason");
+            let exception = EXCEPTIONS
+                .iter()
+                .any(|key| entry.get(*key) == Some(&Value::Bool(false)));
+            if !exception {
+                entry.shift_remove("reason");
+            }
         }
+    }
+    let minimal = base.get("profile").and_then(Value::as_str) == Some("minimal");
+    if profile
+        && !minimal
+        && let Some(policy) = base.as_mapping_mut()
+    {
+        policy.shift_remove("profile_reason");
     }
 }
 
@@ -581,5 +600,25 @@ mod tests {
         assert_eq!(base["tools"]["tsc"]["reason"], yaml("Builds type-check."));
         // A local reason is kept, so validation still reports the contradiction.
         assert_eq!(base["tasks"]["e2e"]["reason"], yaml("Kept."));
+    }
+
+    #[test]
+    fn requiring_or_checking_an_inherited_exception_drops_its_reason() {
+        let mut base = yaml(
+            "profile: minimal\nprofile_reason: Checks run in CI.\ntools:\n  knip: {check: false, reason: A script runs it.}\n  tilde: {check: false, required: false, reason: Optional.}\ntasks:\n  e2e: {required: false, reason: Flaky.}\n",
+        );
+        let local = yaml(
+            "profile: recommended\ntools:\n  knip: {check: true}\n  tilde: {check: true}\ntasks:\n  e2e: {required: true}\n",
+        );
+        merge_policy(&mut base, local);
+        assert!(base.get("profile_reason").is_none(), "{base:?}");
+        assert_eq!(base["tools"]["knip"], yaml("check: true"));
+        // `required: false` is still an exception, so the inherited reason stays.
+        assert_eq!(base["tools"]["tilde"]["reason"], yaml("Optional."));
+        assert_eq!(base["tasks"]["e2e"], yaml("required: true"));
+
+        let mut base = yaml("profile: minimal\nprofile_reason: Checks run in CI.\n");
+        merge_policy(&mut base, yaml("output: json\n"));
+        assert_eq!(base["profile_reason"], yaml("Checks run in CI."));
     }
 }

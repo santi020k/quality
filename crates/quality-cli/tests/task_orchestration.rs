@@ -217,7 +217,7 @@ fn an_optional_dependency_that_is_not_installed_does_not_hold_back_dependents() 
     let directory = repository(json!({
         "version": 1,
         "tasks": {
-            "format": {"command": "quality-test-missing-formatter", "required": false},
+            "format": {"command": "quality-test-missing-formatter", "required": false, "reason": "The formatter is optional."},
             "test": counting("test.log", json!({"depends_on": ["format"], "inputs": ["src/"]}))
         }
     }));
@@ -915,7 +915,7 @@ fn tasks_import_previews_then_writes_an_equivalent_ordered_gate() {
 fn adapter_caches_written_by_fixes_stay_out_of_git_status() {
     let directory = repository(json!({
         "version": 1,
-        "tools": {"eslint": {"enabled": true, "required": false, "command": "sh", "cache": true}}
+        "tools": {"eslint": {"enabled": true, "required": false, "reason": "The fixture fakes ESLint.", "command": "sh", "cache": true}}
     }));
     let root = directory.path();
     let output = quality(root, &["fix", "--format", "json"]);
@@ -938,7 +938,7 @@ fn adapter_caches_written_by_fixes_stay_out_of_git_status() {
 fn fixes_do_not_create_an_eslint_cache_by_default() {
     let directory = repository(json!({
         "version": 1,
-        "tools": {"eslint": {"enabled": true, "required": false, "command": "sh"}}
+        "tools": {"eslint": {"enabled": true, "required": false, "reason": "The fixture fakes ESLint.", "command": "sh"}}
     }));
     let root = directory.path();
     let output = quality(root, &["fix", "--format", "json"]);

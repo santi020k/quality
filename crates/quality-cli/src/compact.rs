@@ -6,7 +6,7 @@
 //! - A task or step may be the bare list `[program, arg, ...]`, which means
 //!   the same as a step with only `run`.
 //! - A task may be `off` to set `enabled: false`. A tool may be the scalar `required`, `reported`, or `off`.
-//!   `off` carries no `reason`, so it loads only where `extends` supplies one.
+//!   `off` and `reported` carry no `reason`, so they load only where `extends` supplies one.
 //! - A release package `version` and each `sync` item may be a file path.
 //! - A deploy target may write `worker: <directory>` for a single `wrangler deploy` step,
 //!   or `open_next: <directory>` for the OpenNext build and deploy steps. `true` runs

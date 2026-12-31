@@ -2,6 +2,10 @@ name: Reusable pnpm CI
 
 on:
   workflow_call:
+    outputs:
+      validated-sha:
+        description: Revision that passed the configured CI command.
+        value: ${{ jobs.ci.outputs.validated-sha }}
     inputs:
       command:
         description: Trusted command after installation. Leave empty for changed checks on pull requests and full checks otherwise.
@@ -110,6 +114,8 @@ permissions:
 jobs:
   ci:
     name: pnpm CI
+    outputs:
+      validated-sha: ${{ steps.validated.outputs.sha }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
@@ -444,6 +450,11 @@ jobs:
           else
             quality check --full --require-checks
           fi
+
+      - name: Record the validated revision
+        id: validated
+        shell: bash
+        run: echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Prune Quality result cache
         if: always() && inputs.quality-cache && steps.quality-cache-path.outputs.path != ''

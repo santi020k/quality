@@ -125,6 +125,33 @@ test("compact tasks follow the same schema with or without a base policy", () =>
   }
 });
 
+test("check: false, required: false and profile: minimal need a reason", () => {
+  const reason = "The repository script runs it.";
+  for (const base of [{}, { extends: "team" }]) {
+    for (const exception of [{ check: false }, { required: false }, { check: false, required: false }]) {
+      assert.equal(validateConfig({ ...base, tools: { eslint: { ...exception, reason } } }), true);
+      assert.equal(validateConfig({ ...base, tools: { eslint: exception } }), false);
+      assert.equal(validateConfig({ ...base, tools: { eslint: { ...exception, reason: " " } } }), false);
+    }
+    assert.equal(validateConfig({ ...base, tools: { eslint: "reported" } }), false);
+    assert.equal(validateConfig({ ...base, tools: { eslint: { check: true, required: true, reason } } }), false);
+    assert.equal(validateConfig({ ...base, tasks: { e2e: { command: "make", required: false, reason } } }), true);
+    assert.equal(validateConfig({ ...base, tasks: { e2e: { command: "make", required: false } } }), false);
+    assert.equal(validateConfig({ ...base, profile: "minimal", profile_reason: reason }), true);
+    assert.equal(validateConfig({ ...base, profile: "recommended" }), true);
+    for (const policy of [
+      { profile: "minimal" },
+      { profile: "minimal", profile_reason: "  " },
+      { profile: "strict", profile_reason: reason },
+    ]) {
+      assert.equal(validateConfig({ ...base, ...policy }), false, JSON.stringify(policy));
+    }
+  }
+  // Only an inherited profile can make a reason without a local profile valid.
+  assert.equal(validateConfig({ profile_reason: reason }), false);
+  assert.equal(validateConfig({ extends: "team", profile_reason: reason }), true);
+});
+
 test("hook and release steps accept literal argument lists alongside named commands", () => {
   const named = { name: "Build", run: ["make", "build"] };
   for (const step of [["make"], ["pnpm", "run", "verify", "true", ""]]) {

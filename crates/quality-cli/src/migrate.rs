@@ -493,7 +493,7 @@ fn configuration(root: &Path) -> Vec<Finding> {
                 Ok(config) if !config.undocumented_opt_outs().is_empty() => Finding::review(
                     "config",
                     "The policy has undocumented opt-outs.",
-                    "Review the disabled checks listed below.",
+                    "Review the exceptions listed below.",
                 ),
                 Ok(_) if !plan.pending() => Finding::ready(
                     "config",

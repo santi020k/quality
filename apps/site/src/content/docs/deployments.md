@@ -422,7 +422,16 @@ output selects the build. `targets` contains the selected IDs as JSON.
 
 For a Turbo site using Cloudflare, `reusable-deploy.yml` combines the plan,
 an unprivileged build, artifact transfer and a protected production deployment.
-Pass `target`, `directory`, `environment` and `deploy-filter`. Optionally set
+In Quality 6, make the caller depend on the CI job with `needs: ci` and pass
+`validated-sha: ${{ needs.ci.outputs.validated-sha }}` under `with`. The shared
+`reusable-pnpm-ci.yml` workflow returns this output after its command succeeds.
+For custom CI, emit the checked commit from the final successful step. Protect
+the caller and require the CI job. A literal SHA or `github.sha` alone provides
+no evidence that checks ran. A missing or stale revision stops the selected
+build even when forced. Keep the site build in the deployment workflow so CI
+does not build it twice.
+
+Also pass `target`, `directory`, `environment` and `deploy-filter`. Optionally set
 `build-filter` and `force`. Grant contents read and deployments write. Configure
 `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in the protected environment.
 The target needs a build task, deployment steps and a production `revision_url`.

@@ -186,8 +186,10 @@ and the other details to standard error.
 quality init --dry-run
 ```
 
-The CLI also rejects unknown keys and any `enabled: false` without a `reason`.
-Ask the owner for the reason before disabling a check. Never invent one.
+The CLI also rejects unknown keys, any `enabled: false`, `check: false` or
+`required: false` without a `reason`, and `profile: minimal` without a
+`profile_reason`. Ask the owner for the reason before weakening a check. Never
+invent one.
 
 ## Why there is no MCP server
 

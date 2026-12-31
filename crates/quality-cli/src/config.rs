@@ -20,6 +20,9 @@ pub struct Config {
     pub extends: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::cli::PresetProfile>,
+    /// Why the policy uses `profile: minimal`. Required, and must not be blank, with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stack: Option<crate::stack::StackPolicy>,
     pub output: OutputFormat,
@@ -95,6 +98,7 @@ impl Default for Config {
             version: 1,
             extends: None,
             profile: None,
+            profile_reason: None,
             stack: None,
             output: OutputFormat::Pretty,
             baseline: PathBuf::from(".quality-baseline.json"),
@@ -121,7 +125,8 @@ pub struct ToolConfig {
     pub requires_files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Why the tool is turned off. Required, and must not be blank, when `enabled` is false.
+    /// Why the tool is off, left out of `quality check`, or optional. Required, and must not be
+    /// blank, when `enabled`, `check` or `required` is false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Participate in `quality check`. Formatting and fixes remain available when false.
@@ -293,7 +298,8 @@ pub struct TaskConfig {
     /// Set to false to keep the task in quality.yml without running it.
     #[serde(default = "enabled_by_default", skip_serializing_if = "is_true")]
     pub enabled: bool,
-    /// Why the task is turned off. Required, and must not be blank, when `enabled` is false.
+    /// Why the task is off or optional. Required, and must not be blank, when `enabled` or
+    /// `required` is false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Makes the task file-scoped. `append` passes the changed files to the command,
@@ -401,22 +407,89 @@ fn enabled_by_default() -> bool {
     true
 }
 
-fn undocumented(disabled: bool, reason: Option<&str>) -> bool {
-    disabled && reason.is_none_or(|reason| reason.trim().is_empty())
+fn blank(reason: Option<&str>) -> bool {
+    reason.is_none_or(|reason| reason.trim().is_empty())
 }
 
-/// Checks the documented reason Quality 6 requires for a disabled task or built-in tool.
-/// `section` is `tasks` or `tools`.
-fn validate_reason(section: &str, id: &str, disabled: bool, reason: Option<&str>) -> Result<()> {
+/// An exception to the default policy that Quality 6 requires a `reason` for: the key set to
+/// false, what it does, the shorthand that sets it, and what removing it does.
+struct Exception {
+    key: &'static str,
+    effect: &'static str,
+    shorthand: Option<&'static str>,
+    undo: &'static str,
+}
+
+static DISABLED: Exception = Exception {
+    key: "enabled",
+    effect: "disabled",
+    shorthand: Some("off"),
+    undo: "run it",
+};
+static UNCHECKED: Exception = Exception {
+    key: "check",
+    effect: "left out of `quality check`",
+    shorthand: Some("reported"),
+    undo: "check it",
+};
+static OPTIONAL: Exception = Exception {
+    key: "required",
+    effect: "optional",
+    shorthand: None,
+    undo: "require it",
+};
+
+impl TaskConfig {
+    /// The first exception this task makes, if any.
+    fn exception(&self) -> Option<&'static Exception> {
+        [(!self.enabled, &DISABLED), (!self.required, &OPTIONAL)]
+            .into_iter()
+            .find_map(|(set, exception)| set.then_some(exception))
+    }
+}
+
+impl ToolConfig {
+    /// The first exception this tool makes, if any.
+    fn exception(&self) -> Option<&'static Exception> {
+        [
+            (self.enabled, &DISABLED),
+            (self.check, &UNCHECKED),
+            (self.required, &OPTIONAL),
+        ]
+        .into_iter()
+        .find_map(|(value, exception)| (value == Some(false)).then_some(exception))
+    }
+}
+
+/// Checks the documented reason Quality 6 requires for a task or built-in tool that is disabled,
+/// left out of `quality check`, or optional. `section` is `tasks` or `tools`.
+fn validate_reason(
+    section: &str,
+    id: &str,
+    exception: Option<&Exception>,
+    reason: Option<&str>,
+) -> Result<()> {
     let kind = section.trim_end_matches('s');
-    if undocumented(disabled, reason) {
+    if let Some(exception) = exception.filter(|_| blank(reason)) {
+        let Exception {
+            key, effect, undo, ..
+        } = *exception;
+        let shorthand = exception
+            .shorthand
+            .map(|shorthand| format!(" (the `{shorthand}` shorthand cannot carry one)"))
+            .unwrap_or_default();
         anyhow::bail!(
-            "{kind} `{id}` is disabled without a reason; document why with `{section}.{id}: {{ enabled: false, reason: \"…\" }}` (the `off` shorthand cannot carry one), or remove `enabled: false` to run it"
+            "{kind} `{id}` is {effect} without a reason; document why with `{section}.{id}: {{ {key}: false, reason: \"…\" }}`{shorthand}, or remove `{key}: false` to {undo}"
         );
     }
-    if !disabled && reason.is_some() {
+    if exception.is_none() && reason.is_some() {
+        let keys = if section == "tools" {
+            "`enabled: false`, `check: false` or `required: false`"
+        } else {
+            "`enabled: false` or `required: false`"
+        };
         anyhow::bail!(
-            "{kind} `{id}` has a `reason` but is enabled; `reason` documents `enabled: false`, so remove it or disable the {kind}"
+            "{kind} `{id}` has a `reason` but no exception to document; `reason` documents {keys}, so remove it or set one of them"
         );
     }
     Ok(())
@@ -489,32 +562,49 @@ impl Config {
         Ok(config)
     }
 
-    /// Requires a reason for every disabled task and built-in tool. This runs on the resolved
+    /// Requires a reason for `profile: minimal` and for every task and built-in tool that is
+    /// disabled, left out of `quality check`, or optional. This runs on the resolved
     /// configuration, so a reason inherited through `extends` or `uses` counts.
     pub(crate) fn validate_opt_outs(&self) -> Result<()> {
+        let minimal = self.profile == Some(crate::cli::PresetProfile::Minimal);
+        if minimal && blank(self.profile_reason.as_deref()) {
+            anyhow::bail!(
+                "`profile: minimal` turns off the automatic checks without a reason; document why with `profile_reason: \"…\"` beside it, or remove `profile` to run them"
+            );
+        }
+        if !minimal && self.profile_reason.is_some() {
+            anyhow::bail!(
+                "`profile_reason` documents `profile: minimal`, but the profile is `{}`; remove it or set `profile: minimal`",
+                self.profile
+                    .unwrap_or(crate::cli::PresetProfile::Recommended)
+            );
+        }
         for (id, task) in &self.tasks {
-            validate_reason("tasks", id, !task.enabled, task.reason.as_deref())?;
+            validate_reason("tasks", id, task.exception(), task.reason.as_deref())?;
         }
         for (id, tool) in &self.tools {
-            let disabled = tool.enabled == Some(false);
-            validate_reason("tools", id, disabled, tool.reason.as_deref())?;
+            validate_reason("tools", id, tool.exception(), tool.reason.as_deref())?;
         }
         Ok(())
     }
 
-    /// Disabled tasks and built-in tools without a reason, as `tasks.<id>` or `tools.<id>`.
+    /// Exceptions without a reason: `profile` for `profile: minimal`, then tasks and built-in
+    /// tools as `tasks.<id>` or `tools.<id>`.
     pub(crate) fn undocumented_opt_outs(&self) -> Vec<String> {
+        let profile = (self.profile == Some(crate::cli::PresetProfile::Minimal)
+            && blank(self.profile_reason.as_deref()))
+        .then(|| "profile".to_owned());
         let tasks = self
             .tasks
             .iter()
-            .filter(|(_, task)| undocumented(!task.enabled, task.reason.as_deref()))
+            .filter(|(_, task)| task.exception().is_some() && blank(task.reason.as_deref()))
             .map(|(id, _)| format!("tasks.{id}"));
         let tools = self
             .tools
             .iter()
-            .filter(|(_, tool)| undocumented(tool.enabled == Some(false), tool.reason.as_deref()))
+            .filter(|(_, tool)| tool.exception().is_some() && blank(tool.reason.as_deref()))
             .map(|(id, _)| format!("tools.{id}"));
-        tasks.chain(tools).collect()
+        profile.into_iter().chain(tasks).chain(tools).collect()
     }
 
     /// Loads each Quality 4 `custom` adapter as the task that runs the same command, so a
@@ -1126,6 +1216,7 @@ pub fn merge_preset_text_with_gate(
     let mut config = Config::load_or_default(&project.root)?;
     if !project.root.join("quality.yml").exists() {
         config.profile = Some(profile);
+        config.profile_reason = generated_profile_reason(profile);
     }
     let gate_tasks = detect_gate_tasks(project, gate, &config);
     let canonical_script_detected = gate_tasks.is_some();
@@ -1145,11 +1236,19 @@ pub fn merge_preset_text_with_gate(
     for id in selected.enabled {
         let mut tool = config.tools.get(id).cloned().unwrap_or_default();
         tool.enabled = Some(true);
-        tool.reason = None;
         tool.required = Some(true);
         if !config.tools.contains_key(id) && canonical_script_detected {
             tool.check = Some(false);
         }
+        // Enabling and requiring the tool removes those exceptions; an unchecked tool keeps the
+        // repository's reason for leaving it out of `quality check`.
+        tool.reason = if tool.check == Some(false) {
+            tool.reason
+                .filter(|reason| !reason.trim().is_empty())
+                .or_else(|| Some(SCRIPT_CHECKS.to_owned()))
+        } else {
+            None
+        };
         config.tools.insert(id.clone(), tool);
     }
     let mut split = None;
@@ -1197,6 +1296,20 @@ pub fn merge_preset_text_with_gate(
     Ok(text)
 }
 
+/// The reason a generated policy gives for leaving an adapter out of `quality check`.
+const SCRIPT_CHECKS: &str = "A repository script runs this check. The adapter stays available to `quality format` and `quality fix`.";
+/// The reason a generated policy gives for an optional actionlint.
+const UNCONFIGURED_ACTIONLINT: &str =
+    "Optional until the repository adds an actionlint configuration.";
+
+/// The reason a generated policy records for the profile the owner chose, which only
+/// `minimal` needs. It is plain YAML, so it can be written without quoting.
+pub(crate) fn generated_profile_reason(profile: crate::cli::PresetProfile) -> Option<String> {
+    (profile == crate::cli::PresetProfile::Minimal).then(|| {
+        "Run only explicitly selected tasks and skip automatic script discovery.".to_owned()
+    })
+}
+
 fn policy_text_with_tools(
     project: &Project,
     gate: GateProfile,
@@ -1209,12 +1322,20 @@ fn policy_text_with_tools(
     let mut tools = BTreeMap::new();
     for tool in crate::tools::catalog() {
         if selected_tools.contains(tool.id) {
+            let required = tool.default_required(project);
+            let reason = match (canonical_script_detected, required) {
+                (true, true) => Some(SCRIPT_CHECKS.to_owned()),
+                (true, false) => Some(format!("{SCRIPT_CHECKS} {UNCONFIGURED_ACTIONLINT}")),
+                (false, false) => Some(UNCONFIGURED_ACTIONLINT.to_owned()),
+                (false, true) => None,
+            };
             tools.insert(
                 tool.id.to_owned(),
                 ToolConfig {
                     enabled: Some(true),
+                    reason,
                     check: canonical_script_detected.then_some(false),
-                    required: Some(tool.default_required(project)),
+                    required: Some(required),
                     timeout_seconds: None,
                     ..ToolConfig::default()
                 },
@@ -1230,11 +1351,16 @@ fn policy_text_with_tools(
         tasks.insert("typecheck".to_owned(), task);
     }
     let hooks = detect_repository_hooks(project);
+    let profile_reason = generated_profile_reason(profile);
     if !expanded && tasks.is_empty() && hooks.is_empty() {
-        return Ok(format!("version: 1\nprofile: {profile}\n"));
+        let reason = profile_reason
+            .map(|reason| format!("profile_reason: {reason}\n"))
+            .unwrap_or_default();
+        return Ok(format!("version: 1\nprofile: {profile}\n{reason}"));
     }
     let config = Config {
         profile: Some(profile),
+        profile_reason,
         tools,
         tasks,
         hooks,
@@ -1916,6 +2042,7 @@ tasks:
     command: node
     args: ['on', 'off', 'true', 'null', '0123', '${{ github.ref }}', 'hello world']
     required: false
+    reason: The example is informational.
 hooks:
   pre-push:
     steps:
@@ -2111,6 +2238,38 @@ hooks:
                 "tools:\n  eslint: {reason: Covered by Pawl.}\n",
                 "tool `eslint` has a `reason`",
             ),
+            (
+                "tools:\n  biome: reported\n",
+                "tool `biome` is left out of `quality check` without a reason; document why with `tools.biome: { check: false, reason: \"…\" }` (the `reported` shorthand",
+            ),
+            (
+                "tools:\n  biome: {required: false, reason: ''}\n",
+                "tool `biome` is optional without a reason",
+            ),
+            (
+                "tasks:\n  lint: {command: make, required: false}\n",
+                "task `lint` is optional without a reason; document why with `tasks.lint: { required: false, reason: \"…\" }`",
+            ),
+            (
+                "tasks:\n  lint: {command: make, required: true, reason: Kept.}\n",
+                "task `lint` has a `reason`",
+            ),
+            (
+                "profile: minimal\n",
+                "`profile: minimal` turns off the automatic checks without a reason",
+            ),
+            (
+                "profile: minimal\nprofile_reason: '  '\n",
+                "`profile_reason: \"…\"`",
+            ),
+            (
+                "profile: strict\nprofile_reason: Kept.\n",
+                "but the profile is `strict`",
+            ),
+            (
+                "profile_reason: Kept.\n",
+                "but the profile is `recommended`",
+            ),
         ] {
             let text = format!("version: 1\n{text}");
             let error = format!("{:#}", Config::from_text(&text, path).unwrap_err());
@@ -2120,13 +2279,61 @@ hooks:
                 "{text}"
             );
         }
-        let documented = "version: 1\ntools:\n  eslint: {enabled: false, reason: Pawl lints the JavaScript.}\n  biome: {required: false, check: false}\ntasks:\n  lint: {enabled: false, reason: The editor runs it.}\n";
+        let documented = "version: 1\nprofile: minimal\nprofile_reason: CI runs the repository checks.\ntools:\n  eslint: {enabled: false, reason: Pawl lints the JavaScript.}\n  biome: {required: false, check: false, reason: The format script checks it.}\ntasks:\n  lint: {enabled: false, reason: The editor runs it.}\n  e2e: {command: make, required: false, reason: The browsers are flaky.}\n";
         let config = Config::from_text(documented, path).unwrap();
         assert_eq!(
             config.tool("eslint").reason.as_deref(),
             Some("Pawl lints the JavaScript.")
         );
         assert_eq!(config.tool("biome").check, Some(false));
+        assert_eq!(
+            config.profile_reason.as_deref(),
+            Some("CI runs the repository checks.")
+        );
+        assert!(config.undocumented_opt_outs().is_empty());
+        // Explicit defaults and an implicit profile need no reason.
+        let defaults = "version: 1\nprofile: recommended\ntools:\n  biome: {enabled: true, check: true, required: true}\ntasks:\n  lint: {command: make, required: true}\n";
+        assert!(Config::from_text(defaults, path).is_ok());
+    }
+
+    #[test]
+    fn generated_policies_document_their_exceptions() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("package.json"),
+            r#"{"scripts":{"verify":"eslint ."},"devDependencies":{"eslint":"9.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join("eslint.config.js"),
+            "export default [];\n",
+        )
+        .unwrap();
+        fs::create_dir_all(directory.path().join(".github/workflows")).unwrap();
+        fs::write(
+            directory.path().join(".github/workflows/ci.yml"),
+            "on: push\njobs: {}\n",
+        )
+        .unwrap();
+        let project = Project::discover(directory.path()).unwrap();
+        for profile in [
+            crate::cli::PresetProfile::Minimal,
+            crate::cli::PresetProfile::Recommended,
+        ] {
+            for expanded in [false, true] {
+                let text = starter(&project, GateProfile::Auto, profile, expanded).unwrap();
+                assert!(text.contains("check: false"), "{text}");
+                let config = Config::from_text(&text, Path::new("quality.yml"))
+                    .unwrap_or_else(|error| panic!("{error:#}\n{text}"));
+                assert!(config.undocumented_opt_outs().is_empty(), "{text}");
+                assert_eq!(config.tool("actionlint").required, Some(false), "{text}");
+            }
+        }
+        let text = format!(
+            "version: 1\nprofile: minimal\nprofile_reason: {}\n",
+            generated_profile_reason(crate::cli::PresetProfile::Minimal).unwrap()
+        );
+        assert!(Config::from_text(&text, Path::new("quality.yml")).is_ok());
     }
 
     #[test]

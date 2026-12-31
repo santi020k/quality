@@ -92,7 +92,7 @@ fn stack_check_reports_old_versions_and_missing_setup() {
     .unwrap();
     fs::write(
         repo.path().join("quality.yml"),
-        "version: 1\ntasks:\n  lint:\n    command: pnpm\n    args: [exec, pawl, check]\n    required: false\n",
+        "version: 1\ntasks:\n  lint:\n    command: pnpm\n    args: [exec, pawl, check]\n    required: false\n    reason: Lint findings are advisory here.\n",
     )
     .unwrap();
 

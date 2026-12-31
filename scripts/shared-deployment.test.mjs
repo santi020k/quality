@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { parse } from "yaml";
 
 const workflow = (name) => readFileSync(new URL(`../.github/workflows/reusable-${name}.yml`, import.meta.url), "utf8");
 
@@ -53,6 +54,32 @@ test("planning, building and publishing use the reviewed Quality 5 pin resolver"
       Array(count).fill(setup),
       name,
     );
+  }
+});
+
+test("the shared deployment checks the successful CI revision before building, even on force", () => {
+  const ci = parse(workflow("pnpm-ci"));
+  assert.equal(ci.on.workflow_call.outputs["validated-sha"].value, `\${{ jobs.ci.outputs.validated-sha }}`);
+  const job = ci.jobs.ci;
+  assert.equal(job.outputs["validated-sha"], `\${{ steps.validated.outputs.sha }}`);
+  const command = job.steps.findIndex((step) => step.name === "Run repository command");
+  assert.ok(command >= 0);
+  const marker = job.steps[command + 1];
+  assert.equal(marker.id, "validated");
+  assert.equal(marker.if, undefined);
+  assert.equal(marker.run, 'echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"');
+  const deploy = parse(workflow("deploy"));
+  assert.equal(deploy.on.workflow_call.inputs["validated-sha"].required, true);
+  const guard = deploy.jobs.build.steps[0];
+  assert.equal(guard.env.VALIDATED_SHA, `\${{ inputs.validated-sha }}`);
+  assert.equal(guard.if, undefined);
+  assert.equal(deploy.jobs.deploy.needs, "build");
+  const sha = "a".repeat(40);
+  for (const validated of ["", "b".repeat(40), sha]) {
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", guard.run], {
+      env: { GITHUB_SHA: sha, VALIDATED_SHA: validated, FORCE: "true" },
+    });
+    assert.equal(result.status, validated === sha ? 0 : 1);
   }
 });
 
