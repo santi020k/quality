@@ -662,15 +662,20 @@ pub enum DeployCommand {
         /// Quality deployment timing logs, oldest first.
         #[arg(value_name = "JSONL")]
         files: Vec<PathBuf>,
-        /// Read main-branch workflow history using gh (opt in).
+        /// Read main-branch workflow history using gh (opt in). Repeat for several.
         #[arg(long, value_name = "OWNER/REPO", requires = "workflow")]
-        repository: Option<String>,
-        /// Map a workflow to a target. Use ci=ci.yml for validation only.
+        repository: Vec<String>,
+        /// Map a workflow to a target in every repository, or in one with
+        /// OWNER/REPO:TARGET=FILE.yml. Use ci=ci.yml for validation only.
         #[arg(long, value_name = "TARGET=FILE.yml", requires = "repository")]
         workflow: Vec<String>,
-        /// Number of completed runs per workflow.
-        #[arg(long, default_value_t=10,value_parser=clap::value_parser!(u8).range(1..=100))]
-        limit: u8,
+        /// Number of completed runs per workflow [default: 10, or 100 with --latest].
+        #[arg(long, value_parser=clap::value_parser!(u8).range(1..=100))]
+        limit: Option<u8>,
+        /// Keep the latest N distinct runs across workflows, excluding skips and plan-only runs.
+        #[arg(long, value_name = "N", requires = "repository",
+              value_parser=clap::value_parser!(u8).range(1..=100))]
+        latest: Option<u8>,
         #[arg(long, value_enum,default_value_t=CiOutputFormat::Pretty)]
         format: CiOutputFormat,
     },
@@ -717,6 +722,9 @@ pub enum DeployCommand {
         /// Require a production revision check on every selected target before deploying.
         #[arg(long)]
         require_revision_check: bool,
+        /// Recheck an earlier publication from this run without running build or publish steps.
+        #[arg(long)]
+        verify_only: bool,
         /// Do not record the deployments on GitHub. The next run repeats them.
         #[arg(long)]
         no_record: bool,

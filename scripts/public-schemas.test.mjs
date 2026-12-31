@@ -203,6 +203,42 @@ test("new public schemas accept complete fixtures and enforce the outcome contra
   contract("readiness", readiness);
   contract("flaky", flaky);
   contract("deployHistory", deployHistory);
+  const outcomes = {
+    passed: 1,
+    "no-op": 0,
+    "publish-failed": 1,
+    "verification-failed": 0,
+    "metadata-failed": 0,
+    failed: 0,
+    cancelled: 0,
+  };
+  const hostedRun = {
+    repository: "owner/name",
+    workflow: "deploy.yml",
+    target: "web",
+    runs: 1,
+    attempts: 2,
+    first_attempt_passed: 0,
+    eventually_passed: 1,
+    retried_runs: 1,
+    no_op_runs: 0,
+    outcomes,
+    median_attempt_ms: 5000,
+    median_time_to_pass_ms: 30000,
+  };
+  const hostedAttempt = {
+    repository: "owner/name",
+    workflow: "deploy.yml",
+    target: "web",
+    run_id: 1,
+    attempt: 1,
+    revision: commit,
+    outcome: "publish-failed",
+    failed_phase: "publish",
+    duration_ms: 4000,
+  };
+  contract("deployHistory", { ...deployHistory, runs: [hostedRun], attempts: [hostedAttempt] });
+  invalid("deployHistory", { ...deployHistory, attempts: [{ ...hostedAttempt, outcome: "flaky" }] }, "unknown outcome");
   contract("migrate", migrate);
   invalid("migrate", { ...migrate, target_major: 5 }, "wrong migration target");
   contract("taskPresets", taskPresets);

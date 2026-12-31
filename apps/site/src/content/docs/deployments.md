@@ -459,6 +459,31 @@ upload and download, and the setup action summary for installation and cache
 hits. Compare successful deployments of the same target and keep skipped runs
 separate.
 
+## Check metadata and retry a publication
+
+Set `metadata-script` to a root pnpm script that checks the built HTML against
+the production origin. It runs before the build job creates the artifact.
+Use the same pinned inspector and warning policy on the live pages. Quality's
+site runs `node scripts/inspect-built-metadata.mjs` against the build and
+keeps live inspection in a separate job. Retry that job alone if it fails.
+
+For a Quality 6 site, set `retry-verification: true` in the reusable workflow.
+When the upload succeeds, the publisher saves a receipt before checking the
+live site. Choose **Re-run failed jobs** to restore the original artifact
+and receipt and run `quality deploy run --target site --force --verify-only`.
+This checks the live revision without running build or upload commands. A
+retry can write a missing success record. It skips an existing one.
+
+For custom workflows, set `QUALITY_DEPLOY_RECEIPT_DIR` outside the checkout
+and pass `QUALITY_ARTIFACT_DIGEST` from the trusted build job on both attempts.
+Only accept receipts from the same protected publisher in the same workflow
+run. Keep the current main check, approval and revision URL. A receipt binds
+the repository, target, production environment, commit, run, earlier attempt
+and artifact digest. If any field differs, verification stops. If publication
+failed before producing a receipt, confirm the provider state and start a
+fresh approved run. The shared workflow keeps the site and receipt for seven
+days. It keeps build and deployment timing files for fourteen days.
+
 ## Compare deployment history
 
 Give `quality deploy history` timing files in chronological order. Set
@@ -486,6 +511,26 @@ successful samples, with separate counts for skips, failures and retries.
 After 20 successes it compares medians for the last two groups of ten.
 Repeated phases on the same repository and SHA across workflows are
 candidates for review. Check that their inputs and trust boundaries match.
+
+Repeat `--repository` to read several repositories. An unqualified
+`--workflow` applies to each of them, and `owner/project:website=deploy.yml`
+applies to one. `--latest 20` keeps the 20 most recent distinct runs across
+all of them, considering up to 100 completed main runs per workflow and
+excluding skipped runs and runs with only a plan. The result can contain
+fewer runs when the search window is sparse. Every attempt of a run is read, and jobs that a re-run carried
+over from an earlier attempt are not counted again.
+
+```sh
+quality deploy history --repository owner/site --repository owner/docs \
+  --workflow ci=ci.yml --workflow owner/site:website=deploy.yml --latest 20
+```
+
+Hosted reports also list each attempt and, per workflow, how many runs passed
+on the first attempt and eventually, with median attempt time and time to
+pass. Failed attempts are labeled by their first failing step: publishing,
+verification, deployment metadata or other. A successful deployment attempt
+without a recognized publication is a no-op. No-ops do not count as passes. The combined publish step also checks the
+live revision, so its failures count as publishing failures.
 
 ## Reuse a locked tool install
 

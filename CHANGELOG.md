@@ -25,6 +25,8 @@ Run the Quality 6 binary from the repository root while the project still pins
 
 ### Minor Changes
 
+- Compare first attempts and retries across repositories with `quality deploy history --latest`. The shared site workflow can check built metadata before publishing and save a receipt for `quality deploy run --verify-only`. Recheck the live revision without uploading the site again.
+
 - Preview the policy, CLI pin, managed `AGENTS.md` section and hooks with `quality init --dry-run`. Apply them with `quality init --setup` or omit parts with `--skip`. Setup preserves unmanaged hooks and instructions. Plain `quality init` writes only the policy.
 
 - A configured `stack` adds `auto-stack`, and a configured `release` adds `auto-release`. With `quality-impact.json`, a regular check plans affected CI nodes including uncommitted edits without running those nodes. Human, agent and JSON reports show coverage, disabled checks, reasons and the next command. Run `quality check` before handoff and confirm coverage is complete.

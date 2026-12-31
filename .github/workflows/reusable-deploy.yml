@@ -23,6 +23,14 @@ on:
       build-filter:
         type: string
         default: ""
+      retry-verification:
+        description: Require a Quality 6 publication receipt on retries and only repeat verification.
+        type: boolean
+        default: false
+      metadata-script:
+        description: Root pnpm script that inspects the built site offline, before the artifact is signed off.
+        type: string
+        default: ""
       deploy-filter:
         type: string
         required: true
@@ -35,6 +43,7 @@ on:
 permissions: {}
 
 env:
+  QUALITY_DEPLOY_ENVIRONMENT_LABEL: ${{ inputs.environment }}
   TARGET: ${{ inputs.target }}
   SITE_DIR: ${{ inputs.directory }}
 
@@ -80,9 +89,27 @@ jobs:
           cache-save: default-branch
           install-filter: ${{ inputs.build-filter }}
       - name: Build selected site
+        id: timed
+        env:
+          QUALITY_DEPLOY_TIMINGS: ${{ runner.temp }}/quality-timings.jsonl
         run: |
           [[ "$SITE_DIR" =~ ^[a-zA-Z0-9_./-]+$ && "$SITE_DIR" != /* && "$SITE_DIR" != *..* ]]
           quality deploy build "--target=$TARGET" --force
+      - name: Upload build timings
+        if: always() && steps.timed.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-${{ inputs.target }}-build-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-timings.jsonl
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Check built metadata before publication
+        if: inputs.metadata-script != ''
+        env:
+          METADATA_SCRIPT: ${{ inputs.metadata-script }}
+        run: |
+          [[ "$METADATA_SCRIPT" =~ ^[a-zA-Z0-9][a-zA-Z0-9:._-]*$ ]] || exit 1
+          pnpm run "$METADATA_SCRIPT"
       - name: Bind the directory to this commit and run
         id: evidence
         run: quality deploy artifact create "$SITE_DIR"
@@ -135,7 +162,12 @@ jobs:
           quality deploy artifact verify "$SITE_DIR"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
       - name: Publish, verify the live revision and record success
+        id: timed
+        if: github.run_attempt == '1' || !inputs.retry-verification
         env:
+          QUALITY_DEPLOY_RECEIPT_DIR: ${{ inputs.retry-verification && format('{0}/publication', runner.temp) || '' }}
+          QUALITY_DEPLOY_TIMINGS: ${{ runner.temp }}/quality-timings.jsonl
+          QUALITY_ARTIFACT_DIGEST: ${{ needs.build.outputs.digest }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           GH_TOKEN: ${{ github.token }}
@@ -143,3 +175,35 @@ jobs:
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           test -n "$CLOUDFLARE_API_TOKEN"
           quality deploy run "--target=$TARGET" --force --skip-build --require-revision-check
+      # Only the protected publisher creates this same-run artifact after upload.
+      - name: Upload publication receipt
+        if: always() && inputs.retry-verification && github.run_attempt == '1' && steps.timed.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publication-${{ inputs.target }}
+          path: ${{ runner.temp }}/publication/*.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Download publication receipt
+        if: inputs.retry-verification && github.run_attempt != '1'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: publication-${{ inputs.target }}
+          path: ${{ runner.temp }}/publication
+      - name: Verify the published revision without another upload
+        id: recheck
+        if: inputs.retry-verification && github.run_attempt != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALITY_ARTIFACT_DIGEST: ${{ needs.build.outputs.digest }}
+          QUALITY_DEPLOY_RECEIPT_DIR: ${{ runner.temp }}/publication
+          QUALITY_DEPLOY_TIMINGS: ${{ runner.temp }}/quality-timings.jsonl
+        run: quality deploy run "--target=$TARGET" --force --skip-build --require-revision-check --verify-only
+      - name: Upload deploy timings
+        if: always() && (steps.timed.outcome != 'skipped' || steps.recheck.outcome != 'skipped')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-${{ inputs.target }}-deploy-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-timings.jsonl
+          if-no-files-found: warn
+          retention-days: 14

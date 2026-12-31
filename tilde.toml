@@ -1,6 +1,7 @@
 languages = ["en"]
 min-word-length = 4
 words = [
+    "IHDR",
     "mobileprovision",
     "netrc",
     "pypirc",

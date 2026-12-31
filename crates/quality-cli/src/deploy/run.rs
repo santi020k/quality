@@ -12,6 +12,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::github::{GitHub, PRODUCTION};
 use super::plan::{DeployPlan, Planner, names};
+use super::receipt::Identity;
 use super::settings::{DeploySettings, DeployStep};
 use crate::cli::CiOutputFormat;
 use crate::process::AnalyzerProcess;
@@ -126,6 +127,17 @@ pub struct Deployment<'a> {
     pub github: Option<GitHub<'a>>,
     pub jobs: usize,
     pub log: Log,
+    /// Where a publication receipt goes after a target's steps succeed. See
+    /// `super::receipt` for the wiring.
+    pub receipts: Option<Receipts>,
+    /// Never runs a step or writes the revision file; only checks and records targets
+    /// whose receipts the caller has already accepted.
+    pub verify_only: bool,
+}
+
+pub struct Receipts {
+    pub directory: PathBuf,
+    pub identity: Identity,
 }
 
 #[derive(Default)]
@@ -197,6 +209,9 @@ impl Deployment<'_> {
 
     fn deploy(&self, id: &str) -> Outcome {
         let started = Instant::now();
+        if self.verify_only {
+            return self.verify_published(id, started);
+        }
         let target = &self.settings.targets[id];
         let steps = if target.steps.is_empty() {
             target
@@ -228,6 +243,19 @@ impl Deployment<'_> {
                 return Outcome::Failed(format!("{}: {error:#}", step.label()));
             }
         }
+        // Written before the check, because a failed check is what a retry finishes.
+        if let Some(receipts) = &self.receipts {
+            match super::receipt::write(&receipts.directory, &receipts.identity, id) {
+                Ok(path) => log.line(format_args!(
+                    "[{id}] Wrote the publication receipt {}",
+                    path.display()
+                )),
+                // Publication already happened, so this only means a retry must publish.
+                Err(error) => log.line(format_args!(
+                    "[{id}] Warning: no publication receipt, so a retry cannot verify without publishing: {error:#}"
+                )),
+            }
+        }
         if let Some(check) = &target.check {
             // The URLs are public production addresses, so they say nothing about another
             // environment.
@@ -253,6 +281,54 @@ impl Deployment<'_> {
             return Outcome::Failed(format!(
                 "deployed, but not recorded, so the next run deploys it again: {error:#}"
             ));
+        }
+        Outcome::Deployed(started.elapsed())
+    }
+
+    /// The verify-only half of a deployment: the live check and the record, with no
+    /// publication side effects.
+    fn verify_published(&self, id: &str, started: Instant) -> Outcome {
+        let log = self.log;
+        log.line(format_args!(
+            "[{id}] Verify-only: an earlier attempt of this run published {}; not publishing again.",
+            self.plan.head
+        ));
+        let Some(check) = self.settings.targets[id]
+            .check
+            .as_ref()
+            .filter(|check| check.revision_url.is_some())
+        else {
+            return Outcome::Failed(
+                "verify-only needs a production `check` with a `revision_url`".to_owned(),
+            );
+        };
+        if self.plan.environment != PRODUCTION {
+            return Outcome::Failed(format!("verify-only is only for {PRODUCTION}"));
+        }
+        let report = |message: &str| log.line(format_args!("[{id}] {message}"));
+        if let Err(error) = super::timing::measure("verify", id, || {
+            super::check::run(check, &self.plan.head, report)
+        }) {
+            log.line(format_args!("[{id}] {error:#}"));
+            return Outcome::Failed(format!("published, but its check failed: {error:#}"));
+        }
+        if let Some(github) = &self.github {
+            let recorded = super::timing::measure("record", id, || {
+                if github.recorded_at(id, &self.plan.head)? {
+                    log.line(format_args!(
+                        "[{id}] Already recorded at {}.",
+                        self.plan.head
+                    ));
+                    return Ok(());
+                }
+                github.record(id, &self.plan.head)
+            });
+            if let Err(error) = recorded {
+                log.line(format_args!("[{id}] {error:#}"));
+                return Outcome::Failed(format!(
+                    "published and checked, but not recorded; retry verify-only again: {error:#}"
+                ));
+            }
         }
         Outcome::Deployed(started.elapsed())
     }

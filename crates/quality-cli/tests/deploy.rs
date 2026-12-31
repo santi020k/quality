@@ -511,6 +511,8 @@ case "$2" in
     printf '}}}' ;;
   --method)
     case "$4" in
+      repos/owner/app/git/ref/heads/main)
+        printf '{"object":{"sha":"%s"}}' "$FAKE_MAIN" ;;
       repos/owner/app/deployments)
         [ ! -e "$FAKE/no-record" ] || { echo "gh: HTTP 403" >&2; exit 1; }
         echo "$(field environment) $(field task) PENDING $(field ref)" >> "$FAKE/deployments"
@@ -611,6 +613,76 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
             write(self.root(), path, path);
             commit(self.root(), path)
         }
+    }
+
+    #[test]
+    fn retry_verifies_the_original_publication_without_a_second_upload() {
+        let remote = Remote::new();
+        let root = remote.root();
+        write(root, "quality.yml", &CONFIG.replace(
+            "      after: [api]",
+            "      after: [api]\n      revision_file: apps/web/dist/release.json\n      check: {revision_url: https://example.com/release.json}",
+        ));
+        let sha = commit(root, "Publish the verified directory");
+        write(root, "apps/web/dist/index.html", "checked bytes");
+        let output = remote.tools.path().join("digest");
+        let create = remote
+            .prepare(&["artifact", "create", "apps/web/dist"])
+            .env("GITHUB_OUTPUT", &output)
+            .env("GITHUB_SHA", &sha)
+            .env("GITHUB_RUN_ID", "42")
+            .output()
+            .unwrap();
+        assert!(create.status.success(), "{create:?}");
+        let evidence = fs::read_to_string(output).unwrap();
+        let digest = evidence.trim().strip_prefix("digest=").unwrap();
+        let run = |args: &[&str]| {
+            let mut cmd = remote.prepare(&["run", "--force", "--format", "json"]);
+            cmd.args(args)
+                .env("GITHUB_SHA", &sha)
+                .env("GITHUB_RUN_ID", "42")
+                .env("QUALITY_ARTIFACT_DIGEST", digest)
+                .env("GITHUB_REPOSITORY", "owner/app")
+                .env("GITHUB_RUN_ATTEMPT", "1")
+                .env("FAKE_MAIN", &sha)
+                .env(
+                    "QUALITY_DEPLOY_RECEIPT_DIR",
+                    remote.tools.path().join("receipts"),
+                );
+            cmd
+        };
+        let web = ["--target", "web"];
+        write(remote.tools.path(), "live-status", "403");
+        write(remote.tools.path(), "live-body", "");
+        assert!(!run(&web).status().unwrap().success());
+        fs::remove_file(root.join("apps/web/dist/release.json")).unwrap();
+        let retry = || {
+            let mut cmd = run(&web);
+            cmd.arg("--verify-only").env("GITHUB_RUN_ATTEMPT", "2");
+            cmd
+        };
+        assert!(
+            !retry()
+                .env("FAKE_MAIN", "d".repeat(40))
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        write(remote.tools.path(), "live-status", "200");
+        write(
+            remote.tools.path(),
+            "live-body",
+            &format!(r#"{{"revision":"{sha}"}}"#),
+        );
+        for _ in 0..2 {
+            let output = retry().output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let calls = remote.calls();
+        assert_eq!(calls.iter().filter(|v| v.starts_with("step ")).count(), 1);
+        assert_eq!(calls.iter().filter(|v| v.starts_with("record ")).count(), 1);
+        assert_eq!(calls.iter().filter(|v| v.starts_with("check ")).count(), 3);
     }
 
     #[test]
@@ -1034,6 +1106,9 @@ fn phase_timings_preserve_plan_json_and_protected_deploys_fail_before_publish() 
     let log = dir.path().join(".git/timing.jsonl");
     let out = command(root, &["plan", "--base", "HEAD", "--format", "json"])
         .env("QUALITY_DEPLOY_TIMINGS", &log)
+        .env("GITHUB_RUN_ID", "987")
+        .env("GITHUB_RUN_ATTEMPT", "2")
+        .env("QUALITY_ARTIFACT_DIGEST", "a".repeat(64))
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -1043,6 +1118,10 @@ fn phase_timings_preserve_plan_json_and_protected_deploys_fail_before_publish() 
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
+    assert_eq!(rows[0]["schema_version"], 1);
+    assert_eq!(rows[0]["run_id"], 987);
+    assert_eq!(rows[0]["attempt"], 2);
+    assert_eq!(rows[0]["artifact_digest"], "a".repeat(64));
     assert_eq!(rows[0]["target_count"], 0);
     assert_eq!(rows[1]["skip_reason"], "unchanged");
     let output = command(

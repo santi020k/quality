@@ -251,3 +251,48 @@ test("manual PR checks bind the title and policy to one verified base response",
   assert.equal(run({ GITHUB_EVENT_NAME: "pull_request_target" }).status, 1);
   assert.equal(run({ GITHUB_EVENT_NAME: "pull_request", BASE: base, ANSWER: "" }).status, 0);
 });
+
+test("metadata checks gate the build artifact and deployment timings survive failures", () => {
+  const { build, deploy } = parse(workflow("deploy")).jobs;
+  const index = build.steps.findIndex((step) => step.env?.METADATA_SCRIPT);
+  assert.ok(index > build.steps.findIndex((step) => step.id === "timed"));
+  assert.ok(index < build.steps.findIndex((step) => step.id === "evidence"));
+  assert.equal(build.permissions.contents, "read");
+  assert.equal(build.permissions.deployments, undefined);
+  const check = build.steps[index];
+  for (const script of ["audit:seo", "--help", "audit; exit 0", "two scripts"]) {
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", `pnpm() { echo "$@"; }\n${check.run}`], {
+      env: { METADATA_SCRIPT: script },
+      encoding: "utf8",
+    });
+    assert.equal(result.status === 0, script === "audit:seo");
+    assert.equal(result.stdout, script === "audit:seo" ? "run audit:seo\n" : "");
+  }
+  for (const job of [build, deploy]) {
+    const timed = job.steps.find((step) => step.id === "timed");
+    const save = job.steps.find((step) => step.with?.path === timed.env.QUALITY_DEPLOY_TIMINGS && step.with?.path);
+    assert.match(save.if, /always\(\)/u);
+    assert.match(save.with.name, /github.run_attempt/u);
+    assert.match(save.with.path, /runner.temp/u);
+  }
+});
+
+test("verification retries require the receipt and run without provider secrets", () => {
+  const pilot = readFileSync(new URL("../.github/workflows/deploy-site.yml", import.meta.url), "utf8");
+  for (const file of [workflow("deploy"), pilot]) {
+    const { steps } = parse(file).jobs.deploy;
+    const publish = steps.find((step) => step.env?.QUALITY_DEPLOY_RECEIPT_DIR && step.id !== "recheck");
+    const save = steps.find((step) => step.name === "Upload publication receipt");
+    const download = steps.find((step) => step.name === "Download publication receipt");
+    const verify = steps.find((step) => step.id === "recheck");
+    assert.match(publish.if, /github.run_attempt == '1'/u);
+    assert.match(save.if, /always\(\)/u);
+    assert.equal(save.with.name, download.with.name);
+    assert.equal(download.if, verify.if);
+    assert.match(verify.if, /github.run_attempt != '1'/u);
+    assert.ok(steps.indexOf(download) < steps.indexOf(verify));
+    assert.equal(verify.env.QUALITY_ARTIFACT_DIGEST, publish.env.QUALITY_ARTIFACT_DIGEST);
+    assert.doesNotMatch(JSON.stringify(verify), /CLOUDFLARE|secrets\./u);
+    assert.match(verify.run, /--verify-only/u);
+  }
+});

@@ -8,6 +8,8 @@
 
 ### Patch Changes
 
+- Inspect the built pages with the same metadata rules used in production. A failed live check can reuse the original upload.
+
 - Pause and resume the homepage replay with the mouse or keyboard.
 
 - The homepage agent replay shows the session's Edit, Check, Fix and Verify stages as it plays, and compares the first run's three findings with none on the last run.

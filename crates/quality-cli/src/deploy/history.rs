@@ -33,6 +33,154 @@ struct Sample {
     cache: String,
 }
 
+/// Hosted workflow history to read with gh.
+pub(super) struct Source<'a> {
+    pub(super) repositories: &'a [String],
+    pub(super) workflows: &'a [String],
+    /// Completed runs to read per workflow.
+    pub(super) limit: Option<u8>,
+    /// Latest distinct runs to keep across every repository and workflow.
+    pub(super) latest: Option<u8>,
+}
+
+/// How one attempt of a hosted run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Passed,
+    /// Succeeded without publishing, such as when nothing changed.
+    NoOp,
+    PublishFailed,
+    VerificationFailed,
+    MetadataFailed,
+    Failed,
+    Cancelled,
+}
+
+impl Outcome {
+    const ALL: [Self; 7] = [
+        Self::Passed,
+        Self::NoOp,
+        Self::PublishFailed,
+        Self::VerificationFailed,
+        Self::MetadataFailed,
+        Self::Failed,
+        Self::Cancelled,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::NoOp => "no-op",
+            Self::PublishFailed => "publish-failed",
+            Self::VerificationFailed => "verification-failed",
+            Self::MetadataFailed => "metadata-failed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn succeeded(self) -> bool {
+        self == Self::Passed
+    }
+}
+
+/// One attempt of a hosted run, timed by the jobs it ran itself.
+#[derive(Debug)]
+struct Attempt {
+    repository: String,
+    workflow: String,
+    target: String,
+    run: u64,
+    attempt: u32,
+    revision: String,
+    outcome: Outcome,
+    failed_phase: Option<&'static str>,
+    /// Unix seconds.
+    start: Option<u64>,
+    end: Option<u64>,
+}
+
+impl Attempt {
+    fn duration_ms(&self) -> Option<u64> {
+        self.start
+            .zip(self.end)
+            .map(|(a, b)| b.saturating_sub(a) * 1000)
+    }
+}
+
+/// First-attempt and eventual success, outcomes and timing per workflow.
+fn runs(attempts: &[Attempt]) -> Value {
+    type Runs<'a> = BTreeMap<u64, Vec<&'a Attempt>>;
+    let mut groups: BTreeMap<(&str, &str, &str), Runs<'_>> = BTreeMap::new();
+    for attempt in attempts {
+        groups
+            .entry((
+                attempt.repository.as_str(),
+                attempt.workflow.as_str(),
+                attempt.target.as_str(),
+            ))
+            .or_default()
+            .entry(attempt.run)
+            .or_default()
+            .push(attempt);
+    }
+    let groups: Vec<_> = groups
+        .into_iter()
+        .map(|((repository, workflow, target), runs)| {
+            let mut outcomes: BTreeMap<_, usize> =
+                Outcome::ALL.iter().map(|o| (o.label(), 0)).collect();
+            let (mut first, mut eventual, mut retried, mut quiet, mut total) = (0, 0, 0, 0, 0);
+            let mut durations = Vec::new();
+            let mut to_pass = Vec::new();
+            let count = runs.len();
+            for mut list in runs.into_values() {
+                list.sort_by_key(|a| a.attempt);
+                total += list.len();
+                for attempt in &list {
+                    *outcomes.entry(attempt.outcome.label()).or_default() += 1;
+                    durations.extend(attempt.duration_ms());
+                }
+                let (Some(head), Some(last)) = (list.first(), list.last()) else {
+                    continue;
+                };
+                first += usize::from(head.attempt == 1 && head.outcome.succeeded());
+                retried += usize::from(list.len() > 1);
+                quiet += usize::from(last.outcome == Outcome::NoOp);
+                if last.outcome.succeeded() {
+                    eventual += 1;
+                    to_pass.extend(
+                        head.start
+                            .zip(last.end)
+                            .map(|(a, b)| b.saturating_sub(a) * 1000),
+                    );
+                }
+            }
+            json!({
+                "repository": repository, "workflow": workflow, "target": target,
+                "runs": count, "attempts": total, "first_attempt_passed": first,
+                "eventually_passed": eventual, "retried_runs": retried, "no_op_runs": quiet,
+                "outcomes": outcomes, "median_attempt_ms": median(&durations),
+                "median_time_to_pass_ms": median(&to_pass)
+            })
+        })
+        .collect();
+    json!(groups)
+}
+
+fn attempt_list(attempts: &[Attempt]) -> Value {
+    attempts
+        .iter()
+        .map(|a| {
+            json!({
+                "repository": a.repository, "workflow": a.workflow, "target": a.target,
+                "run_id": a.run, "attempt": a.attempt, "revision": a.revision,
+                "outcome": a.outcome.label(), "failed_phase": a.failed_phase,
+                "duration_ms": a.duration_ms()
+            })
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct Series {
     values: Vec<u64>,
@@ -142,13 +290,11 @@ fn median(values: &[u64]) -> Option<f64> {
 pub(super) fn run(
     root: &Path,
     files: &[PathBuf],
-    repository: Option<&str>,
-    workflows: &[String],
-    limit: u8,
+    source: &Source<'_>,
     format: CiOutputFormat,
 ) -> Result<bool> {
     ensure!(
-        !files.is_empty() || !workflows.is_empty(),
+        !files.is_empty() || !source.workflows.is_empty(),
         "supply JSONL timing files or --repository and --workflow"
     );
     let mut samples = Vec::new();
@@ -165,10 +311,17 @@ pub(super) fn run(
             samples.push(event);
         }
     }
-    if let Some(repository) = repository {
-        hosted::collect(root, repository, workflows, limit, &mut samples)?;
+    let hosted = !source.repositories.is_empty();
+    let mut attempts = Vec::new();
+    if hosted {
+        hosted::collect(root, source, &mut samples, &mut attempts)?;
     }
-    let report = summary(samples)?;
+    let mut report = summary(samples)?;
+    // Timing files carry no run outcomes, so their report keeps its original shape.
+    if hosted {
+        report["runs"] = runs(&attempts);
+        report["attempts"] = attempt_list(&attempts);
+    }
     match format {
         CiOutputFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
         CiOutputFormat::Pretty => {
@@ -193,6 +346,33 @@ pub(super) fn run(
                     "Repeated phase {} on {} {} in {}",
                     item["phase"], item["repository"], item["revision"], item["workflows"]
                 );
+            }
+            for item in report["runs"].as_array().into_iter().flatten() {
+                println!(
+                    "Runs {} {} ({}): {} runs, {} attempts, first pass {}, eventual pass {}, no-op {}, retried {}, median attempt {} ms, median time to pass {} ms",
+                    item["repository"],
+                    item["target"],
+                    item["workflow"],
+                    item["runs"],
+                    item["attempts"],
+                    item["first_attempt_passed"],
+                    item["eventually_passed"],
+                    item["no_op_runs"],
+                    item["retried_runs"],
+                    item["median_attempt_ms"],
+                    item["median_time_to_pass_ms"]
+                );
+                let failures: Vec<_> = Outcome::ALL
+                    .iter()
+                    .filter(|o| !o.succeeded())
+                    .filter_map(|o| {
+                        let n = item["outcomes"][o.label()].as_u64().unwrap_or(0);
+                        (n > 0).then(|| format!("{} {n}", o.label()))
+                    })
+                    .collect();
+                if !failures.is_empty() {
+                    println!("  Failed attempts: {}", failures.join(", "));
+                }
             }
         }
     }
@@ -240,6 +420,56 @@ mod tests {
         assert_eq!(result["schema_version"], 1);
         assert_eq!(result["ok"], true);
     }
+    #[test]
+    fn counts_first_and_eventual_passes_with_their_timing() {
+        let attempt = |run: u64, attempt: u32, outcome: Outcome, start: u64, end: u64| Attempt {
+            repository: "a/b".into(),
+            workflow: "deploy.yml".into(),
+            target: "web".into(),
+            run,
+            attempt,
+            revision: "a".repeat(40),
+            outcome,
+            failed_phase: None,
+            start: Some(start),
+            end: Some(end),
+        };
+        let attempts = [
+            attempt(1, 1, Outcome::Passed, 0, 10),
+            attempt(2, 1, Outcome::PublishFailed, 100, 104),
+            attempt(2, 2, Outcome::Passed, 200, 230),
+            attempt(3, 1, Outcome::NoOp, 300, 302),
+            attempt(4, 2, Outcome::Cancelled, 410, 411),
+            attempt(4, 1, Outcome::VerificationFailed, 400, 406),
+            Attempt {
+                repository: "c/d".into(),
+                ..attempt(1, 1, Outcome::MetadataFailed, 0, 1)
+            },
+        ];
+        let report = runs(&attempts);
+        let web = &report[0];
+        assert_eq!(web["repository"], "a/b");
+        assert_eq!(web["runs"], 4);
+        assert_eq!(web["attempts"], 6);
+        assert_eq!(web["first_attempt_passed"], 1);
+        assert_eq!(web["eventually_passed"], 2);
+        assert_eq!(web["retried_runs"], 2);
+        assert_eq!(web["no_op_runs"], 1);
+        assert_eq!(web["outcomes"]["publish-failed"], 1);
+        assert_eq!(web["outcomes"]["verification-failed"], 1);
+        assert_eq!(web["outcomes"]["cancelled"], 1);
+        assert_eq!(web["outcomes"]["metadata-failed"], 0);
+        // Attempts: 10, 4, 30, 2, 1, 6 seconds. Passing runs took 10 and 130 seconds.
+        assert_eq!(web["median_attempt_ms"], 5000.0);
+        assert_eq!(web["median_time_to_pass_ms"], 70000.0);
+        assert_eq!(report[1]["repository"], "c/d");
+        assert_eq!(report[1]["eventually_passed"], 0);
+        assert_eq!(report[1]["median_time_to_pass_ms"], Value::Null);
+        let listed = attempt_list(&attempts[..1]);
+        assert_eq!(listed[0]["outcome"], "passed");
+        assert_eq!(listed[0]["duration_ms"], 10000);
+    }
+
     #[test]
     fn compares_only_same_revision_work_in_distinct_workflows() {
         let deploy = || Sample {
