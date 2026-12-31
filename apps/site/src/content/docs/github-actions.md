@@ -256,7 +256,7 @@ Keep repository-specific commands, conditions, matrices, credentials and deploym
 gates in the consuming workflow:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+- uses: santi020k/quality/actions/setup-pnpm@f7607c02b5cb73387f4c689429cb3a1be291c6a5 # Quality 6.0.0
   with:
     node-version-file: .node-version
 
@@ -290,7 +290,7 @@ reviewed commit, configure the registry without a token, and expose the token on
 to the publishing step:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+- uses: santi020k/quality/actions/setup-pnpm@f7607c02b5cb73387f4c689429cb3a1be291c6a5 # Quality 6.0.0
   with:
     node-version: 26
     registry-url: https://registry.npmjs.org
