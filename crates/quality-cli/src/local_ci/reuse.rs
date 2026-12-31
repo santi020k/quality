@@ -1005,7 +1005,7 @@ mod tests {
             &|tools| {
                 fs::write(
                     tools.join("cargo/config.toml"),
-                    "[build]\nrustflags = [\"-Dwarnings\"]\n",
+                    "[build]\nrustflags = [\"-D\", \"warnings\"]\n",
                 )
                 .unwrap();
             },
