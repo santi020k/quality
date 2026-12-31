@@ -1,6 +1,6 @@
 //! Recognize direct commands and ordinary package scripts without evaluating a shell.
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde_json::Value;
@@ -54,7 +54,8 @@ enum Command<'a> {
     Validate,
     Publish,
     Build(&'a str),
-    Script(&'a str),
+    /// A package script, and whether the manager also runs its `pre` and `post` scripts.
+    Script(&'a str, bool),
     Other,
 }
 
@@ -96,10 +97,29 @@ fn classify<'a>(mut words: &[&'a str]) -> Command<'a> {
                 ..,
             ] => words = args,
             _ => {
-                let args = match args {
-                    ["run" | "run-script", tail @ ..] => tail,
-                    _ => args,
+                let (explicit, mut args) = match args {
+                    ["run" | "run-script", tail @ ..] => (true, tail),
+                    _ => (false, args),
                 };
+                // npm still runs the named script with --ignore-scripts. Options
+                // after the separator belong to the script, not to npm.
+                if explicit && words[0] == "npm" {
+                    while let [
+                        "--ignore-scripts"
+                        | "--ignore-scripts=true"
+                        | "--ignore-scripts=false"
+                        | "--silent",
+                        tail @ ..,
+                    ] = args
+                    {
+                        args = tail;
+                    }
+                }
+                let lifecycle = words[0] == "npm"
+                    && !words
+                        .iter()
+                        .take_while(|word| **word != "--")
+                        .any(|word| matches!(*word, "--ignore-scripts" | "--ignore-scripts=true"));
                 return match args.first().copied() {
                     Some(
                         "lint" | "check" | "typecheck" | "type-check" | "test" | "validate"
@@ -107,7 +127,10 @@ fn classify<'a>(mut words: &[&'a str]) -> Command<'a> {
                     ) => Command::Validate,
                     Some("deploy" | "publish") if words.contains(&"--dry-run") => Command::Other,
                     Some("publish") => Command::Publish,
-                    Some(name) => Command::Script(name),
+                    Some(name) => Command::Script(
+                        name,
+                        lifecycle && (explicit || matches!(name, "start" | "stop" | "restart")),
+                    ),
                     None => Command::Other,
                 };
             }
@@ -185,7 +208,7 @@ fn any_command(script: &str, predicate: impl Fn(Command<'_>) -> bool) -> bool {
 
 pub(super) fn publishes(script: &str) -> bool {
     any_command(script, |cmd| {
-        matches!(cmd, Command::Publish | Command::Script("deploy"))
+        matches!(cmd, Command::Publish | Command::Script("deploy", _))
     })
 }
 
@@ -201,17 +224,30 @@ pub(super) fn validates(root: &Path, program: &str, args: &[String]) -> Result<b
     Ok(problems.validation)
 }
 
-/// The package lifecycle can publish a project without a Quality deploy target.
-pub(super) fn root_deploy_validates(root: &Path) -> Result<bool> {
-    let mut problems = Problems::default();
-    problems.follow(root, None, vec!["deploy".to_owned()])?;
+/// Package scripts already inspected, by package directory.
+pub(super) type Inspected = BTreeSet<(PathBuf, String)>;
+
+/// The package lifecycle can publish a project with or without a Quality deploy
+/// target. Scripts in `inspected` were already reported with a target.
+pub(super) fn root_deploy_validates(root: &Path, inspected: Inspected) -> Result<bool> {
+    let mut problems = Problems {
+        visited: inspected,
+        ..Problems::default()
+    };
+    problems.follow(root, None, lifecycle("deploy"))?;
     Ok(problems.validation)
+}
+
+/// A script together with the `pre` and `post` scripts that run around it.
+fn lifecycle(name: &str) -> Vec<String> {
+    vec![format!("post{name}"), format!("pre{name}"), name.to_owned()]
 }
 
 #[derive(Default)]
 struct Problems {
     validation: bool,
     duplicate: bool,
+    visited: Inspected,
 }
 
 impl Problems {
@@ -236,9 +272,13 @@ impl Problems {
         match cmd {
             Command::Validate => self.validation = true,
             Command::Build(task) => self.duplicate |= build == Some(task),
-            Command::Script(name) => {
+            Command::Script(name, hooks) => {
                 self.duplicate |= build == Some(name);
-                pending.push(name.to_owned());
+                if hooks {
+                    pending.extend(lifecycle(name));
+                } else {
+                    pending.push(name.to_owned());
+                }
             }
             _ => {}
         }
@@ -266,13 +306,10 @@ impl Problems {
             return Ok(());
         }
         let manifest: Value = serde_json::from_slice(&std::fs::read(manifest)?)?;
-        let mut seen = BTreeSet::new();
+        // The visited set makes recursive and mutually recursive scripts terminate.
         while let Some(name) = pending.pop() {
-            if !seen.insert(name.clone()) {
+            if !self.visited.insert((directory.to_owned(), name.clone())) {
                 continue;
-            }
-            if name == "deploy" {
-                pending.extend(["predeploy".to_owned(), "postdeploy".to_owned()]);
             }
             if let Some(script) = manifest["scripts"][&name].as_str() {
                 self.script(script, build, &mut pending);
@@ -282,7 +319,11 @@ impl Problems {
     }
 }
 
-pub(super) fn violations(root: &Path, settings: &DeploySettings) -> Result<Vec<String>> {
+/// Report each target, with the package scripts that the targets inspected.
+pub(super) fn violations(
+    root: &Path,
+    settings: &DeploySettings,
+) -> Result<(Vec<String>, Inspected)> {
     let planner = settings
         .targets
         .values()
@@ -290,6 +331,7 @@ pub(super) fn violations(root: &Path, settings: &DeploySettings) -> Result<Vec<S
         .then(|| Planner::new(root, settings))
         .transpose()?;
     let mut findings = Vec::new();
+    let mut inspected = Inspected::new();
     for (id, target) in &settings.targets {
         let task = planner.as_ref().and_then(|p| p.build_task(target));
         let build = task.as_deref();
@@ -298,7 +340,7 @@ pub(super) fn violations(root: &Path, settings: &DeploySettings) -> Result<Vec<S
             && let (Some(planner), Some(name)) = (&planner, &target.package)
         {
             let directory = root.join(&planner.workspace.members[name].directory);
-            problems.follow(&directory, build, vec!["deploy".to_owned()])?;
+            problems.follow(&directory, build, lifecycle("deploy"))?;
         }
         for step in &target.steps {
             let mut pending = Vec::new();
@@ -312,11 +354,14 @@ pub(super) fn violations(root: &Path, settings: &DeploySettings) -> Result<Vec<S
         if problems.validation {
             findings.push(format!("deploy target `{id}` runs source validation. Move it to required CI before deployment."));
         }
+        // A script that validates marks every target that reaches it, so the
+        // root audit only needs the scripts that no target inspected.
+        inspected.append(&mut problems.visited);
         if problems.duplicate {
             findings.push(format!("deploy target `{id}` repeats the Turbo build. Remove the second build or set `build: false` if the deploy script owns it."));
         }
     }
-    Ok(findings)
+    Ok((findings, inspected))
 }
 
 #[cfg(test)]
@@ -397,5 +442,35 @@ mod tests {
         assert!(classify(&[r"C:\bin\quality.exe", "--root=app", "check"]) == Command::Validate);
         assert!(classify(&[r".\quality", "release", "publish"]) == Command::Publish);
         assert!(classify(&[r".\quality", "release", "publish", "--dry-run"]) == Command::Other);
+    }
+
+    #[test]
+    fn v6_only_npm_runs_lifecycle_scripts_around_a_named_script() {
+        let script = |words: &[&str]| match classify(words) {
+            Command::Script(name, hooks) => (name.to_owned(), hooks),
+            _ => panic!("{words:?}"),
+        };
+        assert_eq!(script(&["npm", "run", "ship"]), ("ship".to_owned(), true));
+        assert_eq!(
+            script(&["npm", "run-script", "ship"]),
+            ("ship".to_owned(), true)
+        );
+        assert_eq!(
+            script(&["npm", "run", "ship", "--", "--ignore-scripts"]),
+            ("ship".to_owned(), true)
+        );
+        assert_eq!(script(&["npm", "start"]), ("start".to_owned(), true));
+        for words in [
+            &["pnpm", "run", "ship"][..],
+            &["yarn", "run", "ship"],
+            &["bun", "run", "ship"],
+            &["npx", "ship"],
+            &["npm", "run", "ship", "--ignore-scripts"],
+            &["npm", "--ignore-scripts", "run", "ship"],
+            &["npm", "run", "--ignore-scripts", "ship"],
+            &["npm", "run", "ship", "--ignore-scripts=true"],
+        ] {
+            assert_eq!(script(words), ("ship".to_owned(), false), "{words:?}");
+        }
     }
 }

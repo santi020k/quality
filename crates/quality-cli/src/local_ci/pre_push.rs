@@ -72,30 +72,25 @@ impl HookInput {
     }
 
     /// Never defer checks for an unrelated checkout, tag or multi-ref push.
-    pub(super) fn pushes_checkout(&self, root: &Path) -> bool {
-        let Some(record) = self.range_record.as_deref() else {
-            return false;
-        };
+    pub(super) fn push_destination(&self, root: &Path) -> Option<&str> {
+        let record = self.range_record.as_deref()?;
         if record.is_empty() {
-            // An explicit dry run of the hook has no Git input.
-            return !crate::hooks::launched_by_git("pre-push");
+            // Manual previews can only assume coverage from all-branch workflows.
+            return (!crate::hooks::launched_by_git("pre-push")).then_some("");
         }
-        let Some(line) = std::str::from_utf8(record)
-            .ok()
-            .and_then(|s| s.strip_suffix('\n'))
-        else {
-            return false;
-        };
+        let line = std::str::from_utf8(record).ok()?.strip_suffix('\n')?;
         let fields = line.split(' ').collect::<Vec<_>>();
         let [local, head, remote, base] = fields.as_slice() else {
-            return false;
+            return None;
         };
-        (*local == "HEAD" || local.starts_with("refs/heads/"))
-            && remote.starts_with("refs/heads/")
+        let branch = remote.strip_prefix("refs/heads/")?;
+        (!branch.is_empty()
+            && (*local == "HEAD" || local.starts_with("refs/heads/"))
             && !line.contains(['\r', '\n'])
             && base.len() == head.len()
             && base.bytes().all(|b| b.is_ascii_hexdigit())
-            && clean_head(root).as_deref() == Some(*head)
+            && clean_head(root).as_deref() == Some(*head))
+        .then_some(branch)
     }
 
     /// Oversized input is still replayed, but is never loaded for reuse.
