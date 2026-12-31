@@ -41,10 +41,11 @@ pub(super) fn audit(root: &Path, text: &str) -> Vec<Finding> {
 }
 
 fn automatic(root: &Path, text: &str, mut config: Config) -> Option<Finding> {
+    // `profile:` with a null value loads as an omitted profile, so it is not a local choice.
     let local = yaml_serde::from_str::<Value>(text)
         .ok()?
         .get("profile")
-        .is_some();
+        .is_some_and(|profile| !profile.is_null());
     if local || config.profile == Some(PresetProfile::Minimal) {
         return None;
     }
@@ -165,6 +166,20 @@ mod tests {
             ])
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_null_profile_previews_like_an_omitted_one() {
+        for policy in ["version: 1\nprofile:\n", "version: 1\nprofile: null\n"] {
+            let findings = audited(&[("quality.yml", policy), PACKAGE]);
+            assert_eq!(findings.len(), 1, "{policy:?}: {findings:?}");
+            assert_eq!(findings[0].status, Status::Review);
+            assert!(
+                findings[0].message.contains("`auto-test`"),
+                "{}",
+                findings[0].message
+            );
+        }
     }
 
     #[test]
