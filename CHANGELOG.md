@@ -39,6 +39,8 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 ### Patch Changes
 
+- Quality now recommends Lumen UI 7.2.0 in the stack check.
+
 - Exact tool version checks now distinguish local prereleases such as 1.93.0-nightly from stable releases.
 
 - Generated pnpm workflows now use Node.js 26 and pnpm 12.31.0 by default. To choose your own versions, set `.node-version` and `packageManager`. The recommended and strict JavaScript presets now install Knip 6.59.0.
