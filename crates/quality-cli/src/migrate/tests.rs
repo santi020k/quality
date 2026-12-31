@@ -1026,3 +1026,45 @@ fn empty_custom_needs_removal_even_without_adapters() {
     assert!(apply(root).unwrap().written.is_empty());
     assert_eq!(fs::read_to_string(path).unwrap(), text);
 }
+
+#[test]
+fn previews_recommended_checks_without_quality_yml_and_never_runs_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(
+        root,
+        "package.json",
+        r#"{"packageManager":"pnpm@10.0.0","scripts":{"test":"touch migrate-ran"}}"#,
+    );
+
+    // `quality check` resolves the missing policy as `recommended` and adds the script.
+    let project = Project::discover(root).unwrap();
+    let (config, added) = crate::workflow::resolve_with_ids(&project, false).unwrap();
+    assert_eq!(config.profile, Some(crate::cli::PresetProfile::Recommended));
+    assert!(added.iter().any(|id| id == "auto-test"), "{added:?}");
+
+    let findings = audit(root);
+    let defaults = area(&findings, "defaults");
+    assert_eq!(defaults.len(), 1, "{findings:?}");
+    assert_eq!(defaults[0].status, Status::Review);
+    assert!(
+        defaults[0].message.starts_with("No quality.yml")
+            && defaults[0].message.contains("`auto-test`: `pnpm")
+            && defaults[0].message.contains("not run by this audit"),
+        "{}",
+        defaults[0].message
+    );
+    let fix = defaults[0].fix.as_deref().unwrap();
+    assert!(
+        fix.contains("`profile: minimal` and `profile_reason: \"…\"`")
+            && fix.contains("enabled: false, reason:"),
+        "{fix}"
+    );
+
+    // A review never blocks, and neither the preview nor `--write` runs the script or
+    // creates quality.yml.
+    assert!(run(root, AdoptionFormat::Json, false).unwrap());
+    assert!(run(root, AdoptionFormat::Json, true).unwrap());
+    assert!(!root.join("migrate-ran").exists());
+    assert!(!root.join("quality.yml").exists());
+}

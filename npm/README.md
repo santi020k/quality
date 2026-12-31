@@ -31,7 +31,9 @@ Run it from a script in `package.json`:
 
 To start, run `pnpm exec quality init`, which writes `quality.yml` from the files it finds, then
 `pnpm exec quality doctor`. To try Quality without adding it, run `npx @santi020k/quality doctor`.
-Pin the same version in `.quality-version`, so hooks and CI refuse a different one.
+Pin the same release in `.quality-version` for CI. Git hooks prefer the exact pin. If it is
+unavailable, the launcher can use a newer stable release. See
+[Upgrading Git hooks](https://github.com/santi020k/quality/blob/main/docs/hook-upgrade.md#how-the-new-launcher-picks-a-binary).
 
 ## License
 

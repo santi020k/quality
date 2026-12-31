@@ -457,10 +457,13 @@ fn configuration(root: &Path) -> Vec<Finding> {
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            return vec![Finding::ready(
+            // `quality check` still runs the defaults as `recommended`, so preview them too.
+            let mut findings = vec![Finding::ready(
                 "config",
                 format!("No quality.yml. The defaults are valid for Quality {TARGET_MAJOR}."),
             )];
+            findings.extend(defaults::audit_missing(root));
+            return findings;
         }
         Err(error) => {
             return vec![Finding::action(

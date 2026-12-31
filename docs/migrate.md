@@ -43,6 +43,35 @@ Resolve those findings and run the command again.
 | `cargo install quality-cli`                                 | `cargo install quality --locked` | The alias is deprecated and still installs Quality. Update install scripts. |
 | `baseFromRunName` in incremental CI                         | `baseFromPlanStep`               | Preferred in 6. `baseFromRunName` keeps working and is deprecated.          |
 
+### Preview recommended checks and document opt-outs
+
+Quality 6 uses the recommended profile when a repository has no `quality.yml`
+or omits `profile` without inheriting one. Review the commands in the
+`defaults` finding before upgrading. For example, a `test` script in
+`package.json` can add `auto-test`. The audit previews these commands without
+running them.
+
+To disable an individual check, create `quality.yml` if needed and explain
+why the check is off. Replace shorthand such as `off` with a mapping.
+
+```yaml
+version: 1
+tools:
+  eslint: { enabled: false, reason: "Pawl lints this repository." }
+```
+
+Quality 6 requires a nonempty `reason` for each task or built-in tool with
+`enabled: false`, `check: false` or `required: false`. To opt out of every
+recommended check, set `profile: minimal` with a nonempty `profile_reason`.
+
+```yaml
+version: 1
+profile: minimal
+profile_reason: "CI runs the full checks for this repository."
+```
+
+`quality migrate --write` leaves these explanations to you.
+
 ### Audit before updating the pin
 
 The audit checks the pin, dependencies, workflow inputs, managed hooks,
