@@ -57,7 +57,70 @@ enum Command<'a> {
     Build(&'a str),
     /// A package script, and whether the manager also runs its `pre` and `post` scripts.
     Script(&'a str, bool),
+    /// `npm publish` of a folder, which runs the package's publish lifecycle scripts.
+    PublishPackage,
     Other,
+}
+
+/// The scripts `npm publish` runs for a folder: `prepublishOnly`, `publish` and
+/// `postpublish` itself, and `prepack`, `prepare` and `postpack` through npm pack.
+const NPM_PUBLISH_SCRIPTS: [&str; 6] = [
+    "prepublishOnly",
+    "prepack",
+    "prepare",
+    "postpack",
+    "publish",
+    "postpublish",
+];
+
+/// The folder that `npm publish <args>` packs. A tarball, a registry or git
+/// spec, or a word this module cannot place runs no package scripts.
+fn npm_publish_folder(args: &[&str]) -> Option<Selector> {
+    let mut rest = args;
+    let mut operands = false;
+    while let [word, tail @ ..] = rest {
+        rest = tail;
+        if *word == "--" && !operands {
+            operands = true;
+        } else if operands || !word.starts_with('-') {
+            // npm-package-arg treats words that start with `.`, `/` or `\` as files.
+            let file = word.strip_prefix("file:");
+            let path = file.unwrap_or(word);
+            let lower = path.to_ascii_lowercase();
+            return if [".tgz", ".tar.gz", ".tar"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+                || (file.is_none() && !path.starts_with(['.', '/', '\\']))
+            {
+                None
+            } else if path == "." || path == "./" {
+                Some(Selector::Here)
+            } else {
+                Some(Selector::Directory(path.to_owned()))
+            };
+        } else if !word.contains('=')
+            && matches!(
+                *word,
+                "--tag"
+                    | "--access"
+                    | "--otp"
+                    | "--registry"
+                    | "--scope"
+                    | "--auth-type"
+                    | "--provenance-file"
+                    | "--userconfig"
+                    | "--cache"
+                    | "--loglevel"
+                    | "--workspace"
+                    | "-w"
+                    | "--prefix"
+                    | "-C"
+            )
+        {
+            rest = rest.get(1..).unwrap_or_default();
+        }
+    }
+    Some(Selector::Here)
 }
 
 /// The package whose scripts a package manager command runs.
@@ -274,6 +337,22 @@ fn invocation<'a>(mut words: &[&'a str]) -> (Command<'a>, Selector) {
                     // `npm ci` installs dependencies, while `npm run ci` runs a script.
                     Some(name) if !explicit && builtin(manager, name) => {
                         match (name, args.get(1).copied()) {
+                            ("publish", _)
+                                if manager == "npm" && lifecycle && publish == Command::Publish =>
+                            {
+                                match npm_publish_folder(&args[1..]) {
+                                    Some(folder) => {
+                                        // npm ignores workspace selection for an explicit path.
+                                        if folder != Selector::Here {
+                                            selector = folder;
+                                        } else if matches!(selector, Selector::Directory(_)) {
+                                            selector = Selector::Unknown;
+                                        }
+                                        Command::PublishPackage
+                                    }
+                                    None => Command::Publish,
+                                }
+                            }
                             ("publish", _) | ("npm", Some("publish")) => publish,
                             (
                                 "t" | "tst" | "it" | "cit" | "install-test" | "install-ci-test",
@@ -496,6 +575,14 @@ impl Problems {
                     vec![name.to_owned()]
                 };
                 pending.extend(names.into_iter().map(|name| (selector.clone(), name)));
+            }
+            Command::PublishPackage => {
+                self.publication = true;
+                pending.extend(
+                    NPM_PUBLISH_SCRIPTS
+                        .iter()
+                        .map(|name| (selector.clone(), (*name).to_owned())),
+                );
             }
             Command::Other => {}
         }
@@ -786,5 +873,69 @@ mod tests {
         ] {
             assert_eq!(script(words), ("ship".to_owned(), false), "{words:?}");
         }
+    }
+
+    #[test]
+    fn v6_follows_the_npm_publish_lifecycle_of_the_published_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "package.json",
+            r#"{"scripts":{"prepublishOnly":"npm test","ship":"npm publish ./lib"}}"#,
+        );
+        write(
+            "lib/package.json",
+            r#"{"scripts":{"prepack":"pnpm run lint"}}"#,
+        );
+        write("plain/package.json", r#"{"scripts":{"build":"tsc"}}"#);
+        let effects = |script: &str| {
+            WorkflowScripts::new(root)
+                .effects(Some(root), script)
+                .unwrap()
+        };
+        for script in [
+            "npm publish",
+            "npm publish .",
+            "npm publish --tag next --access public",
+            "npm publish --provenance -- .",
+            "npm publish ./lib",
+            "npm publish file:lib",
+            "npm publish -w plain ./lib",
+            "npm publish ./lib/ --ignore-scripts=false",
+            "npm run ship",
+        ] {
+            let effects = effects(script);
+            assert!(effects.publication && effects.validation, "{script}");
+        }
+        for script in [
+            "npm publish --ignore-scripts",
+            "npm --ignore-scripts publish ./lib",
+            "npm publish ./plain",
+            "npm publish --ignore-scripts=true",
+            "npm publish ./lib/pkg-1.0.0.tgz",
+            "npm publish lib",
+            "npm publish pkg@1.0.0",
+            "npm publish --prefix lib",
+            "pnpm publish",
+        ] {
+            let effects = effects(script);
+            assert!(effects.publication && !effects.validation, "{script}");
+        }
+        let dry = effects("npm publish --dry-run");
+        assert!(!dry.publication && !dry.validation);
+        // A folder outside the checkout is never read.
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(
+            outside.path().join("package.json"),
+            r#"{"scripts":{"prepublishOnly":"npm test"}}"#,
+        )
+        .unwrap();
+        let escape = format!("npm publish '{}'", outside.path().display());
+        assert!(!effects(&escape).validation);
     }
 }

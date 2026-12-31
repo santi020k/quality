@@ -181,7 +181,7 @@ words = ["taskstart"]
 # Package lifecycle scripts around deploy and its nested ship command.
 [[overrides]]
 files = ["crates/quality-cli/src/deploy/policy.rs", "crates/quality-cli/tests/deploy.rs"]
-words = ["postdeploy", "postship", "predeploy", "preship"]
+words = ["loglevel", "postdeploy", "postpublish", "postship", "predeploy", "preship"]
 
 # Toolchain environment variables, Cargo configuration, Xcode paths and Unix timestamps.
 [[overrides]]
