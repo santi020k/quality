@@ -106,7 +106,7 @@ jobs:
           if [[ -n "$ID" || -n "$DIGEST" ]]; then
             [[ "$ID" =~ ^[1-9][0-9]*$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
           fi
-      - name: Restore the site from required CI
+      - name: Restore the site artifact from required CI
         if: inputs.site-id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
