@@ -510,6 +510,44 @@ fn here(names: Vec<String>) -> Vec<(Selector, String)> {
         .collect()
 }
 
+/// Whether a path names one directory without shell expansion.
+fn static_path(path: &str) -> bool {
+    !path.is_empty() && !path.contains(['$', '`']) && !path.starts_with('~')
+}
+
+/// `path` relative to `cwd`, a directory relative to the start.
+fn under(cwd: &str, path: &str) -> String {
+    if cwd.is_empty() || path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("{cwd}/{path}")
+    }
+}
+
+/// A selector relative to the start, for a command run in `cwd`. A command
+/// in an unknown directory never selects a package by location.
+fn rebase(selector: Selector, cwd: Option<&str>) -> Selector {
+    match (selector, cwd) {
+        (selector, Some("")) => selector,
+        (Selector::Here, Some(cwd)) => Selector::Directory(cwd.to_owned()),
+        (Selector::Directory(path), Some(cwd)) => Selector::Directory(under(cwd, &path)),
+        (
+            Selector::Member {
+                path,
+                from_root: false,
+            },
+            Some(cwd),
+        ) => Selector::Member {
+            path: under(cwd, &path),
+            from_root: false,
+        },
+        (Selector::Here | Selector::Directory(_) | Selector::Member { .. }, None) => {
+            Selector::Unknown
+        }
+        (selector, _) => selector,
+    }
+}
+
 struct Problems {
     validation: bool,
     publication: bool,
@@ -588,11 +626,23 @@ impl Problems {
         }
     }
 
+    /// Record each command, relative to the directory that earlier static `cd`
+    /// commands selected. After any other `cd`, the start directory is unknown.
     fn script(&mut self, script: &str, build: Option<&str>, pending: &mut Vec<(Selector, String)>) {
+        let mut cwd = Some(String::new());
         for part in commands(script) {
             let words = shell_words(part);
-            let (cmd, selector) = invocation(&words.iter().map(String::as_str).collect::<Vec<_>>());
-            self.record(cmd, selector, build, pending);
+            let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+            match words.as_slice() {
+                ["cd" | "pushd", dir] if static_path(dir) && !dir.starts_with('-') => {
+                    cwd = cwd.map(|cwd| under(&cwd, dir));
+                }
+                ["cd" | "pushd" | "popd", ..] => cwd = None,
+                _ => {
+                    let (cmd, selector) = invocation(&words);
+                    self.record(cmd, rebase(selector, cwd.as_deref()), build, pending);
+                }
+            }
         }
     }
 
@@ -607,8 +657,7 @@ impl Problems {
     /// The package directory a selector names, from the directory where the
     /// command starts. Anything this module cannot resolve is not followed.
     fn resolve(&self, from: &Path, selector: &Selector) -> Option<PathBuf> {
-        let path =
-            |path: &str| !path.is_empty() && !path.contains(['$', '`']) && !path.starts_with('~');
+        let path = static_path;
         let target = match selector {
             Selector::Here => Some(from.to_owned()),
             Selector::Directory(directory) if path(directory.as_str()) => {
@@ -937,5 +986,52 @@ mod tests {
         .unwrap();
         let escape = format!("npm publish '{}'", outside.path().display());
         assert!(!effects(&escape).validation);
+    }
+
+    #[test]
+    fn v6_follows_package_scripts_in_the_directory_a_static_cd_selects() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "package.json",
+            r#"{"scripts":{"ci":"npm test","prepublishOnly":"npm test","release":"cd web && npm publish"}}"#,
+        );
+        write(
+            "web/package.json",
+            r#"{"scripts":{"ci":"tsc","prepack":"pnpm run lint"}}"#,
+        );
+        write("plain/package.json", r#"{"scripts":{"ci":"tsc"}}"#);
+        let effects = |script: &str| {
+            WorkflowScripts::new(root)
+                .effects(Some(root), script)
+                .unwrap()
+        };
+        // The scripts of the selected package run, never those of the root.
+        for script in [
+            "cd web && npm run ci && npm publish",
+            "cd ./web; npm publish",
+            "cd plain && cd ../web && npm publish",
+            "npm run release",
+        ] {
+            let effects = effects(script);
+            assert!(effects.publication && effects.validation, "{script}");
+        }
+        for script in [
+            "cd plain && npm run ci && npm publish",
+            "cd missing && npm run ci && npm publish",
+            "cd \"$PACKAGE\" && npm run ci && npm publish",
+            "cd && npm run ci && npm publish",
+            "cd - && npm run ci && npm publish",
+            "pushd web && popd && npm run ci && npm publish",
+            "cd .. && npm run ci && npm publish",
+        ] {
+            let effects = effects(script);
+            assert!(effects.publication && !effects.validation, "{script}");
+        }
     }
 }
