@@ -26,6 +26,11 @@ function watchReplay(page: Page) {
   });
 }
 
+/** Lets the page's own timers run for `ms`, to show that a held animation stays where it is. */
+function idle(page: Page, ms: number) {
+  return page.evaluate((delay) => new Promise<void>((resolve) => setTimeout(resolve, delay)), ms);
+}
+
 /** Collects script errors and console errors, which include resources that the site's security policy blocks. */
 function collectErrors(page: Page) {
   const errors: string[] = [];
@@ -196,6 +201,50 @@ test("the motion toggle pauses from the keyboard and the choice survives a reloa
   await page.keyboard.press("Space");
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("html")).not.toHaveAttribute("data-ui-motion", "reduce");
+});
+
+test("the agent session replay pauses and resumes from the keyboard", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  const replay = page.locator("[data-run-replay]");
+  const pause = replay.locator("[data-replay-pause]");
+  await expect(pause).toBeHidden();
+  await replay.scrollIntoViewIfNeeded();
+  await expect(replay).toHaveAttribute("data-phase", "playing");
+  await expect(pause).toBeVisible();
+  await expect(pause).toHaveAccessibleName("Pause");
+  await pause.focus();
+  await page.keyboard.press("Enter");
+  await expect(replay).toHaveAttribute("data-paused", "true");
+  await expect(pause).toHaveAccessibleName("Resume");
+  const shown = () => replay.locator('[data-step][data-shown="true"]').count();
+  const held = await shown();
+  await idle(page, 1500);
+  expect(await shown()).toBe(held);
+  await expect(replay).toHaveAttribute("data-phase", "playing");
+  await page.keyboard.press("Space");
+  await expect(replay).not.toHaveAttribute("data-paused", "true");
+  await expect(pause).toHaveAccessibleName("Pause");
+  await expect(replay).toHaveAttribute("data-phase", "done", { timeout: 15000 });
+  await expect(pause).toBeHidden();
+  await expect(replay.getByRole("button", { name: "Replay", exact: true })).toBeFocused();
+});
+
+test("the agent session replay waits for Replay with reduced motion and can still be paused", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const replay = page.locator("[data-run-replay]");
+  const pause = replay.locator("[data-replay-pause]");
+  await expect(replay).toHaveAttribute("data-ready", "true");
+  await replay.scrollIntoViewIfNeeded();
+  await idle(page, 500);
+  await expect(replay).toHaveAttribute("data-phase", "done");
+  await expect(pause).toBeHidden();
+  await replay.getByRole("button", { name: "Replay", exact: true }).click();
+  await expect(replay).toHaveAttribute("data-phase", "playing");
+  await pause.click();
+  await expect(replay).toHaveAttribute("data-paused", "true");
+  await expect(pause).toHaveAccessibleName("Resume");
 });
 
 test("theme and interactive controls survive client navigation and history", async ({ page }, testInfo) => {

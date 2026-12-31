@@ -6,6 +6,7 @@
  *
  * The page renders the finished session, so it reads in full without JavaScript. The script
  * plays it when it scrolls into view, and again on Replay; with reduced motion only on Replay.
+ * While it plays, Pause holds it where it is and Resume carries on from there.
  */
 import { runReplay } from "../lib/run-replay";
 
@@ -22,10 +23,17 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 			<span class="replay-label">Agent session in</span>
 			<span class="replay-path">{runReplay.path}</span>
 		</span>
-		<button class="replay-again" type="button" data-replay-again>
-			<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89M13.5 2.5v3h-3"></path></svg>
-			Replay
-		</button>
+		<span class="replay-controls">
+			<button class="replay-again" type="button" data-replay-pause hidden>
+				<svg class="replay-icon-pause" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 3.5v9M10.5 3.5v9"></path></svg>
+				<svg class="replay-icon-resume" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3.5l7 4.5-7 4.5z"></path></svg>
+				<span data-replay-pause-label>Pause</span>
+			</button>
+			<button class="replay-again" type="button" data-replay-again>
+				<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89M13.5 2.5v3h-3"></path></svg>
+				Replay
+			</button>
+		</span>
 	</figcaption>
 
 	<div class="replay-body">
@@ -93,15 +101,48 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 </figure>
 
 <script>
-	const play = (root: HTMLElement): (() => void) => {
+	interface Player {
+		stop: () => void;
+		pause: () => void;
+		resume: () => void;
+	}
+
+	interface Task {
+		due: number;
+		action: () => void;
+		timer?: number;
+	}
+
+	/** A bar that is growing: its final share and when, on the replay's clock, it gets there. */
+	interface Bar {
+		share: number;
+		end: number;
+	}
+
+	const play = (root: HTMLElement, finished: () => void): Player => {
 		const steps = [...root.querySelectorAll<HTMLElement>('[data-step]')];
 		const tools = [...root.querySelectorAll<HTMLElement>('[data-tool]')];
 		const count = root.querySelector<HTMLElement>('[data-count]');
 		const time = root.querySelector<HTMLElement>('[data-time]');
 		const log = root.querySelector<HTMLElement>('.replay-log');
-		const timers: number[] = [];
+
+		// The replay keeps its own clock, which stands still while it is paused.
+		const began = performance.now();
+		let pausedAt: number | undefined;
+		let pausedFor = 0;
+		const elapsed = () => (pausedAt ?? performance.now()) - began - pausedFor;
+		const pending = new Set<Task>();
+		const bars = new Map<HTMLElement, Bar>();
+		const schedule = (task: Task) => {
+			task.timer = window.setTimeout(() => {
+				pending.delete(task);
+				task.action();
+			}, Math.max(0, task.due - elapsed()));
+		};
 		const at = (delay: number, action: () => void) => {
-			timers.push(window.setTimeout(action, delay));
+			const task: Task = { due: delay, action };
+			pending.add(task);
+			if (pausedAt === undefined) schedule(task);
 		};
 		const seconds = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
 		const setCount = (value: number) => {
@@ -140,8 +181,10 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 				at(start + 30, () => {
 					tool.style.setProperty('--replay-duration', `${ms}ms`);
 					tool.style.setProperty('--replay-share', String(ms / wall));
+					bars.set(tool, { share: ms / wall, end: start + 30 + ms });
 				});
 				at(start + 30 + ms, () => {
+					bars.delete(tool);
 					tool.dataset.state = failed ? 'failed' : key === 'second' && tool.dataset.firstStatus === 'failed' ? 'fixed' : 'passed';
 					const label = tool.querySelector<HTMLElement>('[data-ms]');
 					if (label) label.textContent = seconds(ms);
@@ -189,22 +232,82 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 		show(done, 0);
 		at(clock, () => {
 			root.dataset.phase = 'done';
+			finished();
 		});
 
-		return () => {
-			for (const timer of timers) window.clearTimeout(timer);
+		const clear = () => {
+			for (const task of pending) window.clearTimeout(task.timer);
+		};
+		return {
+			stop: () => {
+				clear();
+				pending.clear();
+				delete root.dataset.paused;
+			},
+			pause: () => {
+				if (pausedAt !== undefined) return;
+				pausedAt = performance.now();
+				clear();
+				root.dataset.paused = 'true';
+				// Each growing bar stops where it is now.
+				for (const tool of bars.keys()) {
+					const fill = tool.querySelector<HTMLElement>('.replay-fill');
+					const transform = fill ? getComputedStyle(fill).transform : 'none';
+					const share = transform === 'none' ? 1 : new DOMMatrixReadOnly(transform).a;
+					tool.style.setProperty('--replay-duration', '0ms');
+					tool.style.setProperty('--replay-share', String(share));
+				}
+			},
+			resume: () => {
+				if (pausedAt === undefined) return;
+				pausedFor += performance.now() - pausedAt;
+				pausedAt = undefined;
+				delete root.dataset.paused;
+				for (const [tool, bar] of bars) {
+					tool.style.setProperty('--replay-duration', `${Math.max(0, bar.end - elapsed())}ms`);
+					tool.style.setProperty('--replay-share', String(bar.share));
+				}
+				for (const task of pending) schedule(task);
+			},
 		};
 	};
 
 	const start = () => {
 		for (const root of document.querySelectorAll<HTMLElement>('[data-run-replay]:not([data-ready])')) {
 			root.dataset.ready = 'true';
-			let stop: (() => void) | undefined;
-			const replay = () => {
-				stop?.();
-				stop = play(root);
+			const again = root.querySelector<HTMLButtonElement>('[data-replay-again]');
+			const toggle = root.querySelector<HTMLButtonElement>('[data-replay-pause]');
+			const label = toggle?.querySelector<HTMLElement>('[data-replay-pause-label]');
+			let player: Player | undefined;
+			const setPaused = (paused: boolean) => {
+				if (label) label.textContent = paused ? 'Resume' : 'Pause';
 			};
-			root.querySelector('[data-replay-again]')?.addEventListener('click', replay);
+			// The pause control shows only while the session plays. When it finishes, focus moves
+			// to Replay so a keyboard user is not left on a hidden button.
+			const finished = () => {
+				if (!toggle) return;
+				const focused = document.activeElement === toggle;
+				toggle.hidden = true;
+				setPaused(false);
+				if (focused) again?.focus();
+			};
+			const replay = () => {
+				player?.stop();
+				setPaused(false);
+				if (toggle) toggle.hidden = false;
+				player = play(root, finished);
+			};
+			again?.addEventListener('click', replay);
+			toggle?.addEventListener('click', () => {
+				if (!player) return;
+				if (root.dataset.paused === 'true') {
+					player.resume();
+					setPaused(false);
+				} else {
+					player.pause();
+					setPaused(true);
+				}
+			});
 			if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || !('IntersectionObserver' in window)) continue;
 			const observer = new IntersectionObserver((entries) => {
 				if (entries.some((entry) => entry.isIntersecting)) {
@@ -285,6 +388,30 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 	.replay-again:hover {
 		border-color: hsl(var(--brand));
 		color: hsl(var(--brand));
+	}
+
+	.replay-again[hidden] {
+		display: none;
+	}
+
+	.replay-controls {
+		display: inline-flex;
+		flex: none;
+		gap: 0.4rem;
+	}
+
+	.replay-icon-resume,
+	.replay[data-paused='true'] .replay-icon-pause {
+		display: none;
+	}
+
+	.replay[data-paused='true'] .replay-icon-resume {
+		display: inline;
+	}
+
+	/* A paused session holds its running marks and fades where they are. */
+	.replay[data-paused='true'] * {
+		animation-play-state: paused;
 	}
 
 	.replay-again svg {
