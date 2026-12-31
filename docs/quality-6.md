@@ -14,13 +14,13 @@ cache declaration or per-project job map is needed.
 Automatic checks run the repository's own scripts. Upgrade only repositories
 you trust, and run `quality migrate` first. It lists the checks a
 `quality.yml` without `profile` gains, runs none of them, and flags every
-disabled check without a reason.
+exception without a reason.
 
-- A policy without `profile` runs as `recommended`. Set `profile: minimal` to
-  opt out of automatic checks.
-- `enabled: false` needs a `reason` that is not blank, for tasks and tools.
-  Quality refuses the `off` shorthand. `check: false` and `required: false` are
-  unchanged. `quality migrate --write` never writes a reason.
+- A policy without `profile` runs as `recommended`. Set `profile: minimal` with
+  a `profile_reason` to opt out of automatic checks.
+- `enabled: false`, `check: false` and `required: false` need a `reason` that is
+  not blank, for tasks and tools. Quality refuses the `off` and `reported`
+  shorthands. `quality migrate --write` never writes a reason.
 - With a `stack` section, `auto-stack` runs `quality stack check`. With a
   `release` section, `auto-release` runs `quality release sync --check`, or
   `quality release check` on a `release/*` branch.

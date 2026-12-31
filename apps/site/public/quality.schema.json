@@ -29,6 +29,16 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": { "required": ["profile"], "properties": { "profile": { "const": "minimal" } } },
+      "then": { "required": ["profile_reason"] },
+      "else": {
+        "if": { "anyOf": [{ "required": ["profile"] }, { "not": { "required": ["extends"] } }] },
+        "then": { "not": { "required": ["profile_reason"] } }
+      }
+    }
+  ],
   "properties": {
     "version": {
       "description": "Configuration format version.",
@@ -42,9 +52,14 @@
       "not": { "enum": ["santi020k", "santi020k@1", "npm:@santi020k/way"] }
     },
     "profile": {
-      "description": "Discover repository checks at runtime. Use minimal to opt out.",
+      "description": "Discover repository checks at runtime. Use minimal, with profile_reason, to opt out.",
       "default": "recommended",
       "enum": ["minimal", "recommended", "strict"]
+    },
+    "profile_reason": {
+      "description": "Why the policy uses profile: minimal. Required with it, and only allowed with it.",
+      "type": "string",
+      "pattern": "\\S"
     },
     "output": {
       "description": "Default output format for checks.",
@@ -353,7 +368,7 @@
       "default": "generic"
     },
     "builtInTool": {
-      "oneOf": [{ "enum": ["required", "reported"] }, { "$ref": "#/$defs/toolOptions" }]
+      "oneOf": [{ "const": "required" }, { "$ref": "#/$defs/toolOptions" }]
     },
     "toolOptions": {
       "type": "object",
@@ -584,13 +599,19 @@
       }
     },
     "exceptionReason": {
-      "description": "Why this check is disabled. Required when enabled is false.",
+      "description": "Why this check is disabled, left out of quality check, or optional. Required when enabled, check or required is false.",
       "type": "string",
       "pattern": "\\S"
     },
     "documentedException": {
       "type": "object",
-      "if": { "required": ["enabled"], "properties": { "enabled": { "const": false } } },
+      "if": {
+        "anyOf": [
+          { "required": ["enabled"], "properties": { "enabled": { "const": false } } },
+          { "required": ["check"], "properties": { "check": { "const": false } } },
+          { "required": ["required"], "properties": { "required": { "const": false } } }
+        ]
+      },
       "then": { "required": ["reason"] },
       "else": { "not": { "required": ["reason"] } }
     },

@@ -1,7 +1,8 @@
-//! Quality 6 runs a policy without `profile` as `recommended` and requires a documented
-//! `reason` for every disabled task and built-in tool. This audit previews the automatic checks
-//! the resolved policy runs, without running them or any project code, and lists opt-outs that
-//! still need a reason. It never writes a reason: only the repository owner knows why a check
+//! Quality 6 runs a policy without `profile` as `recommended` and requires a documented reason
+//! for `profile: minimal` and for every task and built-in tool with `enabled: false`,
+//! `check: false` or `required: false`. This audit previews the automatic checks the resolved
+//! policy runs, without running them or any project code, and lists exceptions that still need
+//! a reason. It never writes a reason: only the repository owner knows why a check
 //! is off.
 
 use std::path::Path;
@@ -22,18 +23,22 @@ pub(super) fn audit(root: &Path, text: &str) -> Vec<Finding> {
     };
     let mut findings = Vec::new();
     let undocumented = config.undocumented_opt_outs();
-    if let Some(first) = undocumented.first() {
-        let names: Vec<String> = undocumented.iter().map(|id| format!("`{id}`")).collect();
+    if !undocumented.is_empty() {
+        let names: Vec<String> = undocumented
+            .iter()
+            .map(|id| match id.as_str() {
+                "profile" => "`profile: minimal`".to_owned(),
+                id => format!("`{id}`"),
+            })
+            .collect();
         findings.push(Finding::action(
             AREA,
             format!(
-                "{} {} disabled without a reason, which Quality 6 rejects.",
+                "{} {} a reason in Quality 6.",
                 names.join(", "),
-                if names.len() == 1 { "is" } else { "are" }
+                if names.len() == 1 { "needs" } else { "need" }
             ),
-            format!(
-                "Replace `off` or `enabled: false` with `{{ enabled: false, reason: \"…\" }}` and write why the check is off, for example `{first}: {{ enabled: false, reason: \"…\" }}`. `quality migrate --write` does not fill in reasons."
-            ),
+            "Write why each exception applies: `profile_reason: \"…\"` beside `profile: minimal`, and `reason: \"…\"` beside `enabled: false`, `check: false` or `required: false`, for example `{ enabled: false, reason: \"…\" }`. The `off` and `reported` shorthands cannot carry one. `quality migrate --write` does not fill in reasons.",
         ));
     }
     findings.extend(automatic(root, text, config));
@@ -141,23 +146,36 @@ mod tests {
     );
 
     #[test]
-    fn lists_disabled_tasks_and_tools_without_a_reason() {
-        let policy = "version: 1\nprofile: minimal\ntools:\n  eslint: off\n  biome: {required: false, check: false}\n  knip: {enabled: false, reason: Exports are public API.}\ntasks:\n  a: off\n  b:\n    enabled: false\n  c:\n    enabled: false\n    reason: '  '\n  d:\n    enabled: false\n    reason: Runs in CI only.\n  e:\n    command: make\n";
+    fn lists_exceptions_without_a_reason() {
+        let policy = "version: 1\nprofile: minimal\ntools:\n  eslint: off\n  biome: {required: false, check: false}\n  prettier: reported\n  ktlint: {check: false, reason: The format script checks it.}\n  knip: {enabled: false, reason: Exports are public API.}\ntasks:\n  a: off\n  b:\n    enabled: false\n  c:\n    enabled: false\n    reason: '  '\n  d:\n    enabled: false\n    reason: Runs in CI only.\n  e:\n    command: make\n  f:\n    command: make\n    required: false\n  g:\n    command: make\n    required: false\n    reason: The service is often down.\n";
         let findings = audited(&[("quality.yml", policy)]);
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].status, Status::Action);
         assert!(
-            findings[0]
-                .message
-                .starts_with("`tasks.a`, `tasks.b`, `tasks.c`, `tools.eslint` are disabled"),
+            findings[0].message.starts_with(
+                "`profile: minimal`, `tasks.a`, `tasks.b`, `tasks.c`, `tasks.f`, `tools.biome`, `tools.eslint`, `tools.prettier` need a reason"
+            ),
             "{}",
             findings[0].message
+        );
+        assert!(
+            findings[0]
+                .fix
+                .as_deref()
+                .unwrap()
+                .contains("`profile_reason: \"…\"`")
         );
     }
 
     #[test]
     fn explicit_profile_needs_no_preview() {
-        assert!(audited(&[("quality.yml", "version: 1\nprofile: minimal\n")]).is_empty());
+        assert!(
+            audited(&[(
+                "quality.yml",
+                "version: 1\nprofile: minimal\nprofile_reason: CI runs the checks.\n"
+            )])
+            .is_empty()
+        );
         assert!(
             audited(&[
                 ("quality.yml", "version: 1\nprofile: recommended\n"),
@@ -235,9 +253,20 @@ mod tests {
 
         let files = [
             ("quality.yml", "version: 1\nextends: team.yml\n"),
-            ("team.yml", "profile: minimal\n"),
+            (
+                "team.yml",
+                "profile: minimal\nprofile_reason: CI runs the checks.\n",
+            ),
             PACKAGE,
         ];
         assert!(audited(&files).is_empty());
+        let files = [
+            ("quality.yml", "version: 1\nextends: team.yml\n"),
+            ("team.yml", "profile: minimal\n"),
+            PACKAGE,
+        ];
+        let findings = audited(&files);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].message.starts_with("`profile: minimal` is"));
     }
 }

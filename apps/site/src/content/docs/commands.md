@@ -44,8 +44,9 @@ following conversions.
 
 The audit also lists the automatic checks that a `quality.yml` without
 `profile` gains in Quality 6, with their commands, and runs none of them. It
-flags each check with `enabled: false` or `off` and no reason. `--write` never
-fills in a reason.
+flags each `enabled: false`, `check: false`, `required: false`, `off`,
+`reported` and `profile: minimal` without a reason. `--write` never fills in a
+reason.
 
 The first two conversions and missing reasons appear as `action` findings and
 block the upgrade. If any

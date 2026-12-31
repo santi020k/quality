@@ -65,7 +65,7 @@ fn agent_doctor_shares_one_bounded_tool_budget() {
     for index in 0..30 {
         writeln!(
             config,
-            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    file_mode: append\n    required: false"
+            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    file_mode: append\n    required: false\n    reason: The fixture tool is optional."
         )
         .unwrap();
     }

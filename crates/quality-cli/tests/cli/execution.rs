@@ -13,7 +13,7 @@ fn fail_fast_continues_after_an_optional_missing_tool() {
     fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\ntasks:\n  a-optional:\n    command: missing-optional-command\n    required: false\n  b-required:\n    command: ./record-success\n",
+        "version: 1\ntasks:\n  a-optional:\n    command: missing-optional-command\n    required: false\n    reason: The fixture tool is optional.\n  b-required:\n    command: ./record-success\n",
     )
     .unwrap();
 
@@ -45,7 +45,7 @@ fn require_checks_allows_a_changed_scope_with_no_relevant_work() {
     fs::write(temp.path().join("App.swift"), "struct App {}\n").unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\ntools:\n  swiftlint:\n    enabled: true\n    required: false\n    command: missing-optional-command\n",
+        "version: 1\ntools:\n  swiftlint:\n    enabled: true\n    required: false\n    reason: The fixture tool is optional.\n    command: missing-optional-command\n",
     )
     .unwrap();
     git(temp.path(), &["add", "."]);

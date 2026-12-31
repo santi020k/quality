@@ -160,7 +160,10 @@ pub(crate) fn upgrade(root: &Path, profile: Option<PresetProfile>, write: bool) 
             "\n"
         };
         let separator = if source.ends_with('\n') { "" } else { newline };
-        format!("{source}{separator}profile: {selected}{newline}")
+        let reason = config::generated_profile_reason(selected)
+            .map(|reason| format!("profile_reason: {reason}{newline}"))
+            .unwrap_or_default();
+        format!("{source}{separator}profile: {selected}{newline}{reason}")
     };
     let policy = Config::from_text(&text, &path)?;
     anyhow::ensure!(

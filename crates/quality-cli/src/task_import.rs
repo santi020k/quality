@@ -1804,7 +1804,7 @@ mod tests {
     fn importing_preserves_workspace_gates_and_custom_execution_policies() {
         for policy in [
             "working_directory: packages/api",
-            "required: false",
+            "required: false\n    reason: The workspace gate is advisory",
             "parser: eslint-json",
             "timeout_seconds: 30",
             "depends_on: [prepare]",

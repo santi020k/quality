@@ -533,10 +533,15 @@ fn profiles_control_task_discovery_and_explicit_opt_outs() {
     )
     .unwrap();
     for profile in ["minimal", "strict", "recommended"] {
+        let reason = if profile == "minimal" {
+            "profile_reason: CI runs the tests.\n"
+        } else {
+            ""
+        };
         fs::write(
             root.join("quality.yml"),
             format!(
-                "version: 1\nprofile: {profile}\ntasks:\n  auto-build: {{enabled: false, reason: Builds run in CI.}}\n"
+                "version: 1\nprofile: {profile}\n{reason}tasks:\n  auto-build: {{enabled: false, reason: Builds run in CI.}}\n"
             ),
         )
         .unwrap();

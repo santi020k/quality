@@ -13,7 +13,7 @@ quality migrate
 quality migrate --format json
 ```
 
-Quality 6 rejects the `custom` section, the old Way aliases and disabled checks
+Quality 6 rejects the `custom` section, the old Way aliases and exceptions
 without a reason, so each appears as an `action` finding. The audit exits with
 code `1` while actions remain and `2` if it cannot run. Check each `review` item
 by hand.
@@ -75,7 +75,7 @@ See [Migrate revision checks](/deployments/#migrate-revision-checks-to-quality-5
 A `quality.yml` without `profile` now runs as `recommended`. The audit lists the
 [automatic checks](/configuration/#profiles-and-automatic-checks) this adds,
 with each command, and runs none of them. Keep them, turn one off with a reason,
-or add `profile: minimal` to keep the Quality 5 behavior.
+or add `profile: minimal` with a `profile_reason` to keep the Quality 5 behavior.
 
 ```yaml
 version: 1
@@ -85,11 +85,20 @@ tasks:
     reason: The deploy job builds the site.
 ```
 
-Every check set to `enabled: false` needs a `reason` that is not blank. This
-applies to tasks and tools. Quality 6 refuses the `off` shorthand because it
-cannot carry a reason. The audit names each disabled check that lacks one.
+Every task or tool set to `enabled: false`, `check: false` or `required: false`
+needs a `reason` that is not blank, and `profile: minimal` needs a
+`profile_reason`. Quality 6 refuses the `off` and `reported` shorthands because
+they cannot carry a reason. The audit names each exception that lacks one.
 `--write` never writes a reason, because only you know why a check is off.
-`check: false` and `required: false` work as before.
+
+```yaml
+profile: minimal
+profile_reason: CI runs the repository checks.
+tools:
+  biome:
+    check: false
+    reason: The format script checks it.
+```
 
 Run `quality hooks install` for the default `pre-commit` and `pre-push` hooks.
 If you already list hooks without a `profile`, Quality keeps that event list. See

@@ -415,7 +415,7 @@ fn shared_preset_preview_preserves_effective_policy_and_hook_order() {
     let root = temp.path();
     fs::create_dir(root.join("quality-presets")).unwrap();
     fs::write(root.join("quality-presets/team.yml"), "version: 1\ntools:\n  actionlint: {enabled: true, required: true}\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [diff, --check, HEAD, --]\n").unwrap();
-    let original = "version: 1\ntools:\n  actionlint: {enabled: true, required: false}\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [status]\n      - command: git\n        args: [diff, --check, HEAD, --]\n";
+    let original = "version: 1\ntools:\n  actionlint: {enabled: true, required: false, reason: Workflows are linted in CI.}\nhooks:\n  pre-pull:\n    steps:\n      - command: git\n        args: [status]\n      - command: git\n        args: [diff, --check, HEAD, --]\n";
     let path = root.join("quality.yml");
     fs::write(&path, original).unwrap();
     let show = || {
@@ -534,7 +534,9 @@ fn installed_presets_merge_offline_and_report_the_exact_source() {
         .unwrap();
         fs::write(
             &path,
-            format!("version: 1\nextends: '{reference}'\ntools:\n  eslint: {{required: false}}\n"),
+            format!(
+                "version: 1\nextends: '{reference}'\ntools:\n  eslint: {{required: false, reason: Lint findings are advisory here.}}\n"
+            ),
         )
         .unwrap();
         let result = quality(root, &["config", "show", "--format", "json"]);
@@ -663,6 +665,7 @@ tasks:
     args: [run, build]
     depends_on: [verify]
     required: false
+    reason: CI builds the release.
 hooks:
   pre-push:
     steps:

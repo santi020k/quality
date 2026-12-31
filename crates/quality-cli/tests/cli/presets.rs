@@ -103,6 +103,12 @@ fn javascript_presets_run_pawl() {
         let config = fs::read_to_string(temp.path().join("quality.yml")).unwrap();
         assert!(config.contains(&format!("Generated from the `{profile}` preset")));
         let config: serde_json::Value = yaml_serde::from_str(&config).unwrap();
+        // The owner chose `minimal`, so the generated policy records why.
+        assert_eq!(
+            config.get("profile_reason").is_some(),
+            profile == "minimal",
+            "{config}"
+        );
         assert_eq!(config["tasks"]["pawl"]["parser"], "pawl-json");
         assert_eq!(
             config["tasks"]["pawl"]["args"],

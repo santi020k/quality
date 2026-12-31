@@ -162,7 +162,7 @@ quality check --dry-run   # preview the discovered commands
 quality check             # run them
 ```
 
-Set `profile: minimal` to skip script discovery. Turn off one check
+Set `profile: minimal` with a `profile_reason` to skip script discovery. Turn off one check
 with `enabled: false` and a `reason`. Use `quality check --quick` for a fast
 editing loop and `quality check --full` for the complete project. See [profiles
 and automatic checks](/configuration/#profiles-and-automatic-checks).
