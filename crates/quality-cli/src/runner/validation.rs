@@ -35,7 +35,7 @@ pub enum Coverage {
 pub struct DisabledCheck {
     pub id: String,
     pub reason: String,
-    /// Enabled, or absent, at the comparison base. `None` without a readable base.
+    /// Enabled and checked, or absent, at the comparison base. `None` without a readable base.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newly_disabled: Option<bool>,
 }
@@ -92,7 +92,8 @@ fn compare(disabled: &mut [DisabledCheck], tasks: &BTreeMap<String, bool>) {
     }
 }
 
-/// The assessment, with `base_tasks` as the enabled state of each task at the comparison base.
+/// The assessment, with `base_tasks` as whether each task or tool took part in the check at the
+/// comparison base.
 pub fn assess(
     report: &RunReport,
     args: &CheckArgs,
@@ -187,7 +188,9 @@ pub fn assess(
     let tools = config
         .tools
         .iter()
-        .filter(|(_, tool)| tool.enabled == Some(false))
+        // `check: false` keeps a built-in tool for formatting and fixes but
+        // leaves it out of `quality check`, so the gate vouches for less.
+        .filter(|(_, tool)| tool.enabled == Some(false) || tool.check == Some(false))
         .filter_map(|(id, tool)| Some((format!("tools.{id}"), tool.reason.as_ref()?)));
     let mut disabled: Vec<_> = tasks
         .chain(tools)
@@ -269,13 +272,16 @@ fn parse_base_tasks(config: &yaml_serde::Value) -> Option<BTreeMap<String, bool>
                 } else {
                     id.to_owned()
                 };
-                checks.insert(
-                    key,
+                let flag = |name: &str| {
                     entry
-                        .get("enabled")
+                        .get(name)
                         .and_then(yaml_serde::Value::as_bool)
-                        .unwrap_or(true),
-                );
+                        .unwrap_or(true)
+                };
+                // A tool counts toward the base gate only when it is enabled
+                // and takes part in `quality check`.
+                let active = flag("enabled") && (section != "tools" || flag("check"));
+                checks.insert(key, active);
             }
         }
     }
@@ -586,6 +592,105 @@ mod tests {
                 .iter()
                 .all(|task| task.newly_disabled.is_none())
         );
+    }
+
+    fn tool_config() -> Config {
+        use crate::config::ToolConfig;
+        let mut config = Config::default();
+        for (id, enabled, check, reason) in [
+            ("eslint", None, Some(false), Some("format only")),
+            ("prettier", Some(false), None, Some("replaced")),
+            ("ruff", None, Some(false), Some("format only")),
+            ("tsc", None, Some(false), Some("checked elsewhere")),
+            ("tilde", Some(false), Some(false), Some("both")),
+            ("typos", None, Some(true), None),
+            ("biome", None, None, None),
+        ] {
+            config.tools.insert(
+                id.to_owned(),
+                ToolConfig {
+                    enabled,
+                    check,
+                    reason: reason.map(str::to_owned),
+                    ..ToolConfig::default()
+                },
+            );
+        }
+        config
+    }
+
+    #[test]
+    fn built_in_tools_left_out_of_the_check_are_disabled_and_compared() {
+        let base = parse_base_tasks(
+            &yaml_serde::from_str(
+                "tools:\n  eslint:\n    check: false\n  prettier:\n    check: false\n  ruff:\n    enabled: true\n  tilde:\n    enabled: false\n",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let validation = assess(
+            &report(vec![result(Status::Passed)], None),
+            &args(&[]),
+            &tool_config(),
+            Some(&base),
+        );
+        let disabled: Vec<_> = validation
+            .disabled
+            .iter()
+            .map(|tool| (tool.id.as_str(), tool.reason.as_str(), tool.newly_disabled))
+            .collect();
+        assert_eq!(
+            disabled,
+            [
+                // Out of the check at the base too.
+                ("tools.eslint", "format only", Some(false)),
+                // Moving from `check: false` to `enabled: false` adds nothing new.
+                ("tools.prettier", "replaced", Some(false)),
+                // Checked at the base, out of the check now.
+                ("tools.ruff", "format only", Some(true)),
+                // Already disabled at the base.
+                ("tools.tilde", "both", Some(false)),
+                // Absent at the base, so it was checked there.
+                ("tools.tsc", "checked elsewhere", Some(true)),
+            ]
+        );
+        assert!(validation.complete);
+        let text = render(&validation, true);
+        assert!(
+            text.contains("- Disabled: `tools.ruff` [newly disabled] (`format only`)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- Disabled: `tools.eslint` (`format only`)"),
+            "{text}"
+        );
+
+        let unknown = assess(&report(Vec::new(), None), &args(&[]), &tool_config(), None);
+        assert_eq!(unknown.disabled.len(), 5);
+        assert!(
+            unknown
+                .disabled
+                .iter()
+                .all(|tool| tool.newly_disabled.is_none())
+        );
+    }
+
+    #[test]
+    fn base_tools_are_active_only_when_enabled_and_checked() {
+        let tools = parse_base_tasks(
+            &yaml_serde::from_str(
+                "tools:\n  a: {}\n  b:\n    check: false\n  c:\n    enabled: false\n  d:\n    check: true\n    enabled: true\n  e:\n    enabled: true\n    check: false\ntasks:\n  check:\n    command: make\n",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tools.get("tools.a"), Some(&true));
+        assert_eq!(tools.get("tools.b"), Some(&false));
+        assert_eq!(tools.get("tools.c"), Some(&false));
+        assert_eq!(tools.get("tools.d"), Some(&true));
+        assert_eq!(tools.get("tools.e"), Some(&false));
+        // `check` only applies to tools; a task named `check` stays enabled.
+        assert_eq!(tools.get("check"), Some(&true));
     }
 
     #[test]
