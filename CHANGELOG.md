@@ -5,21 +5,29 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 ## 6.0.0
 
+Start with the [Quality 6 upgrade guide](https://quality.santi020k.com/upgrading-to-quality-6/).
+Run the Quality 6 binary from the repository root while the project still pins
+5.x. `quality migrate` previews the changes without running project scripts.
+
 ### Major Changes
 
-- Quality 6 assigns repeated source checks to CI, enforces deployment policy and reuses passing checks with unchanged inputs. Run `quality deploy audit` to find source validation or duplicate builds in publication jobs. Move those checks to required CI before upgrading. The generated CI workflow enables caches automatically. Callers of `reusable-deploy.yml` must pass `validated-sha` from a required CI job. The shared pnpm CI workflow returns it after the configured command passes. Deployment verifies a restored site's digest against the checkout and workflow run before reusing it.
+- **Convert legacy configuration.** Quality 6 rejects `custom` adapters and the old Way aliases. Replace `quality deploy migrate` with `quality migrate`. Use `quality migrate --write` to convert adapters, aliases and supported deployment revision steps together. Review the diff even if the audit exits with code 1. The command only edits `quality.yml`, and an old pin still blocks the upgrade.
 
-- Quality 6 rejects `custom` adapters and the old Way aliases. Before changing your pin, preview the [Quality 6 upgrade](https://quality.santi020k.com/upgrading-to-quality-6/) with `quality migrate`. Use `quality migrate --write` to convert adapters, aliases and supported deployment revision steps together. Replace `quality deploy migrate` in scripts and reinstall managed hooks that rely on `GIT_EXEC_PATH`.
+- **Review automatic checks.** An omitted or null `profile` inherits the preset's profile or defaults to `recommended`. Automatic checks can run repository scripts, so review the migration preview before running checks in a trusted checkout. To opt out, set `profile: minimal` and explain why in `profile_reason`.
 
-  The root Action requires CLI 5 or later and writes reports with `--sarif`. Local CI writes version 2 run files and still reads version 1. Use `quality impact run --no-cache` for a fresh run.
+- **Explain exceptions.** Tasks and tools need a nonblank `reason` for `enabled: false` or `required: false`. The same applies to `check: false` on built-in tools. The `off` and `reported` shorthands require an inherited reason. The migration reports missing reasons and leaves them for you to write.
 
-- Quality 6 turns on recommended checks by default. A `quality.yml` with an omitted or null `profile` now runs as `recommended`, and `profile: minimal` with a `profile_reason` opts out. Automatic checks run repository scripts, so run `quality migrate` first in repositories you trust. It lists the new commands without running them and flags each exception without a reason. Every `enabled: false`, `check: false` and `required: false` on a task or tool now needs a `reason` that is not blank, and the `off` and `reported` shorthands require a reason inherited from a preset. `quality migrate --write` never writes a reason.
+- **Move repeated validation into required CI.** Run `quality deploy audit` to find source checks and duplicate builds in publication jobs. Establish CI coverage before removing those checks. Callers of `reusable-deploy.yml` must pass `validated-sha` from a required CI job. The shared pnpm CI workflow returns it after the configured command passes. Deployment verifies the restored site's digest against the checkout and workflow run before reuse.
 
-  Run `quality hooks install` to add the default hooks. Older policies with an explicit hook list and no profile keep those events. `quality init --dry-run` previews the policy, the `.quality-version` pin, the managed `AGENTS.md` section and the Git hooks. `quality init --setup` applies them, and `--skip` leaves parts out. Plain `quality init` writes only the policy, and setup preserves unmanaged hooks and instructions. A configured `stack` adds `auto-stack`, and a configured `release` adds `auto-release`. With `quality-impact.json`, a regular check plans the affected CI nodes, including uncommitted edits, without running them.
+- **Refresh hooks and integrations.** Run `quality hooks install` in each clone to replace launchers that rely on `GIT_EXEC_PATH` and install default hooks. Policies with an explicit hook list and no profile keep those events. The root Action requires CLI 5 or later and writes reports with `--sarif`. Local CI writes version 2 run files and still reads version 1.
 
-  Check reports for people, agents and JSON now say whether the run was complete, quick, narrowed, empty or incomplete, name the next command and list disabled checks with their reasons. People and agents follow the same policy. Run `quality check` before handoff and confirm the validation is complete.
+- **Review reuse on retries.** Generated CI workflows enable caches automatically. `quality impact run` reuses passing checks with unchanged declared inputs by default. Use `--no-cache` for a fresh run. Runs with `--results` require explicit `--cache` for reuse.
 
 ### Minor Changes
+
+- Preview the policy, CLI pin, managed `AGENTS.md` section and hooks with `quality init --dry-run`. Apply them with `quality init --setup` or omit parts with `--skip`. Setup preserves unmanaged hooks and instructions. Plain `quality init` writes only the policy.
+
+- A configured `stack` adds `auto-stack`, and a configured `release` adds `auto-release`. With `quality-impact.json`, a regular check plans affected CI nodes including uncommitted edits without running those nodes. Human, agent and JSON reports show coverage, disabled checks, reasons and the next command. Run `quality check` before handoff and confirm coverage is complete.
 
 - Use `quality perf release` to measure a pre-push hook, CI and publication together. The report counts overlapping jobs once, shows queue times and identifies the longest jobs and their slowest steps. It reads the files you supply and can enforce a time budget on passing runs for one commit.
 

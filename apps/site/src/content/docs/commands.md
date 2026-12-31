@@ -14,14 +14,23 @@ and `santi020k/quality` workflow pins and inputs. It previews by default and
 works even with an invalid pin. Use `quality migrate --write` to convert
 `custom` adapters into tasks. In Quality 6, `--write` also converts old Way
 aliases and recognized deploy marker steps.
-Use `--format json` for automation. Exit code 1 means there are actions to
-take. Review items need a manual check even when the exit code is 0.
+
+| Exit code | What to do                                                |
+| --------- | --------------------------------------------------------- |
+| `0`       | Read any nonblocking `review` findings before proceeding. |
+| `1`       | Resolve the `action` findings and repeat the audit.       |
+| `2`       | Fix the error that prevented the audit from running.      |
 
 ```bash
 quality migrate
 quality migrate --format json
 quality migrate --write
 ```
+
+For automation, use `quality migrate --write --format json`. Check `written`
+for edits and `ready` for remaining blockers. The command can convert
+`quality.yml` successfully and still exit with code 1 while the pin names
+Quality 5. Inspect `findings` for the next steps.
 
 Migrations such as `quality migrate` and
 `quality baseline migrate` preview unless you pass `--write`. Commands that write
@@ -48,16 +57,10 @@ flags each `enabled: false`, `check: false`, `required: false`, `off`,
 `reported` and `profile: minimal` without a reason. `--write` never fills in a
 reason.
 
-The first two conversions and missing reasons appear as `action` findings and
-block the upgrade. If any
-conversion needs a manual edit, `--write` leaves the whole file unchanged.
-Make that edit first and rerun the command. The audit runs even while the pin
-still names a 5.x release.
-
-```bash
-quality migrate --format json
-quality migrate --write
-```
+Legacy adapters, removed aliases and missing reasons block the upgrade.
+If a conversion needs a manual edit, `--write` leaves the whole file unchanged.
+Make that edit first and rerun the command. Only `quality.yml` can change.
+Update the pin, scripts and workflow references yourself.
 
 Check your configuration with the [`quality.yml` schema](/quality.schema.json),
 also published as [`quality-v6.schema.json`](/quality-v6.schema.json).

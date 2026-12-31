@@ -1,13 +1,40 @@
 # Run checks once with Quality 6
 
-Use the [migration guide](migrate.md#prepare-for-quality-6) to update existing configurations.
-Run `quality deploy audit` in an existing project before upgrading. It reads the checkout
-without executing a project script, contacting GitHub or changing the pin. Add
-`--format json` for the list of findings. Exit codes are 0 for no findings, 1 for findings
-and 2 if the audit cannot run.
+Quality 6 lets required CI handle repeated source checks. Local hooks keep
+checks that CI cannot cover, and deployment verifies the revision and build
+before publishing. A passing local check cannot authorize a deployment.
 
-Quality 6 uses these defaults on every run. No environment switch, opt-in policy,
-cache declaration or per-project job map is needed.
+## Upgrade a Quality 5 repository
+
+Start at the repository root with a clean working tree. Use a Quality 6 binary
+for the preview and leave the project's 5.x pin in place.
+
+```bash
+quality --version
+quality migrate
+```
+
+1. Review the proposed commands before running any project code. Follow the
+   [migration guide](migrate.md#prepare-for-quality-6) to convert legacy settings.
+   After `quality migrate --write`, inspect `git diff -- quality.yml`. An old pin
+   can still produce exit code 1 after a successful edit.
+2. Run `quality deploy audit` on the converted policy. Move repeated checks
+   into required CI and [connect deployment to that job](#run-source-checks-once).
+   The audit reads local files without running scripts or contacting GitHub.
+   It exits with 0 for no findings, 1 for findings and 2 if it cannot run.
+3. Update the CLI pin, dependencies and workflows together. Reinstall managed
+   hooks in each clone. Follow the [upgrade guide](../apps/site/src/content/docs/upgrading-to-quality-6.md)
+   for the full checklist and rollback steps.
+
+Verify the migration and the effective policy in a trusted checkout.
+
+```bash
+quality migrate
+quality deploy audit
+quality hooks status
+quality doctor
+quality check
+```
 
 ## Review the defaults before upgrading
 
@@ -16,10 +43,11 @@ you trust, and run `quality migrate` first. It lists the checks a
 `quality.yml` without `profile` gains, runs none of them, and flags every
 exception without a reason.
 
-- A policy without `profile` runs as `recommended`. Set `profile: minimal` with
+- An omitted or null `profile` uses the inherited profile, falling back to
+  `recommended`. Set `profile: minimal` with
   a `profile_reason` to opt out of automatic checks.
-- `enabled: false`, `check: false` and `required: false` need a `reason` that is
-  not blank, for tasks and tools. Use `off` or `reported` only when a preset
+- `enabled: false`, `check: false` and `required: false` need a nonblank
+  `reason`. Only built-in tools accept `check: false`. Use `off` or `reported` only when a preset
   supplies the reason through `extends`. `quality migrate --write` never writes a reason.
 - With a `stack` section, `auto-stack` runs `quality stack check`. With a
   `release` section, `auto-release` runs `quality release sync --check`, or
@@ -81,6 +109,13 @@ Keep lint, type checks and the test suite in required CI. Make the job that publ
 depend on that gate. A retry can then run the failed job and keep the successful build.
 Keep release approval, registry checks, fresh security audits, credentials, smoke tests
 and live revision checks in their existing trusted jobs.
+
+If you call `reusable-deploy.yml`, make it depend on the required CI job.
+For a job named `ci` that calls `reusable-pnpm-ci.yml`, add `needs: ci` to the
+deploy job and pass `validated-sha: ${{ needs.ci.outputs.validated-sha }}`
+alongside its other inputs under `with`. The CI workflow emits this output
+after the configured command passes. The build stops if the value differs
+from `GITHUB_SHA`. Passing `github.sha` directly would skip the link to CI.
 
 A single GitHub Actions job can validate pull requests and publish pushes.
 For example, guard the validation step with `if: github.event_name == 'pull_request'`
