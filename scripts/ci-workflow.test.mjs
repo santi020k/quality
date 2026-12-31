@@ -175,8 +175,13 @@ test("duplicate title events need identical successful evidence", () => {
     head_repository: { full_name: "owner/repo" },
     display_title: 'PR 1 at base · "fix: title"',
   };
+  const script = `gh() { cat; }
+GITHUB_OUTPUT=$(mktemp)
+trap 'rm -f "$GITHUB_OUTPUT"' EXIT
+${previous.run}
+cat "$GITHUB_OUTPUT"`;
   const check = (overrides) => {
-    const result = spawnSync("bash", ["-eo", "pipefail", "-c", `gh() { cat; }\n${previous.run}`], {
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
       input: JSON.stringify({ workflow_runs: [{ ...run, ...overrides }] }),
       encoding: "utf8",
       env: {
@@ -185,7 +190,6 @@ test("duplicate title events need identical successful evidence", () => {
         HEAD_SHA: head,
         HEAD_REPO: "owner/repo",
         PROOF: run.display_title,
-        GITHUB_OUTPUT: "/dev/stdout",
         GITHUB_STEP_SUMMARY: "/dev/null",
       },
     });
