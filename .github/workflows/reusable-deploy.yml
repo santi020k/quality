@@ -3,6 +3,10 @@ name: Build and deploy a verified site
 on:
   workflow_call:
     inputs:
+      validated-sha:
+        description: Commit output by the required CI job after successful validation.
+        type: string
+        required: true
       target:
         type: string
         required: true
@@ -55,6 +59,14 @@ jobs:
       digest: ${{ steps.evidence.outputs.digest }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
+      - name: Verify CI revision
+        env:
+          VALIDATED_SHA: ${{ inputs.validated-sha }}
+        run: |
+          if [[ "$VALIDATED_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Require successful CI for this exact revision before building."
+            exit 1
+          fi
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

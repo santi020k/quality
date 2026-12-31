@@ -166,6 +166,13 @@ test("deployment checks, artifacts, and secrets remain bound to an eligible main
   }
 });
 
+test("site checks must pass on the planned commit before its artifact is signed off", () => {
+  const { jobs } = workflowJobs();
+  assert.match(jobs.build, /pnpm --filter @quality\/site check\n +pnpm --filter @quality\/site test/);
+  assert.ok(jobs.build.indexOf("@quality/site test") < jobs.build.indexOf("deploy artifact create"));
+  assert.match(jobs.deploy, /needs: \[plan, build, prepare-deploy-toolchain\]/);
+});
+
 test("only the verified-release plan job reads workflow runs, and only the deploy job holds secrets", () => {
   const { workflow, jobs } = workflowJobs();
   assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);

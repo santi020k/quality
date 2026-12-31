@@ -135,6 +135,9 @@ pub(crate) fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
             .with_context(|| format!("invalid workflow in {}", path.display()))?;
         let file = path.strip_prefix(root)?.display();
         for (job, data) in workflow["jobs"].as_object().into_iter().flatten() {
+            if missing_ci_dependency(data) {
+                findings.push(format!("{file} job `{job}` must pass `validated-sha` from a required CI job. Set `needs: ci` and use `${{{{ needs.ci.outputs.validated-sha }}}}`."));
+            }
             let Some(steps) = data["steps"].as_array() else {
                 continue;
             };
@@ -163,4 +166,67 @@ pub(crate) fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
         }
     }
     Ok(findings)
+}
+
+/// A caller passing its own SHA can match the build without ever running CI.
+/// Check the wiring here. The protected caller defines which checks are required.
+fn missing_ci_dependency(job: &Value) -> bool {
+    let Some(reference) = job["uses"].as_str().and_then(|name| {
+        name.strip_prefix("santi020k/quality/.github/workflows/reusable-deploy.yml@")
+    }) else {
+        return false;
+    };
+    let revision = &job["with"]["validated-sha"];
+    // Older pins have no such input. GitHub requires it for v6 commit pins.
+    if revision.is_null() && reference != "v6" && !reference.starts_with("v6.") {
+        return false;
+    }
+    let Some(expression) = revision
+        .as_str()
+        .and_then(|value| value.trim().strip_prefix("${{"))
+        .and_then(|value| value.strip_suffix("}}"))
+    else {
+        return true;
+    };
+    let parts: Vec<_> = expression.trim().split('.').collect();
+    let ["needs", id, "outputs", output] = parts.as_slice() else {
+        return true;
+    };
+    let identifier = |value: &str| {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    };
+    let needs = &job["needs"];
+    !identifier(id)
+        || !identifier(output)
+        || !(needs == *id
+            || needs
+                .as_array()
+                .is_some_and(|jobs| jobs.iter().any(|job| job == *id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_ci_dependency;
+    use serde_json::json;
+
+    #[test]
+    fn shared_deploy_requires_a_revision_from_a_dependency() {
+        let mut job = json!({"uses":"santi020k/quality/.github/workflows/reusable-deploy.yml@v6", "needs":"ci"});
+        assert!(missing_ci_dependency(&job));
+        for value in [
+            "${{ github.sha }}",
+            "${{ needs.other.outputs.sha }}",
+            "${{ needs.ci.outputs.sha || github.sha }}",
+        ] {
+            job["with"]["validated-sha"] = json!(value);
+            assert!(missing_ci_dependency(&job));
+        }
+        job["with"]["validated-sha"] = json!("${{ needs.ci.outputs.validated-sha }}");
+        assert!(!missing_ci_dependency(&job));
+        job["needs"] = json!(["plan", "ci"]);
+        assert!(!missing_ci_dependency(&job));
+    }
 }
