@@ -11,16 +11,19 @@
 //! is identified from files alone: the executables the step resolves on `PATH`, rustup's
 //! settings and toolchains, Cargo configuration, Go's environment file, the selected Xcode and the
 //! record of the last package install. No tool runs to find it. When the toolchain cannot be known
-//! that way, such as behind a version manager's shim, the step always runs.
+//! that way, such as behind a version manager's shim, the step always runs. A Cargo step also
+//! always runs when a manifest or Cargo configuration names a path the commit does not hold.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -385,7 +388,9 @@ impl Reuse {
             entry(out, binary, &resolved.map_or_else(|| vec![0], |(_, id)| id));
         }
         for name in ["config", "config.toml"] {
-            entry(out, name, &contents(&cargo.join(name))?);
+            let config = contents(&cargo.join(name))?;
+            cargo_config_paths(&config)?;
+            entry(out, name, &config);
         }
         for directory in self.root.ancestors() {
             for name in [
@@ -394,10 +399,68 @@ impl Reuse {
                 "rust-toolchain",
                 "rust-toolchain.toml",
             ] {
-                entry(out, name, &contents(&directory.join(name))?);
+                let file = contents(&directory.join(name))?;
+                if name.starts_with(".cargo/") {
+                    cargo_config_paths(&file)?;
+                }
+                entry(out, name, &file);
             }
         }
-        Some(())
+        self.cargo_sources()
+    }
+
+    /// Cargo also builds what path dependencies, patches and workspaces name, which the clean
+    /// commit binds only when they are tracked inside this checkout. Declines otherwise.
+    fn cargo_sources(&self) -> Option<()> {
+        let tracked = git_stdout(&self.root, &["ls-files", "-z"])?
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8(path.to_vec()).ok())
+            .collect::<Option<BTreeSet<_>>>()?;
+        // An ignored manifest can join a workspace through a `members` glob.
+        let ignored = git_stdout(
+            &self.root,
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--",
+                ":(glob)**/Cargo.toml",
+            ],
+        )?;
+        if ignored
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .any(|path| {
+                !path
+                    .split(|byte| *byte == b'/')
+                    .any(|part| part == b"target")
+            })
+        {
+            return None;
+        }
+        let mut workspace_root = false;
+        for manifest in tracked
+            .iter()
+            .filter(|path| path.rsplit('/').next() == Some("Cargo.toml"))
+        {
+            let bytes = contents(&self.root.join(manifest))?;
+            let text = cargo_text(bytes.strip_prefix(&[1u8])?)?;
+            let base = manifest.strip_suffix("Cargo.toml")?.trim_end_matches('/');
+            if base.is_empty() {
+                workspace_root = WORKSPACE_TABLE.is_match(text);
+            }
+            manifest_paths(text, base, &tracked)?;
+        }
+        // Without its own `[workspace]`, Cargo looks for one in every parent directory.
+        let outer = self
+            .root
+            .ancestors()
+            .skip(1)
+            .any(|directory| fs::symlink_metadata(directory.join("Cargo.toml")).is_ok());
+        (workspace_root || !outer).then_some(())
     }
 
     /// `go env -w` writes settings to a file instead of the environment.
@@ -467,6 +530,114 @@ fn inherited(
                 .any(|variable| name.as_os_str() == OsStr::new(variable))
         })
         .collect()
+}
+
+/// A key that names a file or directory Cargo reads, read without a TOML parser. A match inside
+/// a string or comment can only make a step run, never make a pass reusable.
+static CARGO_PATH_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)(?:^|[\s{,.])["']?(path|paths|include|workspace|build)["']?[ \t]*=[ \t]*"#)
+        .expect("valid pattern")
+});
+static CARGO_MEMBERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|[\s{,.])["']?(?:members|default-members)["']?[ \t]*=[ \t]*\[([^\]]*)\]"#)
+        .expect("valid pattern")
+});
+static CARGO_STRING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""([^"]*)"|'([^']*)'"#).expect("valid pattern"));
+static WORKSPACE_TABLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*\[[ \t]*workspace[ \t]*\]").expect("valid pattern"));
+
+/// Escapes in a quoted key can conceal a path declaration.
+fn cargo_text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes)
+        .ok()?
+        .trim_start_matches('\u{feff}');
+    (!text.contains('\\')).then_some(text)
+}
+
+/// Declines a Cargo configuration file, as [`contents`] reads it, that names any path, such as
+/// `paths` overrides, a `[patch]` path or an `include`.
+fn cargo_config_paths(file: &[u8]) -> Option<()> {
+    let Some(text) = file.strip_prefix(&[1u8]) else {
+        return Some(());
+    };
+    let text = cargo_text(text)?;
+    CARGO_PATH_KEY
+        .captures_iter(text)
+        .all(|captures| !matches!(&captures[1], "path" | "paths" | "include"))
+        .then_some(())
+}
+
+/// Declines a manifest in the directory `base` that names a path outside the tracked checkout,
+/// such as a dependency, patch, target, build script, workspace or workspace member.
+fn manifest_paths(text: &str, base: &str, tracked: &BTreeSet<String>) -> Option<()> {
+    for captures in CARGO_PATH_KEY.captures_iter(text) {
+        // `include` lists packaged files; `paths` only means something in configuration.
+        if matches!(&captures[1], "include" | "paths") {
+            continue;
+        }
+        let value = &text[captures.get(0)?.end()..];
+        if value.starts_with("true") || value.starts_with("false") {
+            continue;
+        }
+        tracked_location(&inside(base, quoted(value)?)?, tracked).then_some(())?;
+    }
+    for captures in CARGO_MEMBERS.captures_iter(text) {
+        let list = &captures[1];
+        // A `]` inside a glob ends the match early and leaves a string open.
+        if list.matches(['"', '\'']).count() % 2 != 0 {
+            return None;
+        }
+        for string in CARGO_STRING.captures_iter(list) {
+            let member = string.get(1).or_else(|| string.get(2))?.as_str();
+            inside(base, member)?;
+        }
+    }
+    Some(())
+}
+
+/// The single-line string that starts `value`, or `None` for anything else or an escape.
+fn quoted(value: &str) -> Option<&str> {
+    let quote = value.chars().next().filter(|c| matches!(*c, '"' | '\''))?;
+    let rest = &value[1..];
+    if rest.starts_with(quote) {
+        return None;
+    }
+    let text = &rest[..rest.find(quote)?];
+    (!text.contains(['\\', '\n', '\r'])).then_some(text)
+}
+
+/// `target`, relative to the directory `base` of the checkout, as a checkout path, or `None`
+/// when it is absolute or leaves the checkout.
+fn inside(base: &str, target: &str) -> Option<String> {
+    if target.starts_with('/') || target.contains('\\') || target.get(1..2) == Some(":") {
+        return None;
+    }
+    let mut parts = base
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Whether `path` is the checkout, a tracked file or a directory holding one.
+fn tracked_location(path: &str, tracked: &BTreeSet<String>) -> bool {
+    let prefix = format!("{path}/");
+    path.is_empty()
+        || tracked.contains(path)
+        || tracked
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|file| file.starts_with(&prefix))
 }
 
 /// Appends one length-prefixed field, so that no two sequences of fields encode alike.
@@ -899,6 +1070,124 @@ mod tests {
         std::os::unix::fs::symlink(&target, root.join("src/lib.rs")).unwrap();
         commit(root, "link");
         assert_eq!(reuse.key(&check, &[]), None);
+    }
+
+    /// Cargo builds path dependencies, patches and workspaces that a clean commit does not bind
+    /// when they are outside the checkout or ignored by Git.
+    #[test]
+    fn cargo_paths_outside_the_tracked_checkout_decline_reuse() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let check = step("cargo", &["test", "--locked"]);
+        let reuse = reuse_at(root, tools.path(), None);
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n\n[patch.crates-io]\nb = { path = \"crates/b\" }\n",
+        )
+        .unwrap();
+        let internal = "[package]\nname = \"a\"\nbuild = \"build.rs\"\n\n[dependencies]\nb = { path = \"../b\", version = \"1\" }\nc.workspace = true\n";
+        for (path, text) in [
+            ("crates/a/Cargo.toml", internal),
+            ("crates/a/build.rs", "fn main() {}\n"),
+            ("crates/b/Cargo.toml", "[package]\nname = \"b\"\n"),
+            (".gitignore", "/target/\n"),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        commit(root, "workspace");
+        assert!(reuse.key(&check, &[]).is_some(), "an internal workspace");
+
+        // Manifests under an ignored `target`, such as `cargo package` writes, are not members.
+        fs::create_dir_all(root.join("target/d")).unwrap();
+        fs::write(root.join("target/d/Cargo.toml"), "[package]\n").unwrap();
+        fs::create_dir_all(root.join("target/package/a")).unwrap();
+        fs::write(root.join("target/package/a/Cargo.toml"), "[package]\n").unwrap();
+        let external: [(&str, &str); 9] = [
+            (
+                "[dependencies]\nd = { path = \"../../../dep\" }\n",
+                "a dependency",
+            ),
+            (
+                "[dev-dependencies.d]\npath = \"/opt/dep\"\n",
+                "a dev-dependency",
+            ),
+            (
+                "[build-dependencies]\nd = { version = \"1\", path = '../../..' }\n",
+                "a build-dependency",
+            ),
+            (
+                "[target.'cfg(unix)'.dependencies]\nd.path = \"../../target/d\"\n",
+                "an ignored target dependency",
+            ),
+            (
+                "[patch.crates-io]\nd = { path = \"../../../dep\" }\n",
+                "a patch",
+            ),
+            (
+                "[package]\nworkspace = \"../../..\"\n",
+                "an outer workspace",
+            ),
+            ("[lib]\npath = \"../../../lib.rs\"\n", "a target"),
+            (
+                "[workspace]\nmembers = [\n  \"../../../other\",\n]\n",
+                "a workspace member",
+            ),
+            (
+                "[dependencies]\nd = { path = \"..\\\\..\\\\dep\" }\n",
+                "an escaped path",
+            ),
+        ];
+        for (text, what) in external {
+            fs::write(root.join("crates/a/Cargo.toml"), text).unwrap();
+            commit(root, what);
+            assert_eq!(reuse.key(&check, &[]), None, "{what}");
+        }
+        fs::write(root.join("crates/a/Cargo.toml"), internal).unwrap();
+        commit(root, "internal");
+        assert!(reuse.key(&check, &[]).is_some(), "ignored `target` is fine");
+
+        // An ignored manifest can join through `members`; a configuration can name paths.
+        fs::write(root.join(".gitignore"), "/target/\n/crates/e/\n").unwrap();
+        fs::create_dir_all(root.join("crates/e")).unwrap();
+        fs::write(root.join("crates/e/Cargo.toml"), "[package]\n").unwrap();
+        commit(root, "ignored member");
+        assert_eq!(reuse.key(&check, &[]), None, "an ignored member");
+        fs::remove_dir_all(root.join("crates/e")).unwrap();
+        assert!(reuse.key(&check, &[]).is_some());
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        fs::write(root.join(".cargo/config.toml"), "paths = [\"../dep\"]\n").unwrap();
+        commit(root, "config");
+        assert_eq!(reuse.key(&check, &[]), None, "a configured path override");
+    }
+
+    /// Without its own `[workspace]`, a package can belong to a workspace in a parent directory.
+    #[test]
+    fn a_cargo_workspace_above_the_checkout_declines_reuse() {
+        let outer = tempfile::tempdir().unwrap();
+        let tools = tools();
+        let root = outer.path().join("repository");
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "--quiet"]);
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+        commit(&root, "package");
+        let check = step("cargo", &["test"]);
+        let reuse = reuse_at(&root, tools.path(), None);
+        assert!(reuse.key(&check, &[]).is_some());
+        fs::write(
+            outer.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"repository\"]\n",
+        )
+        .unwrap();
+        assert_eq!(reuse.key(&check, &[]), None);
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"a\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        commit(&root, "own workspace");
+        assert!(reuse.key(&check, &[]).is_some());
     }
 
     #[test]
