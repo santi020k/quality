@@ -4,8 +4,8 @@
 //! transfers and a CI checkout never restores, and CI runs neither read nor write them. A record
 //! binds the Quality release, platform, cache salt, the step's configuration, every inherited
 //! environment variable, the resolved toolchain, the checked-out commit with a clean work tree,
-//! every ref, and Git's exact push input. It expires after [`FRESH_FOR`], and a failure or a
-//! changed checkout removes it.
+//! the metadata of ignored files, every ref, and Git's exact push input. It expires after
+//! [`FRESH_FOR`], and a failure or a changed checkout removes it.
 //!
 //! Only a SHA-256 digest of these inputs is stored, never the variables themselves. The toolchain
 //! is identified from files alone: the executables the step resolves on `PATH`, rustup's
@@ -45,6 +45,8 @@ const INSTALL_STATE: [&str; 7] = [
     ".pnp.cjs",
     ".yarn/install-state.gz",
 ];
+/// Bound the ignored entries a key walks; more decline reuse instead of scanning on.
+const IGNORED_LIMIT: usize = 10_000;
 const PACKAGE_MANAGERS: [&str; 4] = ["pnpm", "npm", "yarn", "bun"];
 const NODE_TOOLS: [&str; 5] = ["tsc", "eslint", "biome", "pawl", "vitest"];
 /// The executables a toolchain provides that `cargo test`, `check`, `fmt` and `clippy` run.
@@ -120,6 +122,7 @@ impl Reuse {
         // Steps can read the branch, tags or remote-tracking refs, such as a merge base.
         let symbolic = git_stdout(&self.root, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
         let refs = git_stdout(&self.root, &["show-ref", "--head"])?;
+        let ignored = self.ignored()?;
         let passed_args = if step.pass_hook_args { hook_args } else { &[] };
         let mut hasher = Sha256::new();
         let mut field = |name: &str, value: &[u8]| {
@@ -142,6 +145,7 @@ impl Reuse {
         field("head", head.as_bytes());
         field("symbolic", &symbolic);
         field("refs", &refs);
+        field("ignored", &ignored);
         match &self.push {
             Some(records) => field("push", records),
             None => field("no-push", &[]),
@@ -231,6 +235,61 @@ impl Reuse {
                 let _ = fs::remove_file(path);
             }
         }
+    }
+
+    /// A clean status says nothing about ignored files, which any tool can read, such as a
+    /// fixture or a file `include_str!` embeds. Binds the path and metadata of each one, also
+    /// inside ignored directories, but never its contents, and declines on a symlink or beyond
+    /// [`IGNORED_LIMIT`]. Generated directories can contain inputs too.
+    fn ignored(&self) -> Option<Vec<u8>> {
+        let listing = git_stdout(
+            &self.root,
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+        )?;
+        let mut out = Vec::new();
+        let mut pending = Vec::new();
+        for path in listing
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+        {
+            let path = std::str::from_utf8(path).ok()?;
+            pending.push(PathBuf::from(path.trim_end_matches('/')));
+            if pending.len() > IGNORED_LIMIT {
+                return None;
+            }
+        }
+        let mut walked = 0;
+        while let Some(path) = pending.pop() {
+            walked += 1;
+            let full = self.root.join(&path);
+            let metadata = fs::symlink_metadata(&full).ok()?;
+            if walked > IGNORED_LIMIT || metadata.file_type().is_symlink() {
+                return None;
+            }
+            entry(&mut out, "path", path.as_os_str().as_encoded_bytes());
+            stat(&mut out, &metadata)?;
+            if metadata.is_dir() {
+                let mut names = fs::read_dir(&full)
+                    .ok()?
+                    .take(IGNORED_LIMIT + 1 - walked - pending.len())
+                    .map(|item| item.map(|item| item.file_name()))
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
+                if walked + pending.len() + names.len() > IGNORED_LIMIT {
+                    return None;
+                }
+                names.sort();
+                pending.extend(names.into_iter().rev().map(|name| path.join(name)));
+            }
+        }
+        Some(out)
     }
 
     fn variable(&self, name: &str) -> Option<&OsStr> {
@@ -962,27 +1021,32 @@ fn identity(path: &Path) -> Option<Vec<u8>> {
         Err(error) if absent(&error) => return Some(vec![0]),
         Err(_) => return None,
     };
-    let metadata = fs::metadata(&canonical).ok()?;
+    let mut out = vec![1];
+    entry(&mut out, "path", canonical.as_os_str().as_encoded_bytes());
+    stat(&mut out, &fs::metadata(&canonical).ok()?)?;
+    Some(out)
+}
+
+/// The metadata that changes when a file is replaced or rewritten, never its contents.
+fn stat(out: &mut Vec<u8>, metadata: &fs::Metadata) -> Option<()> {
     let modified = metadata
         .modified()
         .ok()?
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_nanos();
-    let mut out = vec![1];
-    entry(&mut out, "path", canonical.as_os_str().as_encoded_bytes());
-    entry(&mut out, "length", &metadata.len().to_le_bytes());
-    entry(&mut out, "modified", &modified.to_le_bytes());
+    entry(out, "length", &metadata.len().to_le_bytes());
+    entry(out, "modified", &modified.to_le_bytes());
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        entry(&mut out, "device", &metadata.dev().to_le_bytes());
-        entry(&mut out, "inode", &metadata.ino().to_le_bytes());
-        entry(&mut out, "mode", &metadata.mode().to_le_bytes());
-        entry(&mut out, "changed", &metadata.ctime().to_le_bytes());
-        entry(&mut out, "changed-ns", &metadata.ctime_nsec().to_le_bytes());
+        entry(out, "device", &metadata.dev().to_le_bytes());
+        entry(out, "inode", &metadata.ino().to_le_bytes());
+        entry(out, "mode", &metadata.mode().to_le_bytes());
+        entry(out, "changed", &metadata.ctime().to_le_bytes());
+        entry(out, "changed-ns", &metadata.ctime_nsec().to_le_bytes());
     }
-    Some(out)
+    Some(())
 }
 
 #[cfg(unix)]
@@ -1334,6 +1398,50 @@ mod tests {
         commit(root, "second");
         let committed = reuse.key(&check, &[]).unwrap();
         assert_ne!(committed, tagged);
+    }
+
+    /// A step can read ignored files, such as a value `include_str!` embeds or a fixture,
+    /// which a clean status does not cover.
+    #[test]
+    fn a_changed_ignored_input_invalidates_a_pass() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let check = step("cargo", &["test"]);
+        let reuse = reuse_at(root, tools.path(), None);
+        fs::create_dir_all(root.join("crates/a")).unwrap();
+        fs::write(root.join(".gitignore"), "/target/\n/fixtures/\nvalue.txt\n").unwrap();
+        fs::write(root.join("crates/a/.gitignore"), "local.txt\n").unwrap();
+        commit(root, "ignore");
+        fs::write(root.join("crates/a/value.txt"), "one\n").unwrap();
+        fs::create_dir_all(root.join("fixtures/nested")).unwrap();
+        fs::write(root.join("fixtures/nested/input.json"), "{}\n").unwrap();
+        fs::write(root.join("crates/a/local.txt"), "one\n").unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+
+        let key = reuse.key(&check, &[]).unwrap();
+        reuse.settle(&key, &check, &[], &passed(&check));
+        assert!(reuse.lookup(&key).is_some());
+        let mut seen = vec![key];
+        for path in [
+            "target/debug/output",
+            "crates/a/value.txt",
+            "fixtures/nested/input.json",
+            "crates/a/local.txt",
+        ] {
+            fs::write(root.join(path), "changed\n").unwrap();
+            let changed = reuse.key(&check, &[]).unwrap();
+            assert!(!seen.contains(&changed), "{path}");
+            assert_eq!(reuse.lookup(&changed), None, "{path}");
+            seen.push(changed);
+        }
+        fs::write(root.join("fixtures/added.json"), "{}\n").unwrap();
+        assert!(!seen.contains(&reuse.key(&check, &[]).unwrap()), "added");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("file.txt"), root.join("fixtures/link")).unwrap();
+            assert_eq!(reuse.key(&check, &[]), None, "an ignored symlink");
+        }
     }
 
     /// A clean checkout can still read changed source through a tracked symlink.
