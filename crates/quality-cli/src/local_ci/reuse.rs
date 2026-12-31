@@ -11,8 +11,10 @@
 //! is identified from files alone: the executables the step resolves on `PATH`, rustup's
 //! settings and toolchains, Cargo configuration, Go's environment file, the selected Xcode and the
 //! record of the last package install. No tool runs to find it. When the toolchain cannot be known
-//! that way, such as behind a version manager's shim, the step always runs. A Cargo step also
-//! always runs when a manifest or Cargo configuration names a path the commit does not hold.
+//! that way, such as behind a version manager's shim, the step always runs. A step also always
+//! runs when its sources can name a path the commit does not hold: a Cargo manifest or
+//! configuration path, a Go `replace` directory, workspace or alternate `go.mod`, a Swift package
+//! path or local URL, or a `file:`, `link:` or `portal:` package source.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -267,7 +269,10 @@ impl Reuse {
         match tool {
             "cargo" => self.rust(&mut out)?,
             "go" => self.go(&mut out)?,
-            "swift" => self.swift(&mut out, tool_path.as_deref()?)?,
+            "swift" => {
+                self.swift(&mut out, tool_path.as_deref()?)?;
+                self.swift_sources()?;
+            }
             _ => {}
         }
         let package_manager = step
@@ -412,11 +417,7 @@ impl Reuse {
     /// Cargo also builds what path dependencies, patches and workspaces name, which the clean
     /// commit binds only when they are tracked inside this checkout. Declines otherwise.
     fn cargo_sources(&self) -> Option<()> {
-        let tracked = git_stdout(&self.root, &["ls-files", "-z"])?
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(|path| String::from_utf8(path.to_vec()).ok())
-            .collect::<Option<BTreeSet<_>>>()?;
+        let tracked = tracked_files(&self.root)?;
         // An ignored manifest can join a workspace through a `members` glob.
         let ignored = git_stdout(
             &self.root,
@@ -466,19 +467,183 @@ impl Reuse {
     /// `go env -w` writes settings to a file instead of the environment.
     fn go(&self, out: &mut Vec<u8>) -> Option<()> {
         let file = match self.directory_variable("GOENV") {
-            Some(path) if path.as_os_str() == "off" => return Some(()),
-            Some(path) => path,
-            None if cfg!(windows) => self.directory_variable("APPDATA")?.join("go/env"),
+            Some(path) if path.as_os_str() == "off" => None,
+            Some(path) => Some(path),
+            None if cfg!(windows) => Some(self.directory_variable("APPDATA")?.join("go/env")),
             None if cfg!(target_os = "macos") => {
-                self.home()?.join("Library/Application Support/go/env")
+                Some(self.home()?.join("Library/Application Support/go/env"))
             }
-            None => self
-                .directory_variable("XDG_CONFIG_HOME")
-                .or_else(|| Some(self.home()?.join(".config")))?
-                .join("go/env"),
+            None => Some(
+                self.directory_variable("XDG_CONFIG_HOME")
+                    .or_else(|| Some(self.home()?.join(".config")))?
+                    .join("go/env"),
+            ),
         };
-        entry(out, "go-env", &contents(&file)?);
+        let settings = match file {
+            Some(file) => {
+                let settings = contents(&file)?;
+                entry(out, "go-env", &settings);
+                settings
+            }
+            None => vec![0],
+        };
+        self.go_sources(settings.strip_prefix(&[1u8]).unwrap_or_default())
+    }
+
+    /// `go test ./...` also builds what a local `replace`, a workspace or an alternate `go.mod`
+    /// names, which the clean commit binds only when tracked inside this checkout. Declines
+    /// otherwise, and on any workspace or `-modfile` and `-overlay` flags.
+    fn go_sources(&self, settings: &[u8]) -> Option<()> {
+        let settings = std::str::from_utf8(settings).ok()?;
+        // The environment wins over the file that `go env -w` writes.
+        let setting = |name: &str| -> Option<Option<String>> {
+            match self.variable(name).filter(|value| !value.is_empty()) {
+                Some(value) => Some(Some(value.to_str()?.to_owned())),
+                None => Some(
+                    settings
+                        .lines()
+                        .rev()
+                        .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned),
+                ),
+            }
+        };
+        if setting("GOFLAGS")?
+            .is_some_and(|flags| flags.contains("modfile") || flags.contains("overlay"))
+        {
+            return None;
+        }
+        match setting("GOWORK")?.as_deref() {
+            Some("off") => {}
+            Some(_) => return None,
+            // Go looks for `go.work` in every parent directory.
+            None => {
+                if self
+                    .root
+                    .ancestors()
+                    .any(|directory| fs::symlink_metadata(directory.join("go.work")).is_ok())
+                {
+                    return None;
+                }
+            }
+        }
+        let tracked = tracked_files(&self.root)?;
+        if ["go.mod", "vendor/modules.txt"]
+            .iter()
+            .any(|path| self.untracked(&tracked, path))
+        {
+            return None;
+        }
+        for (base, text) in self.tracked_texts(&tracked, |name| name == "go.mod")? {
+            go_replacements(&text, &base, &tracked)?;
+        }
         Some(())
+    }
+
+    /// SwiftPM builds local package and target paths, and can fetch a package or mirror from
+    /// a local URL. Declines unless each path is tracked inside this checkout.
+    fn swift_sources(&self) -> Option<()> {
+        let mirrors = ".swiftpm/configuration/mirrors.json";
+        if fs::symlink_metadata(self.root.join(mirrors)).is_ok()
+            || self
+                .home()
+                .is_some_and(|home| fs::symlink_metadata(home.join(mirrors)).is_ok())
+        {
+            return None;
+        }
+        let tracked = tracked_files(&self.root)?;
+        if self.untracked(&tracked, "Package.swift") {
+            return None;
+        }
+        let manifest = |name: &str| {
+            name == "Package.swift"
+                || (name.starts_with("Package@swift") && name.ends_with(".swift"))
+        };
+        for (base, text) in self.tracked_texts(&tracked, manifest)? {
+            for captures in SWIFT_LOCATION.captures_iter(&text) {
+                // Anything but a plain string literal, such as a computed path, declines.
+                let value = quoted(&text[captures.get(0)?.end()..])?;
+                if &captures[1] == "path" {
+                    tracked_location(&inside(&base, value)?, &tracked).then_some(())?;
+                } else {
+                    REMOTE_URLS
+                        .iter()
+                        .any(|scheme| value.starts_with(scheme))
+                        .then_some(())?;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Package managers link or copy `file:`, `link:` and `portal:` sources, and workspaces
+    /// can list packages. Declines unless each is tracked inside this checkout.
+    fn node_sources(&self) -> Option<()> {
+        if let Some(text) = contents(&self.root.join("pnpm-workspace.yaml"))?.strip_prefix(&[1u8]) {
+            let text = std::str::from_utf8(text).ok()?;
+            if LOCAL_PROTOCOLS
+                .iter()
+                .any(|protocol| text.contains(protocol))
+                || YAML_OUTSIDE_ITEM.is_match(text)
+            {
+                return None;
+            }
+        }
+        let tracked = tracked_files(&self.root)?;
+        if self.untracked(&tracked, "package.json") {
+            return None;
+        }
+        let manifest =
+            |name: &str| matches!(name, "package.json" | "package.json5" | "package.yaml");
+        for (base, text) in self.tracked_texts(&tracked, manifest)? {
+            // A file no JSON parser reads, such as a fixture or `package.yaml`, only declines
+            // when it mentions a local source at all.
+            let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+                if LOCAL_PROTOCOLS
+                    .iter()
+                    .any(|protocol| text.contains(protocol))
+                {
+                    return None;
+                }
+                continue;
+            };
+            package_sources(&manifest, &base, &tracked)?;
+            let workspaces = manifest
+                .get("workspaces")
+                .map(|workspaces| workspaces.get("packages").unwrap_or(workspaces));
+            if let Some(workspaces) = workspaces {
+                for pattern in workspaces.as_array()? {
+                    inside(&base, pattern.as_str()?.trim_start_matches('!'))?;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Whether `path` exists in the checkout without being tracked, such as when it is ignored.
+    fn untracked(&self, tracked: &BTreeSet<String>, path: &str) -> bool {
+        !tracked.contains(path) && fs::symlink_metadata(self.root.join(path)).is_ok()
+    }
+
+    /// The directory and text of every tracked file whose name `names` accepts, or `None` when
+    /// one cannot be read as text.
+    fn tracked_texts(
+        &self,
+        tracked: &BTreeSet<String>,
+        names: impl Fn(&str) -> bool,
+    ) -> Option<Vec<(String, String)>> {
+        let mut texts = Vec::new();
+        for path in tracked
+            .iter()
+            .filter(|path| path.rsplit('/').next().is_some_and(&names))
+        {
+            let bytes = contents(&self.root.join(path))?;
+            let text = String::from_utf8(bytes.strip_prefix(&[1u8])?.to_vec()).ok()?;
+            let base = path.rsplit_once('/').map_or("", |(base, _)| base);
+            texts.push((base.to_owned(), text));
+        }
+        Some(texts)
     }
 
     /// On macOS, `/usr/bin/swift` runs the toolchain of the selected Xcode.
@@ -515,8 +680,119 @@ impl Reuse {
             recorded |= identity != [0];
             entry(out, state, &identity);
         }
-        (recorded || fs::symlink_metadata(self.root.join("node_modules")).is_err()).then_some(())
+        (recorded || fs::symlink_metadata(self.root.join("node_modules")).is_err()).then_some(())?;
+        self.node_sources()
     }
+}
+
+/// Every path the index tracks, or `None` when that cannot be read.
+fn tracked_files(root: &Path) -> Option<BTreeSet<String>> {
+    git_stdout(root, &["ls-files", "-z"])?
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8(path.to_vec()).ok())
+        .collect()
+}
+
+/// Declines a `go.mod` in the directory `base` whose `replace` directives, single or in a block,
+/// name a directory without a tracked `go.mod` inside the checkout. Module replacements are
+/// fetched and verified by `go.sum`, so they stay reusable.
+fn go_replacements(text: &str, base: &str, tracked: &BTreeSet<String>) -> Option<()> {
+    let mut block = false;
+    for line in text.lines() {
+        let line = line.split_once("//").map_or(line, |(code, _)| code).trim();
+        let spec = if block {
+            if line == ")" {
+                block = false;
+                continue;
+            }
+            line
+        } else {
+            let Some(rest) = line.strip_prefix("replace") else {
+                continue;
+            };
+            if !rest.is_empty() && !rest.starts_with([' ', '\t', '(']) {
+                continue;
+            }
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('(') {
+                if !rest.trim().is_empty() {
+                    return None;
+                }
+                block = true;
+                continue;
+            }
+            rest
+        };
+        if spec.is_empty() {
+            continue;
+        }
+        if spec.contains(['(', ')']) {
+            return None;
+        }
+        let (_, target) = spec.split_once("=>")?;
+        let target = target.split_whitespace().next()?;
+        // A quoted path can hold spaces; never guess where it ends.
+        if target.contains(['"', '`']) {
+            return None;
+        }
+        let local = target.starts_with(['.', '/'])
+            || target.contains('\\')
+            || target.get(1..2) == Some(":");
+        if local {
+            let directory = inside(base, target)?;
+            let manifest = if directory.is_empty() {
+                "go.mod".to_owned()
+            } else {
+                format!("{directory}/go.mod")
+            };
+            tracked.contains(&manifest).then_some(())?;
+        }
+    }
+    (!block).then_some(())
+}
+
+/// Package sources that name a file or directory instead of a registry.
+const LOCAL_PROTOCOLS: [&str; 3] = ["file:", "link:", "portal:"];
+/// The only Swift package URLs that cannot name a local repository.
+const REMOTE_URLS: [&str; 4] = ["https://", "http://", "ssh://", "git@"];
+
+/// Declines a package manifest in the directory `base` with a local source, as a key or a value
+/// anywhere in it, that is not tracked inside the checkout.
+fn package_sources(
+    value: &serde_json::Value,
+    base: &str,
+    tracked: &BTreeSet<String>,
+) -> Option<()> {
+    match value {
+        serde_json::Value::String(text) => package_source(text, base, tracked),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .try_for_each(|item| package_sources(item, base, tracked)),
+        serde_json::Value::Object(fields) => fields.iter().try_for_each(|(key, item)| {
+            package_source(key, base, tracked)?;
+            package_sources(item, base, tracked)
+        }),
+        _ => Some(()),
+    }
+}
+
+fn package_source(text: &str, base: &str, tracked: &BTreeSet<String>) -> Option<()> {
+    if ["../", "./", "/", "~/"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+    {
+        tracked_location(&inside(base, text)?, tracked).then_some(())?;
+    }
+    for protocol in LOCAL_PROTOCOLS {
+        if let Some(path) = text.strip_prefix(protocol) {
+            tracked_location(&inside(base, path)?, tracked).then_some(())?;
+        } else if text.contains(&format!("@{protocol}")) {
+            // An alias such as `npm:name@file:../dep`.
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// The variables a step inherits. It never sees the repository paths of the hook.
@@ -544,6 +820,14 @@ static CARGO_MEMBERS: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CARGO_STRING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""([^"]*)"|'([^']*)'"#).expect("valid pattern"));
+/// A Swift manifest argument that names a location, read without a Swift parser. A match inside
+/// a string or comment can only make a step run.
+static SWIFT_LOCATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(path|url)[ \t]*:[ \t]*").expect("valid pattern"));
+/// A YAML list item that starts with an absolute, home, drive or parent path.
+static YAML_OUTSIDE_ITEM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^[ \t]*-[ \t]*['"]?(?:[/~\\]|\.\.|[A-Za-z]:)"#).expect("valid pattern")
+});
 static WORKSPACE_TABLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^[ \t]*\[[ \t]*workspace[ \t]*\]").expect("valid pattern"));
 
@@ -1415,7 +1699,7 @@ mod tests {
 
     #[test]
     fn installed_packages_are_bound_by_the_record_of_the_last_install() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = repository();
         let root = temp.path();
         let tools = tools();
         write_executable(&binary(&tools.path().join("cargo/bin"), "pnpm"), "pnpm\n");
@@ -1434,5 +1718,299 @@ mod tests {
         assert_ne!(installed, none_installed);
         fs::write(root.join("node_modules/.modules.yaml"), "after install\n").unwrap();
         assert_ne!(reuse.toolchain(&lint, "eslint").unwrap(), installed);
+    }
+
+    /// Writes `files`, commits them and reports whether `check` may reuse a pass.
+    fn reusable_after(
+        root: &Path,
+        reuse: &Reuse,
+        check: &HookStepConfig,
+        files: &[(&str, &str)],
+    ) -> bool {
+        for (path, text) in files {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        commit(root, "sources");
+        reuse.key(check, &[]).is_some()
+    }
+
+    #[test]
+    fn go_replacements_and_workspaces_outside_the_checkout_decline_reuse() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        write_executable(&binary(&tools.path().join("cargo/bin"), "go"), "go\n");
+        let check = step("go", &["test", "./..."]);
+        let reuse = reuse_at(root, tools.path(), None);
+        let module = "module example.com/a\n\ngo 1.22\n\nrequire example.com/c v1.0.0\n";
+        let internal = format!(
+            "{module}\nreplace example.com/b => ./b // tracked\n\nreplace (\n\texample.com/c v1.0.0 => example.com/d v1.2.0\n)\n"
+        );
+        assert!(reusable_after(
+            root,
+            &reuse,
+            &check,
+            &[
+                ("go.mod", internal.as_str()),
+                ("b/go.mod", "module example.com/b\n"),
+                (".gitignore", "go.work\nvendor/\n"),
+            ],
+        ));
+        let external = [
+            ("replace example.com/e => ../e\n", "a single replacement"),
+            (
+                "replace (\n\texample.com/e v1.0.0 => /opt/e // local\n)\n",
+                "a block replacement",
+            ),
+            (
+                "replace(\n\texample.com/e => ../e\n)\n",
+                "a block without a space",
+            ),
+            (
+                "replace (\n\texample.com/e => ./missing\n)\n",
+                "an untracked directory",
+            ),
+            ("replace example.com/e => \"../e\"\n", "a quoted path"),
+            ("replace example.com/e => ..\\e\n", "a Windows path"),
+            ("replace (\n\texample.com/e => ../e\n", "an unclosed block"),
+        ];
+        for (directive, what) in external {
+            let text = format!("{module}\n{directive}");
+            assert!(
+                !reusable_after(root, &reuse, &check, &[("b/go.mod", text.as_str())]),
+                "{what} in a nested module"
+            );
+            assert!(
+                !reusable_after(
+                    root,
+                    &reuse,
+                    &check,
+                    &[
+                        ("go.mod", text.as_str()),
+                        ("b/go.mod", "module example.com/b\n")
+                    ],
+                ),
+                "{what}"
+            );
+            assert!(reusable_after(
+                root,
+                &reuse,
+                &check,
+                &[("go.mod", internal.as_str())]
+            ));
+        }
+
+        // An ignored workspace or vendor directory, and workspace or alternate manifest settings.
+        fs::write(root.join("go.work"), "go 1.22\n\nuse .\n").unwrap();
+        assert_eq!(reuse.key(&check, &[]), None, "an ignored go.work");
+        let mut off = reuse_at(root, tools.path(), None);
+        off.environment.insert("GOWORK".into(), "off".into());
+        assert!(off.key(&check, &[]).is_some(), "GOWORK=off");
+        fs::remove_file(root.join("go.work")).unwrap();
+        fs::create_dir_all(root.join("vendor")).unwrap();
+        fs::write(root.join("vendor/modules.txt"), "# example.com/c v1.0.0\n").unwrap();
+        assert_eq!(reuse.key(&check, &[]), None, "an ignored vendor directory");
+        fs::remove_dir_all(root.join("vendor")).unwrap();
+        assert!(reuse.key(&check, &[]).is_some());
+        let settings = tools.path().join("go.env");
+        for (name, value, reusable) in [
+            ("GOWORK", "/elsewhere/go.work", false),
+            ("GOFLAGS", "-modfile=/elsewhere/go.mod", false),
+            ("GOFLAGS", "-overlay=/elsewhere/overlay.json", false),
+            ("GOFLAGS", "-mod=mod", true),
+        ] {
+            let mut changed = reuse_at(root, tools.path(), None);
+            changed.environment.insert(name.into(), value.into());
+            assert_eq!(
+                changed.key(&check, &[]).is_some(),
+                reusable,
+                "{name}={value}"
+            );
+            fs::write(&settings, format!("{name}={value}\n")).unwrap();
+            let mut written = reuse_at(root, tools.path(), None);
+            written
+                .environment
+                .insert("GOENV".into(), settings.clone().into_os_string());
+            assert_eq!(
+                written.key(&check, &[]).is_some(),
+                reusable,
+                "{name}={value} in the Go environment file"
+            );
+        }
+    }
+
+    #[test]
+    fn swift_package_paths_outside_the_checkout_decline_reuse() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        write_executable(&binary(&tools.path().join("cargo/bin"), "swift"), "swift\n");
+        let check = step("swift", &["test"]);
+        let reuse = reuse_at(root, tools.path(), None);
+        let manifest = |dependency: &str, target: &str| {
+            format!(
+                "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(\n    name: \"A\",\n    dependencies: [\n        .package(url: \"https://example.com/b.git\", from: \"1.0.0\"),\n        {dependency},\n    ],\n    targets: [.target(name: \"A\", path: \"{target}\")]\n)\n"
+            )
+        };
+        let local = ".package(path: \"Packages/C\")";
+        let package = |dependency: &str| manifest(dependency, "Sources/A");
+        let internal = package(local);
+        assert!(reusable_after(
+            root,
+            &reuse,
+            &check,
+            &[
+                ("Package.swift", internal.as_str()),
+                ("Sources/A/A.swift", "public struct A {}\n"),
+                (
+                    "Packages/C/Package.swift",
+                    "// swift-tools-version:5.9\nimport PackageDescription\n\nlet package = Package(name: \"C\")\n",
+                ),
+                (".gitignore", ".swiftpm/\n"),
+            ],
+        ));
+        for (dependency, what) in [
+            (".package(path: \"../C\")", "a parent path"),
+            (
+                ".package(name: \"C\", path: \"/opt/C\")",
+                "an absolute path",
+            ),
+            (".package(path: \"Packages/Missing\")", "an untracked path"),
+            (".package(path: base + \"/C\")", "a computed path"),
+            (
+                ".package(url: \"file:///opt/C\", branch: \"main\")",
+                "a file URL",
+            ),
+            (".package(url: \"../C\", branch: \"main\")", "a local URL"),
+        ]
+        .map(|(dependency, what)| (package(dependency), what))
+        .into_iter()
+        .chain([(manifest(local, "../Shared"), "a target path")])
+        {
+            assert!(
+                !reusable_after(
+                    root,
+                    &reuse,
+                    &check,
+                    &[("Package.swift", dependency.as_str())]
+                ),
+                "{what}"
+            );
+            assert!(
+                !reusable_after(
+                    root,
+                    &reuse,
+                    &check,
+                    &[
+                        ("Package.swift", internal.as_str()),
+                        ("Package@swift-5.9.swift", dependency.as_str()),
+                    ],
+                ),
+                "{what} in a versioned manifest"
+            );
+            fs::remove_file(root.join("Package@swift-5.9.swift")).unwrap();
+            assert!(reusable_after(root, &reuse, &check, &[]));
+        }
+        fs::create_dir_all(root.join(".swiftpm/configuration")).unwrap();
+        fs::write(root.join(".swiftpm/configuration/mirrors.json"), "{}\n").unwrap();
+        assert_eq!(reuse.key(&check, &[]), None, "a mirror configuration");
+    }
+
+    #[test]
+    fn local_package_sources_outside_the_checkout_decline_reuse() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        write_executable(&binary(&tools.path().join("cargo/bin"), "pnpm"), "pnpm\n");
+        let check = step("pnpm", &["exec", "eslint", "."]);
+        let reuse = reuse_at(root, tools.path(), None);
+        let internal = r#"{"name":"a","description":"Read the file: notes","workspaces":["packages/*","!packages/c"],"devDependencies":{"b":"link:packages/b","c":"file:./packages/c.tgz","d":"workspace:*","e":"npm:e@^1"}}"#;
+        assert!(reusable_after(
+            root,
+            &reuse,
+            &check,
+            &[
+                ("package.json", internal),
+                ("packages/b/package.json", r#"{"name":"b"}"#),
+                ("packages/c.tgz", "archive\n"),
+                ("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n"),
+                ("fixtures/broken/package.json", "{ \"name\": \n"),
+            ],
+        ));
+        for (manifest, what) in [
+            (
+                r#"{"dependencies":{"d":"../d"}}"#,
+                "a relative path outside",
+            ),
+            (r#"{"dependencies":{"d":"link:../d"}}"#, "a link outside"),
+            (r#"{"dependencies":{"d":"file:../d"}}"#, "a file outside"),
+            (
+                r#"{"dependencies":{"d":"portal:/opt/d"}}"#,
+                "an absolute portal",
+            ),
+            (r#"{"dependencies":{"d":"file:///opt/d"}}"#, "a file URL"),
+            (
+                r#"{"dependencies":{"d":"link:packages/missing"}}"#,
+                "an untracked link",
+            ),
+            (
+                r#"{"dependencies":{"d":"npm:d@file:../d"}}"#,
+                "an aliased file",
+            ),
+            (r#"{"pnpm":{"overrides":{"d":"link:../d"}}}"#, "an override"),
+            (r#"{"resolutions":{"d@file:../d":"1"}}"#, "a resolution key"),
+            (
+                r#"{"workspaces":{"packages":["../../../shared/*"]}}"#,
+                "an outer workspace",
+            ),
+        ] {
+            assert!(
+                !reusable_after(
+                    root,
+                    &reuse,
+                    &check,
+                    &[("packages/b/package.json", manifest)]
+                ),
+                "{what}"
+            );
+            assert!(reusable_after(
+                root,
+                &reuse,
+                &check,
+                &[("packages/b/package.json", r#"{"name":"b"}"#)],
+            ));
+        }
+        for (workspace, what) in [
+            (
+                "packages:\n  - '../shared/*'\n",
+                "an outer workspace package",
+            ),
+            (
+                "packages:\n  - /opt/shared\n",
+                "an absolute workspace package",
+            ),
+            ("overrides:\n  d: link:../d\n", "a workspace override"),
+        ] {
+            assert!(
+                !reusable_after(root, &reuse, &check, &[("pnpm-workspace.yaml", workspace)]),
+                "{what}"
+            );
+        }
+        assert!(reusable_after(
+            root,
+            &reuse,
+            &check,
+            &[("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n")],
+        ));
+        assert!(
+            !reusable_after(
+                root,
+                &reuse,
+                &check,
+                &[("fixtures/broken/package.json", "{ \"d\": \"link:../d\"\n")],
+            ),
+            "an unparsed manifest with a local source"
+        );
     }
 }

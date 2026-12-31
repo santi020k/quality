@@ -187,7 +187,7 @@ words = ["loglevel", "postdeploy", "postpublish", "postship", "predeploy", "pres
 # Toolchain environment variables, Cargo configuration, Xcode paths and Unix timestamps.
 [[overrides]]
 files = ["crates/quality-cli/src/local_ci/reuse.rs"]
-words = ["GOENV", "nsec", "PATHEXT", "RUSTFLAGS", "rustflags", "USERPROFILE", "xctoolchain"]
+words = ["GOENV", "GOFLAGS", "GOWORK", "modfile", "nsec", "PATHEXT", "RUSTFLAGS", "rustflags", "USERPROFILE", "xctoolchain"]
 
 [files]
 exclude = [
