@@ -17,37 +17,65 @@ pub fn generate(root: &Path, options: GithubWorkflowOptions) -> Result<PathBuf> 
             display_path(&path)
         );
     }
-    let shared = options.shared_ref.as_deref().or_else(|| {
-        (options.install.is_none() && root.join("pnpm-lock.yaml").is_file())
-            .then_some(concat!("v", env!("CARGO_PKG_VERSION")))
-    });
-    let workflow = if let Some(reference) = shared {
+    let workflow = if let Some(reference) = options.shared_ref.as_deref() {
+        // An explicit reference always chooses the shared workflow.
         render_shared(root, reference, &options)?
     } else {
-        let install = if let Some(command) = &options.install {
-            validate_single_line("--install", command)?;
-            format!("run: |\n          {command}")
-        } else {
-            let version = env!("CARGO_PKG_VERSION");
-            format!(
-                "uses: santi020k/quality/actions/setup-quality@v{version}\n        with:\n          version: \"{version}\""
-            )
-        };
         let project = Project::discover(root)?;
-        let runner = if project.has_file("Package.swift") || project.path_contains(".xcodeproj/") {
-            "macos-latest"
+        if options.install.is_none()
+            && root.join("pnpm-lock.yaml").is_file()
+            && shared_workflow_fits(&project)
+        {
+            render_shared(root, concat!("v", env!("CARGO_PKG_VERSION")), &options)?
         } else {
-            "ubuntu-latest"
-        };
-        let setup = project_setup(&project, options.install.as_deref().unwrap_or_default());
-        include_str!("../templates/github-actions.yml")
-            .replace("__QUALITY_RUNNER__", runner)
-            .replace("__QUALITY_PROJECT_SETUP__", &setup)
-            .replace("__QUALITY_INSTALL_COMMAND__", &install)
+            render_native(&project, &options)?
+        }
     };
     crate::atomic::write(&path, workflow.as_bytes())
         .with_context(|| format!("could not write {}", path.display()))?;
     Ok(path)
+}
+
+/// The workflow that sets up the project's own toolchain on its own runner.
+fn render_native(project: &Project, options: &GithubWorkflowOptions) -> Result<String> {
+    let install = if let Some(command) = &options.install {
+        validate_single_line("--install", command)?;
+        format!("run: |\n          {command}")
+    } else {
+        let version = env!("CARGO_PKG_VERSION");
+        format!(
+            "uses: santi020k/quality/actions/setup-quality@v{version}\n        with:\n          version: \"{version}\""
+        )
+    };
+    let setup = project_setup(project, options.install.as_deref().unwrap_or_default());
+    Ok(include_str!("../templates/github-actions.yml")
+        .replace("__QUALITY_RUNNER__", native_runner(project))
+        .replace("__QUALITY_PROJECT_SETUP__", &setup)
+        .replace("__QUALITY_INSTALL_COMMAND__", &install))
+}
+
+/// Swift packages and Xcode projects need macOS; everything else runs on Ubuntu.
+fn native_runner(project: &Project) -> &'static str {
+    if project.has_file("Package.swift") || project.path_contains(".xcodeproj/") {
+        "macos-latest"
+    } else {
+        "ubuntu-latest"
+    }
+}
+
+/// Whether the reusable pnpm workflow, which runs on Ubuntu and sets up only pnpm, Node.js
+/// from `.node-version` and the frozen install, covers what the native workflow would set
+/// up. A project that needs macOS, Rust, Java or the Swift analyzers, or that names its
+/// Node.js release only in `.nvmrc`, keeps the native workflow.
+fn shared_workflow_fits(project: &Project) -> bool {
+    let root = &project.root;
+    let nvmrc_only = root.join(".nvmrc").is_file() && !root.join(".node-version").is_file();
+    native_runner(project) == "ubuntu-latest"
+        && !project.has_file("Cargo.toml")
+        && !project.has_file("AndroidManifest.xml")
+        && !detected_tool(project, "swiftlint")
+        && !detected_tool(project, "swiftformat")
+        && !nvmrc_only
 }
 
 /// The command Quality 6 runs on every event that has no narrower command.
@@ -338,7 +366,8 @@ fn detected_tool(project: &Project, id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{project_setup, validate_single_line};
+    use super::{generate, project_setup, validate_single_line};
+    use crate::cli::GithubWorkflowOptions;
     use crate::project::Project;
 
     #[test]
@@ -488,6 +517,133 @@ mod tests {
             let languages = setup.find(languages).unwrap();
             assert!(installed < languages, "{files:?}: {setup}");
         }
+    }
+
+    fn options(shared_ref: Option<&str>, install: Option<&str>) -> GithubWorkflowOptions {
+        GithubWorkflowOptions {
+            force: true,
+            install: install.map(str::to_owned),
+            shared_ref: shared_ref.map(str::to_owned),
+            command: None,
+            pull_request_command: None,
+            turbo_cache: false,
+        }
+    }
+
+    /// Writes the files, nested paths included, and returns the generated workflow.
+    fn workflow_with(files: Files, shared_ref: Option<&str>, install: Option<&str>) -> String {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, contents) in files {
+            let path = temp.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        let path = generate(temp.path(), options(shared_ref, install)).unwrap();
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    const SHARED: &str = "reusable-pnpm-ci.yml";
+    const PNPM: (&str, &str) = ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+
+    #[test]
+    fn plain_pnpm_projects_choose_the_shared_workflow_and_keep_it_on_regeneration() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join(PNPM.0), PNPM.1).unwrap();
+        std::fs::write(temp.path().join("index.ts"), "export {};\n").unwrap();
+        for _ in 0..2 {
+            // The second run sees the first workflow, which actionlint detects.
+            let path = generate(temp.path(), options(None, None)).unwrap();
+            let workflow = std::fs::read_to_string(path).unwrap();
+            assert!(workflow.contains(SHARED), "{workflow}");
+        }
+        let incidental = workflow_with(&[PNPM, ("ios/Bridge.swift", "")], None, None);
+        assert!(incidental.contains(SHARED), "{incidental}");
+        let versions = [PNPM, (".node-version", "24\n"), (".nvmrc", "22\n")];
+        let pinned = workflow_with(&versions, None, None);
+        assert!(pinned.contains(SHARED), "{pinned}");
+        assert!(
+            pinned.contains("node-version-file: .node-version"),
+            "{pinned}"
+        );
+    }
+
+    /// The shared workflow runs on Ubuntu with only pnpm and Node.js, so a project that needs
+    /// another runner or toolchain keeps its native setup.
+    #[test]
+    fn mixed_pnpm_projects_keep_their_native_runner_and_setup() {
+        let cases: [(Files, &str, &str); 7] = [
+            (
+                &[PNPM, ("Package.swift", "")],
+                "runs-on: macos-latest",
+                "run: pnpm install --frozen-lockfile",
+            ),
+            (
+                &[PNPM, ("App.xcodeproj/project.pbxproj", "")],
+                "runs-on: macos-latest",
+                "run: pnpm install --frozen-lockfile",
+            ),
+            (
+                &[
+                    PNPM,
+                    ("Package.swift", ""),
+                    ("Sources/App/main.swift", ""),
+                    (".swiftlint.yml", ""),
+                    (".swiftformat", ""),
+                ],
+                "runs-on: macos-latest",
+                "run: brew install swiftformat",
+            ),
+            (
+                &[PNPM, ("ios/App.swift", ""), (".swiftlint.yml", "")],
+                "runs-on: ubuntu-latest",
+                "run: brew install swiftlint",
+            ),
+            (
+                &[PNPM, ("Cargo.toml", "[package]\nname = \"app\"\n")],
+                "runs-on: ubuntu-latest",
+                "name: Install Rust",
+            ),
+            (
+                &[PNPM, ("android/app/src/main/AndroidManifest.xml", "")],
+                "runs-on: ubuntu-latest",
+                "name: Set up Java",
+            ),
+            (
+                &[PNPM, (".nvmrc", "22\n")],
+                "runs-on: ubuntu-latest",
+                "node-version-file: .nvmrc",
+            ),
+        ];
+        for (files, runner, step) in cases {
+            let workflow = workflow_with(files, None, None);
+            assert!(!workflow.contains(SHARED), "{files:?}: {workflow}");
+            assert!(workflow.contains(runner), "{files:?}: {workflow}");
+            assert!(workflow.contains(step), "{files:?}: {workflow}");
+            assert!(
+                workflow.contains("name: Install pnpm"),
+                "{files:?}: {workflow}"
+            );
+            assert!(
+                workflow.contains("santi020k/quality/actions/setup-quality@v"),
+                "{files:?}: {workflow}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_options_still_choose_the_workflow() {
+        let swift = [PNPM, ("Package.swift", "")];
+        let shared = workflow_with(&swift, Some("v6.0.0"), None);
+        assert!(shared.contains(&format!("{SHARED}@v6.0.0")), "{shared}");
+        let installed = workflow_with(&[PNPM], None, Some("cargo install quality"));
+        assert!(!installed.contains(SHARED), "{installed}");
+        assert!(installed.contains("runs-on: ubuntu-latest"), "{installed}");
+        assert!(installed.contains("cargo install quality"), "{installed}");
+        let swift_installed = workflow_with(&swift, None, Some("cargo install quality"));
+        assert!(
+            swift_installed.contains("runs-on: macos-latest"),
+            "{swift_installed}"
+        );
     }
 
     #[test]

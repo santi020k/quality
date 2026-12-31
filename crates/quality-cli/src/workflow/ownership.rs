@@ -83,10 +83,28 @@ fn checks(workflow: &Value, branch: &str, owned: &mut BTreeSet<String>) {
         {
             owned.insert("quality check --full".into());
         }
+        // Only steps after one verified checkout of the pushed revision can own a check.
+        let mut checked_out = false;
         for step in job["steps"].as_array().into_iter().flatten() {
+            if step["uses"]
+                .as_str()
+                .is_some_and(|action| action.trim().starts_with("actions/checkout"))
+            {
+                if checked_out || !pushed_checkout(step) {
+                    break;
+                }
+                checked_out = true;
+                continue;
+            }
             let Some(run) = step["run"].as_str().map(str::trim) else {
                 continue;
             };
+            if !checked_out {
+                continue;
+            }
+            if replaces_source(run) {
+                break;
+            }
             // Match the generated two-branch command exactly, including both checks.
             if managed
                 && step["env"] == serde_json::json!({"BASE_REF":"${{ github.base_ref }}"})
@@ -106,6 +124,68 @@ fn checks(workflow: &Value, branch: &str, owned: &mut BTreeSet<String>) {
             }
         }
     }
+}
+
+/// An unconditional `actions/checkout` of this repository at the pushed SHA into the workspace.
+/// Inputs that pick another repository, ref, path or a partial tree are not proof.
+fn pushed_checkout(step: &Value) -> bool {
+    let pinned = step["uses"]
+        .as_str()
+        .and_then(|action| action.strip_prefix("actions/checkout@"))
+        .is_some_and(|reference| !reference.is_empty());
+    let inputs = match step.get("with") {
+        None => Some(Vec::new()),
+        Some(inputs) => inputs.as_object().map(|inputs| inputs.iter().collect()),
+    };
+    pinned
+        && unconditional(step)
+        && inputs.is_some_and(|inputs| {
+            inputs.into_iter().all(|(key, value)| match key.as_str() {
+                "ref" => value.as_str().is_some_and(|value| {
+                    value.split_whitespace().collect::<String>() == "${{github.sha}}"
+                }),
+                "fetch-depth"
+                | "fetch-tags"
+                | "persist-credentials"
+                | "lfs"
+                | "submodules"
+                | "show-progress"
+                | "clean"
+                | "set-safe-directory" => true,
+                _ => false,
+            })
+        })
+}
+
+/// A command that may move the workspace away from the checked-out revision.
+fn replaces_source(run: &str) -> bool {
+    let words = run
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`'))
+        .collect::<Vec<_>>();
+    words.iter().any(|word| matches!(*word, "git" | "gh"))
+        && words.iter().any(|word| {
+            matches!(
+                *word,
+                "checkout"
+                    | "switch"
+                    | "reset"
+                    | "restore"
+                    | "pull"
+                    | "merge"
+                    | "rebase"
+                    | "cherry-pick"
+                    | "revert"
+                    | "am"
+                    | "apply"
+                    | "stash"
+                    | "clean"
+                    | "worktree"
+                    | "read-tree"
+                    | "checkout-index"
+                    | "sparse-checkout"
+                    | "update-index"
+            )
+        })
 }
 
 fn generated_gate(run: &str) -> bool {

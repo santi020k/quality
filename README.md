@@ -641,8 +641,9 @@ quality deploy run    # Build, deploy, and record it
 ```
 
 [Quality 6](docs/quality-6.md) enforces the audit by default. Run `quality ci github`
-to generate CI without flags. Pre-push leaves matching source checks to CI, and
-deployment can reuse a verified site build.
+to generate CI without flags. pnpm projects get the shared workflow unless they need a
+native runner or setup. Pre-push leaves matching source checks to CI only for pushes to
+github.com that the workflow checks out, and deployment can reuse a verified site build.
 
 Set `revision_file: apps/site/dist/release.json` on a deploy target to write the planned
 commit as `{"revision":"<commit>"}` after the shared build, just before step 1. If a custom
