@@ -1407,7 +1407,7 @@ fn detects_actionlint(project: &Project) -> bool {
 }
 
 /// An actionlint configuration, or a workflow that runs actionlint.
-fn actionlint_configured(project: &Project) -> bool {
+pub(crate) fn actionlint_configured(project: &Project) -> bool {
     [
         "actionlint.yaml",
         "actionlint.yml",

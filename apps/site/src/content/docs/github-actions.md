@@ -147,8 +147,9 @@ The generated workflow:
 
 The repository also publishes a reusable pnpm workflow for build, test and browser
 jobs. Without flags, `quality ci github` chooses it for a root pnpm lockfile only when it
-covers the project's setup. Projects that need macOS, Rust, Java, Tilde or the Swift analyzers,
-or name Node.js only in `.nvmrc`, keep the native workflow. Generate a compact caller with the CLI:
+covers the project's setup. Projects that require macOS, Rust, Java, Tilde,
+actionlint or the Swift analyzers keep the native workflow. So do projects that
+specify their Node.js version only in `.nvmrc`. Generate a compact caller with the CLI:
 
 ```bash
 quality ci github \
