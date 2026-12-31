@@ -7,6 +7,7 @@ import { delimiter, dirname, join, matchesGlob, relative, resolve, sep } from "n
 import test from "node:test";
 import { parse } from "yaml";
 import { gate, loadConfig, plan, pullRequestContext } from "../crates/quality-cli/templates/incremental-ci.mjs";
+import { rustTasks } from "./check-rust.mjs";
 import { fullPlan } from "./full-impact-plan.mjs";
 
 const repository = resolve(import.meta.dirname, "..");
@@ -126,6 +127,11 @@ test("the complete impact graph covers every part of the validation gate", () =>
     (path) => JSON.parse(read(`${path}/package.json`)).name,
   );
   for (const name of workspaces) {
+    if (name === "@quality/cli") {
+      assert.ok(commands.includes("node scripts/check-rust.mjs"));
+      assert.deepEqual(rustTasks({}), ["run", "check", "test", "build", "--filter=@quality/cli"]);
+      continue;
+    }
     const tasks = name === "@quality/action" ? "check test" : "check test build";
     assert.ok(commands.includes(`pnpm exec turbo run ${tasks} --filter=${name}`), name);
   }
@@ -139,6 +145,28 @@ test("the complete impact graph covers every part of the validation gate", () =>
   assert.ok(commands.includes("pnpm test:site"));
   assert.deepEqual(impact.nodes["site-browser"].depends_on, ["site-build"]);
   assert.ok(impact.nodes["site-build"].outputs.includes("apps/site/.astro-dist/index.html"));
+});
+
+test("only hosted PRs leave optimized compilation to the release and local gates", () => {
+  const pr = { GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request" };
+  assert.deepEqual(rustTasks(pr), ["run", "check", "test", "--filter=@quality/cli"]);
+  for (const event of ["workflow_dispatch", "push"]) {
+    assert.deepEqual(rustTasks({ ...pr, GITHUB_EVENT_NAME: event }), rustTasks({}));
+  }
+  assert.deepEqual(rustTasks({ GITHUB_EVENT_NAME: "pull_request" }), rustTasks({}));
+  assert.ok(impact.nodes.rust.inputs.includes("scripts/check-rust.mjs"));
+});
+
+test("unrelated PR updates cannot cancel or replace a required title check", () => {
+  const workflow = parse(read(".github/workflows/pr-title.yml"));
+  const title = workflow.jobs.title;
+  assert.equal(workflow.concurrency, undefined);
+  assert.equal(title.concurrency["cancel-in-progress"], true);
+  assert.ok(workflow.on.pull_request.types.includes("synchronize"));
+  const ignored = title.if.slice("${{ !(".length, -") }}".length);
+  assert.ok(ignored.includes("!github.event.changes.title && !github.event.changes.base"));
+  assert.ok(ignored.includes("github.event.label.name != 'autorelease: pending'"));
+  assert.equal(title.name, `\${{ (${ignored}) && 'Unrelated PR update' || 'Lint PR title' }}`);
 });
 
 test("only action-dist builds the Action and verifies its committed output", () => {
@@ -1202,7 +1230,9 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
   });
   assert.deepEqual(failedLane.jobs, { test: true });
   assert.deepEqual(failedLane.matrix.test.include, [{ lane: "windows", os: "windows-2022" }]);
-  const launcher = await planFor(platformConfig, { changed: ["install.ps1"] });
+  const deployment = ["actions/reuse-site/action.yml", "actions/reuse-site/find.sh"];
+  assert.deepEqual((await planFor(platformConfig, { changed: deployment })).jobs, { test: false });
+  const launcher = await planFor(platformConfig, { changed: ["install.ps1", ...deployment] });
   assert.deepEqual(launcher.steps.test.linux, { cli: false, action: false, launcher: true, types: false });
   // GitHub reports a matrix skipped by its condition once, under the job id.
   const skipped = await planFor(platformConfig, {

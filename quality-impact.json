@@ -50,10 +50,11 @@
         "apps/site/package.json",
         "packages/action/package.json",
         ".github/workflows/",
-        "scripts/fixtures/"
+        "scripts/fixtures/",
+        "scripts/check-rust.mjs"
       ],
-      "command": "pnpm",
-      "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/cli"]
+      "command": "node",
+      "args": ["scripts/check-rust.mjs"]
     },
     "site-build": {
       "inputs": ["apps/site/"],

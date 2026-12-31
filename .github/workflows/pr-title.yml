@@ -7,15 +7,21 @@ on:
   # `quality release pr` starts this on the branch of its pull request.
   workflow_dispatch: {}
 
-concurrency:
-  group: pr-title-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 permissions: {}
 
 jobs:
   title:
-    name: Lint PR title
+    # A skipped job must never replace the required title verdict on this SHA.
+    # Only relevant events can cancel an in-progress check.
+    name: >-
+      ${{ ((github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base) ||
+      ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'autorelease: pending')) && 'Unrelated PR update' || 'Lint PR title' }}
+    if: >-
+      ${{ !((github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.base) ||
+      ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'autorelease: pending')) }}
+    concurrency:
+      group: pr-title-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

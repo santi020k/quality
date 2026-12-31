@@ -164,6 +164,10 @@ the native builds. The Linux x64 job supplies the locked release build of the
 CLI and smoke-tests its archive. Both registry publishers require that job
 and all the other validation steps to pass.
 
+On hosted pull requests the Rust node checks and tests the CLI. The playground
+builds and runs the debug binary. Pre-push and manual runs also compile the
+optimized binary. Publication builds each optimized target from clean sources.
+
 The `rust` node's tests build into `target/tests`. Every Cargo command deletes
 and links `target/debug/quality` again, even when nothing changed, and the
 `analyzers`, `release-contracts` and `playground` nodes run Cargo beside it, so
