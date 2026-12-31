@@ -58,7 +58,8 @@ its gate required in GitHub. Quality cannot install Git hooks in another clone o
 change branch protection by running a local check.
 
 The push hook reads committed GitHub workflows. The generated Quality gate takes
-responsibility for the default full suite. An unconditional push job can also own
+responsibility for the default full suite on pushes to `main`. Other branches keep the local
+suite because a push may have no open pull request. An unconditional push job can also own
 matching root package commands such as `pnpm test`, `npm run lint` and
 `pnpm run typecheck`. Changes to the workflow, conditional jobs, different directories
 and custom environments keep the checks local. Commands that Quality cannot match,

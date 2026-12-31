@@ -129,9 +129,9 @@ pub fn execute(
     };
     let ci_steps = if hook_name == "pre-push"
         && matches!(mode, RunMode::Hook)
-        && environment.input.pushes_checkout(root)
+        && let Some(branch) = environment.input.push_destination(root)
     {
-        crate::workflow::ci_steps(root, hook)
+        crate::workflow::ci_steps(root, hook, branch)
     } else {
         Default::default()
     };

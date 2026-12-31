@@ -4,8 +4,8 @@ on:
   workflow_call:
     inputs:
       command:
-        description: Trusted repository command to execute after dependency installation.
-        default: quality check --full --require-checks
+        description: Trusted command after installation. Leave empty for changed checks on pull requests and full checks otherwise.
+        default: ""
         type: string
       pull-request-command:
         description: Trusted command that replaces command on pull_request events, such as quality check --changed "$QUALITY_BASE_REF". Needs fetch-depth 0.
@@ -312,7 +312,7 @@ jobs:
 
       - name: Resolve the Quality release
         id: quality-release
-        if: inputs.version != '' || inputs.version-file != '' || inputs.command == 'quality check --full --require-checks'
+        if: inputs.version != '' || inputs.version-file != '' || inputs.command == '' || inputs.command == 'quality check --full --require-checks'
         working-directory: ${{ inputs.working-directory }}
         env:
           QUALITY_VERSION: ${{ inputs.version }}
@@ -437,10 +437,12 @@ jobs:
           if [[ -n "$RESOLVED_QUALITY_CACHE_DIR" ]]; then
             export QUALITY_CACHE_DIR="$RESOLVED_QUALITY_CACHE_DIR"
           fi
-          if [[ -n "$QUALITY_BASE_REF" && "$QUALITY_CI_COMMAND" == 'quality check --full --require-checks' && -z "$QUALITY_PR_BASE_SHA" ]]; then
+          if [[ -n "$QUALITY_CI_COMMAND" ]]; then
+            bash -euo pipefail -c "$QUALITY_CI_COMMAND"
+          elif [[ -n "$QUALITY_BASE_REF" ]]; then
             quality check --changed "$QUALITY_BASE_REF" --require-checks
           else
-            bash -euo pipefail -c "$QUALITY_CI_COMMAND"
+            quality check --full --require-checks
           fi
 
       - name: Prune Quality result cache
