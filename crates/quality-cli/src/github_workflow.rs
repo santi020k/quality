@@ -54,9 +54,14 @@ fn render_native(project: &Project, options: &GithubWorkflowOptions) -> Result<S
         .replace("__QUALITY_INSTALL_COMMAND__", &install))
 }
 
-/// Swift packages and Xcode projects need macOS; everything else runs on Ubuntu.
+/// Swift packages, Xcode projects and the Swift analyzers, which the workflow installs with
+/// Homebrew, need macOS; everything else runs on Ubuntu.
 fn native_runner(project: &Project) -> &'static str {
-    if project.has_file("Package.swift") || project.path_contains(".xcodeproj/") {
+    if project.has_file("Package.swift")
+        || project.path_contains(".xcodeproj/")
+        || detected_tool(project, "swiftlint")
+        || detected_tool(project, "swiftformat")
+    {
         "macos-latest"
     } else {
         "ubuntu-latest"
@@ -65,7 +70,7 @@ fn native_runner(project: &Project) -> &'static str {
 
 /// Whether the reusable pnpm workflow, which runs on Ubuntu and sets up only pnpm, Node.js
 /// from `.node-version` and the frozen install, covers what the native workflow would set
-/// up. A project that needs macOS, Rust, Java or the Swift analyzers, or that names its
+/// up. A project that needs macOS, Rust, Java, Tilde or the Swift analyzers, or that names its
 /// Node.js release only in `.nvmrc`, keeps the native workflow.
 fn shared_workflow_fits(project: &Project) -> bool {
     let root = &project.root;
@@ -73,10 +78,12 @@ fn shared_workflow_fits(project: &Project) -> bool {
     native_runner(project) == "ubuntu-latest"
         && !project.has_file("Cargo.toml")
         && !project.has_file("AndroidManifest.xml")
-        && !detected_tool(project, "swiftlint")
-        && !detected_tool(project, "swiftformat")
+        && !detected_tool(project, "tilde")
         && !nvmrc_only
 }
+
+/// The pnpm release that generated workflows install when `package.json` names none.
+const FALLBACK_PNPM_VERSION: &str = "12.31.0";
 
 /// The command Quality 6 runs on every event that has no narrower command.
 pub(crate) const DEFAULT_SHARED_COMMAND: &str = "quality check --full --require-checks";
@@ -107,9 +114,9 @@ fn render_shared(root: &Path, reference: &str, options: &GithubWorkflowOptions) 
         "      node-version: \"26\""
     };
     let pnpm_input = if declares_pnpm(root)? {
-        ""
+        String::new()
     } else {
-        "      pnpm-version: \"12.31.0\""
+        format!("      pnpm-version: \"{FALLBACK_PNPM_VERSION}\"")
     };
     // The reusable workflow installs Quality only when it is given a version. The
     // project's pin wins, so CI runs the release that hooks and contributors run.
@@ -133,7 +140,7 @@ fn render_shared(root: &Path, reference: &str, options: &GithubWorkflowOptions) 
         )
         .replace("__QUALITY_SHARED_REF__", reference)
         .replace("__QUALITY_NODE_INPUT__", node_input)
-        .replace("__QUALITY_PNPM_INPUT__", pnpm_input)
+        .replace("__QUALITY_PNPM_INPUT__", &pnpm_input)
         .replace(
             "__QUALITY_SHARED_COMMAND__",
             &serde_json::to_string(command)?,
@@ -226,9 +233,16 @@ fn setup(project: &Project, install_command: &str, checks: bool) -> String {
 
     match package_manager {
         Some("pnpm") => {
-            steps.push(
-                "      - name: Install pnpm\n        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1\n        with:\n          run_install: false".to_owned(),
-            );
+            // pnpm/action-setup reads `packageManager`; without it, it needs a version. A
+            // manifest that cannot be read fails the install either way.
+            let version = if declares_pnpm(&project.root).unwrap_or(false) {
+                String::new()
+            } else {
+                format!("\n          version: \"{FALLBACK_PNPM_VERSION}\"")
+            };
+            steps.push(format!(
+                "      - name: Install pnpm\n        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1\n        with:{version}\n          run_install: false"
+            ));
             steps.push(setup_node("pnpm"));
             steps.push(
                 "      - name: Install dependencies\n        run: pnpm install --frozen-lockfile"
@@ -571,7 +585,12 @@ mod tests {
     /// another runner or toolchain keeps its native setup.
     #[test]
     fn mixed_pnpm_projects_keep_their_native_runner_and_setup() {
-        let cases: [(Files, &str, &str); 7] = [
+        let cases: [(Files, &str, &str); 9] = [
+            (
+                &[PNPM, ("tilde.toml", "languages = [\"en\", \"es\"]\n")],
+                "runs-on: ubuntu-latest",
+                "name: Install tilde",
+            ),
             (
                 &[PNPM, ("Package.swift", "")],
                 "runs-on: macos-latest",
@@ -593,10 +612,16 @@ mod tests {
                 "runs-on: macos-latest",
                 "run: brew install swiftformat",
             ),
+            // Homebrew installs the Swift analyzers, so they need macOS without a package.
             (
                 &[PNPM, ("ios/App.swift", ""), (".swiftlint.yml", "")],
-                "runs-on: ubuntu-latest",
+                "runs-on: macos-latest",
                 "run: brew install swiftlint",
+            ),
+            (
+                &[PNPM, ("ios/App.swift", ""), (".swiftformat", "")],
+                "runs-on: macos-latest",
+                "run: brew install swiftformat",
             ),
             (
                 &[PNPM, ("Cargo.toml", "[package]\nname = \"app\"\n")],
@@ -644,6 +669,52 @@ mod tests {
             swift_installed.contains("runs-on: macos-latest"),
             "{swift_installed}"
         );
+        let analyzed = [PNPM, ("ios/App.swift", ""), (".swiftlint.yml", "")];
+        let shared_analyzed = workflow_with(&analyzed, Some("v6.0.0"), None);
+        assert!(shared_analyzed.contains(SHARED), "{shared_analyzed}");
+        let analyzed_installed = workflow_with(&analyzed, None, Some("cargo install quality"));
+        assert!(
+            analyzed_installed.contains("runs-on: macos-latest"),
+            "{analyzed_installed}"
+        );
+    }
+
+    /// pnpm/action-setup fails without a version or `packageManager`, so the native setup
+    /// names the release that the shared workflow falls back to, and only then.
+    #[test]
+    fn native_pnpm_setup_falls_back_to_the_shared_pnpm_version() {
+        let fallback = format!("version: \"{}\"", super::FALLBACK_PNPM_VERSION);
+        let shared_fallback = format!("pnpm-version: \"{}\"", super::FALLBACK_PNPM_VERSION);
+        let cargo = ("Cargo.toml", "[package]\nname = \"app\"\n");
+        for manifest in [
+            None,
+            Some(r#"{"name":"app"}"#),
+            Some(r#"{"packageManager":"yarn@4.0.0"}"#),
+        ] {
+            let mut files = vec![PNPM, cargo];
+            files.extend(manifest.map(|text| ("package.json", text)));
+            let native = workflow_with(&files, None, None);
+            assert!(!native.contains(SHARED), "{native}");
+            assert!(
+                native.contains(&format!("with:\n          {fallback}\n")),
+                "{native}"
+            );
+            let shared = workflow_with(&files, Some("v6.0.0"), None);
+            assert!(shared.contains(&shared_fallback), "{shared}");
+        }
+        let declared = [
+            PNPM,
+            cargo,
+            ("package.json", r#"{"packageManager":"pnpm@11.0.0"}"#),
+        ];
+        let native = workflow_with(&declared, None, None);
+        assert!(!native.contains(&fallback), "{native}");
+        assert!(
+            native.contains("with:\n          run_install: false"),
+            "{native}"
+        );
+        let shared = workflow_with(&declared, Some("v6.0.0"), None);
+        assert!(!shared.contains("pnpm-version:"), "{shared}");
     }
 
     #[test]

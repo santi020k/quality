@@ -118,7 +118,7 @@ or remote actions. A clean audit alone does not establish that CI passed.
 
 Run `quality ci github` without arguments. A root pnpm lockfile selects the reusable
 workflow when it covers the project's setup. Quality generates a platform workflow instead
-when the project needs macOS, Rust, Java or Swift analyzers, when its only Node.js
+when the project needs macOS, Rust, Java, Tilde or Swift analyzers, when its only Node.js
 version file is `.nvmrc`, or when you pass `--install`.
 Both use the CLI release that generated them. To pin a reviewed shared workflow commit
 instead, use `quality ci github --shared-ref "$QUALITY_SHA"`.

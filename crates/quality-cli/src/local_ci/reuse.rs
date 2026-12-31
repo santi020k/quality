@@ -42,6 +42,15 @@ const INSTALL_STATE: [&str; 7] = [
 ];
 const PACKAGE_MANAGERS: [&str; 4] = ["pnpm", "npm", "yarn", "bun"];
 const NODE_TOOLS: [&str; 5] = ["tsc", "eslint", "biome", "pawl", "vitest"];
+/// The executables a toolchain provides that `cargo test`, `check`, `fmt` and `clippy` run.
+const RUST_COMPONENTS: [&str; 6] = [
+    "rustc",
+    "cargo",
+    "cargo-fmt",
+    "rustfmt",
+    "cargo-clippy",
+    "clippy-driver",
+];
 
 pub(super) struct Reuse {
     root: PathBuf,
@@ -357,7 +366,7 @@ impl Reuse {
         names.sort();
         for name in names {
             entry(out, "toolchain", name.as_encoded_bytes());
-            for binary in ["rustc", "cargo"] {
+            for binary in RUST_COMPONENTS {
                 let path = toolchains
                     .join(&name)
                     .join("bin")
@@ -365,8 +374,12 @@ impl Reuse {
                 entry(out, binary, &identity(&path)?);
             }
         }
-        let rustc = self.locate(Path::new("rustc"))?;
-        entry(out, "rustc", &rustc.map_or_else(|| vec![0], |(_, id)| id));
+        // `cargo fmt` and `cargo clippy` run the subcommands and drivers that PATH resolves,
+        // which can be standalone installs beside rustup's proxies.
+        for binary in RUST_COMPONENTS {
+            let resolved = self.locate(Path::new(binary))?;
+            entry(out, binary, &resolved.map_or_else(|| vec![0], |(_, id)| id));
+        }
         for name in ["config", "config.toml"] {
             entry(out, name, &contents(&cargo.join(name))?);
         }
@@ -998,6 +1011,46 @@ mod tests {
             },
             "Cargo configuration flags",
         );
+    }
+
+    /// `cargo fmt` and `cargo clippy` run rustfmt and Clippy, which change without rustc or
+    /// cargo changing, inside a toolchain and as standalone installs on PATH.
+    #[test]
+    fn rustfmt_and_clippy_components_change_the_key_beside_the_same_rustc_and_cargo() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let toolchain = tools.path().join("rustup/toolchains/stable/bin");
+        let local = tools.path().join("local/bin");
+        let mut reuse = reuse_at(root, tools.path(), None);
+        let path = std::env::join_paths([tools.path().join("cargo/bin"), local.clone()]).unwrap();
+        reuse.environment.insert("PATH".into(), path);
+        for check in [
+            step("cargo", &["fmt", "--check"]),
+            step("cargo", &["clippy"]),
+        ] {
+            let mut previous = reuse.key(&check, &[]).unwrap();
+            for component in ["cargo-fmt", "rustfmt", "cargo-clippy", "clippy-driver"] {
+                for directory in [&toolchain, &local] {
+                    let path = binary(directory, component);
+                    let mut changed = |change: &dyn Fn(), what: &str| {
+                        change();
+                        let key = reuse.key(&check, &[]).unwrap();
+                        assert_ne!(key, previous, "{what} {}", path.display());
+                        previous = key;
+                    };
+                    changed(&|| write_executable(&path, "1.0\n"), "installed");
+                    changed(
+                        &|| {
+                            fs::remove_file(&path).unwrap();
+                            write_executable(&path, "1.1 replaced\n");
+                        },
+                        "replaced",
+                    );
+                    changed(&|| fs::remove_file(&path).unwrap(), "removed");
+                }
+            }
+        }
     }
 
     #[test]
