@@ -22,11 +22,12 @@
     "properties": {
       "tools": {
         "type": "object",
-        "additionalProperties": { "if": { "type": "object" }, "then": { "$ref": "#/$defs/documentedException" } }
+        "additionalProperties": { "oneOf": [{ "const": "required" }, { "$ref": "#/$defs/documentedException" }] }
       },
       "tasks": {
         "type": "object",
         "additionalProperties": {
+          "type": ["object", "array"],
           "if": { "type": "object" },
           "then": {
             "type": "object",
@@ -181,7 +182,7 @@
         "$ref": "#/$defs/adapterId"
       },
       "additionalProperties": {
-        "oneOf": [{ "$ref": "#/$defs/task" }, { "$ref": "#/$defs/run" }]
+        "oneOf": [{ "$ref": "#/$defs/task" }, { "$ref": "#/$defs/run" }, { "const": "off" }]
       },
       "default": {}
     },
@@ -385,7 +386,7 @@
       "default": "generic"
     },
     "builtInTool": {
-      "oneOf": [{ "const": "required" }, { "$ref": "#/$defs/toolOptions" }]
+      "oneOf": [{ "enum": ["required", "reported", "off"] }, { "$ref": "#/$defs/toolOptions" }]
     },
     "toolOptions": {
       "type": "object",

@@ -19,8 +19,8 @@ exception without a reason.
 - A policy without `profile` runs as `recommended`. Set `profile: minimal` with
   a `profile_reason` to opt out of automatic checks.
 - `enabled: false`, `check: false` and `required: false` need a `reason` that is
-  not blank, for tasks and tools. Quality refuses the `off` and `reported`
-  shorthands. `quality migrate --write` never writes a reason.
+  not blank, for tasks and tools. Use `off` or `reported` only when a preset
+  supplies the reason through `extends`. `quality migrate --write` never writes a reason.
 - With a `stack` section, `auto-stack` runs `quality stack check`. With a
   `release` section, `auto-release` runs `quality release sync --check`, or
   `quality release check` on a `release/*` branch.
@@ -90,7 +90,7 @@ with stable values such as the event name or ref. When it cannot rule out overla
 keep the steps in separate jobs.
 
 Quality checks deploy steps, package deploy scripts, `release.before_publish` and GitHub
-Actions jobs with direct publication commands. It flags common validation commands in
+Actions jobs that publish directly or through package scripts. It flags validation commands in
 those places and a second build of a package that Turbo already builds for deployment.
 Move source validation to the required job before removing the duplicate. If the deploy
 script owns the build, use `build: false` on that target so only the script builds it.

@@ -1831,3 +1831,123 @@ fn v6_follows_npm_lifecycle_scripts_of_nested_runs() {
         assert_eq!(scripts(run), Vec::<String>::new(), "{run}");
     }
 }
+
+fn publishing_job(root: &Path, first: &str, last: &str) -> Vec<String> {
+    write(
+        root,
+        ".github/workflows/publish.yml",
+        &format!(
+            "on: push\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {first}\n      - run: {last}\n"
+        ),
+    );
+    audit_findings(root)
+}
+
+#[test]
+fn workflow_install_does_not_run_the_package_ci_script() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"ci":"npm test","install":"echo installed"}}"#,
+    );
+    for install in ["npm ci", "npm ci --ignore-scripts", "npm --silent ci"] {
+        assert!(
+            publishing_job(root, install, "npm publish").is_empty(),
+            "{install}"
+        );
+    }
+    for check in ["npm run ci", "npm run-script ci"] {
+        assert_eq!(
+            publishing_job(root, check, "npm publish").len(),
+            1,
+            "{check}"
+        );
+    }
+}
+
+#[test]
+fn workflow_scripts_use_the_selected_package_in_both_directions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"private":true,"workspaces":["apps/*"],"scripts":{"verify:web":"echo ok","prepare:web":"npm test"}}"#,
+    );
+    git(root, &["init", "--quiet"]);
+    write(root, "pnpm-workspace.yaml", "packages: ['apps/*']\n");
+    write(
+        root,
+        "apps/web/package.json",
+        r#"{"name":"@team/web","scripts":{"verify:web":"npm run unit","unit":"npm test","prepare:web":"echo ok","ship":"npm publish"}}"#,
+    );
+    for prefix in [
+        "pnpm --dir apps/web",
+        "pnpm --dir=apps/web",
+        "pnpm --filter ./apps/web",
+        "pnpm -C apps/web",
+        "npm --prefix apps/web",
+        "pnpm --filter @team/web",
+        "npm --workspace @team/web",
+        "yarn workspace @team/web",
+    ] {
+        let findings = publishing_job(root, &format!("{prefix} run verify:web"), "npm publish");
+        assert_eq!(findings.len(), 1, "{prefix}: {findings:?}");
+        assert!(
+            publishing_job(root, &format!("{prefix} run prepare:web"), "npm publish").is_empty(),
+            "{prefix}"
+        );
+        assert_eq!(
+            publishing_job(root, "npm test", &format!("{prefix} run ship")).len(),
+            1,
+            "{prefix}"
+        );
+    }
+    assert_eq!(
+        publishing_job(
+            root,
+            "npm run verify:web --workspace=@team/web",
+            "npm publish"
+        )
+        .len(),
+        1
+    );
+    for prefix in ["pnpm --filter missing", "pnpm --dir missing"] {
+        assert!(
+            publishing_job(root, &format!("{prefix} run prepare:web"), "npm publish").is_empty(),
+            "{prefix}"
+        );
+    }
+}
+
+#[test]
+fn workflow_publication_follows_package_scripts_and_respects_guards() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"ship":"npm run release:site","release:site":"npm publish","preview":"npm publish --dry-run","loop":"npm run loop"}}"#,
+    );
+    for publisher in ["npm run ship", "npm run release:site"] {
+        let findings = publishing_job(root, "npm test", publisher);
+        assert_eq!(findings.len(), 1, "{publisher}: {findings:?}");
+        assert!(findings[0].contains("step 1"));
+    }
+    for script in ["npm run preview", "npm run loop", "echo npm publish"] {
+        assert!(
+            publishing_job(root, "npm test", script).is_empty(),
+            "{script}"
+        );
+    }
+    assert!(
+        publishing_job(
+            root,
+            "npm test\n        if: github.event_name == 'pull_request'",
+            "npm run ship\n        if: github.event_name == 'push'"
+        )
+        .is_empty()
+    );
+}

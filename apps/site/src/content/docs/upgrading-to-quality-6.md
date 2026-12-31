@@ -87,8 +87,8 @@ tasks:
 
 Every task or tool set to `enabled: false` or `required: false`, and every
 built-in tool set to `check: false`, needs a `reason` that is not blank. Tasks
-have no `check` key. `profile: minimal` needs a `profile_reason`. Quality 6
-refuses the `off` and `reported` shorthands because they cannot carry a reason.
+have no `check` key. `profile: minimal` needs a `profile_reason`. Use `off` and
+`reported` only when a preset supplies the reason through `extends`.
 The audit names each exception that lacks one. `--write` never writes a reason,
 because only you know why a check is off. A `custom` adapter keeps its `reason`
 when it becomes a task. If a disabled or optional adapter has none, `--write`

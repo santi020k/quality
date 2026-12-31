@@ -132,6 +132,7 @@ pub(crate) fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
         }
     }
     paths.sort();
+    let mut scripts = policy::WorkflowScripts::new(root);
     for path in paths {
         let text =
             fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -145,25 +146,31 @@ pub(crate) fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
             let Some(steps) = data["steps"].as_array() else {
                 continue;
             };
+            // Each `run` script counts directly and through the package scripts
+            // it runs from its working directory, for publication and validation alike.
+            let effects = steps
+                .iter()
+                .map(|step| match step["run"].as_str() {
+                    Some(run) => scripts.effects(
+                        working_directory(root, &workflow, data, step).as_deref(),
+                        run,
+                    ),
+                    None => Ok(policy::Effects::default()),
+                })
+                .collect::<Result<Vec<_>>>()?;
             // A validation step is safe only if it cannot run with any publisher in this job.
             let publishers: Vec<Guard<'_>> = steps
                 .iter()
-                .filter(|step| step["run"].as_str().is_some_and(policy::publishes))
-                .map(condition::guard)
+                .zip(&effects)
+                .filter(|(_, effects)| effects.publication)
+                .map(|(step, _)| condition::guard(step))
                 .filter(|guard| !matches!(guard, Guard::Never))
                 .collect();
             if publishers.is_empty() {
                 continue;
             }
-            for (index, step) in steps.iter().enumerate() {
-                let Some(run) = step["run"].as_str() else {
-                    continue;
-                };
-                let validates = match working_directory(root, &workflow, data, step) {
-                    Some(directory) => policy::script_validates(root, &directory, run)?,
-                    None => policy::validation_command(run),
-                };
-                if !validates {
+            for (index, (step, effects)) in steps.iter().zip(&effects).enumerate() {
+                if !effects.validation {
                     continue;
                 }
                 let guard = condition::guard(step);

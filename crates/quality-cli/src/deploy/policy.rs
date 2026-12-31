@@ -1,10 +1,11 @@
 //! Recognize direct commands and ordinary package scripts without evaluating a shell.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde_json::Value;
 
+use super::graph::Workspace;
 use super::{DeploySettings, Planner};
 use crate::config::shell_words;
 
@@ -59,7 +60,128 @@ enum Command<'a> {
     Other,
 }
 
-fn classify<'a>(mut words: &[&'a str]) -> Command<'a> {
+/// The package whose scripts a package manager command runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Selector {
+    /// The directory where the command starts.
+    Here,
+    /// A directory relative to the one where the command starts.
+    Directory(String),
+    /// A workspace package by name.
+    Package(String),
+    /// A workspace package by its directory, relative to the workspace root or to the start.
+    Member { path: String, from_root: bool },
+    /// The workspace root.
+    WorkspaceRoot,
+    /// Several packages, a pattern or an option this module does not resolve.
+    /// Its scripts are not followed, and never fall back to another package.
+    Unknown,
+}
+
+/// A second location option makes the selection ambiguous.
+fn choose(current: &mut Selector, next: Selector) {
+    *current = if *current == Selector::Here {
+        next
+    } else {
+        Selector::Unknown
+    };
+}
+
+/// A workspace selector names one package, or the package in one directory.
+fn package(selector: &str, from_root: bool) -> Selector {
+    if selector.is_empty()
+        || selector.contains("...")
+        || selector.contains(['*', '?', '{', '}', '[', ']', '!', '^', '$', '`', '~'])
+    {
+        Selector::Unknown
+    } else if selector.starts_with('.')
+        || (from_root && selector.contains('/') && !selector.starts_with('@'))
+    {
+        Selector::Member {
+            path: selector.to_owned(),
+            from_root,
+        }
+    } else {
+        Selector::Package(selector.to_owned())
+    }
+}
+
+/// Interpret one leading package manager option. Returns `None` when `args`
+/// does not start with an option, else the location it selects, if any, and
+/// the words after the option and its value.
+fn option<'w, 'a>(manager: &str, args: &'w [&'a str]) -> Option<(Option<Selector>, &'w [&'a str])> {
+    let (&word, mut tail) = args.split_first()?;
+    if !word.starts_with('-') || word == "--" {
+        return None;
+    }
+    let (flag, mut value) = match word.split_once('=') {
+        Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+        _ => (word, None),
+    };
+    let takes_value = matches!(
+        flag,
+        "--filter"
+            | "-F"
+            | "--filter-prod"
+            | "--workspace"
+            | "-w"
+            | "--dir"
+            | "-C"
+            | "--prefix"
+            | "--cwd"
+    ) && !(manager == "pnpm" && flag == "-w");
+    if takes_value
+        && value.is_none()
+        && let [next, rest @ ..] = tail
+    {
+        value = Some(*next);
+        tail = rest;
+    }
+    let selector = match (manager, flag, value) {
+        ("pnpm", "-w" | "--workspace-root", _) => Selector::WorkspaceRoot,
+        ("pnpm", "--dir" | "-C", Some(path))
+        | ("npm", "--prefix" | "-C", Some(path))
+        | ("yarn" | "bun", "--cwd", Some(path)) => Selector::Directory(path.to_owned()),
+        ("pnpm" | "bun", "--filter" | "-F", Some(filter)) => package(filter, false),
+        ("npm", "--workspace" | "-w", Some(name)) => package(name, true),
+        (
+            _,
+            "-r"
+            | "--recursive"
+            | "--workspaces"
+            | "-ws"
+            | "--include-workspace-root"
+            | "-g"
+            | "--global",
+            _,
+        ) => Selector::Unknown,
+        _ if takes_value => Selector::Unknown,
+        _ => return Some((None, tail)),
+    };
+    Some((Some(selector), tail))
+}
+
+/// Whether the manager runs its own command for `name` instead of a package
+/// script of that name. npm runs scripts only through `run` and a few aliases.
+fn builtin(manager: &str, name: &str) -> bool {
+    match manager {
+        "npm" => !matches!(name, "test" | "start" | "stop" | "restart"),
+        _ => {
+            matches!(
+                name,
+                "install" | "i" | "add" | "remove" | "update" | "publish" | "init" | "audit"
+            ) || (name == "npm" && matches!(manager, "yarn" | "bun"))
+        }
+    }
+}
+
+#[cfg(test)]
+fn classify<'a>(words: &[&'a str]) -> Command<'a> {
+    invocation(words).0
+}
+
+/// Classify a command, together with the package whose scripts it runs.
+fn invocation<'a>(mut words: &[&'a str]) -> (Command<'a>, Selector) {
     while let [word, rest @ ..] = words {
         if !matches!(*word, "env" | "exec" | "then" | "if" | "else")
             && !word.split_once('=').is_some_and(|(key, _)| {
@@ -75,18 +197,30 @@ fn classify<'a>(mut words: &[&'a str]) -> Command<'a> {
     } else {
         Command::Publish
     };
-    if let ["pnpm" | "npm" | "yarn" | "bun" | "npx", rest @ ..] = words {
+    if let [
+        manager @ ("pnpm" | "npm" | "yarn" | "bun" | "npx"),
+        rest @ ..,
+    ] = words
+    {
+        let manager: &str = manager;
+        let mut selector = Selector::Here;
         let mut args = rest;
         loop {
-            match args {
-                ["-w", tail @ ..] if words[0] == "pnpm" => args = tail,
-                [
-                    "--filter" | "-F" | "--workspace" | "-w" | "--dir" | "-C" | "workspace",
-                    _,
-                    tail @ ..,
-                ] => args = tail,
-                [flag, tail @ ..] if flag.starts_with('-') => args = tail,
-                _ => break,
+            if let ["workspace", name, tail @ ..] = args {
+                let next = if manager == "yarn" {
+                    package(name, false)
+                } else {
+                    Selector::Unknown
+                };
+                choose(&mut selector, next);
+                args = tail;
+            } else if let Some((next, tail)) = option(manager, args) {
+                if let Some(next) = next {
+                    choose(&mut selector, next);
+                }
+                args = tail;
+            } else {
+                break;
             }
         }
         match args {
@@ -101,26 +235,53 @@ fn classify<'a>(mut words: &[&'a str]) -> Command<'a> {
                     ["run" | "run-script", tail @ ..] => (true, tail),
                     _ => (false, args),
                 };
-                // npm still runs the named script with --ignore-scripts. Options
-                // after the separator belong to the script, not to npm.
-                if explicit && words[0] == "npm" {
-                    while let [
-                        "--ignore-scripts"
-                        | "--ignore-scripts=true"
-                        | "--ignore-scripts=false"
-                        | "--silent",
-                        tail @ ..,
-                    ] = args
-                    {
+                // Options between `run` and the script name belong to the manager.
+                // npm still runs the named script with --ignore-scripts.
+                if explicit {
+                    while let Some((next, tail)) = option(manager, args) {
+                        if let Some(next) = next {
+                            choose(&mut selector, next);
+                        }
                         args = tail;
                     }
                 }
-                let lifecycle = words[0] == "npm"
+                // npm also reads its options after the script name. Options
+                // after the separator belong to the script, not to npm.
+                if manager == "npm" {
+                    let mut options = args.get(1..).unwrap_or_default();
+                    while let [word, tail @ ..] = options {
+                        if *word == "--" {
+                            break;
+                        }
+                        match option(manager, options) {
+                            Some((next, rest)) => {
+                                if let Some(next) = next {
+                                    choose(&mut selector, next);
+                                }
+                                options = rest;
+                            }
+                            None => options = tail,
+                        }
+                    }
+                }
+                let lifecycle = manager == "npm"
                     && !words
                         .iter()
                         .take_while(|word| **word != "--")
                         .any(|word| matches!(*word, "--ignore-scripts" | "--ignore-scripts=true"));
-                return match args.first().copied() {
+                let command = match args.first().copied() {
+                    None => Command::Other,
+                    // `npm ci` installs dependencies, while `npm run ci` runs a script.
+                    Some(name) if !explicit && builtin(manager, name) => {
+                        match (name, args.get(1).copied()) {
+                            ("publish", _) | ("npm", Some("publish")) => publish,
+                            (
+                                "t" | "tst" | "it" | "cit" | "install-test" | "install-ci-test",
+                                _,
+                            ) => Command::Validate,
+                            _ => Command::Other,
+                        }
+                    }
                     Some(
                         "lint" | "check" | "typecheck" | "type-check" | "test" | "validate"
                         | "verify" | "check:types" | "test:unit",
@@ -131,11 +292,16 @@ fn classify<'a>(mut words: &[&'a str]) -> Command<'a> {
                         name,
                         lifecycle && (explicit || matches!(name, "start" | "stop" | "restart")),
                     ),
-                    None => Command::Other,
                 };
+                return (command, selector);
             }
         }
     }
+    (direct(words, publish), Selector::Here)
+}
+
+/// Classify a command that is not a package script.
+fn direct<'a>(words: &[&'a str], publish: Command<'a>) -> Command<'a> {
     if let Some(args) = quality_args(words) {
         return match args {
             ["check", ..] if !args.contains(&"--dry-run") => Command::Validate,
@@ -197,51 +363,45 @@ fn quality_args<'w, 'a>(words: &'w [&'a str]) -> Option<&'w [&'a str]> {
     }
 }
 
-fn any_command(script: &str, predicate: impl Fn(Command<'_>) -> bool) -> bool {
-    commands(script).into_iter().any(|part| {
-        let words = shell_words(part);
-        predicate(classify(
-            &words.iter().map(String::as_str).collect::<Vec<_>>(),
-        ))
-    })
-}
-
-pub(super) fn publishes(script: &str) -> bool {
-    any_command(script, |cmd| {
-        matches!(cmd, Command::Publish | Command::Script("deploy", _))
-    })
-}
-
-pub(super) fn validation_command(script: &str) -> bool {
-    any_command(script, |cmd| cmd == Command::Validate)
-}
-
 pub(super) fn validates(root: &Path, program: &str, args: &[String]) -> Result<bool> {
-    let mut problems = Problems::default();
+    let mut problems = Problems::new(root);
     let mut pending = Vec::new();
     problems.step(program, args, None, &mut pending);
     problems.follow(root, None, pending)?;
     Ok(problems.validation)
 }
 
-/// Whether a shell script validates directly or through the package scripts it
-/// runs from `directory`. Manifests outside `root`, including through symbolic
-/// links, are not read, so only the direct commands count for them.
-pub(super) fn script_validates(root: &Path, directory: &Path, script: &str) -> Result<bool> {
-    let mut problems = Problems::default();
-    let mut pending = Vec::new();
-    problems.script(script, None, &mut pending);
-    let inside = match (
-        root.canonicalize(),
-        directory.join("package.json").canonicalize(),
-    ) {
-        (Ok(root), Ok(manifest)) => manifest.starts_with(root),
-        _ => false,
-    };
-    if inside {
-        problems.follow(directory, None, pending)?;
+/// What a workflow `run` script does, directly and through package scripts.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Effects {
+    pub(super) validation: bool,
+    pub(super) publication: bool,
+}
+
+/// Share manifest and workspace lookups across workflow steps, but evaluate
+/// each step independently so its guard only applies to its own commands.
+pub(super) struct WorkflowScripts(Problems);
+
+impl WorkflowScripts {
+    pub(super) fn new(root: &Path) -> Self {
+        Self(Problems::new(root))
     }
-    Ok(problems.validation)
+
+    pub(super) fn effects(&mut self, directory: Option<&Path>, script: &str) -> Result<Effects> {
+        let problems = &mut self.0;
+        problems.visited.clear();
+        problems.validation = false;
+        problems.publication = false;
+        let mut pending = Vec::new();
+        problems.script(script, None, &mut pending);
+        if let Some(directory) = directory {
+            problems.follow(directory, None, pending)?;
+        }
+        Ok(Effects {
+            validation: problems.validation,
+            publication: problems.publication,
+        })
+    }
 }
 
 /// Package scripts already inspected, by package directory.
@@ -252,9 +412,9 @@ pub(super) type Inspected = BTreeSet<(PathBuf, String)>;
 pub(super) fn root_deploy_validates(root: &Path, inspected: Inspected) -> Result<bool> {
     let mut problems = Problems {
         visited: inspected,
-        ..Problems::default()
+        ..Problems::new(root)
     };
-    problems.follow(root, None, lifecycle("deploy"))?;
+    problems.follow(root, None, here(lifecycle("deploy")))?;
     Ok(problems.validation)
 }
 
@@ -263,20 +423,47 @@ fn lifecycle(name: &str) -> Vec<String> {
     vec![format!("post{name}"), format!("pre{name}"), name.to_owned()]
 }
 
-#[derive(Default)]
+/// Scripts of the package where the command starts.
+fn here(names: Vec<String>) -> Vec<(Selector, String)> {
+    names
+        .into_iter()
+        .map(|name| (Selector::Here, name))
+        .collect()
+}
+
 struct Problems {
     validation: bool,
+    publication: bool,
     duplicate: bool,
     visited: Inspected,
+    root: PathBuf,
+    /// The canonical root, when it exists. Nothing outside it is read.
+    canonical: Option<PathBuf>,
+    /// Loaded on the first workspace selector. `None` inside when it cannot be loaded.
+    workspace: std::cell::OnceCell<Option<Workspace>>,
+    manifests: BTreeMap<PathBuf, Option<Value>>,
 }
 
 impl Problems {
+    fn new(root: &Path) -> Self {
+        Self {
+            validation: false,
+            publication: false,
+            duplicate: false,
+            visited: Inspected::new(),
+            root: root.to_owned(),
+            canonical: root.canonicalize().ok(),
+            workspace: std::cell::OnceCell::new(),
+            manifests: BTreeMap::new(),
+        }
+    }
+
     fn step(
         &mut self,
         program: &str,
         args: &[String],
         build: Option<&str>,
-        pending: &mut Vec<String>,
+        pending: &mut Vec<(Selector, String)>,
     ) {
         let words = std::iter::once(program)
             .chain(args.iter().map(String::as_str))
@@ -284,55 +471,148 @@ impl Problems {
         if let ["sh" | "bash" | "zsh", "-c" | "-ec" | "-lc", script, ..] = words.as_slice() {
             self.script(script, build, pending);
         } else {
-            self.record(classify(&words), build, pending);
+            let (cmd, selector) = invocation(&words);
+            self.record(cmd, selector, build, pending);
         }
     }
 
-    fn record(&mut self, cmd: Command<'_>, build: Option<&str>, pending: &mut Vec<String>) {
+    fn record(
+        &mut self,
+        cmd: Command<'_>,
+        selector: Selector,
+        build: Option<&str>,
+        pending: &mut Vec<(Selector, String)>,
+    ) {
         match cmd {
             Command::Validate => self.validation = true,
+            Command::Publish => self.publication = true,
             Command::Build(task) => self.duplicate |= build == Some(task),
             Command::Script(name, hooks) => {
                 self.duplicate |= build == Some(name);
-                if hooks {
-                    pending.extend(lifecycle(name));
+                self.publication |= name == "deploy";
+                let names = if hooks {
+                    lifecycle(name)
                 } else {
-                    pending.push(name.to_owned());
-                }
+                    vec![name.to_owned()]
+                };
+                pending.extend(names.into_iter().map(|name| (selector.clone(), name)));
             }
-            _ => {}
+            Command::Other => {}
         }
     }
 
-    fn script(&mut self, script: &str, build: Option<&str>, pending: &mut Vec<String>) {
+    fn script(&mut self, script: &str, build: Option<&str>, pending: &mut Vec<(Selector, String)>) {
         for part in commands(script) {
             let words = shell_words(part);
-            self.record(
-                classify(&words.iter().map(String::as_str).collect::<Vec<_>>()),
-                build,
-                pending,
-            );
+            let (cmd, selector) = invocation(&words.iter().map(String::as_str).collect::<Vec<_>>());
+            self.record(cmd, selector, build, pending);
         }
+    }
+
+    /// Whether `path` exists inside the root, after resolving symbolic links.
+    fn inside(&self, path: &Path) -> bool {
+        match (&self.canonical, path.canonicalize()) {
+            (Some(root), Ok(path)) => path.starts_with(root),
+            _ => false,
+        }
+    }
+
+    /// The package directory a selector names, from the directory where the
+    /// command starts. Anything this module cannot resolve is not followed.
+    fn resolve(&self, from: &Path, selector: &Selector) -> Option<PathBuf> {
+        let path =
+            |path: &str| !path.is_empty() && !path.contains(['$', '`']) && !path.starts_with('~');
+        let target = match selector {
+            Selector::Here => Some(from.to_owned()),
+            Selector::Directory(directory) if path(directory.as_str()) => {
+                Some(from.join(directory))
+            }
+            Selector::WorkspaceRoot => Some(self.root.clone()),
+            Selector::Package(name) => {
+                let directory = self.workspace()?.members.get(name)?.directory.clone();
+                Some(self.root.join(directory))
+            }
+            Selector::Member {
+                path: member,
+                from_root,
+            } if path(member.as_str()) => {
+                let base = if *from_root {
+                    self.root.clone()
+                } else {
+                    from.to_owned()
+                };
+                let wanted = base.join(member).canonicalize().ok()?;
+                let root = self.root.clone();
+                self.workspace()?
+                    .members
+                    .values()
+                    .filter_map(|m| root.join(&m.directory).canonicalize().ok())
+                    .find(|directory| *directory == wanted)
+            }
+            _ => None,
+        }?
+        .canonicalize()
+        .ok()?;
+        target
+            .starts_with(self.canonical.as_ref()?)
+            .then_some(target)
+    }
+
+    fn workspace(&self) -> Option<&Workspace> {
+        let root = &self.root;
+        self.workspace
+            .get_or_init(|| Workspace::load(root).ok())
+            .as_ref()
+    }
+
+    /// The manifest in `directory`, read once, when it is a file inside the root.
+    fn manifest(&mut self, directory: &Path) -> Result<Option<&Value>> {
+        if !self.manifests.contains_key(directory) {
+            let path = directory.join("package.json");
+            let manifest = if path.is_file() && self.inside(&path) {
+                Some(serde_json::from_slice::<Value>(&std::fs::read(&path)?)?)
+            } else {
+                None
+            };
+            self.manifests.insert(directory.to_owned(), manifest);
+        }
+        Ok(self.manifests[directory].as_ref())
     }
 
     fn follow(
         &mut self,
         directory: &Path,
         build: Option<&str>,
-        mut pending: Vec<String>,
+        pending: Vec<(Selector, String)>,
     ) -> Result<()> {
-        let manifest = directory.join("package.json");
-        if pending.is_empty() || !manifest.is_file() {
+        if pending.is_empty() || !self.inside(directory) {
             return Ok(());
         }
-        let manifest: Value = serde_json::from_slice(&std::fs::read(manifest)?)?;
-        // The visited set makes recursive and mutually recursive scripts terminate.
-        while let Some(name) = pending.pop() {
-            if !self.visited.insert((directory.to_owned(), name.clone())) {
+        let mut work = Vec::new();
+        for (selector, name) in pending {
+            if let Some(target) = self.resolve(directory, &selector) {
+                work.push((target, name));
+            }
+        }
+        // The visited set makes recursive and mutually recursive scripts
+        // terminate, including across packages.
+        while let Some((directory, name)) = work.pop() {
+            if !self.visited.insert((directory.clone(), name.clone())) {
                 continue;
             }
-            if let Some(script) = manifest["scripts"][&name].as_str() {
-                self.script(script, build, &mut pending);
+            let Some(script) = self
+                .manifest(&directory)?
+                .and_then(|manifest| manifest["scripts"][&name].as_str())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let mut next = Vec::new();
+            self.script(&script, build, &mut next);
+            for (selector, name) in next {
+                if let Some(target) = self.resolve(&directory, &selector) {
+                    work.push((target, name));
+                }
             }
         }
         Ok(())
@@ -355,12 +635,12 @@ pub(super) fn violations(
     for (id, target) in &settings.targets {
         let task = planner.as_ref().and_then(|p| p.build_task(target));
         let build = task.as_deref();
-        let mut problems = Problems::default();
+        let mut problems = Problems::new(root);
         if target.steps.is_empty()
             && let (Some(planner), Some(name)) = (&planner, &target.package)
         {
             let directory = root.join(&planner.workspace.members[name].directory);
-            problems.follow(&directory, build, lifecycle("deploy"))?;
+            problems.follow(&directory, build, here(lifecycle("deploy")))?;
         }
         for step in &target.steps {
             let mut pending = Vec::new();
@@ -387,6 +667,20 @@ pub(super) fn violations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn publishes(script: &str) -> bool {
+        WorkflowScripts::new(Path::new("."))
+            .effects(None, script)
+            .unwrap()
+            .publication
+    }
+
+    fn validation_command(script: &str) -> bool {
+        WorkflowScripts::new(Path::new("."))
+            .effects(None, script)
+            .unwrap()
+            .validation
+    }
 
     #[test]
     fn v6_recognizes_validation_in_command_position_only() {

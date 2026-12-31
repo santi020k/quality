@@ -990,3 +990,23 @@ fn refused_migration_preserves_the_file_and_the_json_contract() {
     );
     assert_eq!(fs::read_to_string(path).unwrap(), original);
 }
+
+#[test]
+fn shorthand_exceptions_need_a_reason_from_the_preset() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let preset = root.join("preset.yml");
+    fs::write(root.join("quality.yml"), "version: 1\nextends: ./preset.yml\ntools: {eslint: reported, biome: off}\ntasks: {verify: off}\n").unwrap();
+    fs::write(&preset, "version: 1\ntools:\n  eslint: {check: false, reason: Format only}\n  biome: {enabled: false, reason: Replaced}\ntasks:\n  verify: {enabled: false, reason: Verified in CI}\n").unwrap();
+    let show = || quality(root, &["config", "show"]);
+    let output = show();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    for reason in ["Format only", "Replaced", "Verified in CI"] {
+        assert!(text.contains(reason), "{text}");
+    }
+    fs::write(&preset, "version: 1\n").unwrap();
+    let missing = show();
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("without a reason"));
+}

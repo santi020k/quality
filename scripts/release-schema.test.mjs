@@ -105,18 +105,19 @@ test("replace_all accepts a file or files and excludes conflicting selectors", (
   }
 });
 
-test("compact tasks follow the same schema with or without a base policy", () => {
+test("compact exceptions can inherit a reason only with a base policy", () => {
   for (const base of [{}, { extends: "team" }]) {
     const disabled = { enabled: false, reason: "The workspace runs these tests." };
     assert.equal(validateConfig({ ...base, tasks: { verify: ["make", "test"], "auto-cargo-test": disabled } }), true);
     assert.equal(validateConfig({ ...base, tools: { eslint: disabled } }), true);
-    for (const task of ["off", { enabled: false, reason: "  " }]) {
-      assert.equal(validateConfig({ ...base, tasks: { verify: task } }), false);
-      assert.equal(validateConfig({ ...base, tools: { eslint: task } }), false);
-    }
+    const blank = { enabled: false, reason: "  " };
+    assert.equal(validateConfig({ ...base, tasks: { verify: blank } }), false);
+    assert.equal(validateConfig({ ...base, tools: { eslint: blank } }), false);
+    assert.equal(validateConfig({ ...base, tasks: { verify: "reported" } }), false);
+    assert.equal(validateConfig({ ...base, tools: { eslint: "required" } }), true);
     // A preset can supply the exception or its reason, so only a local file must document both.
     const inherited = "extends" in base;
-    for (const task of [{ enabled: false }, { command: "make", reason: "unused" }]) {
+    for (const task of ["off", { enabled: false }, { command: "make", reason: "unused" }]) {
       assert.equal(validateConfig({ ...base, tasks: { verify: task } }), inherited, JSON.stringify(task));
       assert.equal(validateConfig({ ...base, tools: { eslint: task } }), inherited, JSON.stringify(task));
     }
@@ -136,7 +137,7 @@ test("check: false, required: false and profile: minimal need a reason", () => {
       assert.equal(validateConfig({ ...base, tools: { eslint: exception } }), inherited);
       assert.equal(validateConfig({ ...base, tools: { eslint: { ...exception, reason: " " } } }), false);
     }
-    assert.equal(validateConfig({ ...base, tools: { eslint: "reported" } }), false);
+    assert.equal(validateConfig({ ...base, tools: { eslint: "reported" } }), inherited);
     const enabled = { enabled: true, check: true, required: true, reason };
     assert.equal(validateConfig({ ...base, tools: { eslint: enabled } }), false);
     const enabledTask = { enabled: true, required: true, reason };

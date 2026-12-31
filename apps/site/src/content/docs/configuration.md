@@ -181,10 +181,9 @@ deploy:
   Both list forms replace inherited arguments, even when the list contains
   only the executable.
 - Disable a task with `{ enabled: false, reason: … }`. This keeps other
-  settings inherited from a preset. Quality 6 refuses the old `off` shorthand
-  because it has no reason.
-- `required` enables a tool and requires it. Quality 6 refuses the old
-  `reported` shorthand for `check: false`, because it has no reason.
+  settings inherited from a preset. The `off` shorthand needs a reason from the preset.
+- `required` enables a tool and requires it. The `reported` shorthand for `check: false`
+  also needs a reason from the preset.
 - `pawl-changed` runs Pawl on changed files and reads its JSON diagnostics.
   `commit-check` passes Git’s message file to `quality commit check`.
   `whitespace-check` runs `git diff --check HEAD --` before a pull.
@@ -275,9 +274,8 @@ tasks:
 Every task or tool with `enabled: false` or `required: false`, and every
 built-in tool with `check: false`, needs a `reason` that is not blank. Tasks
 have no `check` key. A `reason` without one of these exceptions is an error.
-Quality rejects the `off` and `reported`
-shorthands because they cannot carry a reason. A reason inherited through
-`extends` counts until the local file turns the setting back to `true`.
+The `off` and `reported` shorthands work only when the policy inherits
+a reason through `extends`. The CLI checks the merged policy.
 Check reports list each disabled check with its reason.
 
 ### Scope
