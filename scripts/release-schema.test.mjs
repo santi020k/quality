@@ -110,14 +110,15 @@ test("compact tasks follow the same schema with or without a base policy", () =>
     const disabled = { enabled: false, reason: "The workspace runs these tests." };
     assert.equal(validateConfig({ ...base, tasks: { verify: ["make", "test"], "auto-cargo-test": disabled } }), true);
     assert.equal(validateConfig({ ...base, tools: { eslint: disabled } }), true);
-    for (const task of [
-      "off",
-      { enabled: false },
-      { enabled: false, reason: "  " },
-      { command: "make", reason: "unused" },
-    ]) {
+    for (const task of ["off", { enabled: false, reason: "  " }]) {
       assert.equal(validateConfig({ ...base, tasks: { verify: task } }), false);
       assert.equal(validateConfig({ ...base, tools: { eslint: task } }), false);
+    }
+    // A preset can supply the exception or its reason, so only a local file must document both.
+    const inherited = "extends" in base;
+    for (const task of [{ enabled: false }, { command: "make", reason: "unused" }]) {
+      assert.equal(validateConfig({ ...base, tasks: { verify: task } }), inherited, JSON.stringify(task));
+      assert.equal(validateConfig({ ...base, tools: { eslint: task } }), inherited, JSON.stringify(task));
     }
     for (const verify of [[], [true], "make test", false, ["make", 1]]) {
       assert.equal(validateConfig({ ...base, tasks: { verify } }), false);
@@ -128,19 +129,25 @@ test("compact tasks follow the same schema with or without a base policy", () =>
 test("check: false, required: false and profile: minimal need a reason", () => {
   const reason = "The repository script runs it.";
   for (const base of [{}, { extends: "team" }]) {
+    // With extends, the preset can supply the reason for a local exception.
+    const inherited = "extends" in base;
     for (const exception of [{ check: false }, { required: false }, { check: false, required: false }]) {
       assert.equal(validateConfig({ ...base, tools: { eslint: { ...exception, reason } } }), true);
-      assert.equal(validateConfig({ ...base, tools: { eslint: exception } }), false);
+      assert.equal(validateConfig({ ...base, tools: { eslint: exception } }), inherited);
       assert.equal(validateConfig({ ...base, tools: { eslint: { ...exception, reason: " " } } }), false);
     }
     assert.equal(validateConfig({ ...base, tools: { eslint: "reported" } }), false);
-    assert.equal(validateConfig({ ...base, tools: { eslint: { check: true, required: true, reason } } }), false);
+    const enabled = { enabled: true, check: true, required: true, reason };
+    assert.equal(validateConfig({ ...base, tools: { eslint: enabled } }), false);
+    const enabledTask = { enabled: true, required: true, reason };
+    assert.equal(validateConfig({ ...base, tasks: { e2e: { command: "make", ...enabledTask } } }), false);
     assert.equal(validateConfig({ ...base, tasks: { e2e: { command: "make", required: false, reason } } }), true);
-    assert.equal(validateConfig({ ...base, tasks: { e2e: { command: "make", required: false } } }), false);
+    assert.equal(validateConfig({ ...base, tasks: { e2e: { command: "make", required: false } } }), inherited);
+    assert.equal(validateConfig({ ...base, tasks: { e2e: { required: false, reason: " " } } }), false);
     assert.equal(validateConfig({ ...base, profile: "minimal", profile_reason: reason }), true);
+    assert.equal(validateConfig({ ...base, profile: "minimal" }), inherited);
     assert.equal(validateConfig({ ...base, profile: "recommended" }), true);
     for (const policy of [
-      { profile: "minimal" },
       { profile: "minimal", profile_reason: "  " },
       { profile: "strict", profile_reason: reason },
     ]) {

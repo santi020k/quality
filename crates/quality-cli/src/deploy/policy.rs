@@ -224,6 +224,26 @@ pub(super) fn validates(root: &Path, program: &str, args: &[String]) -> Result<b
     Ok(problems.validation)
 }
 
+/// Whether a shell script validates directly or through the package scripts it
+/// runs from `directory`. Manifests outside `root`, including through symbolic
+/// links, are not read, so only the direct commands count for them.
+pub(super) fn script_validates(root: &Path, directory: &Path, script: &str) -> Result<bool> {
+    let mut problems = Problems::default();
+    let mut pending = Vec::new();
+    problems.script(script, None, &mut pending);
+    let inside = match (
+        root.canonicalize(),
+        directory.join("package.json").canonicalize(),
+    ) {
+        (Ok(root), Ok(manifest)) => manifest.starts_with(root),
+        _ => false,
+    };
+    if inside {
+        problems.follow(directory, None, pending)?;
+    }
+    Ok(problems.validation)
+}
+
 /// Package scripts already inspected, by package directory.
 pub(super) type Inspected = BTreeSet<(PathBuf, String)>;
 

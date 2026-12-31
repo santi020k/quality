@@ -6,14 +6,31 @@
   "type": "object",
   "additionalProperties": false,
   "if": { "required": ["extends"] },
+  "then": {
+    "properties": {
+      "tasks": {
+        "type": "object",
+        "additionalProperties": { "if": { "type": "object" }, "then": { "$ref": "#/$defs/inheritedTaskException" } }
+      },
+      "tools": {
+        "type": "object",
+        "additionalProperties": { "if": { "type": "object" }, "then": { "$ref": "#/$defs/inheritedToolException" } }
+      }
+    }
+  },
   "else": {
     "properties": {
+      "tools": {
+        "type": "object",
+        "additionalProperties": { "if": { "type": "object" }, "then": { "$ref": "#/$defs/documentedException" } }
+      },
       "tasks": {
         "type": "object",
         "additionalProperties": {
           "if": { "type": "object" },
           "then": {
             "type": "object",
+            "$ref": "#/$defs/documentedException",
             "anyOf": [
               { "required": ["command"] },
               { "required": ["run"] },
@@ -32,7 +49,7 @@
   "allOf": [
     {
       "if": { "required": ["profile"], "properties": { "profile": { "const": "minimal" } } },
-      "then": { "required": ["profile_reason"] },
+      "then": { "if": { "not": { "required": ["extends"] } }, "then": { "required": ["profile_reason"] } },
       "else": {
         "if": { "anyOf": [{ "required": ["profile"] }, { "not": { "required": ["extends"] } }] },
         "then": { "not": { "required": ["profile_reason"] } }
@@ -57,7 +74,7 @@
       "enum": ["minimal", "recommended", "strict", null]
     },
     "profile_reason": {
-      "description": "Why the policy uses profile: minimal. Required with it, and only allowed with it.",
+      "description": "Why the policy uses profile: minimal. Required with it, and only allowed with it. With extends, either one can come from the preset.",
       "type": "string",
       "pattern": "\\S"
     },
@@ -373,7 +390,6 @@
     "toolOptions": {
       "type": "object",
       "additionalProperties": false,
-      "allOf": [{ "$ref": "#/$defs/documentedException" }],
       "properties": {
         "reason": { "$ref": "#/$defs/exceptionReason" },
         "depends_on": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
@@ -599,7 +615,7 @@
       }
     },
     "exceptionReason": {
-      "description": "Why this check is disabled, left out of quality check, or optional. Required when enabled, check or required is false.",
+      "description": "Why this check is disabled, left out of quality check, or optional. Required when enabled, check or required is false. With extends, either one can come from the preset.",
       "type": "string",
       "pattern": "\\S"
     },
@@ -615,9 +631,24 @@
       "then": { "required": ["reason"] },
       "else": { "not": { "required": ["reason"] } }
     },
+    "inheritedTaskException": {
+      "type": "object",
+      "description": "With extends, the exception or its reason can come from the preset, but a task that sets every field back on has nothing to document.",
+      "not": {
+        "required": ["reason", "enabled", "required"],
+        "properties": { "enabled": { "const": true }, "required": { "const": true } }
+      }
+    },
+    "inheritedToolException": {
+      "type": "object",
+      "description": "With extends, the exception or its reason can come from the preset, but a tool that sets every field back on has nothing to document.",
+      "not": {
+        "required": ["reason", "enabled", "check", "required"],
+        "properties": { "enabled": { "const": true }, "check": { "const": true }, "required": { "const": true } }
+      }
+    },
     "task": {
       "type": "object",
-      "allOf": [{ "$ref": "#/$defs/documentedException" }],
       "additionalProperties": false,
       "not": { "required": ["run"], "anyOf": [{ "required": ["command"] }, { "required": ["args"] }] },
       "properties": {

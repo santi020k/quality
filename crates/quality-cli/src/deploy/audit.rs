@@ -2,7 +2,7 @@
 //! and workflow steps as data. Never run a project command to discover what it does.
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -156,7 +156,14 @@ pub(crate) fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
                 continue;
             }
             for (index, step) in steps.iter().enumerate() {
-                if !step["run"].as_str().is_some_and(policy::validation_command) {
+                let Some(run) = step["run"].as_str() else {
+                    continue;
+                };
+                let validates = match working_directory(root, &workflow, data, step) {
+                    Some(directory) => policy::script_validates(root, &directory, run)?,
+                    None => policy::validation_command(run),
+                };
+                if !validates {
                     continue;
                 }
                 let guard = condition::guard(step);
@@ -170,6 +177,26 @@ pub(crate) fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
         }
     }
     Ok(findings)
+}
+
+/// The directory a `run` step starts in: the step's `working-directory`, else the
+/// job's and then the workflow's `defaults.run.working-directory`, else the checkout.
+/// An expression has no static value, so its package scripts are not followed.
+fn working_directory(root: &Path, workflow: &Value, job: &Value, step: &Value) -> Option<PathBuf> {
+    let configured = [
+        &step["working-directory"],
+        &job["defaults"]["run"]["working-directory"],
+        &workflow["defaults"]["run"]["working-directory"],
+    ]
+    .into_iter()
+    .find(|value| !value.is_null());
+    match configured {
+        None => Some(root.to_owned()),
+        Some(value) => value
+            .as_str()
+            .filter(|path| !path.contains("${{"))
+            .map(|path| root.join(path)),
+    }
 }
 
 /// A caller passing its own SHA can match the build without ever running CI.
@@ -213,8 +240,78 @@ fn missing_ci_dependency(job: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::missing_ci_dependency;
+    use super::{inspect, missing_ci_dependency};
+    use crate::config::Config;
     use serde_json::json;
+    use std::fs;
+    use std::path::Path;
+
+    fn write(root: &Path, path: &str, text: &str) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn workflow_findings(root: &Path, workflow: &str) -> Vec<String> {
+        write(root, ".github/workflows/release.yml", workflow);
+        inspect(root, &Config::default()).unwrap()
+    }
+
+    #[test]
+    fn v6_follows_package_scripts_run_by_a_publishing_workflow() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        write(
+            root,
+            "package.json",
+            r#"{"scripts":{"ci":"npm run lint:all","lint:all":"eslint .","ship":"echo ok"}}"#,
+        );
+        write(root, "web/package.json", r#"{"scripts":{"ci":"echo ok"}}"#);
+        let job = |extra: &str, run: &str| {
+            format!(
+                "{extra}jobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {run}\n      - run: npm publish\n"
+            )
+        };
+        let flagged = |findings: Vec<String>| findings.iter().any(|f| f.contains("step 1"));
+
+        assert!(flagged(workflow_findings(root, &job("", "npm run ci"))));
+        // Each script resolves in the directory where the step starts.
+        assert!(!flagged(workflow_findings(
+            root,
+            &job(
+                "defaults:\n  run:\n    working-directory: web\n",
+                "npm run ci"
+            )
+        )));
+        assert!(flagged(workflow_findings(
+            root,
+            "jobs:\n  publish:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: web\n    steps:\n      - run: npm run ci\n        working-directory: .\n      - run: npm publish\n"
+        )));
+        // Scripts without validation and unresolved directories are not findings.
+        assert!(!flagged(workflow_findings(root, &job("", "npm run ship"))));
+        assert!(!flagged(workflow_findings(
+            root,
+            &job(
+                "defaults:\n  run:\n    working-directory: ${{ inputs.dir }}\n",
+                "npm run ci"
+            )
+        )));
+        // A manifest outside the repository is never read.
+        let outside = tempfile::tempdir().unwrap();
+        write(
+            outside.path(),
+            "package.json",
+            r#"{"scripts":{"ci":"eslint ."}}"#,
+        );
+        let escape = outside.path().display().to_string();
+        assert!(!flagged(workflow_findings(
+            root,
+            &job(
+                &format!("defaults:\n  run:\n    working-directory: '{escape}'\n"),
+                "npm run ci"
+            )
+        )));
+    }
 
     #[test]
     fn shared_deploy_requires_a_revision_from_a_dependency() {
