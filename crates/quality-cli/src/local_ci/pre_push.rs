@@ -103,7 +103,8 @@ impl HookInput {
             && !line.contains(['\r', '\n'])
             && base.len() == head.len()
             && base.bytes().all(|b| b.is_ascii_hexdigit())
-            && clean_head(root).as_deref() == Some(*head))
+            && clean_head(root).as_deref() == Some(*head)
+            && !actions_may_skip(root, base, head))
         .then_some(branch)
     }
 
@@ -167,6 +168,49 @@ fn github_remote(url: &str) -> bool {
     })
 }
 
+/// Keep checks local if the range is uncertain or too large to inspect cheaply.
+/// A remote-tracking ref can belong to a different destination, so a new branch
+/// must account for its history even if some commits are already on a mirror.
+fn actions_may_skip(root: &Path, base: &str, head: &str) -> bool {
+    let Ok(shallow) = git(root, &["rev-parse", "--is-shallow-repository"]) else {
+        return true;
+    };
+    if !shallow.status.success() || shallow.stdout.trim_ascii() != b"false" {
+        return true;
+    }
+    let range = if base.bytes().all(|byte| byte == b'0') {
+        head.to_owned()
+    } else {
+        format!("{base}..{head}")
+    };
+    let Ok(log) = git(
+        root,
+        &["log", "-z", "--format=%B", "--max-count=101", &range, "--"],
+    ) else {
+        return true;
+    };
+    // An empty range (for example a rewind) cannot establish coverage of HEAD.
+    !log.status.success()
+        || log.stdout.is_empty()
+        || log.stdout.iter().filter(|byte| **byte == 0).count() > 100
+        || suppresses_actions(&String::from_utf8_lossy(&log.stdout))
+}
+
+fn suppresses_actions(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    [
+        "[skip ci]",
+        "[ci skip]",
+        "[no ci]",
+        "[skip actions]",
+        "[actions skip]",
+        "skip-checks: true",
+        "skip-checks:true",
+    ]
+    .iter()
+    .any(|marker| message.contains(marker))
+}
+
 /// The commit checked out at `root` when the work tree, the index and submodules match it
 /// exactly. Index flags can hide edits from `status`, so such a checkout has none.
 pub(super) fn clean_head(root: &Path) -> Option<String> {
@@ -223,7 +267,100 @@ fn verified_range(root: &Path, record: &[u8]) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::github_remote;
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    use super::{HookInput, github_remote, suppresses_actions};
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let output = crate::git::output(root, args).unwrap();
+        assert!(output.status.success(), "git {args:?} failed: {output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    }
+
+    fn commit(root: &Path, message: &str) -> String {
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=Quality",
+                "-c",
+                "user.email=quality@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--message",
+                message,
+            ],
+        );
+        git(root, &["rev-parse", "HEAD"])
+    }
+
+    fn destination(root: &Path, base: &str, head: &str) -> Option<String> {
+        let input = HookInput {
+            range_record: Some(format!("HEAD {head} refs/heads/main {base}\n").into_bytes()),
+            ..HookInput::default()
+        };
+        let args = [
+            OsString::from("origin"),
+            OsString::from("https://github.com/owner/name.git"),
+        ];
+        input.push_destination(root, &args).map(str::to_owned)
+    }
+
+    #[test]
+    fn skip_markers_keep_local_checks() {
+        for message in [
+            "fix [skip ci]",
+            "[CI SKIP] fix",
+            "fix [No Ci]",
+            "[skip actions]",
+            "[Actions Skip]",
+            "fix\n\n\nskip-checks: true",
+            "fix\n\n\nSKIP-CHECKS:TRUE",
+        ] {
+            assert!(suppresses_actions(message), "{message}");
+        }
+        for message in ["fix ci", "skip ci", "[skip]", "skip-checks: false"] {
+            assert!(!suppresses_actions(message), "{message}");
+        }
+    }
+
+    #[test]
+    fn pushes_that_skip_actions_keep_local_checks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        git(root, &["init", "--quiet"]);
+        let first = commit(root, "first");
+        let zero = "0".repeat(first.len());
+        assert_eq!(destination(root, &zero, &first).as_deref(), Some("main"));
+        let skipped = commit(root, "second [skip ci]");
+        let head = commit(root, "third");
+
+        let missing = "1".repeat(head.len());
+
+        // An earlier pushed commit or the head itself can suppress the workflow.
+        assert_eq!(destination(root, &first, &head), None);
+        assert_eq!(destination(root, &skipped, &head).as_deref(), Some("main"));
+        // A new branch with no remote-tracking refs pushes its whole history.
+        assert_eq!(destination(root, &zero, &head), None);
+        // History that cannot be read fails closed.
+        assert_eq!(destination(root, &missing, &head), None);
+
+        let head = commit(root, "fourth\n\n\nSkip-Checks: true");
+        assert_eq!(destination(root, &skipped, &head), None);
+        let previous = head;
+        let head = commit(root, "fifth");
+        assert_eq!(destination(root, &previous, &head).as_deref(), Some("main"));
+
+        git(root, &["update-ref", "refs/remotes/origin/main", &previous]);
+        assert_eq!(destination(root, &zero, &head), None);
+    }
 
     #[test]
     fn only_github_push_urls_defer_to_ci() {
