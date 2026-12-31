@@ -539,6 +539,135 @@ fn generated_ci_owns_the_suite_without_repository_configuration() {
 
 #[cfg(unix)]
 #[test]
+fn pushes_to_local_mirrors_and_other_hosts_run_steps_that_github_ci_owns() {
+    use crate::support::{git, initialize_git, isolated_command};
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    fs::write(
+        root.join(".github/workflows/build.yml"),
+        "on: push\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("quality.yml"),
+        "version: 1\nhooks:\n  pre-push:\n    - run: [pnpm, test]\n",
+    )
+    .unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let calls = bin.path().join("calls");
+    // A failing suite: a push that defers it to CI succeeds, one that runs it is blocked.
+    fs::write(
+        bin.path().join("pnpm"),
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display()),
+    )
+    .unwrap();
+    fs::set_permissions(bin.path().join("pnpm"), fs::Permissions::from_mode(0o755)).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "Add CI"]);
+    let head = isolated_command("git")
+        .current_dir(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap();
+    let head = head.trim();
+    let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .unwrap();
+    let push = |args: &[&str], launcher: &[(&str, &str)], record: bool| {
+        let _ = fs::remove_file(&calls);
+        let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
+        command
+            .current_dir(root)
+            .args(["hooks", "run", "pre-push"])
+            .args(args)
+            .env("PATH", &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (name, value) in launcher {
+            command.env(name, value);
+        }
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        if record {
+            writeln!(
+                stdin,
+                "HEAD {head} refs/heads/main {}",
+                "0".repeat(head.len())
+            )
+            .unwrap();
+        }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        let ran = fs::read_to_string(&calls).unwrap_or_default();
+        (output, ran)
+    };
+    let hook = [("QUALITY_HOOK", "pre-push")];
+    let mirror = root.parent().unwrap().join("mirror.git");
+    let mirror = mirror.to_str().unwrap();
+    type PushCase<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+    let real_pushes: [PushCase; 9] = [
+        (&["mirror", mirror], &hook),
+        (&[mirror, mirror], &hook),
+        (&["mirror", "file:///srv/github.com/owner/name.git"], &hook),
+        (&["mirror", "/srv/github.com/owner/name.git"], &hook),
+        (&["lab", "git@gitlab.com:owner/name.git"], &hook),
+        (
+            &["enterprise", "https://github.company.com/owner/name.git"],
+            &hook,
+        ),
+        // A real push without a remote URL, or from a launcher without `QUALITY_HOOK`.
+        (&[], &hook),
+        (
+            &["mirror", mirror],
+            &[("GIT_EXEC_PATH", "/usr/libexec/git-core")],
+        ),
+        (&["mirror", mirror], &[]),
+    ];
+    for (args, launcher) in real_pushes {
+        for record in [true, false] {
+            let (output, ran) = push(args, launcher, record);
+            assert!(
+                !output.status.success(),
+                "{args:?} {launcher:?}: {output:?}"
+            );
+            assert_eq!(ran, "test\n", "{args:?} {launcher:?}: {output:?}");
+            assert!(
+                !String::from_utf8_lossy(&output.stderr).contains("CI runs"),
+                "{args:?} {launcher:?}: {output:?}"
+            );
+        }
+    }
+    for url in [
+        "git@github.com:owner/name.git",
+        "https://github.com/owner/name.git",
+    ] {
+        let (output, ran) = push(&["origin", url], &hook, true);
+        assert!(output.status.success(), "{url}: {output:?}");
+        assert_eq!(ran, "", "{url}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("CI runs `pnpm test`"),
+            "{url}: {output:?}"
+        );
+    }
+    // Manual previews keep assuming coverage from the hosted workflow.
+    for record in [true, false] {
+        let (output, ran) = push(&[], &[], record);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(ran, "", "{output:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn only_unconditional_matching_ci_steps_take_over_local_validation() {
     use crate::support::{git, initialize_git, quality_with_path};
     use std::os::unix::fs::PermissionsExt;

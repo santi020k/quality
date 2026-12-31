@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, IsTerminal, Read};
 use std::path::Path;
@@ -71,12 +72,25 @@ impl HookInput {
         Ok(())
     }
 
-    /// Never defer checks for an unrelated checkout, tag or multi-ref push.
-    pub(super) fn push_destination(&self, root: &Path) -> Option<&str> {
+    /// Never defer checks for an unrelated checkout, tag or multi-ref push, or for a push whose
+    /// destination is not GitHub, where no workflow runs afterwards.
+    pub(super) fn push_destination(&self, root: &Path, hook_args: &[OsString]) -> Option<&str> {
         let record = self.range_record.as_deref()?;
+        // Git passes the remote name and URL. Any push, including one from a launcher that
+        // predates `QUALITY_HOOK`, must name a GitHub destination before CI owns a step.
+        let pushing = !hook_args.is_empty()
+            || crate::hooks::launched_by_git("pre-push")
+            || std::env::var_os("GIT_EXEC_PATH").is_some();
+        let github = hook_args
+            .get(1)
+            .and_then(|url| url.to_str())
+            .is_some_and(github_remote);
+        if pushing && !github {
+            return None;
+        }
         if record.is_empty() {
             // Manual previews can only assume coverage from all-branch workflows.
-            return (!crate::hooks::launched_by_git("pre-push")).then_some("");
+            return (!pushing).then_some("");
         }
         let line = std::str::from_utf8(record).ok()?.strip_suffix('\n')?;
         let fields = line.split(' ').collect::<Vec<_>>();
@@ -102,6 +116,57 @@ impl HookInput {
         }
     }
 }
+
+/// Only explicit GitHub destinations can hand checks to Actions. SSH aliases, mirrors and
+/// local paths containing "github.com" do not establish where the push goes.
+fn github_remote(url: &str) -> bool {
+    let (authority, path) = if let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("ssh://"))
+    {
+        let Some((authority, path)) = rest.split_once('/') else {
+            return false;
+        };
+        let authority = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
+        let host = match authority.split_once(':') {
+            Some((host, port)) if port.parse::<u16>().is_ok() => host,
+            Some(_) => return false,
+            None => authority,
+        };
+        (host, path)
+    } else {
+        let Some((authority, path)) = url.split_once(':') else {
+            return false;
+        };
+        if authority.contains('/') {
+            return false;
+        }
+        (
+            authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host),
+            path,
+        )
+    };
+    if !authority.eq_ignore_ascii_case("github.com") {
+        return false;
+    }
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let Some((owner, name)) = path.split_once('/') else {
+        return false;
+    };
+    [owner, name].iter().all(|part| {
+        !part.is_empty()
+            && !matches!(*part, "." | "..")
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    })
+}
+
 /// The commit checked out at `root` when the work tree, the index and submodules match it
 /// exactly. Index flags can hide edits from `status`, so such a checkout has none.
 pub(super) fn clean_head(root: &Path) -> Option<String> {
@@ -154,4 +219,47 @@ fn verified_range(root: &Path, record: &[u8]) -> Option<(String, String)> {
             .status
             .success())
     .then(|| (base.to_owned(), head.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::github_remote;
+
+    #[test]
+    fn only_github_push_urls_defer_to_ci() {
+        for url in [
+            "https://github.com/owner/name.git",
+            "https://github.com/owner/name",
+            "https://token@github.com/owner/name.git/",
+            "https://GitHub.com:443/owner/name",
+            "ssh://git@github.com/owner/name.git",
+            "ssh://git@github.com:22/owner/name.git",
+            "git@github.com:owner/name.git",
+        ] {
+            assert!(github_remote(url), "{url}");
+        }
+        for url in [
+            "",
+            "origin",
+            "/srv/mirror.git",
+            "../mirror",
+            "./github.com:owner/name",
+            "/srv/github.com/owner/name.git",
+            "file:///srv/github.com/owner/name.git",
+            "C:/github.com/owner/name",
+            "https://github.com.evil.test/owner/name",
+            "https://github.company.com/owner/name",
+            "https://evil.test/github.com/owner/name",
+            "https://github.com-work/owner/name",
+            "https://github.com/owner",
+            "https://github.com/owner/name/extra",
+            "https://github.com/../name",
+            "git://github.com/owner/name.git",
+            "gitlab.com:owner/name.git",
+            "git@github.com-work:owner/name.git",
+            "git@github.com-other.example:owner/name.git",
+        ] {
+            assert!(!github_remote(url), "{url}");
+        }
+    }
 }
