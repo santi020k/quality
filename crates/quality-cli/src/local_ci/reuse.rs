@@ -108,6 +108,10 @@ impl Reuse {
         let tool = reusable_tool(&self.root, step)?;
         let toolchain = self.toolchain(step, &tool)?;
         let head = pre_push::clean_head(&self.root)?;
+        // A clean status says nothing about what a tracked symlink's target holds.
+        if tracks_symlinks(&self.root)? {
+            return None;
+        }
         // Steps can read the branch, tags or remote-tracking refs, such as a merge base.
         let symbolic = git_stdout(&self.root, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
         let refs = git_stdout(&self.root, &["show-ref", "--head"])?;
@@ -633,6 +637,16 @@ fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String> {
     source_check(&script.split_ascii_whitespace().collect::<Vec<_>>())
 }
 
+/// Whether the index tracks any symlink, read from its entry modes, or `None` when unreadable.
+fn tracks_symlinks(root: &Path) -> Option<bool> {
+    let index = git_stdout(root, &["ls-files", "--stage", "-z"])?;
+    Some(
+        index
+            .split(|byte| *byte == 0)
+            .any(|entry| entry.starts_with(b"120000 ")),
+    )
+}
+
 fn git_stdout(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = crate::git::output(root, args).ok()?;
     output.status.success().then_some(output.stdout)
@@ -865,6 +879,26 @@ mod tests {
         commit(root, "second");
         let committed = reuse.key(&check, &[]).unwrap();
         assert_ne!(committed, tagged);
+    }
+
+    /// A clean checkout can still read changed source through a tracked symlink.
+    #[cfg(unix)]
+    #[test]
+    fn a_tracked_symlink_declines_reuse() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let outside = tempfile::tempdir().unwrap();
+        let check = step("cargo", &["test"]);
+        let reuse = reuse_at(root, tools.path(), None);
+        assert!(reuse.key(&check, &[]).is_some());
+
+        let target = outside.path().join("lib.rs");
+        fs::write(&target, "pub fn one() {}\n").unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("src/lib.rs")).unwrap();
+        commit(root, "link");
+        assert_eq!(reuse.key(&check, &[]), None);
     }
 
     #[test]
