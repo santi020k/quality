@@ -1054,12 +1054,11 @@ fn previews_recommended_checks_without_quality_yml_and_never_runs_them() {
         "{}",
         defaults[0].message
     );
+    let fix = defaults[0].fix.as_deref().unwrap();
     assert!(
-        defaults[0]
-            .fix
-            .as_deref()
-            .unwrap()
-            .contains("profile: minimal")
+        fix.contains("`profile: minimal` and `profile_reason: \"…\"`")
+            && fix.contains("enabled: false, reason:"),
+        "{fix}"
     );
 
     // A review never blocks, and neither the preview nor `--write` runs the script or

@@ -60,7 +60,16 @@ tools:
   eslint: { enabled: false, reason: "Pawl lints this repository." }
 ```
 
-Quality 6 requires a nonempty `reason` for each disabled task or built-in tool.
+Quality 6 requires a nonempty `reason` for each task or built-in tool with
+`enabled: false`, `check: false` or `required: false`. To opt out of every
+recommended check, set `profile: minimal` with a nonempty `profile_reason`.
+
+```yaml
+version: 1
+profile: minimal
+profile_reason: "CI runs the full checks for this repository."
+```
+
 `quality migrate --write` leaves these explanations to you.
 
 ### Audit before updating the pin

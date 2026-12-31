@@ -97,7 +97,7 @@ fn preview(root: &Path, config: &mut Config, missing: bool) -> Option<Finding> {
                 "No quality.yml, so Quality 6 runs the defaults as `recommended` and adds these automatic checks (not run by this audit): {}.",
                 commands.join("; ")
             ),
-            "Keep them, or create quality.yml and opt out of one with `tasks.<id>: { enabled: false, reason: \"…\" }`, or of all with `profile: minimal`.",
+            "Keep them, or create quality.yml and opt out of one with `tasks.<id>: { enabled: false, reason: \"…\" }`, or of all with `profile: minimal` and `profile_reason: \"…\"`.",
         ),
         (None, true) => Finding::ready(
             AREA,
@@ -109,7 +109,7 @@ fn preview(root: &Path, config: &mut Config, missing: bool) -> Option<Finding> {
                 "quality.yml has no `profile`, so Quality 6 runs it as `recommended` and adds these automatic checks (not run by this audit): {}.",
                 commands.join("; ")
             ),
-            "Keep them, or opt out of one with `tasks.<id>: { enabled: false, reason: \"…\" }`, or of all with `profile: minimal`. Record the choice with `quality init --upgrade`.",
+            "Keep them, or opt out of one with `tasks.<id>: { enabled: false, reason: \"…\" }`, or of all with `profile: minimal` and `profile_reason: \"…\"`. Record the choice with `quality init --upgrade`.",
         ),
     })
 }
@@ -216,6 +216,12 @@ mod tests {
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].status, Status::Review);
         assert!(findings[0].message.contains("runs it as `recommended`"));
+        let fix = findings[0].fix.as_deref().unwrap();
+        assert!(
+            fix.contains("`profile: minimal` and `profile_reason: \"…\"`")
+                && fix.contains("enabled: false, reason:"),
+            "{fix}"
+        );
         assert!(
             findings[0].message.contains("`auto-test`"),
             "{}",
