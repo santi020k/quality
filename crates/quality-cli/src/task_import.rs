@@ -1856,7 +1856,7 @@ mod tests {
         let root = directory.path();
         fs::write(
             root.join("quality.yml"),
-            "# keep this header\nversion: 1\ntools:\n  eslint:\n    enabled: true\n    check: false\ntasks:\n  repository-check:\n    command: pnpm\n    args: [run, verify]\n  docs:\n    command: pnpm\n    args: [run, docs]\n",
+            "# keep this header\nversion: 1\ntools:\n  eslint:\n    enabled: true\n    check: false\n    reason: The lint task runs ESLint.\ntasks:\n  repository-check:\n    command: pnpm\n    args: [run, verify]\n  docs:\n    command: pnpm\n    args: [run, docs]\n",
         )
         .unwrap();
         let config = Config::load_or_default(root).unwrap();
@@ -1903,7 +1903,7 @@ mod tests {
             "scripts": {"verify": "pnpm run lint && pnpm run test", "lint": "eslint .", "test": "vitest run"}
         }));
         let root = directory.path();
-        let original = "# header\n\nversion: 1 # schema version\n\n# Analyzers\ntools:\n    eslint:\n        enabled: true   # keep formatting\n        check: false\n\n# Repository gates\ntasks:\n    # the docs build is slow\n    docs:\n        command: pnpm\n        args: [run, docs]\n\n    repository-check:\n        name: Gate\n        command: pnpm\n        args:\n            - run\n            - verify\n\n    # unrelated\n    audit:\n        command: pnpm\n        args: [audit]\n\n# Hooks stay last\nhooks:\n    pre-push:\n        steps:\n            - command: pnpm\n              args: [run, verify]\n";
+        let original = "# header\n\nversion: 1 # schema version\n\n# Analyzers\ntools:\n    eslint:\n        enabled: true   # keep formatting\n        check: false\n        reason: The lint task runs ESLint.\n\n# Repository gates\ntasks:\n    # the docs build is slow\n    docs:\n        command: pnpm\n        args: [run, docs]\n\n    repository-check:\n        name: Gate\n        command: pnpm\n        args:\n            - run\n            - verify\n\n    # unrelated\n    audit:\n        command: pnpm\n        args: [audit]\n\n# Hooks stay last\nhooks:\n    pre-push:\n        steps:\n            - command: pnpm\n              args: [run, verify]\n";
         fs::write(root.join("quality.yml"), original).unwrap();
         let config = Config::load_or_default(root).unwrap();
         let plan = plan(&project, &config, &ImportOptions::default()).unwrap();

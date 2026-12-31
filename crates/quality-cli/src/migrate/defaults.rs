@@ -192,7 +192,7 @@ mod tests {
             PACKAGE,
         ]);
         assert_eq!(findings.len(), 2, "{findings:?}");
-        assert!(findings[0].message.contains("`tasks.lint` is disabled"));
+        assert!(findings[0].message.contains("`tasks.lint` needs a reason"));
         assert!(
             findings[0]
                 .fix
@@ -267,6 +267,10 @@ mod tests {
         ];
         let findings = audited(&files);
         assert_eq!(findings.len(), 1, "{findings:?}");
-        assert!(findings[0].message.starts_with("`profile: minimal` is"));
+        assert!(
+            findings[0]
+                .message
+                .starts_with("`profile: minimal` needs a reason")
+        );
     }
 }
