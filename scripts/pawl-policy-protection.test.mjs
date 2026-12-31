@@ -309,9 +309,9 @@ test("Pawl 1 keeps passing with a warning, but a pull request cannot drop protec
   assert.match(skipped.stdout, /does not use Pawl/);
   assert.equal(run(unused, { protection: "required" }).status, 1);
 
-  const unrunnable = run(fixture(t), { version: "command not found" });
-  assert.equal(unrunnable.status, 1);
-  assert.match(unrunnable.stdout, /pawl --version printed no release/);
+  const invalidVersion = run(fixture(t), { version: "command not found" });
+  assert.equal(invalidVersion.status, 1);
+  assert.match(invalidVersion.stdout, /pawl --version printed no release/);
 });
 
 test("the contract that Pawl 2 must meet is documented next to the workflow", () => {

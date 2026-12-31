@@ -64,7 +64,8 @@ test("the shared deployment checks the successful CI revision before building, e
   assert.equal(job.outputs["validated-sha"], `\${{ steps.validated.outputs.sha }}`);
   const command = job.steps.findIndex((step) => step.name === "Run repository command");
   assert.ok(command >= 0);
-  const marker = job.steps[command + 1];
+  assert.equal(job.steps[command + 1].name, "Protect the Pawl policy");
+  const marker = job.steps[command + 2];
   assert.equal(marker.id, "validated");
   assert.equal(marker.if, undefined);
   assert.equal(marker.run, 'echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"');
