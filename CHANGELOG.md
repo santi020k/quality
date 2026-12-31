@@ -15,7 +15,7 @@ Run the Quality 6 binary from the repository root while the project still pins
 
 - **Review automatic checks.** An omitted or null `profile` inherits the preset's profile or defaults to `recommended`. Automatic checks can run repository scripts, so review the migration preview before running checks in a trusted checkout. To opt out, set `profile: minimal` and explain why in `profile_reason`.
 
-- **Explain exceptions.** Tasks and tools need a nonblank `reason` for `enabled: false` or `required: false`. The same applies to `check: false` on built-in tools. The `off` and `reported` shorthands require an inherited reason. The migration reports missing reasons and leaves them for you to write.
+- **Explain exceptions.** Tasks and tools need a `reason` that is not blank for `enabled: false` or `required: false`. The same applies to `check: false` on built-in tools. The `off` and `reported` shorthands require an inherited reason. The migration reports missing reasons and leaves them for you to write.
 
 - **Move repeated validation into required CI.** Run `quality deploy audit` to find source checks and duplicate builds in publication jobs. Establish CI coverage before removing those checks. Callers of `reusable-deploy.yml` must pass `validated-sha` from a required CI job. The shared pnpm CI workflow returns it after the configured command passes. Deployment verifies the restored site's digest against the checkout and workflow run before reuse.
 

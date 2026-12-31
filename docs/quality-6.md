@@ -46,8 +46,8 @@ exception without a reason.
 - An omitted or null `profile` uses the inherited profile, falling back to
   `recommended`. Set `profile: minimal` with
   a `profile_reason` to opt out of automatic checks.
-- `enabled: false`, `check: false` and `required: false` need a nonblank
-  `reason`. Only built-in tools accept `check: false`. Use `off` or `reported` only when a preset
+- `enabled: false`, `check: false` and `required: false` need a
+  `reason` that is not blank. Only built-in tools accept `check: false`. Use `off` or `reported` only when a preset
   supplies the reason through `extends`. `quality migrate --write` never writes a reason.
 - With a `stack` section, `auto-stack` runs `quality stack check`. With a
   `release` section, `auto-release` runs `quality release sync --check`, or
