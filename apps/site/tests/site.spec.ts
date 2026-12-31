@@ -228,6 +228,67 @@ test("the agent session replay pauses and resumes from the keyboard", async ({ p
   await expect(replay).toHaveAttribute("data-phase", "done", { timeout: 15000 });
   await expect(pause).toBeHidden();
   await expect(replay.getByRole("button", { name: "Replay", exact: true })).toBeFocused();
+  const stage = replay.getByRole("progressbar", { name: "Session stage" });
+  await expect(stage).toHaveAttribute("aria-valuenow", "100");
+  await expect(stage).toHaveAttribute("aria-valuetext", "All 4 stages done");
+  await expect(replay.locator("[data-replay-summary]")).toBeVisible();
+});
+
+test("replay progress follows the session through pause, completion and restart", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const replay = page.locator("[data-run-replay]");
+  const progress = replay.getByRole("progressbar", { name: "Session stage" });
+  const summary = replay.locator("[data-replay-summary]");
+  const pause = replay.locator("[data-replay-pause]");
+  const again = replay.getByRole("button", { name: "Replay", exact: true });
+  const expectStage = async (text: string, percent: number) => {
+    await expect(progress).toHaveAttribute("aria-valuetext", text);
+    await expect(progress).toHaveAttribute("aria-valuenow", String(percent));
+  };
+
+  await expect(replay).toHaveAttribute("data-ready", "true");
+  await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+  await expectStage("All 4 stages done", 100);
+  await expect(summary.locator('[data-slot="stat-value"]')).toHaveText("0");
+  await expect(summary).toContainText("Findings left");
+  await expect(summary).toContainText("First run 3");
+
+  await again.click();
+  await expect(summary).toBeHidden();
+  await page.clock.runFor(1000);
+  await pause.click();
+  await page.clock.runFor(5000);
+  await expectStage("Edit, stage 1 of 4", 25);
+  await pause.click();
+
+  // Sample each stage just after the corresponding command or edit appears.
+  await page.clock.runFor(1100);
+  await expectStage("Check, stage 2 of 4", 50);
+  await page.clock.runFor(1500);
+  await expectStage("Fix, stage 3 of 4", 75);
+  await page.clock.runFor(2400);
+  await expectStage("Verify, stage 4 of 4", 100);
+  await expect(summary).toBeHidden();
+  await page.clock.runFor(1100);
+  await expectStage("All 4 stages done", 100);
+  await expect(summary).toBeVisible();
+
+  await again.click();
+  await expectStage("Edit, stage 1 of 4", 25);
+  await expect(summary).toBeHidden();
+});
+
+const withoutJavaScript = test.extend({ javaScriptEnabled: false });
+
+withoutJavaScript("the agent session replay renders finished without JavaScript", async ({ page }) => {
+  await page.goto("/");
+  const replay = page.locator("[data-run-replay]");
+  await expect(replay).toHaveAttribute("data-phase", "done");
+  await expect(replay.getByRole("progressbar", { name: "Session stage" })).toHaveAttribute("aria-valuenow", "100");
+  await expect(replay.locator("[data-replay-summary]")).toBeVisible();
+  await expect(replay.locator("[data-step]:visible")).toHaveCount(await replay.locator("[data-step]").count());
 });
 
 test("the agent session replay waits for Replay with reduced motion and can still be paused", async ({ page }) => {

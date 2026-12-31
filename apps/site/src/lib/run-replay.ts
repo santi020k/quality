@@ -17,14 +17,20 @@ export interface ReplayFinding {
   readonly severity: "error" | "warning";
 }
 
+interface ReplayResult {
+  readonly ms: number;
+  readonly status: ReplayStatus;
+  readonly finding?: ReplayFinding;
+}
+
 export interface ReplayTool {
   readonly id: string;
   readonly name: string;
   /** What the tool covers in this repository. */
   readonly covers: string;
   /** Milliseconds, as each run reported them. */
-  readonly first: { readonly ms: number; readonly status: ReplayStatus; readonly finding?: ReplayFinding };
-  readonly second: { readonly ms: number; readonly status: ReplayStatus };
+  readonly first: ReplayResult;
+  readonly second: ReplayResult;
 }
 
 export interface ReplayDiffLine {
