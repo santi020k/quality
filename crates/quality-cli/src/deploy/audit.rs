@@ -91,13 +91,17 @@ pub(super) fn report(root: &Path, config: &Config, format: CiOutputFormat) -> Re
 }
 
 pub(crate) fn inspect(root: &Path, config: &Config) -> Result<Vec<String>> {
-    let mut findings = match &config.deploy {
+    // The root package lifecycle publishes regardless of the configured targets.
+    // Skip the scripts that a target already reported.
+    let (mut findings, inspected) = match &config.deploy {
         Some(settings) => policy::violations(root, settings)?,
-        None if policy::root_deploy_validates(root)? => vec![
-            "package.json deploy scripts run source validation. Move it to required CI before deployment.".to_owned(),
-        ],
-        None => Vec::new(),
+        None => Default::default(),
     };
+    if policy::root_deploy_validates(root, inspected)? {
+        findings.push(
+            "package.json deploy scripts run source validation. Move it to required CI before deployment.".to_owned(),
+        );
+    }
     if let Some(steps) = config
         .release
         .as_ref()

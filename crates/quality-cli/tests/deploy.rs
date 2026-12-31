@@ -1733,3 +1733,101 @@ fn deploy_policy_protects_plain_package_scripts_without_configuration() {
     );
     assert!(command(root, &["audit"]).output().unwrap().status.success());
 }
+
+/// Run the audit and return its findings, asserting that the exit status agrees.
+fn audit_findings(root: &Path) -> Vec<String> {
+    let out = command(root, &["audit", "--format", "json"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.success(), report["ok"] == true, "{out:?}");
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn v6_audits_root_deploy_scripts_alongside_unrelated_targets_once() {
+    let temp = fixture();
+    let root = temp.path();
+    // The fixture's targets run their own steps and never reach the root scripts.
+    write(
+        root,
+        "package.json",
+        r#"{"name":"root","private":true,"scripts":{"deploy":"pnpm test && wrangler deploy"}}"#,
+    );
+    let findings = audit_findings(root);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("package.json"), "{findings:?}");
+
+    let target = |manager: &str| {
+        write(
+            root,
+            "quality.yml",
+            &format!(
+                "version: 1\ndeploy:\n  targets:\n    docs:\n      inputs: [manual]\n      steps:\n        - command: {manager}\n          args: [run, deploy]\n"
+            ),
+        );
+        audit_findings(root)
+    };
+    // The target runs the same root script, so its finding already covers it.
+    let findings = target("pnpm");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("`docs`"), "{findings:?}");
+
+    write(
+        root,
+        "package.json",
+        r#"{"name":"root","private":true,"scripts":{"predeploy":"pnpm test","deploy":"wrangler deploy"}}"#,
+    );
+    // npm runs predeploy with the target, so the target reports it once.
+    let findings = target("npm");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("`docs`"), "{findings:?}");
+    // pnpm does not, so the target is clean and the root lifecycle is reported.
+    let findings = target("pnpm");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("package.json"), "{findings:?}");
+}
+
+#[test]
+fn v6_follows_npm_lifecycle_scripts_of_nested_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let scripts = |run: &str| {
+        write(
+            root,
+            "package.json",
+            &format!(
+                r#"{{"scripts":{{"deploy":"{run} ship","ship":"{run} ship && wrangler deploy","preship":"npm test","postship":"npm run deploy"}}}}"#
+            ),
+        );
+        audit_findings(root)
+    };
+    // deploy -> npm run ship -> preship: npm test, through a cycle back to deploy.
+    let findings = scripts("npm run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("package.json"), "{findings:?}");
+    assert_eq!(scripts("npm run-script").len(), 1);
+
+    write(
+        root,
+        "package.json",
+        r#"{"scripts":{"deploy":"npm run ship","ship":"wrangler deploy","postship":"npm test"}}"#,
+    );
+    assert_eq!(audit_findings(root).len(), 1);
+
+    // Only infer npm lifecycle hooks when the invocation enables them.
+    for run in [
+        "pnpm run",
+        "yarn run",
+        "bun run",
+        "npm --ignore-scripts run",
+        "npm --ignore-scripts=true run",
+    ] {
+        assert_eq!(scripts(run), Vec::<String>::new(), "{run}");
+    }
+}
