@@ -88,6 +88,12 @@ test("the release pull request job gives its token only to the step that pushes"
   const workflow = await readFile(".github/workflows/release-pr.yml", "utf8");
   const steps = workflow.split(/(?=^ {6}- )/m).slice(1);
   const last = steps.at(-1);
+  assert.match(steps[1], /for note in \.changeset\/\*\.md/);
+  assert.match(
+    steps[2],
+    /if: &prepare-release github.event_name == 'workflow_dispatch' \|\| steps.notes.outputs.pending == 'true'/,
+  );
+  for (const step of steps.slice(3)) assert.match(step, /if: \*prepare-release/);
   assert.match(steps[0], /uses: actions\/checkout@[0-9a-f]{40} .*\n(?: {8}.*\n)*? {10}persist-credentials: false\n/);
   for (const step of steps.slice(0, -1)) {
     assert.doesNotMatch(step, /github\.token|secrets\.|GH_TOKEN|GITHUB_TOKEN/);

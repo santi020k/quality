@@ -25,6 +25,8 @@ Run the Quality 6 binary from the repository root while the project still pins
 
 ### Minor Changes
 
+- **Reuse validated sites.** The shared pnpm CI workflow can hand its checked site to deployment with `site-id` and `site-digest`. The new `actions/reuse-site` action verifies a release build for a separate deployment on the same main commit.
+
 - Compare first attempts and retries across repositories with `quality deploy history --latest`. The shared site workflow can check built metadata before publishing and save a receipt for `quality deploy run --verify-only`. Recheck the live revision without uploading the site again.
 
 - Preview the policy, CLI pin, managed `AGENTS.md` section and hooks with `quality init --dry-run`. Apply them with `quality init --setup` or omit parts with `--skip`. Setup preserves unmanaged hooks and instructions. Plain `quality init` writes only the policy.

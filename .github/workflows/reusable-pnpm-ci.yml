@@ -6,7 +6,17 @@ on:
       validated-sha:
         description: Revision that passed the configured CI command.
         value: ${{ jobs.ci.outputs.validated-sha }}
+      site-id:
+        description: Immutable artifact ID when CI produced a site on main.
+        value: ${{ jobs.ci.outputs.site-id }}
+      site-digest:
+        description: Quality digest for that site, revision and workflow run.
+        value: ${{ jobs.ci.outputs.site-digest }}
     inputs:
+      site-directory:
+        description: Optional checkout-relative output built by the CI command for a same-run deployment on main.
+        default: ""
+        type: string
       command:
         description: Trusted command after installation. Leave empty for changed checks on pull requests and full checks otherwise.
         default: ""
@@ -120,6 +130,8 @@ jobs:
     name: pnpm CI
     outputs:
       validated-sha: ${{ steps.validated.outputs.sha }}
+      site-id: ${{ steps.site-upload.outputs.artifact-id }}
+      site-digest: ${{ steps.site.outputs.digest }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
@@ -322,7 +334,7 @@ jobs:
 
       - name: Resolve the Quality release
         id: quality-release
-        if: inputs.version != '' || inputs.version-file != '' || inputs.command == '' || inputs.command == 'quality check --full --require-checks'
+        if: inputs.version != '' || inputs.version-file != '' || inputs.command == '' || inputs.command == 'quality check --full --require-checks' || inputs.site-directory != ''
         working-directory: ${{ inputs.working-directory }}
         env:
           QUALITY_VERSION: ${{ inputs.version }}
@@ -609,6 +621,26 @@ jobs:
         id: validated
         shell: bash
         run: echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Bind the CI site to this revision and run
+        id: site
+        if: inputs.site-directory != '' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        shell: bash
+        env:
+          SITE_DIR: ${{ inputs.site-directory }}
+        run: |
+          [[ "$SITE_DIR" =~ ^[a-zA-Z0-9_./-]+$ && "$SITE_DIR" != /* && "$SITE_DIR" != *..* ]]
+          quality deploy artifact create "$SITE_DIR"
+      - name: Transfer the validated site
+        id: site-upload
+        if: steps.site.outputs.digest != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-site-${{ steps.site.outputs.digest }}-${{ github.run_attempt }}
+          path: ${{ inputs.site-directory }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 2
 
       - name: Prune Quality result cache
         if: always() && inputs.quality-cache && steps.quality-cache-path.outputs.path != ''

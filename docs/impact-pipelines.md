@@ -180,3 +180,45 @@ Change files in `.changeset` remain the source of version intent and migration
 notes. [`quality release`](../apps/site/src/content/docs/releases.md) turns them
 into versions and changelogs without network access. A change file never
 substitutes for source-based impact analysis.
+
+## Reuse a checked site in production
+
+For a main-branch push, run independent deployment plans in parallel. Give each
+target its own concurrency group and baseline. Only wait for a package release
+if the site uses the published version or promises that version is available.
+
+When required CI already builds the site, set `site-directory` on
+`reusable-pnpm-ci.yml` to its checkout-relative output, for example
+`apps/docs/cloudflare/dist`. Use Quality 6 and make sure the command produces
+the final site including `index.html`. In the same workflow, make
+`reusable-deploy.yml` depend on that job and pass its three outputs together.
+
+```yaml
+needs: ci
+with:
+  validated-sha: ${{ needs.ci.outputs.validated-sha }}
+  site-id: ${{ needs.ci.outputs.site-id }}
+  site-digest: ${{ needs.ci.outputs.site-digest }}
+  directory: apps/docs/cloudflare/dist
+  target: docs
+  environment: production
+  deploy-filter: "./apps/docs..."
+```
+
+The deploy workflow verifies the selected artifact before metadata checks and
+again before publication. Leave both site outputs out to build only after the
+plan selects the target. A partial pair or a digest mismatch fails the job.
+Use a separate build when production environment variables change the output.
+
+For a separate deployment triggered by a successful release on main, see
+[Quality's release](../.github/workflows/release.yml) and
+[site deployment](../.github/workflows/deploy-site.yml). The producer records
+`quality deploy artifact create` after validation and names the upload
+`quality-TARGET-ATTEMPT-DIGEST`. Use the numeric workflow run attempt and the
+digest from the command's GitHub output. Include hidden files. The consumer
+checks out the current main revision, installs Quality 6 and calls
+`actions/reuse-site` with read access to contents and actions. Pin the action
+to a reviewed commit. Supply the expected producer workflow path, target and
+output directory. Only skip the equivalent checks and build when its
+`reused` output is `true`. Rebind the verified files to the deployment run
+before passing them to the protected publication job.

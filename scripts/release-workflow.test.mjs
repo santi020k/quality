@@ -756,7 +756,7 @@ test("only the Intel Mac archive waits for its cross-compiled binary", () => {
   assert.match(compile, /cargo build --locked --release --package quality --target x86_64-apple-darwin\n/);
   assert.match(compile, /CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"/);
   assert.match(compile, /name: intel-mac-executable\n +compression-level: 0/);
-  assert.ok(job("build").includes("runner.os == 'Windows' && '16' || '1'"));
+  assert.ok(job("build").includes("runner.os != 'Linux' && '16' || '1'"));
   const intel = job("package-intel");
   assert.match(intel, /- os: macos-15-intel\n/);
   assert.match(intel, /name: intel-mac-executable\n {10}path: target\/x86_64-apple-darwin\/release\n/);

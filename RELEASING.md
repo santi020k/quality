@@ -128,6 +128,12 @@ versions with different commits or build identities fail rather than choosing
 between them. Missing metadata or API failures block promotion. A code fix
 requires a new version; do not move the existing version tag.
 
+Release validation builds and tests the website alongside the native builds.
+A stable release retains the result for two days. Deployment can reuse it only
+from the same successful main commit and attempt. Newer documentation or a
+missing upload takes the normal build path. A verification failure stops the
+deployment. Both paths inspect metadata and verify the deployed revision.
+
 ### Read the release performance report
 
 Open **Actions → Release performance** after the release-triggered site workflow

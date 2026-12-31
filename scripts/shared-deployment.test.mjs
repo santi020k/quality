@@ -296,3 +296,35 @@ test("verification retries require the receipt and run without provider secrets"
     assert.match(verify.run, /--verify-only/u);
   }
 });
+
+test("a same-run CI build needs both outputs and skips only the duplicate build and transfer", () => {
+  const ci = parse(workflow("pnpm-ci"));
+  const deploy = parse(workflow("deploy"));
+  const build = deploy.jobs.build;
+  for (const key of ["site-id", "site-digest"]) {
+    assert.ok(ci.on.workflow_call.outputs[key]);
+    assert.equal(deploy.on.workflow_call.inputs[key].default, "");
+  }
+  const producer = ci.jobs.ci.steps.find((step) => step.id === "site");
+  assert.match(producer.if, /refs\/heads\/main/);
+  assert.match(producer.run, /quality deploy artifact create/);
+  const guard = build.steps.find((step) => step.name === "Require matching CI evidence");
+  for (const [id, digest, ok] of [
+    ["", "", true],
+    ["4", "", false],
+    ["", "a".repeat(64), false],
+    ["4", "a".repeat(64), true],
+    ["1,2", "a".repeat(64), false],
+  ]) {
+    const result = spawnSync("bash", ["-e", "-c", guard.run], {
+      env: { SITE_DIR: "apps/docs/dist", ID: id, DIGEST: digest },
+    });
+    assert.equal(result.status === 0, ok);
+  }
+  const verify = build.steps.findIndex((step) => step.run?.includes("artifact verify"));
+  assert.ok(verify > 0 && verify < build.steps.findIndex((step) => step.env?.METADATA_SCRIPT));
+  for (const id of ["timed", "evidence", "upload"])
+    assert.equal(build.steps.find((step) => step.id === id).if, "inputs.site-id == ''");
+  assert.match(build.outputs.digest, /inputs.site-digest/);
+  assert.match(build.outputs["artifact-id"], /inputs.site-id/);
+});

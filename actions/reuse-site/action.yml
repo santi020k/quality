@@ -1,0 +1,53 @@
+name: Reuse a validated release site
+description: Restore the same main revision from a trusted workflow_run and verify its original Quality digest.
+inputs:
+  workflow:
+    description: Expected producer workflow path, including .github/workflows/.
+    required: true
+  target:
+    description: Target used in the quality-TARGET-ATTEMPT-DIGEST artifact name.
+    required: true
+  directory:
+    description: Empty output location relative to the checkout.
+    required: true
+  cli:
+    description: Quality 6 executable.
+    default: quality
+outputs:
+  reused:
+    description: True only after verifying every file.
+    value: ${{ steps.verify.outputs.reused }}
+runs:
+  using: composite
+  steps:
+    - name: Find an exact release build
+      id: find
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PRODUCER: ${{ inputs.workflow }}
+        TARGET: ${{ inputs.target }}
+        DIRECTORY: ${{ inputs.directory }}
+      run: bash "$GITHUB_ACTION_PATH/find.sh"
+    - name: Download the selected build
+      if: steps.find.outputs.id != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        github-token: ${{ github.token }}
+        run-id: ${{ github.event.workflow_run.id }}
+        artifact-ids: ${{ steps.find.outputs.id }}
+        merge-multiple: true
+        path: ${{ inputs.directory }}
+    - name: Verify the original build before reusing it
+      if: steps.find.outputs.id != ''
+      id: verify
+      shell: bash
+      env:
+        QUALITY_ARTIFACT_DIGEST: ${{ steps.find.outputs.digest }}
+        SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        DIRECTORY: ${{ inputs.directory }}
+        CLI: ${{ inputs.cli }}
+      run: |
+        GITHUB_RUN_ID="$SOURCE_RUN" "$CLI" deploy artifact verify "$DIRECTORY"
+        echo "reused=true" >> "$GITHUB_OUTPUT"
+        echo "Reused verified site from run $SOURCE_RUN at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"

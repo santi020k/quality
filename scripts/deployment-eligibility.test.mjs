@@ -173,7 +173,7 @@ test("site checks must pass on the planned commit before its artifact is signed 
   assert.match(jobs.deploy, /needs: \[plan, build, prepare-deploy-toolchain\]/);
 });
 
-test("only the verified-release plan job reads workflow runs, and only the deploy job holds secrets", () => {
+test("only planning and verified build reuse read workflow runs, and only the deploy job holds secrets", () => {
   const { workflow, jobs } = workflowJobs();
   assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
   assert.match(jobs.plan, /permissions:\n {6}contents: read\n {6}actions: read\n {6}deployments: read\n/);
@@ -182,7 +182,7 @@ test("only the verified-release plan job reads workflow runs, and only the deplo
     assert.doesNotMatch(jobs[name], /id-token|secrets\.|Infisical|deployments: write/, name);
   }
   // The build runs repository code, so it gets no token that could reach the secrets.
-  assert.doesNotMatch(jobs.build, /^ {4}permissions:/m);
+  assert.match(jobs.build, /permissions:\n {6}contents: read\n {6}actions: read\n {4}needs:/);
   const order = ["Check deployment is still current", "Infisical/secrets-action", "quality deploy run"];
   const positions = order.map((text) => jobs.deploy.indexOf(text));
   assert.ok(
@@ -267,8 +267,9 @@ test("the build binds the website to its commit and run with the CLI that the pl
   );
   // Compute the digest between the build and upload.
   assertInOrder(build, [
-    "run: pnpm --filter @quality/site build",
     "name: Download the Quality CLI",
+    "uses: ./actions/reuse-site",
+    "run: pnpm --filter @quality/site build",
     "deploy artifact create apps/site/.astro-dist",
     "uses: actions/upload-artifact@",
   ]);
