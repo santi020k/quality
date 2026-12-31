@@ -153,7 +153,7 @@ tools:
     reason: Prettier formats and ESLint lints this repository.
 ```
 
-Every tool with `enabled: false` needs a `reason`.
+Every tool with `enabled: false`, `check: false` or `required: false` needs a `reason`.
 
 Biome's own configuration decides its role. Set `"formatter": { "enabled": false }`
 in `biome.json` to use Biome only as a linter next to Prettier, or

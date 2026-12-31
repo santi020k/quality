@@ -826,7 +826,7 @@ mod tests {
     #[test]
     fn task_presets_fill_only_missing_fields() {
         let config = load(
-            "version: 1\ntasks:\n  pawl:\n    uses: pawl\n  site-doctor:\n    uses: astro-doctor\n    name: Site doctor\n    working_directory: apps/site\n    required: false\n  og:\n    uses: og-audit\n    args: [--silent, exec, santi-og, audit, --json, --strict]\n",
+            "version: 1\ntasks:\n  pawl:\n    uses: pawl\n  site-doctor:\n    uses: astro-doctor\n    name: Site doctor\n    working_directory: apps/site\n    required: false\n    reason: The doctor is advisory.\n  og:\n    uses: og-audit\n    args: [--silent, exec, santi-og, audit, --json, --strict]\n",
         )
         .unwrap();
         let pawl = &config.tasks["pawl"];

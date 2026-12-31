@@ -7,13 +7,13 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 
 ### Major Changes
 
-- Quality 6 assigns repeated source checks to CI, enforces deployment policy and reuses passing checks with unchanged inputs. Run `quality deploy audit` to find source validation or duplicate builds in publication jobs. Move those checks to required CI before upgrading. The generated CI workflow enables caches automatically. Deployment verifies a restored site's digest against the checkout and workflow run before reusing it.
+- Quality 6 assigns repeated source checks to CI, enforces deployment policy and reuses passing checks with unchanged inputs. Run `quality deploy audit` to find source validation or duplicate builds in publication jobs. Move those checks to required CI before upgrading. The generated CI workflow enables caches automatically. Callers of `reusable-deploy.yml` must pass `validated-sha` from a required CI job. The shared pnpm CI workflow returns it after the configured command passes. Deployment verifies a restored site's digest against the checkout and workflow run before reusing it.
 
 - Quality 6 rejects `custom` adapters and the old Way aliases. Before changing your pin, preview the [Quality 6 upgrade](https://quality.santi020k.com/upgrading-to-quality-6/) with `quality migrate`. Use `quality migrate --write` to convert adapters, aliases and supported deployment revision steps together. Replace `quality deploy migrate` in scripts and reinstall managed hooks that rely on `GIT_EXEC_PATH`.
 
   The root Action requires CLI 5 or later and writes reports with `--sarif`. Local CI writes version 2 run files and still reads version 1. Use `quality impact run --no-cache` for a fresh run.
 
-- Quality 6 turns on recommended checks by default. A `quality.yml` without `profile` now runs as `recommended`, and `profile: minimal` opts out. Automatic checks run repository scripts, so run `quality migrate` first in repositories you trust. It lists the new commands without running them and flags each disabled check without a reason. Every `enabled: false` on a task or tool now needs a `reason` that is not blank, and the `off` shorthand is refused. `check: false` and `required: false` are unchanged. `quality migrate --write` never writes a reason.
+- Quality 6 turns on recommended checks by default. A `quality.yml` with an omitted or null `profile` now runs as `recommended`, and `profile: minimal` with a `profile_reason` opts out. Automatic checks run repository scripts, so run `quality migrate` first in repositories you trust. It lists the new commands without running them and flags each exception without a reason. Every `enabled: false`, `check: false` and `required: false` on a task or tool now needs a `reason` that is not blank, and the `off` and `reported` shorthands are refused. `quality migrate --write` never writes a reason.
 
   Run `quality hooks install` to add the default hooks. Older policies with an explicit hook list and no profile keep those events. `quality init --dry-run` previews the policy, the `.quality-version` pin, the managed `AGENTS.md` section and the Git hooks. `quality init --setup` applies them, and `--skip` leaves parts out. Plain `quality init` writes only the policy, and setup preserves unmanaged hooks and instructions. A configured `stack` adds `auto-stack`, and a configured `release` adds `auto-release`. With `quality-impact.json`, a regular check plans the affected CI nodes, including uncommitted edits, without running them.
 
@@ -38,6 +38,10 @@ from the change files in `.changeset`, and the GitHub Release uses the same text
 - Show how to reproduce failed conditional CI jobs without requiring skipped lanes. Named parallel hooks now report failed checks together. Source checks can reuse a pass across edits to explicitly unrelated files.
 
 ### Patch Changes
+
+- Quality now recommends Lumen UI 7.2.0 in the stack check.
+
+- Exact tool version checks now distinguish local prereleases such as 1.93.0-nightly from stable releases.
 
 - Generated pnpm workflows now use Node.js 26 and pnpm 12.31.0 by default. To choose your own versions, set `.node-version` and `packageManager`. The recommended and strict JavaScript presets now install Knip 6.59.0.
 

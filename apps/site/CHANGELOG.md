@@ -8,6 +8,8 @@
 
 ### Patch Changes
 
+- Pause and resume the homepage replay with the mouse or keyboard.
+
 - Deployment history recognizes the named setup, checkout and artifact steps in the shared workflows. The deployment audit also recognizes Quality invoked by path or with a project root. In Quality 6, a deployment policy violation produces a failed check report, including requested SARIF output, and appears in the doctor report before any configured checks run.
 
 - Declare required build files with `outputs` in `quality-impact.json`. Quality runs these nodes whenever selected and fails them if a declared file is missing, even when the command exits successfully.

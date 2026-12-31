@@ -10,7 +10,7 @@ fn agent_output_explains_an_optional_missing_tool() {
     fs::write(temp.path().join("App.swift"), "struct App {}\n").unwrap();
     fs::write(
         temp.path().join("quality.yml"),
-        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    required: false\n    command: definitely-not-a-real-tool\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
+        "version: 1\noutput: pretty\ntools:\n  swiftlint:\n    enabled: true\n    required: false\n    reason: The fixture tool is optional.\n    command: definitely-not-a-real-tool\n  swiftformat:\n    enabled: false\n    reason: The fixture checks SwiftLint only.\n",
     )
     .unwrap();
 
@@ -40,7 +40,7 @@ fn agent_run_shares_one_bounded_tool_budget() {
     for index in 0..30 {
         writeln!(
             config,
-            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    required: false\n    extensions: [acme]\n    file_mode: append"
+            "  a-missing-{index:02}:\n    command: definitely-missing-{index:02}\n    required: false\n    reason: The fixture tool is optional.\n    extensions: [acme]\n    file_mode: append"
         )
         .unwrap();
     }

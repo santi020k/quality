@@ -141,7 +141,7 @@ Compact output keeps header comments only. Copy over any explanations you need.
 version: 1
 tools:
   actionlint: required
-  astro-check: reported
+  astro-check: { check: false, reason: The verify task runs it. }
 tasks:
   verify: [pnpm, run, verify]
   auto-cargo-test: { enabled: false, reason: CI runs the Rust tests. }
@@ -183,8 +183,8 @@ deploy:
 - Disable a task with `{ enabled: false, reason: … }`. This keeps other
   settings inherited from a preset. Quality 6 refuses the old `off` shorthand
   because it has no reason.
-- `required` enables a tool and requires it. `reported` also sets `check: false`.
-  Use it when a task already runs that analyzer.
+- `required` enables a tool and requires it. Quality 6 refuses the old
+  `reported` shorthand for `check: false`, because it has no reason.
 - `pawl-changed` runs Pawl on changed files and reads its JSON diagnostics.
   `commit-check` passes Git’s message file to `quality commit check`.
   `whitespace-check` runs `git diff --check HEAD --` before a pull.
@@ -220,7 +220,9 @@ profile: recommended
   `quality.yml` without the key. Run `quality migrate` to preview what an older
   file gains, and `quality init --upgrade --write` to record the profile.
 - `recommended` and `strict` add automatic checks. Set `profile: minimal` to
-  opt out of all of them.
+  opt out of all of them, with a `profile_reason` that says why. Quality
+  rejects `profile: minimal` without one and `profile_reason` with another
+  profile. `quality init --profile minimal` writes a reason you can edit.
 - When Pawl manages the JavaScript, every profile adds a `pawl` task unless a
   configured task already runs Pawl.
 
@@ -269,9 +271,11 @@ tasks:
     reason: The deploy job builds the site.
 ```
 
-Every task or tool with `enabled: false` needs a `reason` that is not blank.
-Quality refuses the file otherwise, and refuses the `off` shorthand because it
-cannot carry a reason. `check: false` and `required: false` need no reason.
+Every task or tool with `enabled: false`, `check: false` or `required: false`
+needs a `reason` that is not blank, and a `reason` without one of them is an
+error. Quality refuses the file otherwise, and refuses the `off` and `reported`
+shorthands because they cannot carry a reason. A reason inherited through
+`extends` counts until the local file turns the setting back to `true`.
 Check reports list each disabled check with its reason.
 
 ### Scope
@@ -351,7 +355,8 @@ default hooks only if it has `.github/workflows/quality.yml`.
 Each built-in adapter accepts:
 
 - `enabled`: include or exclude the tool
-- `reason`: why the tool is off, required with `enabled: false`
+- `reason`: why the tool is off, unchecked or optional, required with
+  `enabled: false`, `check: false` or `required: false`
 - `check`: participate in `quality check`; set false to retain format and fix operations
 - `required`: fail if its executable is unavailable
 - `command`: override executable resolution
@@ -361,7 +366,7 @@ Each built-in adapter accepts:
 - `fix_args`: replace fix arguments
 - `timeout_seconds`: stop an invocation that exceeds this duration
 
-Set `required: false` when a tool is useful locally but should not make every environment fail.
+Set `required: false`, with a `reason`, when a tool is useful locally but should not make every environment fail.
 
 ## Repository-local commands
 
@@ -405,7 +410,7 @@ Tasks also replace the Quality 4 `custom` section for external analyzers. Run
 `quality check`, a task accepts:
 
 - `enabled`: set to `false` with a `reason` to keep the task in `quality.yml`
-  without running it.
+  without running it. `required: false` also needs a `reason`.
 - `file_mode`: `project` runs the command as configured. `append`
   adds the selected source paths to the arguments, so a changed-file run passes
   only the files that changed. Both modes require a matching source extension when
@@ -664,8 +669,8 @@ so.
 
 During initialization, a canonical root package script is imported when
 available: as ordered tasks when it is a pure serial chain, otherwise as one
-`repository-check` task. Detected analyzers receive `check: false`
-so that script remains the source of truth without sacrificing `quality
+`repository-check` task. Detected analyzers receive `check: false`, with a
+generated `reason`, so that script remains the source of truth without sacrificing `quality
 format` or `quality fix`. If no composite script exists, `typecheck` or
 `type-check` is imported separately and analyzers continue to check normally.
 

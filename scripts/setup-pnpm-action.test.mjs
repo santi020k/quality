@@ -229,13 +229,10 @@ test("the reusable workflow can check only pull-request changes with a pinned Qu
   // setup-quality-action.test.mjs runs the resolver against the shared one.
   assert.ok(
     reusableWorkflow.includes(
-      "if: inputs.version != '' || inputs.version-file != '' || inputs.command == 'quality check --full --require-checks'",
+      "if: inputs.version != '' || inputs.version-file != '' || inputs.command == '' || inputs.command == 'quality check --full --require-checks'",
     ),
   );
-  assert.match(
-    reusableWorkflow,
-    /^ {6}command:\n {8}description: .+\n {8}default: quality check --full --require-checks$/m,
-  );
+  assert.match(reusableWorkflow, /^ {6}command:\n {8}description: .+\n {8}default: ""$/m);
   assert.match(reusableWorkflow, /^ {6}fetch-depth:\n {8}description: .+\n {8}default: 0$/m);
   assert.ok(reusableWorkflow.includes("export QUALITY_VERSION_FILE=.quality-version"));
   assert.ok(reusableWorkflow.includes('export QUALITY_VERSION="$QUALITY_DEFAULT_VERSION"'));
@@ -424,6 +421,34 @@ test("the reusable workflow bounds the Quality cache before it is saved", async 
     /if: always\(\) && inputs\.quality-cache && steps\.quality-cache-path\.outputs\.path != ''\n/,
   );
   assert.match(reusableWorkflow, /quality cache prune \|\| true/);
+});
+
+test("only omitted commands default to changed checks on pull requests", async (t) => {
+  const workflow = await readFile(reusableWorkflowPath, "utf8");
+  const script = workflow.split("- name: Run repository command\n")[1]?.split("- name:")[0].split("run: |\n")[1];
+  assert.ok(script);
+  const bin = await mkdtemp(join(tmpdir(), "quality-ci-command-"));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  await writeFile(join(bin, "quality"), '#!/bin/sh\necho "$*"\n', { mode: 0o755 });
+  const full = "check --full --require-checks";
+  for (const [base, command, expected] of [
+    ["origin/main", `quality ${full}`, full],
+    ["origin/main", "", "check --changed origin/main --require-checks"],
+    ["", "", full],
+  ]) {
+    const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+        QUALITY_CI_COMMAND: command,
+        QUALITY_BASE_REF: base,
+        QUALITY_PR_BASE_SHA: "",
+        RESOLVED_QUALITY_CACHE_DIR: "",
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+  }
 });
 
 test("the reusable workflow scopes the Quality cache by installed Node.js and shares its path with pruning", async (t) => {

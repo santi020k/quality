@@ -29,8 +29,8 @@ minimumReleaseAgeExclude:
   # Reviewed stable release recommended by the stack list.
   - "@santi020k/commitprompt@2.1.0"
   # Reviewed stable releases required by the Lumen upgrade.
-  - "@santi020k/lumen-astro@7.1.0"
-  - "@santi020k/lumen-core@7.1.0"
+  - "@santi020k/lumen-astro@7.2.0"
+  - "@santi020k/lumen-core@7.2.0"
   # Reviewed stable release recommended by the stack list.
   - "@santi020k/og@2.0.1"
   - "@santi020k/pawl-policy@1.2.0"

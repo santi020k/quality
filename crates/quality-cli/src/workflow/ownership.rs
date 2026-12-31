@@ -41,7 +41,7 @@ fn unconditional(value: &Value) -> bool {
     .all(|key| value.get(key).is_none())
 }
 
-fn checks(workflow: &Value, owned: &mut BTreeSet<String>) {
+fn checks(workflow: &Value, branch: &str, owned: &mut BTreeSet<String>) {
     let events = &workflow["on"];
     // Accept unconditional pushes, or the generated PR + main + merge queue gate.
     // A PR-only or path-filtered workflow cannot take over arbitrary push checks.
@@ -50,7 +50,8 @@ fn checks(workflow: &Value, owned: &mut BTreeSet<String>) {
             .as_array()
             .is_some_and(|events| events.iter().any(|event| event == "push"))
         || events.get("push").is_some_and(Value::is_null);
-    let managed = events.get("pull_request").is_some_and(Value::is_null)
+    let managed = branch == "main"
+        && events.get("pull_request").is_some_and(Value::is_null)
         && events.get("merge_group").is_some_and(Value::is_null)
         && events["push"] == serde_json::json!({"branches":["main"]});
     if !(all_pushes || managed) || !unconditional(workflow) {
@@ -119,7 +120,7 @@ fn generated_gate(run: &str) -> bool {
 }
 
 // Read from HEAD. An untracked or locally edited workflow is never evidence of CI coverage.
-fn committed_checks(root: &Path) -> BTreeSet<String> {
+fn committed_checks(root: &Path, branch: &str) -> BTreeSet<String> {
     let mut owned = BTreeSet::new();
     let Ok(files) = git::output(
         root,
@@ -150,21 +151,21 @@ fn committed_checks(root: &Path) -> BTreeSet<String> {
             && std::fs::read(root.join(&path)).is_ok_and(|data| data == blob.stdout)
             && let Ok(workflow) = yaml_serde::from_slice(&blob.stdout)
         {
-            checks(&workflow, &mut owned);
+            checks(&workflow, branch, &mut owned);
         }
     }
     owned
 }
 
 /// Keep original positions so a rerun always addresses the same configured step.
-pub(crate) fn ci_steps(root: &Path, hook: &HookConfig) -> BTreeSet<usize> {
+pub(crate) fn ci_steps(root: &Path, hook: &HookConfig, branch: &str) -> BTreeSet<usize> {
     let mut owned = None;
     hook.steps
         .iter()
         .enumerate()
         .filter_map(|(index, step)| {
             let check = local_check(step)?;
-            let commands = owned.get_or_insert_with(|| committed_checks(root));
+            let commands = owned.get_or_insert_with(|| committed_checks(root, branch));
             (commands.contains(&check)
                 || (check == "quality check" && commands.contains("quality check --full")))
             .then_some(index)

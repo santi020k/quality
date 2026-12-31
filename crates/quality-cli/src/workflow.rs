@@ -159,14 +159,37 @@ pub(crate) fn upgrade(root: &Path, profile: Option<PresetProfile>, write: bool) 
         } else {
             "\n"
         };
-        let separator = if source.ends_with('\n') { "" } else { newline };
-        format!("{source}{separator}profile: {selected}{newline}")
+        let reason = config::generated_profile_reason(selected)
+            .map(|reason| format!("{newline}profile_reason: {reason}"))
+            .unwrap_or_default();
+        let document: yaml_serde::Value = yaml_serde::from_str(&source)?;
+        if document.get("profile").is_some() {
+            // Config parsed a null profile. Edit only a plain root key on one line.
+            let pattern = regex::Regex::new(
+                r"(?m)^profile[ \t]*:[ \t]*(?:~|null|Null|NULL)?[ \t]*(#[^\r\n]*)?(\r?)$",
+            )?;
+            let Some(captures) = pattern.captures(&source) else {
+                anyhow::bail!("set `profile: {selected}` at the root of quality.yml by hand");
+            };
+            let comment = captures
+                .get(1)
+                .map(|m| format!(" {}", m.as_str()))
+                .unwrap_or_default();
+            let mut edited = source.clone();
+            let line = captures.get(0).expect("matched profile line");
+            edited.replace_range(
+                line.range(),
+                &format!("profile: {selected}{comment}{reason}{}", &captures[2]),
+            );
+            edited
+        } else {
+            let separator = if source.ends_with('\n') { "" } else { newline };
+            format!("{source}{separator}profile: {selected}{reason}{newline}")
+        }
     };
-    let policy = Config::from_text(&text, &path)?;
-    anyhow::ensure!(
-        policy.profile == Some(selected),
-        "add profile: {selected} to the root of quality.yml"
-    );
+    let manual = || format!("set `profile: {selected}` at the root of quality.yml by hand");
+    let policy = Config::from_text(&text, &path).map_err(|error| error.context(manual()))?;
+    anyhow::ensure!(policy.profile == Some(selected), "{}", manual());
     preview(&Project::discover(root)?, policy)?;
     if write {
         if text != source {

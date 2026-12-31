@@ -48,8 +48,9 @@ also works with your existing tools.
 Run `quality migrate` with the Quality 6 binary before updating your pin.
 A `quality.yml` without `profile` now runs as `recommended`, so the audit lists
 the automatic checks it gains without running them. Review those commands and
-upgrade only repositories you trust. Add `profile: minimal` to opt out. Every
-`enabled: false` now needs a `reason`, and the audit flags each one that lacks
+upgrade only repositories you trust. Add `profile: minimal` with a
+`profile_reason` to opt out. Every `enabled: false`, `check: false` and
+`required: false` now needs a `reason`, and the audit flags each one that lacks
 it. Use `quality migrate --write` to convert `custom` adapters, old Way aliases
 and supported deployment markers together. It never writes a reason. Review
 `git diff -- quality.yml`, then run `quality deploy audit` to identify repeated
@@ -590,8 +591,9 @@ tools:
     reason: detekt runs the Kotlin style rules.
 ```
 
-Every tool or task with `enabled: false` needs a `reason`. Set
-`required: false` to keep a locally optional tool from failing the run.
+Every tool or task with `enabled: false`, `check: false` or `required: false`
+needs a `reason`. Set `required: false` to keep a locally optional tool from
+failing the run.
 
 Repository-defined `tasks` preserve canonical gates such as type-checking,
 package validation, tests, or builds. Tasks run during `quality check`, support

@@ -456,6 +456,36 @@ fn ci_requires_a_subcommand_before_workflow_options() {
     }
 }
 
+fn push_to(root: &Path, destination: &str) -> std::process::Output {
+    use crate::support::isolated_command;
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let revision = isolated_command("git")
+        .current_dir(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(revision.status.success());
+    let head = String::from_utf8(revision.stdout).unwrap();
+    let head = head.trim();
+    let mut child = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(root)
+        .args(["hooks", "run", "pre-push"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "HEAD {head} refs/heads/{destination} {}",
+        "0".repeat(head.len())
+    )
+    .unwrap();
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn generated_ci_owns_the_suite_without_repository_configuration() {
     use crate::support::{git, initialize_git};
@@ -475,13 +505,27 @@ fn generated_ci_owns_the_suite_without_repository_configuration() {
         assert!(text.contains(&format!("@v{}", env!("CARGO_PKG_VERSION"))));
         git(root, &["add", "."]);
         git(root, &["commit", "-qm", "Enable hosted checks"]);
-        let push = quality(root, &["hooks", "run", "pre-push"]);
+        let push = push_to(root, "main");
         assert!(push.status.success(), "{push:?}");
         assert!(
             String::from_utf8_lossy(&push.stderr).contains("CI runs `quality check --full`"),
             "{push:?}"
         );
         assert!(!root.join("quality.yml").exists());
+        fs::write(
+            root.join("quality.yml"),
+            "version: 1\ntasks:\n  required: [missing-fixture-check]\n",
+        )
+        .unwrap();
+        git(root, &["add", "quality.yml"]);
+        git(root, &["commit", "-qm", "Require a local check"]);
+        let feature = push_to(root, "feature/topic");
+        assert!(!feature.status.success(), "{feature:?}");
+        assert!(
+            !String::from_utf8_lossy(&feature.stderr).contains("CI runs"),
+            "{feature:?}"
+        );
+        assert!(push_to(root, "main").status.success());
         fs::write(root.join(".github/workflows/deploy.yml"),
                   "on: push\njobs:\n  publish:\n    steps:\n      - run: npm test\n      - run: npm publish\n").unwrap();
         let rejected = quality(root, &["hooks", "run", "pre-push"]);
