@@ -168,6 +168,18 @@ fn concluded(conclusion: Option<&str>) -> bool {
     matches!(conclusion, Some("success" | "skipped" | "neutral"))
 }
 
+// A rerun can replace the whole job. Its skipped upload no longer carries
+// the earlier success, even though the public build check has now passed.
+fn publication_evidence(jobs: &[Job], previously_published: bool) -> bool {
+    jobs.iter().flat_map(|job| &job.steps).any(|step| {
+        step.conclusion.as_deref() == Some("success")
+            && (classify(&step.name) == Some("publish")
+                || step.name == "Verify the published revision without another upload"
+                || (previously_published
+                    && step.name == "Verify the public site serves this build"))
+    })
+}
+
 /// Record one attempt. Samples come only from jobs this attempt ran itself.
 fn append(
     repository: &str,
@@ -185,14 +197,16 @@ fn append(
     } else {
         !jobs.is_empty() && jobs.iter().all(|job| concluded(job.conclusion.as_deref()))
     };
-    // A publish carried over from an earlier attempt still serves this revision.
-    let published = jobs.iter().flat_map(|job| &job.steps).any(|step| {
-        (classify(&step.name) == Some("publish")
-            || step
-                .name
-                .starts_with("Verify the published revision without another upload"))
-            && step.conclusion.as_deref() == Some("success")
-    });
+    let published = publication_evidence(
+        &jobs,
+        attempt > 1
+            && samples.iter().any(|event| {
+                event.attempt < attempt
+                    && event.phase == "publish"
+                    && event.passed == Some(true)
+                    && event.skip_reason.is_none()
+            }),
+    );
     let own: Vec<Job> = jobs
         .into_iter()
         .filter(|job| job.attempt.is_none_or(|ran| ran == attempt))
@@ -791,6 +805,38 @@ mod tests {
         );
         let all = vec![(&one, at(2, 20)), (&one, at(1, 10))];
         assert_eq!(order(select(all, None)), ["a/one#1", "a/one#2"]);
+    }
+
+    #[test]
+    fn a_repeated_live_check_needs_evidence_of_publication_in_this_run() {
+        let verify = "Verify the public site serves this build";
+        let delivery = |attempt, upload, result| {
+            vec![job(
+                attempt,
+                result,
+                vec![
+                    step("Deploy to Cloudflare Pages", upload),
+                    step(verify, result),
+                ],
+            )]
+        };
+        let mut events = Vec::new();
+        let run = run(3, "success");
+        let mut record = |attempt, upload, result| {
+            append(
+                "a/b",
+                "deploy.yml",
+                "site",
+                &run,
+                attempt,
+                delivery(attempt, upload, result),
+                &mut events,
+            )
+            .outcome
+        };
+        assert_eq!(record(1, "skipped", "success"), Outcome::NoOp);
+        assert_eq!(record(2, "success", "failure"), Outcome::VerificationFailed);
+        assert_eq!(record(3, "skipped", "success"), Outcome::Passed);
     }
 
     #[test]
