@@ -45,6 +45,8 @@ Run the Quality 6 binary from the repository root while the project still pins
 
 - Show how to reproduce failed conditional CI jobs without requiring skipped lanes. Named parallel hooks now report failed checks together. Source checks can reuse a pass across edits to explicitly unrelated files.
 
+- The reusable pnpm workflow protects the Pawl policy on pull requests. With Pawl 2 it runs `pawl check --ci`, then compares the policy and baseline with the base commit using `--since <base> --protect-policy`. A weaker policy or larger baseline fails unless a reviewer other than the author approves the latest commit, so generated workflows now rerun on `pull_request_review`. The step also fails when the base commit or its history is missing, or when a pull request removes Pawl or moves it back to Pawl 1. Pawl 1 repositories pass with a warning. Set `pawl-policy-protection: required` to require Pawl 2. `docs/pawl-policy-protection.md` describes the contract that Pawl 2 must meet.
+
 ### Patch Changes
 
 - Quality now recommends Lumen UI 7.2.0 in the stack check.
