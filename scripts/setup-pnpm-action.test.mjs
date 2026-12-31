@@ -144,7 +144,19 @@ test("the PR title check builds Quality from the trusted base revision only", as
   assert.equal(checkouts.length, 1);
   assert.match(checkouts[0], /ref: \$\{\{ steps\.policy\.outputs\.base \}\}\n/);
   assert.match(checkouts[0], /persist-credentials: false\n/);
-  assert.doesNotMatch(workflow, /pull_request_target|pull_request\.head|github\.sha|github\.head_ref/);
+  // The head identifies a prior verdict only. Never use it to select code or policy.
+  const [lookup, validation] = workflow.split("      - name: Resolve the pull request base revision");
+  assert.ok(validation);
+  assert.deepEqual(
+    lookup.split("\n").filter((line) => line.includes("pull_request.head")),
+    [
+      `          HEAD_SHA: \${{ github.event.pull_request.head.sha }}`,
+      `          HEAD_REPO: \${{ github.event.pull_request.head.repo.full_name }}`,
+    ],
+  );
+  assert.doesNotMatch(lookup, /uses:|git checkout|git fetch/);
+  assert.doesNotMatch(validation, /pull_request\.head|HEAD_SHA|HEAD_REPO/);
+  assert.doesNotMatch(workflow, /pull_request_target|github\.sha|github\.head_ref/);
   assert.doesNotMatch(workflow, /uses: \.\//, "A local Action would load the pull request's files.");
   assert.doesNotMatch(workflow, /actions\/cache|npm exec|@santi020k\/quality@/);
   assert.match(workflow, /\[\[ "\$\(git rev-parse HEAD\)" == "\$BASE" \]\] \|\| exit 1\n/);
