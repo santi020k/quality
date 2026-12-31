@@ -48,6 +48,14 @@ fn automatic(root: &Path, text: &str, mut config: Config) -> Option<Finding> {
     if local || config.profile == Some(PresetProfile::Minimal) {
         return None;
     }
+    preview(root, &mut config, false)
+}
+
+pub(super) fn audit_missing(root: &Path) -> Option<Finding> {
+    preview(root, &mut Config::default(), true)
+}
+
+fn preview(root: &Path, config: &mut Config, missing: bool) -> Option<Finding> {
     let inherited = match (config.profile, &config.inherited) {
         (None, _) => None,
         (Some(profile), Some(preset)) => Some(format!(
@@ -57,7 +65,7 @@ fn automatic(root: &Path, text: &str, mut config: Config) -> Option<Finding> {
         (Some(_), None) => return None,
     };
     let project = Project::discover(root).ok()?;
-    let commands = match applicable(&project, &mut config) {
+    let commands = match applicable(&project, config) {
         Ok(commands) => commands,
         Err(error) => {
             return Some(Finding::action(
@@ -78,6 +86,18 @@ fn automatic(root: &Path, text: &str, mut config: Config) -> Option<Finding> {
                 "{source}, which adds these automatic checks (not run by this audit): {}.",
                 commands.join("; ")
             ),
+        ),
+        (None, true) if missing => Finding::ready(
+            AREA,
+            "Without quality.yml, Quality 6 runs the defaults as `recommended`, which adds no automatic checks here.",
+        ),
+        (None, false) if missing => Finding::review(
+            AREA,
+            format!(
+                "No quality.yml, so Quality 6 runs the defaults as `recommended` and adds these automatic checks (not run by this audit): {}.",
+                commands.join("; ")
+            ),
+            "Keep them, or create quality.yml and opt out of one with `tasks.<id>: { enabled: false, reason: \"…\" }`, or of all with `profile: minimal`.",
         ),
         (None, true) => Finding::ready(
             AREA,

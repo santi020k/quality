@@ -1,5 +1,6 @@
-//! The root package.json can keep a Quality 5 project on Quality 4: a direct `@santi020k/quality`
-//! dependency whose range only allows an older major, and npm scripts that run the copied
+//! The root package.json can hold a project on an older Quality release: a direct
+//! `@santi020k/quality` entry in `dependencies`, `devDependencies` or `optionalDependencies`
+//! whose range only allows a major below the target, and npm scripts that run the copied
 //! incremental CI planner, gate or planner tests with Node.js. Ranges this audit cannot read
 //! exactly, such as `>=4`, `4 || 5`, `workspace:` or `catalog:`, are left alone.
 
@@ -12,7 +13,7 @@ use super::{Finding, Version};
 
 const AREA: &str = "package";
 const PACKAGE: &str = "@santi020k/quality";
-const FIELDS: [&str; 2] = ["dependencies", "devDependencies"];
+const FIELDS: [&str; 3] = ["dependencies", "devDependencies", "optionalDependencies"];
 
 /// Inspect only a readable root manifest. Never execute repository scripts.
 /// `target` is the release to suggest, and `major` the release line older ranges are compared with.
@@ -178,6 +179,20 @@ mod tests {
                 .contains("`devDependencies.@santi020k/quality` is `^4.7.0`")
         );
         assert!(findings[0].fix.as_deref().unwrap().contains("`5.0.0`"));
+    }
+
+    #[test]
+    fn flags_older_optional_dependency() {
+        let findings = run(r#"{"optionalDependencies": {"@santi020k/quality": "^4.7.0"}}"#);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].status, Status::Action);
+        assert!(
+            findings[0]
+                .message
+                .contains("`optionalDependencies.@santi020k/quality` is `^4.7.0`")
+        );
+        let ready = run(r#"{"optionalDependencies": {"@santi020k/quality": "^5.0.0"}}"#);
+        assert_eq!(ready[0].status, Status::Ready);
     }
 
     #[test]
