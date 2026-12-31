@@ -3,6 +3,9 @@ run-name: Check code quality · ${{ github.event.pull_request.number && format('
 
 on:
   pull_request:
+  # An approving review reruns the gate so it can accept a reviewed Pawl policy change.
+  pull_request_review:
+    types: [submitted]
   merge_group:
   push:
     branches: [main]

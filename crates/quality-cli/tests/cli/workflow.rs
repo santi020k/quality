@@ -309,6 +309,11 @@ fn shared_ci_generates_turbo_cache_and_an_event_specific_command_on_request() {
     assert!(quality(root, &args).status.success());
     let workflow: serde_json::Value = yaml_serde::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert!(workflow["on"].get("merge_group").is_some());
+    // An approving review must rerun the gate so a reviewed Pawl policy change can pass.
+    assert_eq!(
+        workflow["on"]["pull_request_review"]["types"],
+        serde_json::json!(["submitted"])
+    );
     let inputs = &workflow["jobs"]["ci"]["with"];
     assert_eq!(inputs["command"], "pnpm run verify");
     assert_eq!(inputs["pull-request-command"], pr_command);

@@ -83,6 +83,10 @@ on:
         description: When to save the Quality result cache. Use default-branch (other refs restore-only) or always.
         default: default-branch
         type: string
+      pawl-policy-protection:
+        description: On pull_request and pull_request_review events, run the full Pawl check and compare the Pawl policy with the base revision. A weaker policy or a larger baseline fails unless a reviewer other than the author approves the latest commit. auto protects Pawl 2 and warns for Pawl 1; required also fails without Pawl 2. Needs fetch-depth 0.
+        default: auto
+        type: string
       fetch-depth:
         description: Git history depth. Use zero when the command performs change detection.
         default: 0
@@ -450,6 +454,156 @@ jobs:
           else
             quality check --full --require-checks
           fi
+
+      - name: Protect the Pawl policy
+        # docs/pawl-policy-protection.md describes the Pawl 2 contract this step relies on.
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PAWL_PROTECTION: ${{ inputs.pawl-policy-protection }}
+          PAWL_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PAWL_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PAWL_LOCKFILE: ${{ inputs.cache-dependency-path }}
+        shell: bash
+        run: |
+          fail() {
+            echo "::error title=Pawl policy protection::${1//$'\n'/ }"
+            exit 1
+          }
+          if [[ "$PAWL_PROTECTION" != auto && "$PAWL_PROTECTION" != required ]]; then
+            fail "pawl-policy-protection must be auto or required, not \"$PAWL_PROTECTION\"."
+          fi
+          # The base revision and the event that GitHub wrote decide what is protected and who
+          # approved it. Nothing in the pull request's own files can supply either.
+          if [[ ! "$PAWL_BASE_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            fail "The pull request names no base revision, so the Pawl policy cannot be compared with it."
+          fi
+          if [[ "$(git rev-parse --is-shallow-repository 2> /dev/null)" != false ]]; then
+            fail "The checkout is shallow. Set fetch-depth: 0 so the Pawl policy can be compared with $PAWL_BASE_SHA."
+          fi
+          if ! git cat-file -e "$PAWL_BASE_SHA^{commit}" 2> /dev/null; then
+            fail "The base revision $PAWL_BASE_SHA is not in the checkout. Set fetch-depth: 0."
+          fi
+          if ! git merge-base "$PAWL_BASE_SHA" HEAD > /dev/null 2>&1; then
+            fail "The base revision $PAWL_BASE_SHA shares no history with the checked revision."
+          fi
+
+          checked="$(git rev-parse HEAD)"
+          merged="$(git rev-parse --verify --quiet 'HEAD^2' || true)"
+          if [[ ! "$PAWL_HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ || ( "$checked" != "$PAWL_HEAD_SHA" && "$merged" != "$PAWL_HEAD_SHA" ) ]]; then
+            fail "The checkout does not match the pull request head."
+          fi
+
+          # A pull request that drops Pawl, or moves it back to Pawl 1, must not skip the comparison.
+          prefix="$(git rev-parse --show-prefix)"
+          package='"@santi020k/pawl"'
+          head_pawl=false
+          base_pawl=false
+          if [[ -f package.json ]] && grep -Fq "$package" package.json; then
+            head_pawl=true
+          fi
+          if grep -Fq "$package" <<< "$(git show "$PAWL_BASE_SHA:${prefix}package.json" 2> /dev/null || true)"; then
+            base_pawl=true
+          fi
+          for config in pawl.config.ts pawl.config.mts pawl.config.js pawl.config.mjs pawl.config.json; do
+            if [[ -f "$config" ]]; then
+              head_pawl=true
+            fi
+            if git cat-file -e "$PAWL_BASE_SHA:$prefix$config" 2> /dev/null; then
+              base_pawl=true
+            fi
+          done
+          if [[ "$head_pawl" == false ]]; then
+            if [[ "$base_pawl" == true ]]; then
+              fail "This pull request stops using Pawl, so its policy cannot be compared with $PAWL_BASE_SHA. Removing Pawl needs a repository administrator to bypass this check."
+            fi
+            if [[ "$PAWL_PROTECTION" == required ]]; then
+              fail "pawl-policy-protection is required, but this repository does not use Pawl."
+            fi
+            echo "This repository does not use Pawl, so there is no Pawl policy to protect."
+            exit 0
+          fi
+
+          pawl() {
+            pnpm --silent exec pawl "$@"
+          }
+          if ! version="$(pawl --version 2>&1)"; then
+            fail "Could not run pawl --version: $version"
+          fi
+          if [[ ! "$version" =~ ([0-9]+)\.[0-9]+\.[0-9]+ ]]; then
+            fail "pawl --version printed no release: $version"
+          fi
+          release="${BASH_REMATCH[0]}"
+          # An unreleased checkout may still report its previous package version.
+          if (( 10#${BASH_REMATCH[1]} < 2 )) && ! pawl check --help | grep -F -- '--protect-policy' > /dev/null; then
+            base_lockfile=""
+            if [[ -n "$PAWL_LOCKFILE" ]]; then
+              base_lockfile="$(git show "$PAWL_BASE_SHA:$PAWL_LOCKFILE" 2> /dev/null || true)"
+            fi
+            if grep -Eq "(^|[^[:alnum:]_-])@santi020k/pawl[@/]([2-9]|[1-9][0-9]+)\." <<< "$base_lockfile"; then
+              fail "The base revision installs Pawl 2 or later, but this pull request runs Pawl $release, which cannot protect its policy."
+            fi
+            if [[ "$PAWL_PROTECTION" == required ]]; then
+              fail "pawl-policy-protection is required, but Pawl $release cannot protect its policy. Upgrade to Pawl 2."
+            fi
+            echo "::warning title=Pawl policy protection::Pawl $release cannot compare its policy with the base revision, so a pull request could weaken it unnoticed. Upgrade to Pawl 2."
+            exit 0
+          fi
+
+          # The comparison adds to the full check. Pawl never receives an approval flag.
+          if ! pawl check --ci; then
+            fail "The full Pawl check failed."
+          fi
+          report="$(mktemp "${RUNNER_TEMP:?}/pawl-comparison.XXXXXXXX")"
+          trap 'rm -f "$report"' EXIT
+          status=0
+          pawl check --ci --format json --since "$PAWL_BASE_SHA" --protect-policy > "$report" || status=$?
+          PAWL_STATUS="$status" PAWL_REPORT="$report" node --input-type=commonjs -e '
+            const { readFileSync } = require("node:fs");
+            const { GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, PAWL_BASE_SHA, PAWL_HEAD_SHA, PAWL_REPORT, PAWL_STATUS } = process.env;
+            const escape = (value) => String(value).replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+            const fail = (message) => {
+              console.log("::error title=Pawl policy protection::" + escape(message));
+              process.exit(1);
+            };
+            let report;
+            try {
+              report = JSON.parse(readFileSync(PAWL_REPORT, "utf8"));
+            } catch {
+              fail("Pawl printed no JSON comparison report.");
+            }
+            if (report?.reportVersion !== 1 || !Array.isArray(report.findings) || !Array.isArray(report.setup)) {
+              fail("Invalid Pawl comparison report.");
+            }
+            if (report.policyComparedWith !== PAWL_BASE_SHA) fail("Pawl did not confirm the requested base comparison.");
+            for (const issue of report.setup) console.log("::error::" + escape(issue.message));
+            if (report.setup.length || !["0", "1"].includes(PAWL_STATUS)) fail("Pawl could not complete the comparison.");
+            const blockers = report.findings.filter(item => item?.severity !== "warn");
+            const warnings = report.findings.length - blockers.length;
+            const overLimit = warnings > (report.maxWarnings ?? 0);
+            if (!blockers.length && !overLimit && PAWL_STATUS === "0") process.exit(0);
+            const reviewable = item => item?.engine === "pawl" && item.severity === "error" &&
+              ["no-weaker-policy", "no-baseline-growth"].includes(item.engineRule) &&
+              item.rule === "pawl/" + item.engineRule;
+            for (const item of report.findings) {
+              console.log("::warning::" + escape(item.file + ":" + item.line + " " + item.message + " [" + item.rule + "]"));
+            }
+            if (PAWL_STATUS !== "1" || overLimit || !blockers.length || !blockers.every(reviewable)) {
+              fail("The comparison failed. Review cannot waive code, test or setup failures.");
+            }
+            if (GITHUB_EVENT_NAME !== "pull_request_review") fail("Independent approval of this revision is required.");
+            const event = JSON.parse(readFileSync(GITHUB_EVENT_PATH, "utf8"));
+            const { review, pull_request: pr } = event;
+            const reviewer = review?.user;
+            if (event.action !== "submitted" || review?.state?.toLowerCase() !== "approved" ||
+                reviewer?.type !== "User" || !Number.isSafeInteger(reviewer.id) ||
+                !Number.isSafeInteger(pr?.user?.id) || reviewer.id === pr.user.id ||
+                !["OWNER", "MEMBER", "COLLABORATOR"].includes(review.author_association) ||
+                review.commit_id !== PAWL_HEAD_SHA || pr.head?.sha !== PAWL_HEAD_SHA || pr.base?.sha !== PAWL_BASE_SHA) {
+              fail("An independent owner, member or collaborator must approve the current revision.");
+            }
+            console.log("::warning::" + escape(reviewer.login + " approved the comparison in review " + review.id + " for " + PAWL_HEAD_SHA));
+          '
 
       - name: Record the validated revision
         id: validated

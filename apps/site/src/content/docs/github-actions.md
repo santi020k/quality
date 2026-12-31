@@ -318,6 +318,8 @@ name: CI
 
 on:
   pull_request:
+  pull_request_review:
+    types: [submitted]
   push:
     branches: [main]
 
@@ -385,6 +387,18 @@ jobs:
 - **Changed-file checks**: `pull-request-command` replaces `command` on
   `pull_request` events. `QUALITY_BASE_REF` is `origin/<base branch>`;
   `fetch-depth: 0` makes that history available.
+- **Pawl policy protection** (`pawl-policy-protection`, default `auto`): on
+  `pull_request` and `pull_request_review` events, a repository that uses Pawl 2
+  runs the full `pawl check --ci` and then
+  `pawl check --ci --format json --since <base commit> --protect-policy`. A
+  weaker policy or a larger baseline fails unless a reviewer other than the
+  author approves the latest commit. Add `pull_request_review: {types: [submitted]}`
+  to the caller's triggers so that the approval reruns the gate. A commit trailer
+  never counts as an approval. The step fails when the base commit or its
+  history is missing, when the pull request removes Pawl, or when it moves Pawl
+  back to version 1. Pawl 1 passes with a warning, and `required` fails without
+  Pawl 2. Require a code owner's review of `.github/workflows/` and the Pawl
+  configuration, so that a pull request cannot remove the step.
 - **`version`** or **`version-file`** installs that exact release on Linux,
   macOS, or Windows after verifying the archive checksum. `version` takes one
   exact release, such as `6.0.0`, and wins over the file. Leave both empty when
