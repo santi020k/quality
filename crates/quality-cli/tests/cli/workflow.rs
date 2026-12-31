@@ -232,6 +232,49 @@ fn ci_installs_actionlint_when_the_repository_uses_it() {
     assert!(workflow.contains("go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12"));
 }
 
+/// The reusable workflow does not install actionlint, so a pnpm project that requires linting its
+/// workflows keeps the native setup unless a flag chooses the shared workflow.
+#[test]
+fn automatic_shared_ci_keeps_actionlint_setup_for_other_workflows() {
+    let shared = "reusable-pnpm-ci.yml";
+    let actionlint = "go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12";
+    let workflow = |root: &Path| fs::read_to_string(root.join(".github/workflows/quality.yml"));
+
+    // Regenerating only the generated workflow keeps the shared workflow.
+    let temp = pnpm_fixture();
+    let root = temp.path();
+    for _ in 0..2 {
+        assert!(quality(root, &["ci", "github", "--force"]).status.success());
+        assert!(workflow(root).unwrap().contains(shared));
+    }
+
+    // A workflow running actionlint or an actionlint configuration needs native setup.
+    for (name, contents) in [
+        (
+            ".github/workflows/release.yaml",
+            "steps:\n  - run: actionlint\n",
+        ),
+        (
+            ".github/actionlint.yaml",
+            "self-hosted-runner:\n  labels: []\n",
+        ),
+    ] {
+        let temp = pnpm_fixture();
+        let root = temp.path();
+        fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        fs::write(root.join(name), contents).unwrap();
+        assert!(quality(root, &["ci", "github"]).status.success());
+        let text = workflow(root).unwrap();
+        assert!(!text.contains(shared), "{name}: {text}");
+        assert!(text.contains(actionlint), "{name}: {text}");
+
+        // An explicit reference still chooses the shared workflow.
+        let args = ["ci", "github", "--shared-ref", "v6.0.0", "--force"];
+        assert!(quality(root, &args).status.success());
+        assert!(workflow(root).unwrap().contains(shared), "{name}");
+    }
+}
+
 #[test]
 fn ci_rejects_multiline_install_commands() {
     let temp = tempfile::tempdir().unwrap();

@@ -70,8 +70,8 @@ fn native_runner(project: &Project) -> &'static str {
 
 /// Whether the reusable pnpm workflow, which runs on Ubuntu and sets up only pnpm, Node.js
 /// from `.node-version` and the frozen install, covers what the native workflow would set
-/// up. A project that needs macOS, Rust, Java, Tilde or the Swift analyzers, or that names its
-/// Node.js release only in `.nvmrc`, keeps the native workflow.
+/// up. A project that needs macOS, Rust, Java, Tilde, actionlint or the Swift analyzers, or
+/// that names its Node.js release only in `.nvmrc`, keeps the native workflow.
 fn shared_workflow_fits(project: &Project) -> bool {
     let root = &project.root;
     let nvmrc_only = root.join(".nvmrc").is_file() && !root.join(".node-version").is_file();
@@ -79,6 +79,7 @@ fn shared_workflow_fits(project: &Project) -> bool {
         && !project.has_file("Cargo.toml")
         && !project.has_file("AndroidManifest.xml")
         && !detected_tool(project, "tilde")
+        && !crate::tools::actionlint_configured(project)
         && !nvmrc_only
 }
 
