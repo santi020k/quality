@@ -146,7 +146,9 @@ The generated workflow:
 ## Reuse pnpm CI
 
 The repository also publishes a reusable pnpm workflow for build, test and browser
-jobs. Generate a compact caller with the CLI:
+jobs. Without flags, `quality ci github` chooses it for a root pnpm lockfile only when it
+covers the project's setup. Projects that need macOS, Rust, Java, Tilde or the Swift analyzers,
+or name Node.js only in `.nvmrc`, keep the native workflow. Generate a compact caller with the CLI:
 
 ```bash
 quality ci github \

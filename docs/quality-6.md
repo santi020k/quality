@@ -89,14 +89,21 @@ The push hook reads committed GitHub workflows. The generated Quality gate takes
 responsibility for the default full suite on pushes to `main`. Other branches keep the local
 suite because a push may have no open pull request. An unconditional push job can also own
 matching root package commands such as `pnpm test`, `npm run lint` and
-`pnpm run typecheck`. Changes to the workflow, conditional jobs, different directories
-and custom environments keep the checks local. Commands that Quality cannot match,
+`pnpm run typecheck`. Only a push to a github.com remote hands checks to CI, and a job
+owns a check only through steps after one unconditional `actions/checkout` of the
+pushed commit. A checkout of another repository, ref, path or partial tree, or a later step
+that replaces the source, keeps the checks local. The same applies to workflow changes,
+conditional jobs, different directories and custom environments. Commands that Quality cannot match,
 device checks and security checks stay local. Run `quality ci local` to exercise the
 configured local gate explicitly.
 
 For a retry in the same clone, Quality can reuse a passing local source check for
 up to one hour. It checks the clean commit, branch, refs, push input, command,
-platform, Quality version, executable search path and cache salt. A focused
+platform, Quality version, every inherited environment variable, cache salt and the
+toolchain files the step resolves, such as its executables, rustup and Cargo settings,
+Go's environment file, the selected Xcode and the last package install. When those files
+cannot identify the toolchain, such as behind a version manager's shim, the step runs
+fresh. A focused
 `quality ci local --step N` runs the selected step fresh. GitHub Actions never uses
 these records. Unrecognized scripts, steps with custom environments, security
 checks and commands that publish or depend on live services run fresh.
@@ -145,7 +152,9 @@ or remote actions. A clean audit alone does not establish that CI passed.
 ## Generate CI
 
 Run `quality ci github` without arguments. A root pnpm lockfile selects the reusable
-workflow. Other projects get the platform workflow with the Quality setup action.
+workflow when it covers the project's setup. Quality generates a platform workflow instead
+when the project needs macOS, Rust, Java, Tilde or Swift analyzers, when its only Node.js
+version file is `.nvmrc`, or when you pass `--install`.
 Both use the CLI release that generated them. To pin a reviewed shared workflow commit
 instead, use `quality ci github --shared-ref "$QUALITY_SHA"`.
 

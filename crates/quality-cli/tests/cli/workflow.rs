@@ -551,7 +551,7 @@ fn pushes_to_local_mirrors_and_other_hosts_run_steps_that_github_ci_owns() {
     fs::create_dir_all(root.join(".github/workflows")).unwrap();
     fs::write(
         root.join(".github/workflows/build.yml"),
-        "on: push\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n",
+        format!("on: push\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n{CHECKOUT}      - run: pnpm test\n"),
     )
     .unwrap();
     fs::write(
@@ -677,7 +677,9 @@ fn only_unconditional_matching_ci_steps_take_over_local_validation() {
     initialize_git(root);
     fs::create_dir_all(root.join(".github/workflows")).unwrap();
     let workflow = root.join(".github/workflows/build.yml");
-    let file = "on: push\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n";
+    let file = &format!(
+        "on: push\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n{CHECKOUT}      - run: pnpm test\n"
+    );
     fs::write(&workflow, file).unwrap();
     fs::write(root.join("quality.yml"), "version: 1\nhooks:\n  pre-push:\n    - run: [pnpm, test]\n    - run: [pnpm, run, check:security]\n").unwrap();
     let tool = root.join("pnpm");
@@ -699,15 +701,79 @@ fn only_unconditional_matching_ci_steps_take_over_local_validation() {
     assert_eq!(run(&["ci", "local"]), full);
     fs::write(&workflow, format!("{file}# local edit\n")).unwrap();
     assert_eq!(run(&args), full);
+    let checkout = "        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n";
     for replacement in [
         file.replace("on: push", "on: {push: {paths: ['src/**']}}"),
         file.replace("- run", "- if: false\n        run"),
         file.replace("- run", "- continue-on-error: true\n        run"),
         file.replace("- run", "- working-directory: frontend\n        run"),
         file.replace("pnpm test", "pnpm test:smoke"),
+        // The pushed source is never proven to be in the workspace.
+        file.replace(CHECKOUT, ""),
+        file.replace(CHECKOUT, "").replace(
+            "      - run: pnpm test\n",
+            &format!("      - run: pnpm test\n{CHECKOUT}"),
+        ),
+        file.replace(
+            checkout,
+            &format!("        if: github.event_name == 'push'\n{checkout}"),
+        ),
+        file.replace(
+            checkout,
+            &format!("{checkout}        with: {{path: app}}\n"),
+        ),
+        file.replace(
+            checkout,
+            &format!("{checkout}        with: {{ref: main}}\n"),
+        ),
+        file.replace(
+            checkout,
+            &format!("{checkout}        with: {{ref: '${{{{ github.event.before }}}}'}}\n"),
+        ),
+        file.replace(
+            checkout,
+            &format!("{checkout}        with: {{repository: owner/other}}\n"),
+        ),
+        file.replace(
+            checkout,
+            &format!("{checkout}        with: {{sparse-checkout: src}}\n"),
+        ),
+        file.replace(
+            "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "uses: owner/checkout@v1",
+        ),
+        file.replace(
+            "    steps:\n",
+            "    defaults: {run: {working-directory: app}}\n    steps:\n",
+        ),
+        // A later replacement of the checked-out source.
+        file.replace(
+            "      - run: pnpm test\n",
+            &format!("{CHECKOUT}        with: {{ref: main}}\n      - run: pnpm test\n"),
+        ),
+        file.replace(
+            "      - run: pnpm test\n",
+            "      - run: git checkout main\n      - run: pnpm test\n",
+        ),
+        file.replace(
+            "      - run: pnpm test\n",
+            "      - run: gh pr checkout 1\n      - run: pnpm test\n",
+        ),
     ] {
         fs::write(&workflow, replacement).unwrap();
         git(root, &["commit", "-am", "Use a different gate"]);
         assert_eq!(run(&args), full);
     }
+    // The pushed SHA, harmless checkout inputs and unrelated setup keep ownership.
+    for accepted in [
+        file.replace(checkout, &format!("{checkout}        with: {{ref: '${{{{ github.sha }}}}', fetch-depth: 0, persist-credentials: false}}\n")),
+        file.replace(checkout, &format!("{checkout}        with: {{ref: '${{{{github.sha}}}}'}}\n")),
+        file.replace("      - run: pnpm test\n", "      - uses: actions/setup-node@v4\n      - run: git log -1\n      - run: pnpm test\n"),
+    ] {
+        fs::write(&workflow, accepted).unwrap();
+        git(root, &["commit", "-am", "Keep the gate"]);
+        assert_eq!(run(&args), "run check:security\n");
+    }
 }
+
+const CHECKOUT: &str = "      - name: Check out the repository\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n";

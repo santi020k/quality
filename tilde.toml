@@ -183,6 +183,11 @@ words = ["taskstart"]
 files = ["crates/quality-cli/src/deploy/policy.rs", "crates/quality-cli/tests/deploy.rs"]
 words = ["postdeploy", "postship", "predeploy", "preship"]
 
+# Toolchain environment variables, Cargo configuration, Xcode paths and Unix timestamps.
+[[overrides]]
+files = ["crates/quality-cli/src/local_ci/reuse.rs"]
+words = ["GOENV", "nsec", "PATHEXT", "RUSTFLAGS", "rustflags", "USERPROFILE", "xctoolchain"]
+
 [files]
 exclude = [
     ".quality-baseline.json",

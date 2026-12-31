@@ -2,13 +2,22 @@
 //!
 //! A pass is evidence only for this clone: records live in the Git directory, which Git never
 //! transfers and a CI checkout never restores, and CI runs neither read nor write them. A record
-//! binds the Quality release, platform, cache salt, the step's configuration and `PATH`, the
-//! checked-out commit with a clean work tree, every ref, and Git's exact push input. It expires
-//! after [`FRESH_FOR`], and a failure or a changed checkout removes it.
+//! binds the Quality release, platform, cache salt, the step's configuration, every inherited
+//! environment variable, the resolved toolchain, the checked-out commit with a clean work tree,
+//! every ref, and Git's exact push input. It expires after [`FRESH_FOR`], and a failure or a
+//! changed checkout removes it.
+//!
+//! Only a SHA-256 digest of these inputs is stored, never the variables themselves. The toolchain
+//! is identified from files alone: the executables the step resolves on `PATH`, rustup's
+//! settings and toolchains, Cargo configuration, Go's environment file, the selected Xcode and the
+//! record of the last package install. No tool runs to find it. When the toolchain cannot be known
+//! that way, such as behind a version manager's shim, the step always runs.
 
-use std::ffi::OsString;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,9 +27,30 @@ use sha2::{Digest, Sha256};
 use super::{LocalCiStatus, LocalCiStepResult, RunMode, pre_push};
 use crate::config::{Config, HookStepConfig};
 
-const SCHEMA_VERSION: u8 = 1;
+const SCHEMA_VERSION: u8 = 2;
 /// Bound how long a pass remains valid even with the same commit and toolchain.
 const FRESH_FOR: Duration = Duration::from_secs(60 * 60);
+/// Files that each package manager rewrites on every install.
+const INSTALL_STATE: [&str; 7] = [
+    "node_modules/.modules.yaml",
+    "node_modules/.pnpm/lock.yaml",
+    "node_modules/.package-lock.json",
+    "node_modules/.yarn-state.yml",
+    "node_modules/.yarn-integrity",
+    ".pnp.cjs",
+    ".yarn/install-state.gz",
+];
+const PACKAGE_MANAGERS: [&str; 4] = ["pnpm", "npm", "yarn", "bun"];
+const NODE_TOOLS: [&str; 5] = ["tsc", "eslint", "biome", "pawl", "vitest"];
+/// The executables a toolchain provides that `cargo test`, `check`, `fmt` and `clippy` run.
+const RUST_COMPONENTS: [&str; 6] = [
+    "rustc",
+    "cargo",
+    "cargo-fmt",
+    "rustfmt",
+    "cargo-clippy",
+    "clippy-driver",
+];
 
 pub(super) struct Reuse {
     root: PathBuf,
@@ -29,6 +59,8 @@ pub(super) struct Reuse {
     lookup: bool,
     /// Git's push input, or `None` when the steps receive none.
     push: Option<Vec<u8>>,
+    /// The environment the steps inherit, read once so that every key of a run agrees.
+    environment: BTreeMap<OsString, OsString>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -67,14 +99,14 @@ impl Reuse {
             directory: root.join(directory),
             lookup: matches!(mode, RunMode::Hook | RunMode::Local { step: None }),
             push: input.records()?,
+            environment: inherited(std::env::vars_os()),
         })
     }
 
     /// The key of a step on the current checkout, or `None` when its pass must not be reused.
     pub(super) fn key(&self, step: &HookStepConfig, hook_args: &[OsString]) -> Option<String> {
-        if always_runs(&self.root, step) {
-            return None;
-        }
+        let tool = reusable_tool(&self.root, step)?;
+        let toolchain = self.toolchain(step, &tool)?;
         let head = pre_push::clean_head(&self.root)?;
         // Steps can read the branch, tags or remote-tracking refs, such as a merge base.
         let symbolic = git_stdout(&self.root, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
@@ -91,14 +123,11 @@ impl Reuse {
         field("quality", env!("CARGO_PKG_VERSION").as_bytes());
         field("platform", std::env::consts::OS.as_bytes());
         field("architecture", std::env::consts::ARCH.as_bytes());
-        let salt = std::env::var_os(crate::cache::SALT_VARIABLE).unwrap_or_default();
-        field("salt", salt.as_encoded_bytes());
-        field(
-            "path",
-            std::env::var_os("PATH")
-                .unwrap_or_default()
-                .as_encoded_bytes(),
-        );
+        for (name, value) in &self.environment {
+            field("name", name.as_encoded_bytes());
+            field("value", value.as_encoded_bytes());
+        }
+        field("toolchain", &toolchain);
         field("step", serde_json::to_string(step).ok()?.as_bytes());
         field("args", format!("{passed_args:?}").as_bytes());
         field("head", head.as_bytes());
@@ -194,13 +223,341 @@ impl Reuse {
             }
         }
     }
+
+    fn variable(&self, name: &str) -> Option<&OsStr> {
+        self.environment
+            .get(OsStr::new(name))
+            .map(OsString::as_os_str)
+    }
+
+    fn directory_variable(&self, name: &str) -> Option<PathBuf> {
+        self.variable(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        self.directory_variable("HOME")
+            .or_else(|| self.directory_variable("USERPROFILE"))
+    }
+
+    /// What decides which toolchain a step's `tool` is, or `None` when that cannot be known
+    /// from files.
+    fn toolchain(&self, step: &HookStepConfig, tool: &str) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let (_, command) = self.locate(&step.command)??;
+        entry(&mut out, "command", &command);
+        let tool_path = match self.locate(Path::new(tool))? {
+            Some((path, identity)) => {
+                entry(&mut out, "tool", &identity);
+                Some(path)
+            }
+            None => {
+                entry(&mut out, "tool", &[0]);
+                None
+            }
+        };
+        match tool {
+            "cargo" => self.rust(&mut out)?,
+            "go" => self.go(&mut out)?,
+            "swift" => self.swift(&mut out, tool_path.as_deref()?)?,
+            _ => {}
+        }
+        let package_manager = step
+            .command
+            .to_str()
+            .is_some_and(|program| PACKAGE_MANAGERS.contains(&program));
+        if package_manager || NODE_TOOLS.contains(&tool) {
+            self.node(&mut out)?;
+        }
+        Some(out)
+    }
+
+    /// The executable `program` resolves to and its identity, `Some(None)` when there is none,
+    /// or `None` when that cannot be known, such as for a version manager's shim.
+    fn locate(&self, program: &Path) -> Option<Option<(PathBuf, Vec<u8>)>> {
+        let Some(path) = self.resolve(program)? else {
+            return Some(None);
+        };
+        if shim(&path) {
+            return None;
+        }
+        let identity = identity(&path)?;
+        Some(Some((path, identity)))
+    }
+
+    fn resolve(&self, program: &Path) -> Option<Option<PathBuf>> {
+        if program.has_root() || program.components().count() != 1 {
+            let path = self.root.join(program);
+            return Some(executable(&path).then_some(path));
+        }
+        for directory in std::env::split_paths(self.variable("PATH").unwrap_or_default()) {
+            // A relative or empty entry depends on the directory the lookup happens in.
+            if directory.is_relative() {
+                return None;
+            }
+            let found = self
+                .candidates(directory.join(program))
+                .into_iter()
+                .find(|candidate| executable(candidate));
+            if found.is_some() {
+                return Some(found);
+            }
+        }
+        Some(None)
+    }
+
+    fn candidates(&self, path: PathBuf) -> Vec<PathBuf> {
+        if !cfg!(windows) || path.extension().is_some() {
+            return vec![path];
+        }
+        self.variable("PATHEXT")
+            .and_then(OsStr::to_str)
+            .unwrap_or(".COM;.EXE;.BAT;.CMD")
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .map(|extension| {
+                let mut candidate = path.clone().into_os_string();
+                candidate.push(extension);
+                PathBuf::from(candidate)
+            })
+            .collect()
+    }
+
+    /// Rustup picks the toolchain from its settings, override files and the environment, and
+    /// Cargo adds flags from configuration files in every parent directory and its home.
+    fn rust(&self, out: &mut Vec<u8>) -> Option<()> {
+        for variable in [
+            "RUSTC",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        ] {
+            if self
+                .variable(variable)
+                .is_some_and(|value| !value.is_empty())
+            {
+                return None;
+            }
+        }
+        let home = self.home();
+        let rustup = self
+            .directory_variable("RUSTUP_HOME")
+            .or_else(|| Some(home.as_ref()?.join(".rustup")))?;
+        let cargo = self
+            .directory_variable("CARGO_HOME")
+            .or_else(|| Some(home.as_ref()?.join(".cargo")))?;
+        entry(
+            out,
+            "rustup-settings",
+            &contents(&rustup.join("settings.toml"))?,
+        );
+        let toolchains = rustup.join("toolchains");
+        let mut names = match fs::read_dir(&toolchains) {
+            Ok(listing) => listing
+                .map(|item| item.map(|item| item.file_name()))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?,
+            Err(error) if absent(&error) => Vec::new(),
+            Err(_) => return None,
+        };
+        names.sort();
+        for name in names {
+            entry(out, "toolchain", name.as_encoded_bytes());
+            for binary in RUST_COMPONENTS {
+                let path = toolchains
+                    .join(&name)
+                    .join("bin")
+                    .join(format!("{binary}{}", std::env::consts::EXE_SUFFIX));
+                entry(out, binary, &identity(&path)?);
+            }
+        }
+        // `cargo fmt` and `cargo clippy` run the subcommands and drivers that PATH resolves,
+        // which can be standalone installs beside rustup's proxies.
+        for binary in RUST_COMPONENTS {
+            let resolved = self.locate(Path::new(binary))?;
+            entry(out, binary, &resolved.map_or_else(|| vec![0], |(_, id)| id));
+        }
+        for name in ["config", "config.toml"] {
+            entry(out, name, &contents(&cargo.join(name))?);
+        }
+        for directory in self.root.ancestors() {
+            for name in [
+                ".cargo/config",
+                ".cargo/config.toml",
+                "rust-toolchain",
+                "rust-toolchain.toml",
+            ] {
+                entry(out, name, &contents(&directory.join(name))?);
+            }
+        }
+        Some(())
+    }
+
+    /// `go env -w` writes settings to a file instead of the environment.
+    fn go(&self, out: &mut Vec<u8>) -> Option<()> {
+        let file = match self.directory_variable("GOENV") {
+            Some(path) if path.as_os_str() == "off" => return Some(()),
+            Some(path) => path,
+            None if cfg!(windows) => self.directory_variable("APPDATA")?.join("go/env"),
+            None if cfg!(target_os = "macos") => {
+                self.home()?.join("Library/Application Support/go/env")
+            }
+            None => self
+                .directory_variable("XDG_CONFIG_HOME")
+                .or_else(|| Some(self.home()?.join(".config")))?
+                .join("go/env"),
+        };
+        entry(out, "go-env", &contents(&file)?);
+        Some(())
+    }
+
+    /// On macOS, `/usr/bin/swift` runs the toolchain of the selected Xcode.
+    fn swift(&self, out: &mut Vec<u8>, resolved: &Path) -> Option<()> {
+        if !cfg!(target_os = "macos") || !resolved.starts_with("/usr/bin") {
+            return Some(());
+        }
+        if self.variable("TOOLCHAINS").is_some() {
+            return None;
+        }
+        let developer = self
+            .directory_variable("DEVELOPER_DIR")
+            .or_else(|| fs::read_link("/var/db/xcode_select_link").ok())?;
+        let swift = [
+            "Toolchains/XcodeDefault.xctoolchain/usr/bin/swift",
+            "usr/bin/swift",
+        ]
+        .iter()
+        .map(|relative| developer.join(relative))
+        .find(|path| path.is_file())?;
+        entry(out, "developer", developer.as_os_str().as_encoded_bytes());
+        entry(out, "swift", &identity(&swift)?);
+        Some(())
+    }
+
+    /// Node and the installed packages. Installed packages are ignored by Git, so a pass binds
+    /// the record of the last install and declines when installed packages have none.
+    fn node(&self, out: &mut Vec<u8>) -> Option<()> {
+        let node = self.locate(Path::new("node"))?;
+        entry(out, "node", &node.map_or_else(|| vec![0], |(_, id)| id));
+        let mut recorded = false;
+        for state in INSTALL_STATE {
+            let identity = identity(&self.root.join(state))?;
+            recorded |= identity != [0];
+            entry(out, state, &identity);
+        }
+        (recorded || fs::symlink_metadata(self.root.join("node_modules")).is_err()).then_some(())
+    }
 }
 
-/// Only known source checks can be reused. Never guess what a shell, arbitrary
-/// executable, install script or package lifecycle hook might do.
-fn always_runs(root: &Path, step: &HookStepConfig) -> bool {
-    if step.pass_hook_args || !step.env.is_empty() || step.working_directory.is_some() {
+/// The variables a step inherits. It never sees the repository paths of the hook.
+fn inherited(
+    variables: impl Iterator<Item = (OsString, OsString)>,
+) -> BTreeMap<OsString, OsString> {
+    variables
+        .filter(|(name, _)| {
+            !crate::git::REPOSITORY_VARIABLES
+                .iter()
+                .any(|variable| name.as_os_str() == OsStr::new(variable))
+        })
+        .collect()
+}
+
+/// Appends one length-prefixed field, so that no two sequences of fields encode alike.
+fn entry(out: &mut Vec<u8>, name: &str, value: &[u8]) {
+    out.extend_from_slice(name.as_bytes());
+    out.push(0);
+    out.extend_from_slice(&(value.len() as u64).to_le_bytes());
+    out.extend_from_slice(value);
+}
+
+fn absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// A file's contents, `[0]` when it does not exist, or `None` when it cannot be read.
+fn contents(path: &Path) -> Option<Vec<u8>> {
+    // Config paths can be controlled by the checkout. Never read devices or pipes.
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= 1024 * 1024 => {
+            let mut bytes = vec![1];
+            io::Read::read_to_end(&mut fs::File::open(path).ok()?, &mut bytes).ok()?;
+            Some(bytes)
+        }
+        Ok(_) => None,
+        Err(error) if absent(&error) => Some(vec![0]),
+        Err(_) => None,
+    }
+}
+
+/// Where a file really is and the metadata that changes when it is replaced or rewritten,
+/// `[0]` when it does not exist, or `None` when that cannot be read.
+fn identity(path: &Path) -> Option<Vec<u8>> {
+    let canonical = match fs::canonicalize(path) {
+        Ok(canonical) => canonical,
+        Err(error) if absent(&error) => return Some(vec![0]),
+        Err(_) => return None,
+    };
+    let metadata = fs::metadata(&canonical).ok()?;
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let mut out = vec![1];
+    entry(&mut out, "path", canonical.as_os_str().as_encoded_bytes());
+    entry(&mut out, "length", &metadata.len().to_le_bytes());
+    entry(&mut out, "modified", &modified.to_le_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        entry(&mut out, "device", &metadata.dev().to_le_bytes());
+        entry(&mut out, "inode", &metadata.ino().to_le_bytes());
+        entry(&mut out, "mode", &metadata.mode().to_le_bytes());
+        entry(&mut out, "changed", &metadata.ctime().to_le_bytes());
+        entry(&mut out, "changed-ns", &metadata.ctime_nsec().to_le_bytes());
+    }
+    Some(out)
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// Version managers' shims pick a tool from state that only running them would reveal.
+fn shim(path: &Path) -> bool {
+    let Ok(canonical) = fs::canonicalize(path) else {
         return true;
+    };
+    [path, canonical.as_path()].iter().any(|path| {
+        path.components().any(|component| {
+            matches!(
+                component.as_os_str().to_str(),
+                Some("shims" | ".volta" | "volta-shim" | ".proto" | "swiftly" | ".swiftly")
+            )
+        })
+    })
+}
+
+/// The tool of a known source check, or `None` when the step always runs. Never guess what a
+/// shell, arbitrary executable, install script or package lifecycle hook might do.
+fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String> {
+    if step.pass_hook_args || !step.env.is_empty() || step.working_directory.is_some() {
+        return None;
     }
     if step.name.as_deref().is_some_and(|name| {
         let name = name.to_ascii_lowercase();
@@ -218,13 +575,12 @@ fn always_runs(root: &Path, step: &HookStepConfig) -> bool {
         .iter()
         .any(|word| name.contains(word))
     }) {
-        return true;
+        return None;
     }
-    let Some(program) = step.command.to_str() else {
-        return true;
-    };
+    let program = step.command.to_str()?;
     let args = step.args.iter().map(String::as_str).collect::<Vec<_>>();
-    let source_check = |words: &[&str]| {
+    let source_check = |words: &[&str]| -> Option<String> {
+        let tool = words.first()?;
         matches!(
             words,
             ["cargo", "test" | "clippy" | "check"]
@@ -244,34 +600,37 @@ fn always_runs(root: &Path, step: &HookStepConfig) -> bool {
                 | ["pawl", "check"]
                 | ["vitest", "run"]
         )
+        .then(|| (*tool).to_owned())
     };
-    if !matches!(program, "pnpm" | "npm" | "yarn" | "bun") {
-        return !source_check(&std::iter::once(program).chain(args).collect::<Vec<_>>());
+    if !PACKAGE_MANAGERS.contains(&program) {
+        return source_check(
+            &std::iter::once(program)
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>(),
+        );
     }
     let name = match args.as_slice() {
-        ["exec", rest @ ..] if program == "pnpm" => return !source_check(rest),
+        ["exec", rest @ ..] if program == "pnpm" => return source_check(rest),
         [name] | ["run", name] if matches!(*name, "test" | "lint" | "typecheck" | "type-check") => {
             *name
         }
-        _ => return true,
+        _ => return None,
     };
     let manifest = root.join("package.json");
     if !manifest.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-        return true;
+        return None;
     }
-    let Some(manifest) = fs::read(manifest)
+    let manifest = fs::read(manifest)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-    else {
-        return true;
-    };
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())?;
     let scripts = &manifest["scripts"];
-    scripts.get(format!("pre{name}")).is_some()
-        || scripts.get(format!("post{name}")).is_some()
-        || !scripts[name].as_str().is_some_and(|script| {
-            !script.contains(['\n', '\r'])
-                && source_check(&script.split_ascii_whitespace().collect::<Vec<_>>())
-        })
+    if scripts.get(format!("pre{name}")).is_some() || scripts.get(format!("post{name}")).is_some() {
+        return None;
+    }
+    let script = scripts[name]
+        .as_str()
+        .filter(|script| !script.contains(['\n', '\r']))?;
+    source_check(&script.split_ascii_whitespace().collect::<Vec<_>>())
 }
 
 fn git_stdout(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -298,7 +657,6 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     fn step(command: &str, args: &[&str]) -> HookStepConfig {
         HookStepConfig {
@@ -345,12 +703,62 @@ mod tests {
         );
     }
 
-    fn reuse_at(root: &Path, push: Option<&[u8]>) -> Reuse {
+    fn always_runs(root: &Path, step: &HookStepConfig) -> bool {
+        reusable_tool(root, step).is_none()
+    }
+
+    fn write_executable(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    fn binary(directory: &Path, name: &str) -> PathBuf {
+        directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+
+    /// A rustup installation with one toolchain, outside any repository, so that no test
+    /// depends on the tools of the machine that runs it.
+    fn tools() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write_executable(&binary(&root.join("cargo/bin"), "cargo"), "proxy\n");
+        write_executable(&binary(&root.join("cargo/bin"), "rustc"), "proxy\n");
+        let toolchain = root.join("rustup/toolchains/stable/bin");
+        write_executable(&binary(&toolchain, "cargo"), "cargo 1.0\n");
+        write_executable(&binary(&toolchain, "rustc"), "rustc 1.0\n");
+        fs::write(
+            root.join("rustup/settings.toml"),
+            "default_toolchain = \"stable\"\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("home")).unwrap();
+        temp
+    }
+
+    fn environment(tools: &Path) -> BTreeMap<OsString, OsString> {
+        [
+            ("PATH", tools.join("cargo/bin")),
+            ("CARGO_HOME", tools.join("cargo")),
+            ("RUSTUP_HOME", tools.join("rustup")),
+            ("HOME", tools.join("home")),
+        ]
+        .into_iter()
+        .map(|(name, value)| (OsString::from(name), value.into_os_string()))
+        .collect()
+    }
+
+    fn reuse_at(root: &Path, tools: &Path, push: Option<&[u8]>) -> Reuse {
         Reuse {
             root: root.to_path_buf(),
             directory: root.join(".git/quality/passes"),
             lookup: true,
             push: push.map(<[u8]>::to_vec),
+            environment: environment(tools),
         }
     }
 
@@ -414,8 +822,13 @@ mod tests {
     fn a_pass_is_reused_only_on_the_same_clean_commit_and_push() {
         let temp = repository();
         let root = temp.path();
+        let tools = tools();
         let check = step("cargo", &["test"]);
-        let reuse = reuse_at(root, Some(b"refs/heads/main a refs/heads/main b\n"));
+        let reuse = reuse_at(
+            root,
+            tools.path(),
+            Some(b"refs/heads/main a refs/heads/main b\n"),
+        );
 
         let key = reuse.key(&check, &[]).unwrap();
         assert_eq!(reuse.lookup(&key), None);
@@ -423,9 +836,16 @@ mod tests {
         assert!(reuse.lookup(&key).is_some());
 
         // Another push, no push input or another step configuration is other evidence.
-        let other_push = reuse_at(root, Some(b"refs/heads/main a refs/heads/other b\n"));
+        let other_push = reuse_at(
+            root,
+            tools.path(),
+            Some(b"refs/heads/main a refs/heads/other b\n"),
+        );
         assert_ne!(other_push.key(&check, &[]).unwrap(), key);
-        assert_ne!(reuse_at(root, None).key(&check, &[]).unwrap(), key);
+        assert_ne!(
+            reuse_at(root, tools.path(), None).key(&check, &[]).unwrap(),
+            key
+        );
         assert_ne!(
             reuse.key(&step("cargo", &["test", "--all"]), &[]).unwrap(),
             key
@@ -451,8 +871,9 @@ mod tests {
     fn failed_stale_damaged_and_focused_evidence_is_not_reused() {
         let temp = repository();
         let root = temp.path();
+        let tools = tools();
         let check = step("cargo", &["test"]);
-        let reuse = reuse_at(root, None);
+        let reuse = reuse_at(root, tools.path(), None);
         let key = reuse.key(&check, &[]).unwrap();
 
         reuse.settle(&key, &check, &[], &passed(&check));
@@ -483,9 +904,212 @@ mod tests {
         reuse.settle(&key, &check, &[], &passed(&check));
         let focused = Reuse {
             lookup: false,
-            ..reuse_at(root, None)
+            ..reuse_at(root, tools.path(), None)
         };
         assert_eq!(focused.lookup(&key), None, "`--step` always runs the step");
         assert!(reuse.lookup(&key).is_some());
+    }
+
+    #[test]
+    fn the_inherited_environment_is_bound_but_never_stored() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let check = step("cargo", &["test"]);
+        let mut reuse = reuse_at(root, tools.path(), None);
+        reuse
+            .environment
+            .insert("API_TOKEN".into(), "plaintext-token-value".into());
+        let key = reuse.key(&check, &[]).unwrap();
+        reuse.settle(&key, &check, &[], &passed(&check));
+        let record = fs::read(reuse.path(&key)).unwrap();
+        assert!(
+            !record
+                .windows(b"plaintext-token-value".len())
+                .any(|window| window == b"plaintext-token-value"),
+            "only a digest of the environment is written"
+        );
+
+        // The same PATH with other flags or values is other evidence.
+        for (name, value) in [
+            ("RUSTFLAGS", "-D warnings"),
+            ("RUSTUP_TOOLCHAIN", "nightly"),
+            ("API_TOKEN", "another-token"),
+        ] {
+            let mut changed = reuse_at(root, tools.path(), None);
+            changed.environment.clone_from(&reuse.environment);
+            changed.environment.insert(name.into(), value.into());
+            assert_ne!(changed.key(&check, &[]).unwrap(), key, "{name}");
+        }
+
+        // The hook's repository paths never reach the step.
+        let hook = inherited(
+            reuse
+                .environment
+                .clone()
+                .into_iter()
+                .chain([("GIT_DIR".into(), "/elsewhere/.git".into())]),
+        );
+        assert_eq!(hook, reuse.environment);
+    }
+
+    #[test]
+    fn a_changed_toolchain_changes_the_key_even_with_the_same_path() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let check = step("cargo", &["test"]);
+        let reuse = reuse_at(root, tools.path(), None);
+        let mut seen = vec![reuse.key(&check, &[]).unwrap()];
+        let mut changed = |change: &dyn Fn(&Path), what: &str| {
+            change(tools.path());
+            let key = reuse.key(&check, &[]).unwrap();
+            assert!(!seen.contains(&key), "{what} did not change the key");
+            seen.push(key);
+        };
+        changed(
+            &|tools| {
+                fs::write(
+                    tools.join("rustup/settings.toml"),
+                    "default_toolchain = \"nightly\"\n",
+                )
+                .unwrap();
+            },
+            "another default toolchain",
+        );
+        changed(
+            &|tools| {
+                write_executable(
+                    &binary(&tools.join("rustup/toolchains/stable/bin"), "rustc"),
+                    "rustc 1.1 updated\n",
+                );
+            },
+            "an updated toolchain",
+        );
+        changed(
+            &|tools| {
+                write_executable(
+                    &binary(&tools.join("rustup/toolchains/nightly/bin"), "rustc"),
+                    "rustc nightly\n",
+                );
+            },
+            "an installed toolchain",
+        );
+        changed(
+            &|tools| {
+                write_executable(&binary(&tools.join("cargo/bin"), "cargo"), "new proxy\n");
+            },
+            "a replaced cargo",
+        );
+        changed(
+            &|tools| {
+                fs::write(
+                    tools.join("cargo/config.toml"),
+                    "[build]\nrustflags = [\"-D\", \"warnings\"]\n",
+                )
+                .unwrap();
+            },
+            "Cargo configuration flags",
+        );
+    }
+
+    /// `cargo fmt` and `cargo clippy` run rustfmt and Clippy, which change without rustc or
+    /// cargo changing, inside a toolchain and as standalone installs on PATH.
+    #[test]
+    fn rustfmt_and_clippy_components_change_the_key_beside_the_same_rustc_and_cargo() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let toolchain = tools.path().join("rustup/toolchains/stable/bin");
+        let local = tools.path().join("local/bin");
+        let mut reuse = reuse_at(root, tools.path(), None);
+        let path = std::env::join_paths([tools.path().join("cargo/bin"), local.clone()]).unwrap();
+        reuse.environment.insert("PATH".into(), path);
+        for check in [
+            step("cargo", &["fmt", "--check"]),
+            step("cargo", &["clippy"]),
+        ] {
+            let mut previous = reuse.key(&check, &[]).unwrap();
+            for component in ["cargo-fmt", "rustfmt", "cargo-clippy", "clippy-driver"] {
+                for directory in [&toolchain, &local] {
+                    let path = binary(directory, component);
+                    let mut changed = |change: &dyn Fn(), what: &str| {
+                        change();
+                        let key = reuse.key(&check, &[]).unwrap();
+                        assert_ne!(key, previous, "{what} {}", path.display());
+                        previous = key;
+                    };
+                    changed(&|| write_executable(&path, "1.0\n"), "installed");
+                    changed(
+                        &|| {
+                            fs::remove_file(&path).unwrap();
+                            write_executable(&path, "1.1 replaced\n");
+                        },
+                        "replaced",
+                    );
+                    changed(&|| fs::remove_file(&path).unwrap(), "removed");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_toolchain_that_cannot_be_known_from_files_declines_reuse() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let check = step("cargo", &["test"]);
+        let with_path = |path: OsString| {
+            let mut reuse = reuse_at(root, tools.path(), None);
+            reuse.environment.insert("PATH".into(), path);
+            reuse
+        };
+        assert!(
+            with_path(tools.path().join("cargo/bin").into_os_string())
+                .key(&check, &[])
+                .is_some()
+        );
+        assert_eq!(
+            with_path(tools.path().join("missing").into_os_string()).key(&check, &[]),
+            None,
+            "the command is not on PATH"
+        );
+        let relative =
+            std::env::join_paths([PathBuf::from("bin"), tools.path().join("cargo/bin")]).unwrap();
+        assert_eq!(
+            with_path(relative).key(&check, &[]),
+            None,
+            "a relative PATH entry"
+        );
+        let shims = tools.path().join("mise/shims");
+        write_executable(&binary(&shims, "cargo"), "shim\n");
+        assert_eq!(
+            with_path(shims.into_os_string()).key(&check, &[]),
+            None,
+            "a version manager's shim"
+        );
+    }
+
+    #[test]
+    fn installed_packages_are_bound_by_the_record_of_the_last_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let tools = tools();
+        write_executable(&binary(&tools.path().join("cargo/bin"), "pnpm"), "pnpm\n");
+        let reuse = reuse_at(root, tools.path(), None);
+        let lint = step("pnpm", &["exec", "eslint", "."]);
+
+        let none_installed = reuse.toolchain(&lint, "eslint").unwrap();
+        fs::create_dir_all(root.join("node_modules/eslint")).unwrap();
+        assert_eq!(
+            reuse.toolchain(&lint, "eslint"),
+            None,
+            "installed packages without a record of their install"
+        );
+        fs::write(root.join("node_modules/.modules.yaml"), "one\n").unwrap();
+        let installed = reuse.toolchain(&lint, "eslint").unwrap();
+        assert_ne!(installed, none_installed);
+        fs::write(root.join("node_modules/.modules.yaml"), "after install\n").unwrap();
+        assert_ne!(reuse.toolchain(&lint, "eslint").unwrap(), installed);
     }
 }

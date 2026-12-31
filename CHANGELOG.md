@@ -51,7 +51,9 @@ Run the Quality 6 binary from the repository root while the project still pins
 
 - Exact tool version checks now distinguish local prereleases such as 1.93.0-nightly from stable releases.
 
-- Generated pnpm workflows now use Node.js 26 and pnpm 12.31.0 by default. To choose your own versions, set `.node-version` and `packageManager`. The recommended and strict JavaScript presets now install Knip 6.59.0.
+- Generated pnpm workflows now use Node.js 26 and pnpm 12.31.0 by default. To choose your own versions, set `.node-version` and `packageManager`. Without flags, `quality ci github` chooses the shared pnpm workflow only when it covers the project's setup. Projects that need macOS, Rust, Java, Tilde or the Swift analyzers, or name Node.js only in `.nvmrc`, keep the native workflow. The recommended and strict JavaScript presets now install Knip 6.59.0.
+
+- Pre-push leaves a check to CI only for a push to github.com and only through workflow steps after one unconditional checkout of the pushed commit. Reused local passes also bind every inherited environment variable and the toolchain files a step resolves, and the step runs fresh when those files cannot identify the toolchain.
 
 - The shared deployment planner now fetches historical files on demand for public repositories. It keeps the complete commit history for comparisons with the last deployment. Private repositories retain the full checkout.
 
