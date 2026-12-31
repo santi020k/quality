@@ -157,16 +157,51 @@ test("only hosted PRs leave optimized compilation to the release and local gates
   assert.ok(impact.nodes.rust.inputs.includes("scripts/check-rust.mjs"));
 });
 
-test("unrelated PR updates cannot cancel or replace a required title check", () => {
+test("duplicate title events need identical successful evidence", () => {
   const workflow = parse(read(".github/workflows/pr-title.yml"));
   const title = workflow.jobs.title;
-  assert.equal(workflow.concurrency, undefined);
-  assert.equal(title.concurrency["cancel-in-progress"], true);
+  assert.equal(title.name, "Lint PR title");
   assert.ok(workflow.on.pull_request.types.includes("synchronize"));
-  const ignored = title.if.slice("${{ !(".length, -") }}".length);
-  assert.ok(ignored.includes("!github.event.changes.title && !github.event.changes.base"));
-  assert.ok(ignored.includes("github.event.label.name != 'autorelease: pending'"));
-  assert.equal(title.name, `\${{ (${ignored}) && 'Unrelated PR update' || 'Lint PR title' }}`);
+  assert.ok(workflow.concurrency["cancel-in-progress"].includes("github.event.changes.title"));
+  const [previous, ...validation] = title.steps;
+  assert.equal(previous.env.PROOF, workflow["run-name"]);
+  for (const key of ["number", "base.sha", "title", "labels"])
+    assert.ok(previous.env.PROOF.includes(`pull_request.${key}`));
+  for (const step of validation) assert.ok(step.if.includes("steps.previous.outputs.passed != 'true'"));
+  const run = {
+    event: "pull_request",
+    conclusion: "success",
+    head_sha: head,
+    head_repository: { full_name: "owner/repo" },
+    display_title: 'PR 1 at base · "fix: title"',
+  };
+  const check = (overrides) => {
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", `gh() { cat; }\n${previous.run}`], {
+      input: JSON.stringify({ workflow_runs: [{ ...run, ...overrides }] }),
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_REPOSITORY: "owner/repo",
+        HEAD_SHA: head,
+        HEAD_REPO: "owner/repo",
+        PROOF: run.display_title,
+        GITHUB_OUTPUT: "/dev/stdout",
+        GITHUB_STEP_SUMMARY: "/dev/null",
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  assert.equal(check({}), "passed=true\n");
+  for (const change of [
+    { event: "workflow_dispatch" },
+    { conclusion: "failure" },
+    { head_sha: "other" },
+    { head_repository: null },
+    { display_title: "PR Title" },
+    { display_title: `${run.display_title}x` },
+  ])
+    assert.equal(check(change), "");
 });
 
 test("only action-dist builds the Action and verifies its committed output", () => {
