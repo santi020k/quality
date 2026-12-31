@@ -7,13 +7,23 @@
  * The page renders the finished session, so it reads in full without JavaScript. The script
  * plays it when it scrolls into view, and again on Replay; with reduced motion only on Replay.
  * While it plays, Pause holds it where it is and Resume carries on from there.
+ *
+ * Beside the controls, a segmented bar follows the session through its four stages, and once it
+ * finishes a card compares the first run's findings with the last run's.
  */
-import { runReplay } from "../lib/run-replay";
+import { Progress } from "@santi020k/lumen-astro";
+import { MetricComparisonCard } from "@santi020k/lumen-astro/summary-charts";
+import { type ReplayTool, runReplay } from "../lib/run-replay";
 
 // The finished panel shows the second run, each bar a share of that run's longest tool.
 const longest = Math.max(...runReplay.tools.map((tool) => tool.second.ms));
 const seconds = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
 const failing = runReplay.tools.filter((tool) => tool.first.status === "failed").length;
+const countFindings = (run: "first" | "second") =>
+  runReplay.tools.filter((tool: ReplayTool) => tool[run].finding).length;
+// The stages of the session, in order. The finished page shows every one of them done.
+const stages = ["Edit", "Check", "Fix", "Verify"];
+const stagesDone = `All ${stages.length} stages done`;
 ---
 
 <figure class="replay" data-run-replay data-phase="done" data-first-total-ms={runReplay.firstMs} data-second-total-ms={runReplay.secondMs} aria-label="Example: a coding agent runs quality check, fixes three findings, and runs it again">
@@ -23,6 +33,12 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 			<span class="replay-label">Agent session in</span>
 			<span class="replay-path">{runReplay.path}</span>
 		</span>
+		<div class="replay-stages">
+			<Progress class="replay-stage-bar" value={100} data-ui-segmented="true" style={`--ui-progress-segments: ${stages.length}`} aria-label="Session stage" aria-valuetext={stagesDone} data-stage-progress />
+			<ol class="replay-stage-list" aria-hidden="true">
+				{stages.map((stage) => <li data-stage={stage} data-state="done">{stage}</li>)}
+			</ol>
+		</div>
 		<span class="replay-controls">
 			<button class="replay-again" type="button" data-replay-pause hidden>
 				<svg class="replay-icon-pause" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.5 3.5v9M10.5 3.5v9"></path></svg>
@@ -91,6 +107,9 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 					</li>
 				))}
 			</ul>
+			<div class="replay-summary" data-replay-summary>
+				<MetricComparisonCard label="Findings left" value={countFindings("second")} previous={countFindings("first")} previousLabel={"First run\u00a0"} better="lower" />
+			</div>
 			<footer class="replay-panel-foot">
 				<p>One command, {runReplay.tools.length} tools, Rust and TypeScript.</p>
 				<p>Pawl checks the TypeScript with its own baseline, and Quality reads each finding.</p>
@@ -125,6 +144,9 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 		const count = root.querySelector<HTMLElement>('[data-count]');
 		const time = root.querySelector<HTMLElement>('[data-time]');
 		const log = root.querySelector<HTMLElement>('.replay-log');
+		const progress = root.querySelector<HTMLElement>('[data-stage-progress]');
+		const indicator = progress?.querySelector<HTMLElement>('[data-slot="progress-indicator"]');
+		const stages = [...root.querySelectorAll<HTMLElement>('[data-stage]')];
 
 		// The replay keeps its own clock, which stands still while it is paused.
 		const began = performance.now();
@@ -149,11 +171,30 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 			if (count) count.textContent = String(value);
 			root.dataset.failing = String(value);
 		};
+		/**
+		 * The stage under way lights its segment and those before it. `current` is its index, or
+		 * the number of stages once the session is done.
+		 */
+		const setStage = (current: number) => {
+			const total = stages.length;
+			if (!total) return;
+			for (const [index, stage] of stages.entries()) {
+				stage.dataset.state = index < current ? 'done' : index === current ? 'current' : 'pending';
+			}
+			const value = Math.round((Math.min(current + 1, total) / total) * 100);
+			const name = stages[current]?.dataset.stage;
+			if (progress) {
+				progress.setAttribute('aria-valuenow', String(value));
+				progress.setAttribute('aria-valuetext', name ? `${name}, stage ${current + 1} of ${total}` : `All ${total} stages done`);
+			}
+			if (indicator) indicator.style.width = `${value}%`;
+		};
 
 		// The window keeps the size of the finished session, so the page does not move.
 		if (log) log.style.minHeight = `${log.offsetHeight}px`;
 		root.dataset.phase = 'playing';
 		setCount(0);
+		setStage(0);
 		for (const step of steps) step.dataset.shown = 'false';
 		for (const tool of tools) tool.dataset.state = 'idle';
 
@@ -212,6 +253,7 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 		show(prompt, 700);
 		show(editA, 450);
 		show(editB, 650);
+		at(clock, () => setStage(1));
 		show(firstRun, 0);
 		run(clock, 'first', firstWall);
 		clock += firstWall + 350;
@@ -219,9 +261,11 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 			if (firstRun) firstRun.dataset.state = 'done';
 		});
 		clock += 900;
+		at(clock, () => setStage(2));
 		show(plan, 1000);
 		show(diffA, 600);
 		show(diffB, 800);
+		at(clock, () => setStage(3));
 		show(secondRun, 0);
 		run(clock, 'second', secondWall);
 		clock += secondWall + 350;
@@ -231,6 +275,7 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 		clock += 500;
 		show(done, 0);
 		at(clock, () => {
+			setStage(stages.length);
 			root.dataset.phase = 'done';
 			finished();
 		});
@@ -337,9 +382,9 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 	}
 
 	.replay-bar {
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(16rem, 32%) minmax(0, 1fr);
 		align-items: center;
-		justify-content: space-between;
 		gap: 1rem;
 		padding: 0.75rem 0.9rem 0.75rem 1.25rem;
 		border-bottom: 1px solid hsl(var(--line));
@@ -396,7 +441,7 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 
 	.replay-controls {
 		display: inline-flex;
-		flex: none;
+		justify-self: end;
 		gap: 0.4rem;
 	}
 
@@ -599,6 +644,77 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 		color: hsl(var(--ink-soft));
 	}
 
+	/* The session's stages: one segment each, lit as playback reaches it. */
+	.replay-stages {
+		display: grid;
+		gap: 0.4rem;
+		text-align: center;
+	}
+
+	.replay-stages :global(.replay-stage-bar) {
+		height: 0.3rem;
+		background: hsl(var(--line) / 0.6);
+	}
+
+	.replay-stages :global(.ui-progress__bar) {
+		background: hsl(var(--brand));
+		transition: none;
+	}
+
+	.replay-stage-list {
+		display: grid;
+		grid-auto-flow: column;
+		grid-auto-columns: 1fr;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		color: hsl(var(--ink-soft));
+		font: 0.7rem/1.4 var(--ui-font);
+	}
+
+	.replay-stage-list [data-state='done'] {
+		color: hsl(var(--ink));
+	}
+
+	.replay-stage-list [data-state='current'] {
+		color: hsl(var(--ink));
+		font-weight: 600;
+	}
+
+	/* What the session changed, shown once it has. It keeps its place while the session plays. */
+	.replay-summary {
+		padding: 0 1.25rem 1rem;
+	}
+
+	.replay-summary :global(.ui-stat) {
+		--ui-stat-padding: 0.7rem 0.9rem;
+
+		grid-template-columns: 1fr auto;
+		background: hsl(var(--surface));
+	}
+
+	.replay-summary :global(.ui-stat-label),
+	.replay-summary :global(.ui-stat-value) {
+		grid-column: 1;
+	}
+
+	.replay-summary :global(.ui-stat-description) {
+		grid-area: 1 / 2;
+	}
+
+	.replay-summary :global(.ui-stat-trend) {
+		grid-area: 2 / 2;
+		justify-self: end;
+	}
+
+	.replay-summary :global(.ui-stat-value) {
+		font-size: 1.25rem;
+	}
+
+	.replay[data-phase='playing'] .replay-summary {
+		visibility: hidden;
+	}
+
 	.replay-tools {
 		display: flex;
 		flex: 1;
@@ -761,6 +877,16 @@ const failing = runReplay.tools.filter((tool) => tool.first.status === "failed")
 	}
 
 	@container replay (max-width: 48rem) {
+		.replay-bar {
+			grid-template-columns: minmax(0, 1fr) auto;
+			row-gap: 0.75rem;
+		}
+
+		.replay-stages {
+			grid-column: 1 / -1;
+			grid-row: 2;
+		}
+
 		.replay-body {
 			grid-template-columns: minmax(0, 1fr);
 		}
