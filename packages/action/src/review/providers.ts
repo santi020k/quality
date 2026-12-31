@@ -1,4 +1,4 @@
-import { code, items, object, parseJson, readBody, request, string } from "./data.js";
+import { code, HttpError, items, object, parseJson, readBody, request, string } from "./data.js";
 
 const instructions = [
   "Review the proposed pull request for concrete bugs or regressions introduced by the changes.",
@@ -39,8 +39,10 @@ interface ProviderRequest {
   countUrl: string;
   countBody: object;
   generateUrl: string;
+  // Beta headers and the body with beta options. Without them, standardBody is the same request.
   generateHeaders?: Record<string, string>;
   generateBody: object;
+  standardBody?: object;
   count(response: Record<string, unknown>): number;
   answer(response: Record<string, unknown>): Answer;
 }
@@ -94,6 +96,7 @@ function providerRequest(provider: string, model: string, key: string, input: st
       // it on the model Anthropic recommends for that refusal category, in the same request.
       generateHeaders: { "anthropic-beta": "server-side-fallback-2026-07-01" },
       generateBody: { ...prompt, max_tokens: limit, fallbacks: "default" },
+      standardBody: { ...prompt, max_tokens: limit },
       count: (data) => tokens(data.input_tokens),
       answer(data) {
         const usage = object(data.usage);
@@ -163,14 +166,25 @@ function providerRequest(provider: string, model: string, key: string, input: st
 // thousands of tokens, so generation waits longer than the token count does.
 const generationTimeout = 10 * 60_000;
 
-async function post(url: string, headers: Record<string, string>, body: object, timeout?: number) {
+// Static labels, so a diagnostic says which request failed without any provider text.
+const countSource = "AI provider token count";
+const generateSource = "AI provider review";
+const standardSource = "AI provider review without server-side fallback";
+
+async function post(url: string, headers: Record<string, string>, body: object, source: string, timeout?: number) {
   const response = await request(
     url,
     { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) },
-    "AI provider",
+    source,
     timeout,
   );
-  return object(parseJson(await readBody(response, 2 * 1024 * 1024, "AI provider"), "AI provider"));
+  return object(parseJson(await readBody(response, 2 * 1024 * 1024, source), source));
+}
+
+// An invalid request can mean the model does not accept the optional beta. A generic rejection
+// is retried, once, as a standard request. Refusals and other failures are reported as they are.
+function rejectedBeta(error: unknown): boolean {
+  return error instanceof HttpError && error.status === 400 && error.type === "invalid_request_error" && !error.hint;
 }
 
 interface Prompt {
@@ -189,17 +203,31 @@ function adapterFor({ provider, model, key, input }: Prompt, maxOutput: number) 
 // review can cut the diff until it fits before it pays for generation.
 export async function countTokens(prompt: Prompt): Promise<number> {
   const adapter = adapterFor(prompt, 1);
-  return adapter.count(await post(adapter.countUrl, adapter.headers, adapter.countBody));
+  return adapter.count(await post(adapter.countUrl, adapter.headers, adapter.countBody, countSource));
 }
 
-export async function generateReview(prompt: Prompt & { maxOutput: number }): Promise<Answer> {
+export async function generateReview(
+  prompt: Prompt & { maxOutput: number },
+): Promise<Answer & { withoutFallback: boolean }> {
   const adapter = adapterFor(prompt, prompt.maxOutput);
-  return adapter.answer(
-    await post(
+  try {
+    const data = await post(
       adapter.generateUrl,
       { ...adapter.headers, ...adapter.generateHeaders },
       adapter.generateBody,
+      generateSource,
       generationTimeout,
-    ),
-  );
+    );
+    return { ...adapter.answer(data), withoutFallback: false };
+  } catch (error) {
+    if (!adapter.generateHeaders || !adapter.standardBody || !rejectedBeta(error)) throw error;
+    const data = await post(
+      adapter.generateUrl,
+      adapter.headers,
+      adapter.standardBody,
+      standardSource,
+      generationTimeout,
+    );
+    return { ...adapter.answer(data), withoutFallback: true };
+  }
 }
