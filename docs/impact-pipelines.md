@@ -169,8 +169,16 @@ and links `target/debug/quality` again, even when nothing changed, and the
 `analyzers`, `release-contracts` and `playground` nodes run Cargo beside it, so
 tests that started that binary would find it missing.
 
-Root documentation and change files are ignored inputs: the analyzers, the
-dependency audit and the release-reference checks run for every change anyway.
+The dependency audit and release-reference checks stay fresh. Analyzers cover
+source, documentation and configuration. Version contracts also read the CLI,
+Action, workflow tests, release references and policy docs. A spelling dictionary
+change runs the analyzers without rebuilding packages. Changes to CI planning,
+shared setup or unknown paths still require the full graph.
+The incremental action reports the previous runner time of jobs triggered by shared
+or unclassified paths in `metrics.broadReruns`. This is separate from estimated
+savings. Inspect those paths with `quality impact audit --last 50` before
+narrowing a rule.
+
 Set `QUALITY_CI_FULL` to `true` in the workflow to turn selection and reuse off, or
 `QUALITY_CI_FULL_GRAPH` to `true` to plan every node while still reusing passed jobs.
 

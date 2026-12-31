@@ -1889,6 +1889,17 @@ test("metrics count reruns and reuses and sum the durations of reused jobs", asy
   assert.match(summary, /\| fresh \| 1 \|/u);
 });
 
+test("broad reruns report previous runner time separately from savings", async () => {
+  const results = jobs(previous, allPassed);
+  results.jobs = results.jobs.map((record) => timed(record, 30));
+  const { api } = scenario({ jobResults: { 800: results }, comparison: compare("ahead", ["pnpm-lock.yaml"]) });
+  const result = await plan({ config, context, api, inputs });
+  // Two matrix records, lint and docs. Exclude the fresh publish job.
+  assert.deepEqual(result.metrics.broadReruns, { seconds: 120, measured: 3, unmeasured: 0 });
+  assert.equal(result.metrics.saved.seconds, 0);
+  assert.match(summaryMarkdown(result), /previously took 2m across 3 measured results/u);
+});
+
 test("metrics classify every rerun cause", async () => {
   const changed = await plan({
     config,

@@ -586,38 +586,45 @@ function observe(config, units, decisions, timing) {
   const baseline = (unit) => timing?.baselines.get(unit.key);
   const records = (unit) =>
     (timing?.runRecords.get(baseline(unit)?.runId) ?? []).filter((record) => unit.names.includes(record?.name));
-  const estimates = [];
-  for (const group of groups.values()) {
-    const reused = group.filter((unit) => !runs(unit));
-    if (reused.length === 0) continue;
-    if (reused.length === group.length) {
-      const newest = reused.reduce((best, unit) =>
-        (baseline(unit)?.runId ?? 0) > (baseline(best)?.runId ?? 0) ? unit : best,
-      );
-      const found = records(newest);
-      estimates.push(found.length === newest.names.length ? totalSeconds(found) : undefined);
-      continue;
+  // Compare broad invalidations with the prior successful job. This is the
+  // historical cost of the affected work, not a promise that it can be skipped.
+  function estimate(include) {
+    const estimates = [];
+    for (const group of groups.values()) {
+      const selected = group.filter(include);
+      if (selected.length === 0) continue;
+      if (selected.length === group.length) {
+        const newest = selected.reduce((best, unit) =>
+          (baseline(unit)?.runId ?? 0) > (baseline(best)?.runId ?? 0) ? unit : best,
+        );
+        const found = records(newest);
+        estimates.push(found.length === newest.names.length ? totalSeconds(found) : undefined);
+        continue;
+      }
+      for (const unit of selected) {
+        const found = records(unit);
+        const entries = found.flatMap((record) =>
+          Array.isArray(record.steps) ? record.steps.filter((step) => step?.name === unit.stepName) : [],
+        );
+        estimates.push(
+          found.length === unit.names.length && entries.length === found.length ? totalSeconds(entries) : undefined,
+        );
+      }
     }
-    for (const unit of reused) {
-      const found = records(unit);
-      const entries = found.flatMap((record) =>
-        Array.isArray(record.steps) ? record.steps.filter((step) => step?.name === unit.stepName) : [],
-      );
-      estimates.push(
-        found.length === unit.names.length && entries.length === found.length ? totalSeconds(entries) : undefined,
-      );
-    }
+    const measured = estimates.filter((seconds) => seconds !== undefined);
+    return {
+      seconds: Math.round(measured.reduce((sum, seconds) => sum + seconds, 0)),
+      measured: measured.length,
+      unmeasured: estimates.length - measured.length,
+    };
   }
-  const measured = estimates.filter((seconds) => seconds !== undefined);
+  const broad = (unit) => ["shared-input", "unclassified-path"].includes(decisions.get(unit.key).cause);
   return {
     jobs: count(Object.keys(config.jobs).map((id) => units.some((unit) => unit.job === id && runs(unit)))),
     units: count(units.map(runs)),
     misses,
-    saved: {
-      seconds: Math.round(measured.reduce((sum, seconds) => sum + seconds, 0)),
-      measured: measured.length,
-      unmeasured: estimates.length - measured.length,
-    },
+    saved: estimate((unit) => !runs(unit)),
+    ...(units.some(broad) && { broadReruns: estimate(broad) }),
   };
 }
 
@@ -1260,6 +1267,13 @@ function metricsMarkdown(metrics) {
       (saved.unmeasured > 0 ? ` (${saved.unmeasured} more without timing).` : ".");
   } else if (saved.unmeasured === 0) savedText = "Nothing was reused, so no runner time was saved.";
   const lines = ["", `Reran ${units.rerun} of ${plural(units.total, "unit")} and reused ${units.reused}. ${savedText}`];
+  const broad = metrics.broadReruns;
+  if (broad?.measured) {
+    lines.push(
+      "",
+      `Shared or unclassified inputs triggered work that previously took ${formatDuration(broad.seconds)} across ${plural(broad.measured, "measured result")}. Review the input rules before narrowing them.`,
+    );
+  }
   const causes = Object.entries(misses).sort(([left], [right]) => left.localeCompare(right));
   if (causes.length > 0) {
     lines.push(

@@ -151,6 +151,17 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 2
+      - name: Report which inputs forced full validation
+        run: |
+          target/debug/quality impact audit --last 50 --format json > "$RUNNER_TEMP/impact-audit.json"
+          jq -r '
+            "### Impact of the current policy",
+            "Replaying \(.summary.commits) commits selected \(.summary.node_runs) of \(.summary.possible_node_runs) checks, including \(.summary.full) full plans.",
+            "",
+            "Potential savings if a trigger can safely be narrowed (estimates overlap)",
+            (.trigger_rules.items[] | select(.node_runs_at_stake > 0) |
+              "- \(.rule | @html) · sole trigger for \(.sole_cause_runs) of \(.full_runs) full plans · up to \(.node_runs_at_stake) checks")
+          ' "$RUNNER_TEMP/impact-audit.json" >> "$GITHUB_STEP_SUMMARY"
       - *prune-rust-cache
       - *save-rust-cache
 

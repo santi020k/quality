@@ -10,11 +10,10 @@
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
-    ".github/",
-    "scripts/",
     "actions/impact-jobs/",
     "actions/incremental-ci/",
-    "crates/quality-cli/templates/",
+    "crates/quality-cli/templates/incremental-ci.mjs",
+    "crates/quality-cli/templates/santi020k-v1.yml",
     "install.sh",
     "install.ps1",
     "npm/",
@@ -28,9 +27,14 @@
     "crates/quality-cli/src/lib.rs",
     "apps/site/public/",
     "pawl.config.json",
-    "biome.json"
+    "biome.json",
+    ".github/workflows/ci.yml",
+    ".github/incremental-ci.json",
+    "actions/setup-pnpm/",
+    "scripts/full-impact-plan.mjs",
+    "scripts/run-check.mjs"
   ],
-  "ignored_inputs": ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "LICENSE", "docs/", ".changeset/"],
+  "ignored_inputs": [],
   "nodes": {
     "action": {
       "inputs": ["packages/action/", "actions/review/"],
@@ -44,7 +48,9 @@
         "playground/",
         "quality-readiness.json",
         "apps/site/package.json",
-        "packages/action/package.json"
+        "packages/action/package.json",
+        ".github/workflows/",
+        "scripts/fixtures/"
       ],
       "command": "pnpm",
       "args": ["exec", "turbo", "run", "check", "test", "build", "--filter=@quality/cli"]
@@ -68,14 +74,42 @@
       "args": ["run", "check:security"]
     },
     "release-contracts": {
-      "inputs": [],
-      "always": true,
+      "inputs": [
+        ".github/",
+        "scripts/",
+        "actions/",
+        "crates/quality-cli/",
+        "crates/quality-cli-alias/",
+        "apps/site/package.json",
+        "apps/site/src/content/docs/",
+        "packages/action/",
+        "README.md",
+        "docs/pawl-policy-protection.md",
+        "quality-readiness.json"
+      ],
       "command": "pnpm",
       "args": ["run", "check:versions"]
     },
     "analyzers": {
-      "inputs": [],
-      "always": true,
+      "inputs": [
+        ".github/",
+        "scripts/",
+        "actions/",
+        "crates/quality-cli/",
+        "crates/quality-cli-alias/",
+        "apps/site/",
+        "packages/action/",
+        "playground/",
+        "quality-readiness.json",
+        "tilde.toml",
+        "docs/",
+        ".changeset/",
+        "README.md",
+        "CONTRIBUTING.md",
+        "RELEASING.md",
+        "CHANGELOG.md",
+        "LICENSE"
+      ],
       "command": "pnpm",
       "args": ["run", "check:analyzers"]
     },

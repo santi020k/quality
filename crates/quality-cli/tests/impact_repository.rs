@@ -79,7 +79,7 @@ fn action_scope_retains_analyzers_and_bundle_freshness() {
 }
 
 #[test]
-fn root_documentation_keeps_only_the_checks_that_always_run() {
+fn documentation_runs_analyzers_and_only_the_contracts_that_read_it() {
     for path in [
         "README.md",
         "docs/impact-pipelines.md",
@@ -95,9 +95,30 @@ fn root_documentation_keeps_only_the_checks_that_always_run() {
             .collect();
         assert_eq!(
             ids,
-            ["analyzers", "release-contracts", "security"],
+            if path == "README.md" {
+                vec!["analyzers", "release-contracts", "security"]
+            } else {
+                vec!["analyzers", "security"]
+            },
             "{path}"
         );
+    }
+}
+
+#[test]
+fn scripts_and_workflows_select_their_consumers() {
+    for path in [
+        "scripts/release-performance.mjs",
+        ".github/workflows/release.yml",
+    ] {
+        let plan = plan_for(path);
+        assert_eq!(plan["mode"], "affected");
+        for id in ["analyzers", "security", "release-contracts"] {
+            assert!(selected(&plan, id), "{path}: missing {id}");
+        }
+        assert_eq!(selected(&plan, "rust"), path.starts_with(".github/"));
+        assert!(!selected(&plan, "site-browser"));
+        assert!(!selected(&plan, "action"));
     }
 }
 

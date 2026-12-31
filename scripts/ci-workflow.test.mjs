@@ -404,8 +404,9 @@ test("every graph node belongs to exactly one CI job", () => {
   assert.deepEqual(ownersOf("site-browser"), ["site"]);
   assert.deepEqual(ownersOf("action-dist"), ["action"]);
   assert.deepEqual(ownersOf("playground"), ["rust"]);
-  for (const id of ["security", "versions", "analyzers", "release"]) assert.equal(ciConfig.jobs[id].fresh, true, id);
-  for (const id of ["site", "action", "rust"]) assert.equal(ciConfig.jobs[id].fresh, false, id);
+  for (const id of ["security", "release"]) assert.equal(ciConfig.jobs[id].fresh, true, id);
+  for (const id of ["site", "action", "rust", "versions", "analyzers"])
+    assert.equal(ciConfig.jobs[id].fresh, false, id);
 });
 
 test("CI declares each selectable job with the configured name and plan condition", () => {
@@ -950,7 +951,7 @@ const heavyReused = {
   action: false,
   rust: false,
   security: true,
-  versions: true,
+  versions: false,
   analyzers: true,
   release: true,
 };
@@ -958,18 +959,29 @@ const heavyReused = {
 test("CI follow-up commits rerun only the jobs whose inputs changed", async () => {
   await Promise.all(
     [
-      ["apps/site/src/pages/index.astro", "site"],
+      ["apps/site/src/pages/index.astro", "site", false],
       ["packages/action/src/main.ts", "action"],
       ["actions/review/action.yml", "action"],
       ["crates/quality-cli/src/check.rs", "rust"],
-      ["playground/verify.sh", "rust"],
-    ].map(async ([file, rerun]) => {
+      ["crates/quality-cli/templates/parallel-hooks.mjs", "rust"],
+      ["playground/verify.sh", "rust", false],
+    ].map(async ([file, rerun, versions = true]) => {
       const result = await planFor(ciConfig, { changed: [file] });
       assert.equal(result.full, false, file);
-      assert.deepEqual(result.jobs, { ...heavyReused, [rerun]: true }, file);
+      assert.deepEqual(result.jobs, { ...heavyReused, versions, [rerun]: true }, file);
       assert.match(result.reasons[rerun], new RegExp(`${file} changed since ccccccc`), file);
     }),
   );
+  await Promise.all(
+    [".github/ISSUE_TEMPLATE/bug.yml", "scripts/release-performance.mjs", "actions/reuse-site/find.sh"].map(
+      async (file) => {
+        const result = await planFor(ciConfig, { changed: [file] });
+        assert.deepEqual(result.jobs, { ...heavyReused, versions: true }, file);
+      },
+    ),
+  );
+  const same = await planFor(ciConfig, { changed: [] });
+  assert.deepEqual(same.jobs, { ...heavyReused, analyzers: false });
   const docs = await planFor(ciConfig, { changed: ["docs/quality-ci.md", "CHANGELOG.md", ".changeset/next.md"] });
   assert.deepEqual(docs.jobs, heavyReused);
   assert.match(docs.reasons.rust, /Reusing the success of ccccccc in run 800/);
