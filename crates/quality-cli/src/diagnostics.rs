@@ -182,6 +182,11 @@ pub(crate) fn parse_output(
             }
             continue;
         }
+        if let Some(diagnostic) = typescript_diagnostic(tool, root, working_directory, line.trim())
+        {
+            diagnostics.push(diagnostic);
+            continue;
+        }
         let Some(captures) = pattern.captures(line.trim()) else {
             continue;
         };
@@ -418,6 +423,65 @@ fn rust_pointer_pattern() -> &'static Regex {
     PATTERN.get_or_init(|| {
         Regex::new(r"^-->\s+(?P<path>.+?):(?P<line>\d+):(?P<column>\d+)$")
             .expect("valid Rust pointer regular expression")
+    })
+}
+
+/// A TypeScript compiler finding: `src/a.ts(3,5): error TS2322: message` as `tsc`
+/// prints it without `--pretty`, `src/a.ts:3:5 - error TS2322: message` as it prints
+/// it with `--pretty`, or `error TS18003: message` for a finding without a file.
+fn typescript_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(
+            r"^(?:(?P<path>.+?)(?:\((?P<paren_line>\d+),(?P<paren_column>\d+)\):|:(?P<line>\d+):(?P<column>\d+) -)\s+)?(?P<severity>error|warning|message)\s+(?P<code>TS\d+):\s*(?P<message>.+)$",
+        )
+        .expect("valid TypeScript diagnostic regular expression")
+    })
+}
+
+fn typescript_diagnostic(
+    tool: &str,
+    root: &Path,
+    working_directory: &Path,
+    line: &str,
+) -> Option<Diagnostic> {
+    // Every finding names its `TS` code, so other lines skip the regular expression.
+    if !line.contains("TS") {
+        return None;
+    }
+    // `--pretty` colors each part of the finding; only the match reads it without color.
+    let plain;
+    let line = if line.contains('\u{1b}') {
+        plain = crate::term::strip_ansi(line);
+        plain.trim()
+    } else {
+        line
+    };
+    let captures = typescript_pattern().captures(line)?;
+    // Positions are one-based; a 0 marks a finding without a location.
+    let position = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|name| captures.name(name))
+            .and_then(|value| value.as_str().parse::<u64>().ok())
+            .filter(|position| *position > 0)
+    };
+    let source_line = position(["paren_line", "line"]);
+    Some(Diagnostic {
+        tool: tool.to_owned(),
+        path: captures
+            .name("path")
+            .map(|value| normalize_path(root, working_directory, value.as_str())),
+        line: source_line,
+        column: source_line.and(position(["paren_column", "column"])),
+        severity: match &captures["severity"] {
+            // TypeScript's `message` category is informational.
+            "message" => "info",
+            severity => severity,
+        }
+        .to_owned(),
+        message: captures["message"].trim_end().to_owned(),
+        rule: Some(captures["code"].to_owned()),
     })
 }
 
@@ -1841,6 +1905,94 @@ mod tests {
         assert_eq!(found[0].rule.as_deref(), Some("clippy::needless_return"));
         assert_eq!(found[1].rule.as_deref(), Some("E0308"));
         assert_eq!(found[1].severity, "error");
+    }
+
+    #[test]
+    fn generic_findings_read_typescript_compiler_output() {
+        let (found, baseline_safe) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "tsc",
+            Path::new("/project/packages/app"),
+            "src/a.ts(3,5): error TS2322: Type 'string' is not assignable to type 'number'.\n\
+             /project/packages/app/src/(group)/b.tsx(12,1): warning TS6133: 'x' is declared but its value is never read.\n\
+             src/c.ts:7:9 - error TS2304: Cannot find name 'foo'.\n\
+             src/d.ts(0,0): message TS6194: Found 0 errors.\n\
+             error TS18003: No inputs were found in config file 'tsconfig.json'.",
+            true,
+        );
+        assert!(baseline_safe);
+        assert_eq!(found.len(), 5);
+        assert_eq!(found[0].path.as_deref(), Some("packages/app/src/a.ts"));
+        assert_eq!((found[0].line, found[0].column), (Some(3), Some(5)));
+        assert_eq!(found[0].severity, "error");
+        assert_eq!(found[0].rule.as_deref(), Some("TS2322"));
+        assert_eq!(
+            found[0].message,
+            "Type 'string' is not assignable to type 'number'."
+        );
+        assert_eq!(
+            found[1].path.as_deref(),
+            Some("packages/app/src/(group)/b.tsx")
+        );
+        assert_eq!((found[1].line, found[1].column), (Some(12), Some(1)));
+        assert_eq!(found[1].severity, "warning");
+        assert_eq!(found[1].rule.as_deref(), Some("TS6133"));
+        assert_eq!(found[2].path.as_deref(), Some("packages/app/src/c.ts"));
+        assert_eq!((found[2].line, found[2].column), (Some(7), Some(9)));
+        assert_eq!(found[2].severity, "error");
+        assert_eq!(found[2].rule.as_deref(), Some("TS2304"));
+        assert_eq!(found[2].message, "Cannot find name 'foo'.");
+        assert_eq!((found[3].line, found[3].column), (None, None));
+        assert_eq!(found[3].severity, "info");
+        assert_eq!(found[4].path, None);
+        assert_eq!((found[4].line, found[4].column), (None, None));
+        assert_eq!(found[4].rule.as_deref(), Some("TS18003"));
+        assert_eq!(found[4].severity, "error");
+    }
+
+    #[test]
+    fn typescript_pretty_output_with_a_summary_is_not_safe_to_baseline() {
+        let (found, baseline_safe) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "tsc",
+            Path::new(PROJECT),
+            "src/a.ts:3:5 - error TS2322: Type 'string' is not assignable to type 'number'.\n\
+             \n\
+             3 const a: number = 'x';\n  \
+             ~\n\
+             \n\
+             Found 1 error in src/a.ts:3",
+            true,
+        );
+        assert!(!baseline_safe);
+        assert_eq!(found[0].path.as_deref(), Some("src/a.ts"));
+        assert_eq!(found[0].rule.as_deref(), Some("TS2322"));
+        assert_eq!(found[0].severity, "error");
+
+        // `tsc --pretty true` colors the location, severity and code.
+        let (found, _) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "tsc",
+            Path::new(PROJECT),
+            concat!(
+                "\u{1b}[96m",
+                "src/a.ts\u{1b}[0m:\u{1b}[93m3\u{1b}[0m:\u{1b}[93m5\u{1b}[0m - \u{1b}[91m",
+                "error\u{1b}[0m\u{1b}[90m TS2322: \u{1b}[0m",
+                "Type 'string' is not assignable to type 'number'.\n\n",
+                "\u{1b}[7m3\u{1b}[0m const a: number = 'x';\n\n",
+                "Found 1 error in src/a.ts\u{1b}[90m:3\u{1b}[0m",
+            ),
+            true,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path.as_deref(), Some("src/a.ts"));
+        assert_eq!(found[0].line, Some(3));
+        assert_eq!(found[0].column, Some(5));
+        assert_eq!(found[0].rule.as_deref(), Some("TS2322"));
+        assert_eq!(
+            found[0].message,
+            "Type 'string' is not assignable to type 'number'."
+        );
     }
 
     #[test]
