@@ -14,6 +14,7 @@ use super::github::{GitHub, PRODUCTION};
 use super::plan::{DeployPlan, Planner, names};
 use super::receipt::Identity;
 use super::settings::{DeploySettings, DeployStep};
+use super::watch::Watch;
 use crate::cli::CiOutputFormat;
 use crate::process::AnalyzerProcess;
 
@@ -61,6 +62,7 @@ pub fn build(
     planner: &Planner,
     selected: &BTreeSet<String>,
     log: Log,
+    warn_after: Option<Duration>,
 ) -> Result<bool> {
     let mut tasks: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     let mut builds = BTreeSet::new();
@@ -74,6 +76,8 @@ pub fn build(
         }
     }
     let started = Instant::now();
+    let watch =
+        (!builds.is_empty()).then(|| Watch::start(warn_after, "the build", &names(&builds)));
     let result = (|| -> Result<bool> {
         for (task, packages) in tasks {
             let turbo = program(root, Path::new("turbo"), root)
@@ -98,6 +102,7 @@ pub fn build(
         }
         Ok(true)
     })();
+    drop(watch);
     if !builds.is_empty() {
         super::timing::build(&builds, started.elapsed(), matches!(result, Ok(true)));
     }
@@ -133,6 +138,8 @@ pub struct Deployment<'a> {
     /// Never runs a step or writes the revision file; only checks and records targets
     /// whose receipts the caller has already accepted.
     pub verify_only: bool,
+    /// Reports a publish step or check that is still running after this long.
+    pub warn_after: Option<Duration>,
 }
 
 pub struct Receipts {
@@ -227,6 +234,9 @@ impl Deployment<'_> {
             log.line(format_args!("[{id}] > {}", step.label()));
             if let Err(error) =
                 super::timing::measure(&format!("publish-{}", number + 1), id, || {
+                    // Only the step number, because a label can repeat its arguments.
+                    let _watch =
+                        Watch::start(self.warn_after, &format!("publish step {}", number + 1), id);
                     if let Some(file) = target
                         .revision_file
                         .as_ref()
@@ -262,6 +272,7 @@ impl Deployment<'_> {
             if self.plan.environment == PRODUCTION {
                 let report = |message: &str| log.line(format_args!("[{id}] {message}"));
                 if let Err(error) = super::timing::measure("verify", id, || {
+                    let _watch = Watch::start(self.warn_after, "the check", id);
                     super::check::run(check, &self.plan.head, report)
                 }) {
                     log.line(format_args!("[{id}] {error:#}"));
@@ -307,6 +318,7 @@ impl Deployment<'_> {
         }
         let report = |message: &str| log.line(format_args!("[{id}] {message}"));
         if let Err(error) = super::timing::measure("verify", id, || {
+            let _watch = Watch::start(self.warn_after, "the check", id);
             super::check::run(check, &self.plan.head, report)
         }) {
             log.line(format_args!("[{id}] {error:#}"));

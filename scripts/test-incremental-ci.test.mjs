@@ -168,6 +168,52 @@ test("ageHours simulates an old run against the configured maxAgeHours window", 
   assert.equal(current.ageHours, 0);
 });
 
+test("scenario branches and draft state drive release qualification against a matching baseline", async () => {
+  const config = loadConfig({
+    workflow: "ci.yml",
+    ignore: ["docs/**"],
+    releaseBranches: ["release/"],
+    jobs: { lint: { paths: ["src/**"] }, build: { paths: ["app/**"] } },
+  });
+  const check = async (fields, run, release, reason) => {
+    const fixture = { name: "a", changed: ["docs/guide.md"], run, ...fields };
+    const [scenario] = loadScenarios({ scenarios: [fixture] }, config);
+    const result = await runScenario({ config, scenario });
+    assert.ok(result.passed, formatResult(result));
+    assert.equal(result.release, release);
+    assert.match(result.reasons.lint, reason);
+  };
+  await check({}, [], "not-release", /^Reusing the success of c{7} in run 1/u);
+  await check({ headRef: "feat/x", baseRef: "release/6.1", draft: true }, [], "draft", /^Reusing the success/u);
+  const every = ["lint", "build"];
+  await check({ headRef: "release/6.1", baseRef: "main" }, every, "ready", /release branch prefix release\//u);
+  await check({ baseRef: "release/6.1", draft: false }, every, "ready", /requires every job to run/u);
+  const [defaults] = loadScenarios({ scenarios: [{ name: "a", changed: ["x"], run: [] }] }, config);
+  assert.deepEqual([defaults.headRef, defaults.baseRef, defaults.draft], ["offline-fixture", "main", false]);
+  const wrong = await runScenario({ config, scenario: { ...defaults, baseRef: "release/6.1", run: [] } });
+  assert.equal(wrong.passed, false);
+  assert.match(wrong.problem, /the selected jobs differ/u);
+});
+
+test("invalid scenario branches and draft state exit with code 2", async () => {
+  const cases = [
+    ...["", " release", "release/", "a..b", "a b", "a:b", "a~1", "-x", "x.lock", "a//b", "@", "a@{1}", 7, null].map(
+      (headRef) => [{ headRef }, /Scenario "a" headRef must be a valid branch name/u],
+    ),
+    [{ baseRef: "release/.hidden" }, /Scenario "a" baseRef must be a valid branch name/u],
+    ...["true", 1, null].map((draft) => [{ draft }, /Scenario "a" draft must be true or false/u]),
+  ];
+  await Promise.all(
+    cases.map(([fields, message]) =>
+      withFixtures({ scenarios: [{ name: "a", changed: ["x"], run: [], ...fields }] }, async (path) => {
+        const stderr = sink();
+        assert.equal(await main(["--config", configPath, "--fixtures", path], { root, stderr }), 2);
+        assert.match(stderr.text, message);
+      }),
+    ),
+  );
+});
+
 test("offline job pages hold 100 records each with unique ids and a shared count", () => {
   assert.deepEqual(jobPages("/jobs", [{ name: "a" }]), [["/jobs", { total_count: 1, jobs: [{ id: 1, name: "a" }] }]]);
   const records = Array.from({ length: 205 }, (_, index) => ({ name: `Job ${index}` }));

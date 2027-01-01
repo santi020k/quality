@@ -7,7 +7,9 @@ import { pathToFileURL } from "node:url";
 import { loadConfig, plan, plannerInputs } from "./incremental-ci.mjs";
 
 const repository = "offline/fixture";
+// Default pull request branches and draft state; scenarios may override each one.
 const branch = "offline-fixture";
+const baseBranch = "main";
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const previous = "c".repeat(40);
@@ -89,6 +91,19 @@ function stringList(value, field, jobs) {
   return value;
 }
 
+// A branch name as Git accepts it (git check-ref-format --branch), so fixtures cannot describe
+// a pull request GitHub could never report.
+function branchName(value, field, fallback) {
+  if (value === undefined) return fallback;
+  const invalid =
+    typeof value !== "string" ||
+    value.length === 0 ||
+    /[\s\p{Cc}~^:?*[\\]|\.\.|@\{|\/\/|\/\.|^[-/.]|[/.]$|^@$/u.test(value) ||
+    value.split("/").some((part) => part.endsWith(".lock"));
+  if (invalid) throw new FixtureError(`${field} must be a valid branch name such as "release/6.1".`);
+  return value;
+}
+
 /** Validates fixture scenarios against the configuration's job ids. */
 export function loadScenarios(raw, config) {
   const units = new Set();
@@ -118,8 +133,13 @@ export function loadScenarios(raw, config) {
     if (names.has(name)) throw new FixtureError(`Scenario "${name}" is defined twice.`);
     names.add(name);
     const field = `Scenario "${name}"`;
-    rejectUnknownKeys(scenario, ["name", "changed", "failed", "run", "failedUnits", "runUnits", "ageHours"], field);
-    const { ageHours = 0 } = scenario;
+    rejectUnknownKeys(
+      scenario,
+      ["name", "changed", "failed", "run", "failedUnits", "runUnits", "ageHours", "headRef", "baseRef", "draft"],
+      field,
+    );
+    const { ageHours = 0, draft = false } = scenario;
+    if (typeof draft !== "boolean") throw new FixtureError(`${field} draft must be true or false.`);
     if (!Number.isSafeInteger(ageHours) || ageHours < 0 || ageHours > maxScenarioAgeHours) {
       throw new FixtureError(`${field} ageHours must be a whole number of hours from 0 to ${maxScenarioAgeHours}.`);
     }
@@ -139,9 +159,19 @@ export function loadScenarios(raw, config) {
       runUnits: scenario.runUnits === undefined ? undefined : unitList(scenario.runUnits, `${field} runUnits`),
       run: stringList(scenario.run, `${field} run`, config.jobs),
       ageHours,
+      headRef: branchName(scenario.headRef, `${field} headRef`, branch),
+      baseRef: branchName(scenario.baseRef, `${field} baseRef`, baseBranch),
+      draft,
     };
   });
 }
+
+// Scenarios built in code may skip loadScenarios; fill the same defaults.
+const pullRequestOf = (scenario) => ({
+  headRef: scenario.headRef ?? branch,
+  baseRef: scenario.baseRef ?? baseBranch,
+  draft: scenario.draft ?? false,
+});
 
 /** Splits job records into the pages GitHub returns, with a unique id on every record. */
 export function jobPages(path, jobs) {
@@ -158,6 +188,7 @@ export function jobPages(path, jobs) {
 // and the head differs from it by exactly the changed paths.
 function syntheticApi(config, scenario) {
   const prefix = `/repos/${repository}`;
+  const { headRef, baseRef } = pullRequestOf(scenario);
   const jobs = Object.entries(config.jobs).flatMap(([id, job]) =>
     job.names.map((name) => {
       const lane = Object.keys(job.lanes ?? {}).find((key) => job.lanes[key].name === name);
@@ -191,15 +222,15 @@ function syntheticApi(config, scenario) {
     event: "pull_request",
     path: `.github/workflows/${config.workflow}`,
     head_sha: previous,
-    head_branch: branch,
+    head_branch: headRef,
     head_repository: { full_name: repository },
     created_at: new Date(Date.now() - (scenario.ageHours ?? 0) * 60 * 60 * 1000).toISOString(),
     // The earlier run tested the same base: run.pull_requests still names its head, and a workflow
     // with baseFromRunName records that base at the end of its run name.
     display_title: config.baseFromRunName ? `CI · base ${base}` : "Check code quality · PR 1",
-    pull_requests: [{ number: 1, head: { sha: previous }, base: { sha: base } }],
+    pull_requests: [{ number: 1, head: { ref: headRef, sha: previous }, base: { ref: baseRef, sha: base } }],
   };
-  const runs = `${prefix}/actions/workflows/${encodeURIComponent(config.workflow)}/runs?event=pull_request&branch=${branch}&per_page=${config.maxRuns}`;
+  const runs = `${prefix}/actions/workflows/${encodeURIComponent(config.workflow)}/runs?event=pull_request&branch=${encodeURIComponent(headRef)}&per_page=${config.maxRuns}`;
   const files = scenario.changed.map((filename) => ({ filename }));
   const responses = new Map([
     [runs, { workflow_runs: [run] }],
@@ -220,9 +251,9 @@ export async function runScenario({ config, inputs = [], scenario }) {
     runId: 2,
     number: 1,
     headSha: head,
-    headRef: branch,
     headRepo: repository,
     baseSha: base,
+    ...pullRequestOf(scenario),
     labels: [],
     force: false,
   };
@@ -230,8 +261,10 @@ export async function runScenario({ config, inputs = [], scenario }) {
   const actual = Object.keys(result.jobs).filter((id) => result.jobs[id]);
   const expected = Object.keys(config.jobs).filter((id) => scenario.run.includes(id));
   let problem = "";
-  if (result.full) problem = `the planner fell back to a full run: ${Object.values(result.reasons)[0]}`;
-  else if (actual.join() !== expected.join()) problem = "the selected jobs differ";
+  // A ready pull request on a configured release branch runs every job by policy, not as a fallback.
+  if (result.full && result.release?.state !== "ready") {
+    problem = `the planner fell back to a full run: ${Object.values(result.reasons)[0]}`;
+  } else if (actual.join() !== expected.join()) problem = "the selected jobs differ";
   if (!problem && scenario.runUnits) {
     const selected = Object.entries(result.units).flatMap(([id, units]) =>
       units.filter((unit) => unit.run).map((unit) => [id, unit.lane, unit.step].filter(Boolean).join(".")),
@@ -240,7 +273,15 @@ export async function runScenario({ config, inputs = [], scenario }) {
       problem = `expected units [${scenario.runUnits.join(", ")}], got [${selected.join(", ")}]`;
     }
   }
-  return { name: scenario.name, passed: !problem, problem, expected, actual, reasons: result.reasons };
+  return {
+    name: scenario.name,
+    passed: !problem,
+    problem,
+    expected,
+    actual,
+    reasons: result.reasons,
+    release: result.release?.state,
+  };
 }
 
 export async function runFixtures({ config: configPath, fixtures, root = process.cwd() }) {

@@ -111,6 +111,41 @@ hooks:
 
 `quality init` and presets import root package scripts named `pre-commit`, `pre-pull`, or `pre-push`, including the spellings without hyphens. A declared Commitprompt dependency supplies the commit-message validator; otherwise, [`quality commit check`](/commands/#quality-commit-check) does when the repository has Commitlint rules that Quality can read. A declared Pawl dependency supplies `pawl check --changed` when the repository has no pre-commit script. In a Git commit hook, Pawl selects the staged paths and reads their working-tree contents. Keep an existing staged-snapshot workflow such as lint-staged when partial staging matters. Presets keep explicitly configured hooks.
 
+## Reuse passes across commits
+
+Outside CI, a pre-push source check such as `cargo test`, `go test ./...`,
+`pnpm exec eslint .` or `pnpm run test` can reuse its own pass from the last hour
+in the same clone. By default the pass is bound to the clean commit, refs and
+push input. To reuse it on another clean commit, such as after rewording a
+commit or changing only documentation, declare every repository file the step
+reads:
+
+```yaml
+hooks:
+  pre-push:
+    steps:
+      - name: Test the crate
+        command: cargo
+        args: [test, --locked]
+        inputs: [src/, tests/, Cargo.toml, Cargo.lock]
+```
+
+Inputs use the same repository-relative paths and globs as task `inputs`. The
+pass is then bound to the tracked files they select, the ignored files among
+them, the step's configuration, every inherited environment variable, the
+platform, the Quality release and the resolved toolchain. The checkout must
+still be clean. The step runs when its inputs leave out a manifest, lockfile or
+tool configuration it reads, such as `Cargo.lock`, `go.sum`, `package.json` or
+`tsconfig.json`, and when the hook sets `expose_push_range`. Declare inputs only
+for steps that read nothing else from the repository, its refs or the push
+input. `quality ci local --step N` always runs the step.
+
+When a pre-push step runs instead of reusing a pass, its progress line says why:
+
+```text
+Running step 2/3: Test the crate (not reused: its declared inputs leave out `Cargo.lock`, which `cargo` reads)
+```
+
 ## Use the actual push range with Turbo
 
 Git sends the proposed ref updates to the pre-push hook on standard input. Each step in a managed pre-push hook receives the complete stream, even when an earlier step reads it to the end. This also works with another hook manager that calls `quality hooks run pre-push "$@"`. [Git pre-push protocol](https://git-scm.com/docs/githooks#pre-push)

@@ -40,6 +40,37 @@ Each scenario simulates one earlier run of the same pull request on the same bas
   impact node is `always` run in every scenario, so list them too.
 - `ageHours`: optional age of that run in whole hours, from 0 to 336. It defaults to 0. A run as old as the
   configuration's `maxAgeHours` or older gives no baseline, so every non-fresh job, lane and step reruns.
+- `headRef` and `baseRef`: optional branch names of the pull request. They default to `offline-fixture` and
+  `main`. Each must be a valid Git branch name. The simulated earlier run uses the same head branch.
+- `draft`: optional draft state of the pull request, `true` or `false`. It defaults to `false`.
+
+## Release branches
+
+With `releaseBranches` in the configuration, a pull request whose `headRef` or `baseRef` starts with a
+listed prefix runs every job once it is ready for review. A draft stays incremental. A scenario for a
+ready release pull request passes when `run` lists every job. Any other full run still fails the
+scenario.
+
+```json
+{
+  "scenarios": [
+    {
+      "name": "draft release pull request stays incremental",
+      "changed": ["docs/guide.md"],
+      "headRef": "feat/notes",
+      "baseRef": "release/6.1",
+      "draft": true,
+      "run": []
+    },
+    {
+      "name": "ready release pull request runs every job",
+      "changed": ["docs/guide.md"],
+      "headRef": "release/6.1",
+      "run": ["lint", "build"]
+    }
+  ]
+}
+```
 
 ## Results
 
@@ -48,6 +79,8 @@ Each scenario simulates one earlier run of the same pull request on the same bas
 | 0         | Every scenario selected the expected jobs.                                                   |
 | 1         | A scenario selected other jobs or fell back to a full run. The output shows each reason.     |
 | 2         | Invalid arguments, configuration or fixtures: unknown fields, duplicates or unknown job ids. |
+
+Exit code 2 also covers an invalid `headRef` or `baseRef` and a `draft` that is not `true` or `false`.
 
 An unknown job id in `failed` or `run` means the fixture has drifted from the configuration. Update the
 fixture together with the change that renamed, added or removed the job.
