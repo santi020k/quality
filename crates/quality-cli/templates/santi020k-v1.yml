@@ -17,14 +17,12 @@ tasks:
   pawl:
     uses: pawl
 hooks:
+  # The v1 labels stay explicit; each preset expands to the original v1 step.
   commit-msg:
     steps:
-      - name: Validate commit message
-        command: quality
-        args: [commit, check]
-        pass_hook_args: true
+      - uses: commit-check
+        name: Validate commit message
   pre-pull:
     steps:
-      - name: Check local changes for whitespace errors
-        command: git
-        args: [diff, --check, HEAD, --]
+      - uses: whitespace-check
+        name: Check local changes for whitespace errors
