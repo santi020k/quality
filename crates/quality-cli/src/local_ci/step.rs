@@ -282,7 +282,8 @@ pub(super) fn reused_step(
             if step.inputs.is_empty() {
                 "this clean commit, its refs and push input"
             } else {
-                "the same declared inputs on a clean checkout"
+                // A pre-commit pass holds staged changes; only unstaged ones decline.
+                "the same declared inputs with nothing unstaged"
             },
             crate::cache::SALT_VARIABLE,
             rerun_command(hook_name, number, step.pass_hook_args)

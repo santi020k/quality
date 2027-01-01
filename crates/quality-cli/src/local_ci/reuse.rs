@@ -9,8 +9,9 @@
 //!
 //! Only a SHA-256 digest of these inputs is stored, never the variables themselves. The toolchain
 //! is identified from files alone: the executables the step resolves on `PATH`, rustup's
-//! settings and toolchains, Cargo configuration, Go's environment file, the selected Xcode and the
-//! record of the last package install. No tool runs to find it. When the toolchain cannot be known
+//! settings and toolchains, Cargo configuration, the rustfmt or Clippy configuration that `cargo
+//! fmt` or `cargo clippy` finds outside the commit, Go's environment file, the selected Xcode and
+//! the record of the last package install. No tool runs to find it. When the toolchain cannot be known
 //! that way, such as behind a version manager's shim, the step always runs. A step also always
 //! runs when its sources can name a path the commit does not hold: a Cargo manifest or
 //! configuration path, a Go `replace` directory, workspace or alternate `go.mod`, a Swift package
@@ -42,6 +43,7 @@ use sha2::{Digest, Sha256};
 
 use super::{LocalCiStatus, LocalCiStepResult, RunMode, pre_push};
 use crate::config::{Config, HookStepConfig};
+use crate::tools::{CLIPPY_CONFIG, RUSTFMT_CONFIG};
 
 const SCHEMA_VERSION: u8 = 2;
 /// Bound how long a pass remains valid even with the same commit and toolchain.
@@ -69,6 +71,12 @@ const RUST_COMPONENTS: [&str; 6] = [
     "cargo-clippy",
     "clippy-driver",
 ];
+
+/// Keep only the facts needed after resolving a direct command or package script.
+pub(super) struct SourceCheck {
+    tool: String,
+    rust_config: &'static [&'static str],
+}
 
 pub(super) struct Reuse {
     root: PathBuf,
@@ -164,9 +172,9 @@ impl Reuse {
         if !self.applies(step) {
             return Err("a pre-commit step is reused only with declared inputs".to_owned());
         }
-        let tool = reusable_tool(&self.root, step).ok_or_else(|| ineligible(step))?;
+        let check = reusable_tool(&self.root, step).ok_or_else(|| ineligible(step))?;
         let toolchain = self
-            .toolchain(step, &tool)
+            .toolchain(step, &check.tool, check.rust_config)
             .ok_or("its toolchain or a dependency source cannot be identified from files alone")?;
         let head = if self.staged {
             if !index_matches_work_tree(&self.root).ok_or(UNREADABLE)? {
@@ -189,14 +197,12 @@ impl Reuse {
         let declared = if step.inputs.is_empty() {
             None
         } else {
-            Some(self.declared(step, &tool)?)
+            Some(self.declared(step, &check.tool, check.rust_config)?)
         };
         let pathspecs = declared
             .as_ref()
             .map_or(&[][..], |(_, pathspecs)| pathspecs.as_slice());
-        let ignored = self
-            .ignored(pathspecs)
-            .ok_or("ignored files include a symlink or more than 10000 entries")?;
+        let ignored = self.ignored(pathspecs)?;
         let passed_args = if step.pass_hook_args { hook_args } else { &[] };
         let mut hasher = Sha256::new();
         let mut field = |name: &str, value: &[u8]| {
@@ -253,6 +259,7 @@ impl Reuse {
         &self,
         step: &HookStepConfig,
         tool: &str,
+        configuration: &[&str],
     ) -> Result<(Vec<u8>, Vec<String>), String> {
         if self.push_range {
             return Err(
@@ -291,7 +298,7 @@ impl Reuse {
         let tracked = tracked_files(&self.root).ok_or(UNREADABLE)?;
         if let Some(missing) = tracked
             .iter()
-            .find(|path| !selected.contains(*path) && always_read(tool, node, path))
+            .find(|path| !selected.contains(*path) && always_read(tool, configuration, node, path))
         {
             return Err(format!(
                 "its declared inputs leave out `{missing}`, which `{tool}` reads"
@@ -406,7 +413,15 @@ impl Reuse {
     /// inside ignored directories, but never its contents, and declines on a symlink or beyond
     /// [`IGNORED_LIMIT`]. Generated directories can contain inputs too. Non-empty `pathspecs`
     /// limit this to the ignored files among a step's declared inputs.
-    fn ignored(&self, pathspecs: &[String]) -> Option<Vec<u8>> {
+    fn ignored(&self, pathspecs: &[String]) -> Result<Vec<u8>, String> {
+        let too_many = || {
+            let hint = if pathspecs.is_empty() {
+                ". Declare `inputs` to narrow the scan"
+            } else {
+                ""
+            };
+            format!("more than {IGNORED_LIMIT} ignored entries match this step{hint}")
+        };
         let mut args = vec![
             "ls-files",
             "-z",
@@ -416,49 +431,54 @@ impl Reuse {
             "--directory",
         ];
         let listing = if pathspecs.is_empty() {
-            git_stdout(&self.root, &args)?
+            git_stdout(&self.root, &args)
         } else {
             args.push("--");
             args.extend(pathspecs.iter().map(String::as_str));
-            pathspec_stdout(&self.root, &args)?
-        };
+            pathspec_stdout(&self.root, &args)
+        }
+        .ok_or(UNREADABLE)?;
         let mut out = Vec::new();
         let mut pending = Vec::new();
         for path in listing
             .split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
         {
-            let path = std::str::from_utf8(path).ok()?;
+            let path = std::str::from_utf8(path).map_err(|_| UNREADABLE)?;
             pending.push(PathBuf::from(path.trim_end_matches('/')));
             if pending.len() > IGNORED_LIMIT {
-                return None;
+                return Err(too_many());
             }
         }
         let mut walked = 0;
         while let Some(path) = pending.pop() {
             walked += 1;
+            if walked > IGNORED_LIMIT {
+                return Err(too_many());
+            }
             let full = self.root.join(&path);
-            let metadata = fs::symlink_metadata(&full).ok()?;
-            if walked > IGNORED_LIMIT || metadata.file_type().is_symlink() {
-                return None;
+            let metadata = fs::symlink_metadata(&full).map_err(|_| UNREADABLE)?;
+            // Never echo the path: it is untracked and may be local or private.
+            if metadata.file_type().is_symlink() {
+                return Err("an ignored path is a symlink".to_owned());
             }
             entry(&mut out, "path", path.as_os_str().as_encoded_bytes());
-            stat(&mut out, &metadata)?;
+            stat(&mut out, &metadata).ok_or(UNREADABLE)?;
             if metadata.is_dir() {
                 let mut names = fs::read_dir(&full)
-                    .ok()?
+                    .map_err(|_| UNREADABLE)?
                     .take(IGNORED_LIMIT + 1 - walked - pending.len())
                     .map(|item| item.map(|item| item.file_name()))
                     .collect::<Result<Vec<_>, _>>()
-                    .ok()?;
+                    .map_err(|_| UNREADABLE)?;
                 if walked + pending.len() + names.len() > IGNORED_LIMIT {
-                    return None;
+                    return Err(too_many());
                 }
                 names.sort();
                 pending.extend(names.into_iter().rev().map(|name| path.join(name)));
             }
         }
-        Some(out)
+        Ok(out)
     }
 
     fn variable(&self, name: &str) -> Option<&OsStr> {
@@ -478,9 +498,14 @@ impl Reuse {
             .or_else(|| self.directory_variable("USERPROFILE"))
     }
 
-    /// What decides which toolchain a step's `tool` is, or `None` when that cannot be known
-    /// from files.
-    fn toolchain(&self, step: &HookStepConfig, tool: &str) -> Option<Vec<u8>> {
+    /// What decides which toolchain a step's `tool` is and, for Cargo, the driver
+    /// `configuration` it reads, or `None` when that cannot be known from files.
+    fn toolchain(
+        &self,
+        step: &HookStepConfig,
+        tool: &str,
+        configuration: &[&str],
+    ) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         let (_, command) = self.locate(&step.command)??;
         entry(&mut out, "command", &command);
@@ -495,7 +520,7 @@ impl Reuse {
             }
         };
         match tool {
-            "cargo" => self.rust(&mut out)?,
+            "cargo" => self.rust(&mut out, configuration)?,
             "go" => self.go(&mut out)?,
             "swift" => {
                 self.swift(&mut out, tool_path.as_deref()?)?;
@@ -566,7 +591,9 @@ impl Reuse {
 
     /// Rustup picks the toolchain from its settings, override files and the environment, and
     /// Cargo adds flags from configuration files in every parent directory and its home.
-    fn rust(&self, out: &mut Vec<u8>) -> Option<()> {
+    /// rustfmt and Clippy read their own `configuration`, which [`Self::rust_configuration`]
+    /// binds.
+    fn rust(&self, out: &mut Vec<u8>, configuration: &[&str]) -> Option<()> {
         for variable in [
             "RUSTC",
             "RUSTC_WRAPPER",
@@ -639,7 +666,87 @@ impl Reuse {
                 entry(out, name, &file);
             }
         }
+        self.rust_configuration(out, configuration)?;
         self.cargo_sources()
+    }
+
+    /// Binds the rustfmt or Clippy configuration the driver can find
+    /// outside the commit: in each directory above the checkout, in ignored directories inside
+    /// it, in `CLIPPY_CONF_DIR` and its parents, and in rustfmt's home and user configuration
+    /// directories. A file that is not a regular file, such as a symlink, declines.
+    fn rust_configuration(&self, out: &mut Vec<u8>, configuration: &[&str]) -> Option<()> {
+        if configuration.is_empty() {
+            return Some(());
+        }
+        let mut directories = self
+            .root
+            .ancestors()
+            .map(Path::to_path_buf)
+            .collect::<Vec<_>>();
+        if configuration == CLIPPY_CONFIG {
+            if let Some(directory) = self.directory_variable("CLIPPY_CONF_DIR") {
+                directories.extend(self.root.join(directory).ancestors().map(Path::to_path_buf));
+            }
+        } else {
+            directories.extend(self.home());
+            directories.extend(self.config_directory().map(|path| path.join("rustfmt")));
+        }
+        for directory in directories {
+            for name in configuration {
+                let path = directory.join(name);
+                entry(
+                    out,
+                    "rust-configuration",
+                    path.as_os_str().as_encoded_bytes(),
+                );
+                entry(out, name, &contents(&path)?);
+            }
+        }
+        // A file Git ignores, such as one in build output, is not in the commit.
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+        ];
+        let pathspecs = configuration
+            .iter()
+            .map(|name| format!(":(glob)**/{name}"))
+            .collect::<Vec<_>>();
+        args.extend(pathspecs.iter().map(String::as_str));
+        let ignored = pathspec_stdout(&self.root, &args)?;
+        for (index, path) in ignored
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .enumerate()
+        {
+            if index >= IGNORED_LIMIT {
+                return None;
+            }
+            let file = self.root.join(std::str::from_utf8(path).ok()?);
+            let metadata = fs::symlink_metadata(file).ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            entry(out, "ignored-rust-configuration", path);
+            stat(out, &metadata)?;
+        }
+        Some(())
+    }
+
+    /// The user's configuration directory, where Go keeps `go env -w` settings and rustfmt
+    /// looks for its configuration.
+    fn config_directory(&self) -> Option<PathBuf> {
+        if cfg!(windows) {
+            self.directory_variable("APPDATA")
+        } else if cfg!(target_os = "macos") {
+            Some(self.home()?.join("Library/Application Support"))
+        } else {
+            self.directory_variable("XDG_CONFIG_HOME")
+                .or_else(|| Some(self.home()?.join(".config")))
+        }
     }
 
     /// Cargo also builds what path dependencies, patches and workspaces name, which the clean
@@ -697,15 +804,7 @@ impl Reuse {
         let file = match self.directory_variable("GOENV") {
             Some(path) if path.as_os_str() == "off" => None,
             Some(path) => Some(path),
-            None if cfg!(windows) => Some(self.directory_variable("APPDATA")?.join("go/env")),
-            None if cfg!(target_os = "macos") => {
-                Some(self.home()?.join("Library/Application Support/go/env"))
-            }
-            None => Some(
-                self.directory_variable("XDG_CONFIG_HOME")
-                    .or_else(|| Some(self.home()?.join(".config")))?
-                    .join("go/env"),
-            ),
+            None => Some(self.config_directory()?.join("go/env")),
         };
         let settings = match file {
             Some(file) => {
@@ -1245,33 +1344,19 @@ fn shim(path: &Path) -> bool {
     })
 }
 
-/// The tool of a known source check, or `None` when the step always runs. Never guess what a
-/// shell, arbitrary executable, install script or package lifecycle hook might do.
-pub(super) fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String> {
-    if step.pass_hook_args || !step.env.is_empty() || step.working_directory.is_some() {
-        return None;
-    }
-    if step.name.as_deref().is_some_and(|name| {
-        let name = name.to_ascii_lowercase();
-        [
-            "audit",
-            "live",
-            "deploy",
-            "secret",
-            "security",
-            "smoke",
-            "publish",
-            "credential",
-            "device",
-        ]
-        .iter()
-        .any(|word| name.contains(word))
-    }) {
+/// Recognize only direct source checks. Never guess what a shell, arbitrary executable,
+/// install script or package lifecycle hook might do.
+pub(super) fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<SourceCheck> {
+    if step.pass_hook_args
+        || !step.env.is_empty()
+        || step.working_directory.is_some()
+        || guarded_name(step)
+    {
         return None;
     }
     let program = step.command.to_str()?;
     let args = step.args.iter().map(String::as_str).collect::<Vec<_>>();
-    let source_check = |words: &[&str]| -> Option<String> {
+    let source_check = |words: &[&str]| -> Option<SourceCheck> {
         let tool = words.first()?;
         matches!(
             words,
@@ -1292,7 +1377,14 @@ pub(super) fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String
                 | ["pawl", "check"]
                 | ["vitest", "run"]
         )
-        .then(|| (*tool).to_owned())
+        .then(|| SourceCheck {
+            tool: (*tool).to_owned(),
+            rust_config: match words {
+                ["cargo", "fmt", ..] => &RUSTFMT_CONFIG,
+                ["cargo", "clippy", ..] => &CLIPPY_CONFIG,
+                _ => &[],
+            },
+        })
     };
     if !PACKAGE_MANAGERS.contains(&program) {
         return source_check(
@@ -1303,6 +1395,8 @@ pub(super) fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String
     }
     let name = match args.as_slice() {
         ["exec", rest @ ..] if program == "pnpm" => return source_check(rest),
+        // `bun test` is Bun's own test runner, not the `test` script.
+        ["test"] if program == "bun" => return None,
         [name] | ["run", name] if matches!(*name, "test" | "lint" | "typecheck" | "type-check") => {
             *name
         }
@@ -1378,6 +1472,27 @@ fn pathspec_stdout(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
+/// Words in a step name that mark a guard whose value is running now, such as an audit that
+/// consults an advisory database or a smoke test against a live service.
+const GUARD_WORDS: [&str; 9] = [
+    "audit",
+    "live",
+    "deploy",
+    "secret",
+    "security",
+    "smoke",
+    "publish",
+    "credential",
+    "device",
+];
+
+fn guarded_name(step: &HookStepConfig) -> bool {
+    step.name.as_deref().is_some_and(|name| {
+        let name = name.to_ascii_lowercase();
+        GUARD_WORDS.iter().any(|word| name.contains(word))
+    })
+}
+
 /// Why [`reusable_tool`] declines a step.
 fn ineligible(step: &HookStepConfig) -> String {
     let reason = if step.pass_hook_args {
@@ -1386,6 +1501,8 @@ fn ineligible(step: &HookStepConfig) -> String {
         "it sets its own environment variables"
     } else if step.working_directory.is_some() {
         "it sets a working directory"
+    } else if guarded_name(step) {
+        "its name identifies a guard that must run every time"
     } else {
         "only recognized source checks, such as `cargo test` or `eslint .`, are reused"
     };
@@ -1393,8 +1510,9 @@ fn ineligible(step: &HookStepConfig) -> String {
 }
 
 /// Whether `tool` reads the tracked file `path` whatever the step's sources are, such as a
-/// manifest, lockfile or tool configuration. Declared inputs must include each of them.
-fn always_read(tool: &str, node: bool, path: &str) -> bool {
+/// manifest, lockfile or tool configuration, including the driver `configuration` of a Cargo
+/// check. Declared inputs must include each of them.
+fn always_read(tool: &str, configuration: &[&str], node: bool, path: &str) -> bool {
     let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
     let parent = directory.rsplit('/').next().unwrap_or(directory);
     let tool_file = match tool {
@@ -1403,11 +1521,28 @@ fn always_read(tool: &str, node: bool, path: &str) -> bool {
                 name,
                 "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
             ) || (parent == ".cargo" && matches!(name, "config" | "config.toml"))
+                || configuration.contains(&name)
         }
         "go" => matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum"),
         "swift" => {
             matches!(name, "Package.swift" | "Package.resolved")
                 || (name.starts_with("Package@swift") && name.ends_with(".swift"))
+        }
+        // Biome reads `.editorconfig` and, with `vcs.useIgnoreFile`, Git's ignore files.
+        "biome" => matches!(name, ".editorconfig" | ".gitignore"),
+        // Pawl's policy and the engines it runs besides ESLint and Biome, which no other
+        // Node command reads.
+        "pawl" => {
+            matches!(name, ".editorconfig" | ".gitignore" | ".prettierignore")
+                || [
+                    "pawl.config.",
+                    "oxlint.config.",
+                    ".oxlintrc",
+                    "prettier.config.",
+                    ".prettierrc",
+                ]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
         }
         _ => false,
     };
@@ -1628,6 +1763,37 @@ mod tests {
         )
         .unwrap();
         assert!(always_runs(root, &step("pnpm", &["run", "test"])));
+
+        // A changed-file check depends on the index even if the work tree is identical.
+        assert!(always_runs(root, &step("pawl", &["check", "--changed"])));
+        assert!(always_runs(
+            root,
+            &step("pnpm", &["exec", "pawl", "check", "--changed"])
+        ));
+
+        // `bun test` runs Bun's own test runner, whatever the `test` script says.
+        fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"test":"vitest run"}}"#,
+        )
+        .unwrap();
+        assert!(!always_runs(root, &step("pnpm", &["test"])));
+        assert!(!always_runs(root, &step("bun", &["run", "test"])));
+        assert!(always_runs(root, &step("bun", &["test"])));
+    }
+
+    #[test]
+    fn a_guard_name_says_why_the_step_always_runs() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let reuse = reuse_at(root, tools.path(), None);
+        let mut guard = step("cargo", &["test"]);
+        guard.name = Some("Security tests".to_owned());
+        assert!(always_runs(root, &guard));
+        let reason = reuse.explain(&guard, &[]).unwrap_err();
+        assert!(reason.contains("guard"), "{reason}");
+        assert!(!reason.contains("recognized"), "{reason}");
     }
 
     #[test]
@@ -1719,7 +1885,9 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(root.join("file.txt"), root.join("fixtures/link")).unwrap();
-            assert_eq!(reuse.key(&check, &[]), None, "an ignored symlink");
+            let reason = reuse.explain(&check, &[]).unwrap_err();
+            assert!(reason.contains("ignored path is a symlink"), "{reason}");
+            assert!(!reason.contains("fixtures/link"), "{reason}");
         }
     }
 
@@ -2093,18 +2261,18 @@ mod tests {
         let reuse = reuse_at(root, tools.path(), None);
         let lint = step("pnpm", &["exec", "eslint", "."]);
 
-        let none_installed = reuse.toolchain(&lint, "eslint").unwrap();
+        let none_installed = reuse.toolchain(&lint, "eslint", &[]).unwrap();
         fs::create_dir_all(root.join("node_modules/eslint")).unwrap();
         assert_eq!(
-            reuse.toolchain(&lint, "eslint"),
+            reuse.toolchain(&lint, "eslint", &[]),
             None,
             "installed packages without a record of their install"
         );
         fs::write(root.join("node_modules/.modules.yaml"), "one\n").unwrap();
-        let installed = reuse.toolchain(&lint, "eslint").unwrap();
+        let installed = reuse.toolchain(&lint, "eslint", &[]).unwrap();
         assert_ne!(installed, none_installed);
         fs::write(root.join("node_modules/.modules.yaml"), "after install\n").unwrap();
-        assert_ne!(reuse.toolchain(&lint, "eslint").unwrap(), installed);
+        assert_ne!(reuse.toolchain(&lint, "eslint", &[]).unwrap(), installed);
     }
 
     /// Writes `files`, commits them and reports whether `check` may reuse a pass.
@@ -2657,6 +2825,26 @@ mod tests {
         );
     }
 
+    /// A changed Pawl policy must not reuse a pass whose declared inputs left it out.
+    #[test]
+    fn declared_inputs_must_include_the_pawl_policy() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        write_executable(&binary(&tools.path().join("cargo/bin"), "pawl"), "pawl\n");
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/index.ts"), "export {}\n").unwrap();
+        fs::write(root.join("pawl.config.json"), "{}\n").unwrap();
+        commit(root, "pawl");
+        let reuse = reuse_at(root, tools.path(), None);
+
+        let narrow = with_inputs(step("pawl", &["check"]), &["src/"]);
+        let reason = reuse.explain(&narrow, &[]).unwrap_err();
+        assert!(reason.contains("`pawl.config.json`"), "{reason}");
+        let covered = with_inputs(step("pawl", &["check"]), &["src/", "pawl.config.json"]);
+        assert!(reuse.key(&covered, &[]).is_some());
+    }
+
     #[test]
     fn tool_files_that_declared_inputs_must_include() {
         for (tool, node, path) in [
@@ -2668,16 +2856,149 @@ mod tests {
             ("eslint", true, "eslint.config.js"),
             ("tsc", true, "packages/a/tsconfig.build.json"),
             ("vitest", true, "pnpm-lock.yaml"),
+            ("pawl", true, "pawl.config.json"),
+            ("pawl", true, "pawl.config.ts"),
+            ("pawl", true, ".oxlintrc.json"),
+            ("pawl", true, "packages/a/.prettierrc"),
+            ("pawl", true, ".prettierignore"),
+            ("pawl", true, ".editorconfig"),
+            ("pawl", true, "packages/a/.gitignore"),
+            ("biome", true, ".editorconfig"),
+            ("biome", true, ".gitignore"),
         ] {
-            assert!(always_read(tool, node, path), "{tool} {path}");
+            assert!(always_read(tool, &[], node, path), "{tool} {path}");
         }
         for (tool, node, path) in [
             ("cargo", false, "config.toml"),
             ("cargo", false, "package.json"),
+            ("cargo", false, "rustfmt.toml"),
+            ("cargo", false, "clippy.toml"),
             ("go", false, "Cargo.toml"),
             ("eslint", true, "src/index.ts"),
+            // Pawl's engines and Biome's settings are not inputs of other Node commands.
+            ("eslint", true, "pawl.config.json"),
+            ("tsc", true, ".oxlintrc.json"),
+            ("vitest", true, ".prettierrc"),
+            ("eslint", true, ".editorconfig"),
+            ("tsc", true, ".gitignore"),
         ] {
-            assert!(!always_read(tool, node, path), "{tool} {path}");
+            assert!(!always_read(tool, &[], node, path), "{tool} {path}");
         }
+        for (configuration, path) in [
+            (&RUSTFMT_CONFIG, "rustfmt.toml"),
+            (&RUSTFMT_CONFIG, "crates/a/.rustfmt.toml"),
+            (&CLIPPY_CONFIG, "clippy.toml"),
+            (&CLIPPY_CONFIG, "crates/a/.clippy.toml"),
+        ] {
+            assert!(always_read("cargo", configuration, false, path), "{path}");
+        }
+        assert!(!always_read("cargo", &RUSTFMT_CONFIG, false, "clippy.toml"));
+        assert!(!always_read(
+            "cargo",
+            &CLIPPY_CONFIG,
+            false,
+            ".rustfmt.toml"
+        ));
+    }
+
+    /// `cargo fmt` and `cargo clippy` find their configuration above the checkout, in the
+    /// user's directories and in ignored directories, which a clean commit does not bind.
+    /// Declared inputs keep the ignored files out of every other part of the key.
+    #[test]
+    fn driver_configuration_outside_the_commit_changes_only_its_own_key() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("repository");
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "--quiet"]);
+        fs::write(root.join(".gitignore"), "/local/\n").unwrap();
+        commit(&root, "first");
+        let tools = tools();
+        let conf = tools.path().join("clippy-conf");
+        fs::create_dir(&conf).unwrap();
+        let mut reuse = reuse_at(&root, tools.path(), None);
+        reuse
+            .environment
+            .insert("CLIPPY_CONF_DIR".into(), conf.clone().into_os_string());
+        let checks = [
+            step("cargo", &["fmt", "--check"]),
+            step("cargo", &["clippy"]),
+            step("cargo", &["test"]),
+        ]
+        .map(|check| with_inputs(check, &[".gitignore"]));
+        let keys = || {
+            checks
+                .iter()
+                .map(|check| reuse.key(check, &[]).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let mut previous = keys();
+        let mut changed = |path: PathBuf, text: &str, reader: usize| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            let current = keys();
+            for (index, (before, after)) in previous.iter().zip(&current).enumerate() {
+                if index == reader {
+                    assert_ne!(before, after, "{}", path.display());
+                } else {
+                    assert_eq!(before, after, "{}", path.display());
+                }
+            }
+            previous = current;
+        };
+        changed(outer.path().join("rustfmt.toml"), "max_width = 80\n", 0);
+        changed(outer.path().join("rustfmt.toml"), "max_width = 90\n", 0);
+        changed(
+            tools.path().join("home/.rustfmt.toml"),
+            "tab_spaces = 4\n",
+            0,
+        );
+        changed(root.join("local/.rustfmt.toml"), "tab_spaces = 2\n", 0);
+        changed(outer.path().join("clippy.toml"), "msrv = \"1.70\"\n", 1);
+        changed(conf.join("clippy.toml"), "msrv = \"1.80\"\n", 1);
+        changed(root.join("local/.clippy.toml"), "msrv = \"1.81\"\n", 1);
+
+        #[cfg(unix)]
+        {
+            let link = root.join("local/clippy.toml");
+            std::os::unix::fs::symlink(conf.join("clippy.toml"), link).unwrap();
+            assert_eq!(reuse.key(&checks[1], &[]), None, "an ignored symlink");
+            assert!(
+                reuse.key(&checks[0], &[]).is_some(),
+                "rustfmt never reads it"
+            );
+        }
+    }
+
+    /// Declared inputs of `cargo fmt` and `cargo clippy` must include the tracked driver
+    /// configuration, which `cargo test` never reads.
+    #[test]
+    fn declared_inputs_must_include_tracked_driver_configuration() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        fs::write(root.join("rustfmt.toml"), "max_width = 100\n").unwrap();
+        fs::write(root.join(".clippy.toml"), "msrv = \"1.80\"\n").unwrap();
+        commit(root, "drivers");
+        let reuse = reuse_at(root, tools.path(), None);
+        let inputs = ["src/", "Cargo.toml", "Cargo.lock"];
+        for (args, missing) in [
+            (&["fmt", "--check"][..], "`rustfmt.toml`"),
+            (&["clippy"][..], "`.clippy.toml`"),
+        ] {
+            let narrow = with_inputs(step("cargo", args), &inputs);
+            let reason = reuse.explain(&narrow, &[]).unwrap_err();
+            assert!(reason.contains(missing), "{reason}");
+        }
+        assert!(
+            reuse
+                .key(&with_inputs(step("cargo", &["test"]), &inputs), &[])
+                .is_some()
+        );
+        let covered = with_inputs(
+            step("cargo", &["fmt", "--check"]),
+            &["src/", "Cargo.toml", "Cargo.lock", "rustfmt.toml"],
+        );
+        assert!(reuse.key(&covered, &[]).is_some());
     }
 }
