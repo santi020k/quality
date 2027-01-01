@@ -87,6 +87,7 @@ pub(crate) fn with_repository_hooks(root: &Path, mut config: Config) -> Result<C
                     env: Default::default(),
                     pass_hook_args: false,
                     covers: Vec::new(),
+                    inputs: Vec::new(),
                     parser: Default::default(),
                 }],
             });

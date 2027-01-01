@@ -367,6 +367,15 @@
         "covers": {
           "description": "GitHub Actions run commands explicitly covered by this wrapper step.",
           "$ref": "#/$defs/stringArray"
+        },
+        "inputs": {
+          "description": "Pre-push only. Repository-relative files, directories or globs that this source check reads. A local pass is then reused on another clean commit with the same inputs, toolchain and configuration for up to one hour.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "not": { "pattern": "^[:!/-]" }
+          }
         }
       }
     },

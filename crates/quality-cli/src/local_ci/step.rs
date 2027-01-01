@@ -262,8 +262,13 @@ pub(super) fn reused_step(
         working_directory: relative_working_directory(step),
         exit_code: None,
         output: format!(
-            "Reused the pass recorded {}s ago for this clean commit, its refs and push input. Set a new {} to run every step again, or run only this one with `{}`.\n",
+            "Reused the pass recorded {}s ago for {}. Set a new {} to run every step again, or run only this one with `{}`.\n",
             age_ms / 1000,
+            if step.inputs.is_empty() {
+                "this clean commit, its refs and push input"
+            } else {
+                "the same declared inputs on a clean checkout"
+            },
             crate::cache::SALT_VARIABLE,
             rerun_command(hook_name, number, step.pass_hook_args)
         ),

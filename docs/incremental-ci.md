@@ -64,6 +64,7 @@ The planning job id must be `plan`, and `plan` cannot be a configured job.
 | `maxAgeHours`      | no        | Hours an earlier run stays reusable, counted from when it was created. A whole number from `1` to `168`. Default `4`. See [Slow workflows](#slow-workflows).                                          |
 | `baseFromRunName`  | no        | Read the original base commit from the workflow run name. Defaults to `false`.                                                                                                                        |
 | `baseFromPlanStep` | no        | Read the original base commit from a proof step name, so the run name can stay readable. Defaults to `false`. Cannot be combined with `baseFromRunName`.                                              |
+| `releaseBranches`  | no        | Branch name prefixes, such as `"release/"`, that turn on [release qualification](#release-qualification). A nonempty list of unique literal prefixes. Off by default.                                 |
 
 The configuration file and workflow file are shared inputs, including changes to the Action pin.
 
@@ -181,6 +182,7 @@ Written to `$GITHUB_OUTPUT`:
 | `matrix`    | JSON object for jobs with `lanes`: a strategy matrix, `{"include": [...]}`, of the lanes to run.                       |
 | `selection` | Versioned JSON report (`version: 1`) with `full`, `jobs`, `reasons`, `steps`, `matrix` and per-unit `units` decisions. |
 | `metrics`   | Rerun and reuse counts, rerun causes and estimated runner time saved. See [Metrics](#metrics).                         |
+| `release`   | Only with `releaseBranches` on `pull_request`: `ready`, `draft`, `uncertain` or `not-release`.                         |
 
 `selection` also includes `metrics`. Every value is single-line JSON. Jobs without lanes or steps do not appear in `steps`, `matrix` or
 `selection.units`. Read `selection` from tools, not from shell scripts: its reasons include file names
@@ -214,7 +216,8 @@ the planner always compares full commit SHAs.
 
 Rerun causes:
 
-- `full-run`: a non-`pull_request` event, `--full` (the Action's `full` input) or a full label.
+- `full-run`: a non-`pull_request` event, `--full` (the Action's `full` input), a full label, or
+  [release qualification](#release-qualification).
 - `history-unavailable`: the Actions API could not be read, so every unit runs.
 - `fresh`: the job, lane or step is `fresh`.
 - `no-history`: no earlier run with the same base passed the unit, or its creation time is unreadable.
@@ -602,6 +605,85 @@ reruns only jobs whose inputs changed (for example, version manifests). Add chan
 only if no job reads them. Mark publish-readiness jobs, such as package dry runs, `fresh: true` so
 they always run against the exact commit. The publish workflow itself runs on push or release
 events, which always run every job.
+
+### Release qualification
+
+Quality 6.1 can require one full run before a release pull request merges, while drafts keep
+reusing results. The policy is opt-in:
+
+```json
+{
+  "workflow": "ci.yml",
+  "releaseBranches": ["release/"],
+  "jobs": { "lint": { "paths": ["src/**"] } }
+}
+```
+
+For a `pull_request` event, a pull request matches when its head branch or its base branch
+starts with a listed prefix. Prefixes are literal text, not globs. Then:
+
+| Pull request                                                    | Plan                                                                  |
+| --------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Matches and is ready for review (`draft: false`)                | Every job runs (`full: true`, `release=ready`).                       |
+| Matches and is a draft                                          | Incremental, reusing existing evidence as usual (`release=draft`).    |
+| Head or base branch missing, or a match without a boolean draft | Every job runs (`full: true`, `release=uncertain`). It fails closed.  |
+| Does not match                                                  | Incremental as usual (`release=not-release`). Draft state is ignored. |
+
+`--full` and full labels are checked first and always win. Other events already run every job
+and report no `release` output. The planner reads the event payload only. It never changes the
+pull request, its labels or its draft state.
+
+#### Required workflow events
+
+GitHub's default `pull_request` types are `opened`, `synchronize` and `reopened`. Marking a
+draft ready for review starts no run by default. The last run would then be the draft's
+incremental run, and its passing gate would silently stand in for qualification. Add
+`ready_for_review` so that the ready run qualifies the exact head commit:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+```
+
+Keep `labeled` in the list too if you use full labels. Keep the `concurrency` group keyed by
+pull request number with `cancel-in-progress: true`, so the ready run replaces the draft run.
+
+#### Final gate
+
+Make only the `CI` gate job a required status check, as in [Workflow](#workflow). On a
+ready run every job is selected, so the gate passes only when every job passed on that
+commit. To make the gate refuse a release pull request that was never qualified, add a step
+that reads the plan's `release` output, and expose it from the `plan` job:
+
+```yaml
+plan:
+  outputs:
+    jobs: ${{ steps.plan.outputs.jobs }}
+    release: ${{ steps.plan.outputs.release }}
+
+ci:
+  name: CI
+  needs: [plan, lint]
+  if: always()
+  runs-on: ubuntu-latest
+  steps:
+    - name: Verify required checks
+      uses: santi020k/quality/actions/incremental-ci@QUALITY_SHA
+      with:
+        command: gate
+        needs: ${{ toJSON(needs) }}
+    - name: Require release qualification
+      if: needs.plan.outputs.release == 'draft'
+      run: |
+        echo "Release pull requests must be qualified by a full run. Mark the pull request ready for review." >&2
+        exit 1
+```
+
+With this step a draft release pull request shows a failing gate, which is expected until it is
+ready. If `ready_for_review` is then missing from the workflow, the required check stays red
+instead of passing on draft evidence. Without the step, GitHub blocks merging the draft itself,
+but after it is marked ready the draft run's green gate still counts for that commit.
 
 ## Slow workflows
 

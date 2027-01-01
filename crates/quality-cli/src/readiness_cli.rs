@@ -87,6 +87,8 @@ struct Run {
     path: String,
     name: String,
     created_at: String,
+    #[serde(default)]
+    run_started_at: Option<String>,
     html_url: String,
     head_sha: String,
     pull_requests: Vec<Pull>,
@@ -115,10 +117,48 @@ struct Sha {
 struct HostedJob {
     name: String,
     head_sha: String,
+    #[serde(default)]
+    status: Option<String>,
     conclusion: Option<String>,
-
+    #[serde(default)]
+    started_at: Option<String>,
+    #[serde(default)]
+    completed_at: Option<String>,
     step: Option<String>,
     html_url: String,
+}
+
+/// A timestamp GitHub reported, kept only when it reads as RFC 3339 so timing never fails
+/// collection.
+fn timestamp(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| parse_timestamp(value).is_ok())
+}
+
+impl HostedJob {
+    /// The normalized evidence record. A job without a conclusion keeps GitHub's `in_progress` or
+    /// `queued`, and any other waiting state reads as `pending`. GitHub fills `started_at` for a
+    /// job that is still queued, so it is kept only once the job runs or has finished.
+    fn record(&self) -> serde_json::Value {
+        let status = match (self.conclusion.as_deref(), self.status.as_deref()) {
+            (Some(conclusion), _) => conclusion,
+            (None, Some(status @ ("in_progress" | "queued"))) => status,
+            _ => "pending",
+        };
+        let running = self.conclusion.is_some() || self.status.as_deref() == Some("in_progress");
+        let started = timestamp(self.started_at.as_deref()).filter(|_| running);
+        let completed =
+            timestamp(self.completed_at.as_deref()).filter(|_| self.conclusion.is_some());
+        let mut record = serde_json::json!({
+            "name": self.name, "status": status, "failing_step": self.step, "url": self.html_url
+        });
+        if let Some(started) = started {
+            record["started_at"] = started.into();
+        }
+        if let Some(completed) = completed {
+            record["completed_at"] = completed.into();
+        }
+        record
+    }
 }
 
 fn collect(root: &Path, number: u64, policies: &[Policy]) -> Result<(Revision, Vec<Evidence>)> {
@@ -152,7 +192,7 @@ fn collect(root: &Path, number: u64, policies: &[Policy]) -> Result<(Revision, V
                 "{prefix}/actions/runs?event=pull_request&head_sha={}&per_page=100&page={page}",
                 target.head
             ),
-            "[.workflow_runs[]|{id,workflow_id,path,head_sha,pull_requests,name,created_at,html_url}]",
+            "[.workflow_runs[]|{id,workflow_id,path,head_sha,pull_requests,name,created_at,run_started_at,html_url}]",
         )?;
         let count = runs.len();
         for run in runs {
@@ -202,7 +242,7 @@ fn collect(root: &Path, number: u64, policies: &[Policy]) -> Result<(Revision, V
             let batch: Vec<HostedJob> = query(
                 root,
                 &format!("{prefix}/actions/runs/{id}/jobs?filter=latest&per_page=100&page={page}"),
-                r#"[.jobs[]|{name,head_sha,conclusion,html_url,step:([.steps[]?|select(.conclusion=="failure")|.name][0])}]"#,
+                r#"[.jobs[]|{name,head_sha,status,conclusion,started_at,completed_at,html_url,step:([.steps[]?|select(.conclusion=="failure")|.name][0])}]"#,
             )?;
             let count = batch.len();
             for job in batch {
@@ -210,20 +250,22 @@ fn collect(root: &Path, number: u64, policies: &[Policy]) -> Result<(Revision, V
                     job.head_sha == target.head,
                     "job revision differs from PR head"
                 );
-                jobs.push(serde_json::json!({
-                    "name":job.name, "status":job.conclusion.as_deref().unwrap_or("pending"),
-                    "failing_step":job.step,"url":job.html_url
-                }));
+                jobs.push(job.record());
             }
             if count < 100 {
                 break;
             }
             ensure!(page < 10, "too many jobs to verify workflow run {id}");
         }
+        let mut identity = serde_json::json!({
+            "name":name,"path":workflow,"event":"pull_request","run_id":id.to_string(),"url":run.html_url
+        });
+        if let Some(started) = timestamp(run.run_started_at.as_deref()) {
+            identity["started_at"] = started.into();
+        }
         let normalized = serde_json::json!({
             "schema_version":1,"revision":target.head,"created_at":run.created_at,
-            "workflow":{"name":name,"path":workflow,"event":"pull_request","run_id":id.to_string(),"url":run.html_url},
-            "jobs":jobs, "tools":{}, "environment":{}
+            "workflow":identity, "jobs":jobs, "tools":{}, "environment":{}
         });
         evidence.push(Evidence::parse(&normalized.to_string())?);
     }
@@ -677,6 +719,65 @@ pub fn report(root: &Path, args: ReadinessArgs, doctor: bool) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::reported_version as probed;
+    use super::{Evidence, HostedJob};
+
+    fn hosted(json: &str) -> serde_json::Value {
+        serde_json::from_str::<HostedJob>(json)
+            .expect("fixture job is valid")
+            .record()
+    }
+
+    #[test]
+    fn hosted_jobs_keep_status_and_timestamps_that_apply() {
+        let done = hosted(
+            r#"{"name":"Rust","head_sha":"x","status":"completed","conclusion":"failure",
+                "started_at":"2026-12-27T10:00:05Z","completed_at":"2026-12-27T10:04:05Z",
+                "step":"Test","html_url":"https://example.test/1"}"#,
+        );
+        assert_eq!(done["status"], "failure");
+        assert_eq!(done["started_at"], "2026-12-27T10:00:05Z");
+        assert_eq!(done["completed_at"], "2026-12-27T10:04:05Z");
+
+        let running = hosted(
+            r#"{"name":"Site","head_sha":"x","status":"in_progress","conclusion":null,
+                "started_at":"2026-12-27T10:01:00Z","completed_at":null,"step":null,
+                "html_url":"https://example.test/2"}"#,
+        );
+        assert_eq!(running["status"], "in_progress");
+        assert_eq!(running["started_at"], "2026-12-27T10:01:00Z");
+        assert!(running.get("completed_at").is_none());
+
+        // GitHub reports a creation time as `started_at` for a queued job; it has not started.
+        let queued = hosted(
+            r#"{"name":"Fuzz","head_sha":"x","status":"queued","conclusion":null,
+                "started_at":"2026-12-27T10:00:00Z","step":null,"html_url":"https://example.test/3"}"#,
+        );
+        assert_eq!(queued["status"], "queued");
+        assert!(queued.get("started_at").is_none());
+
+        // Unknown waiting states, missing status and unreadable timestamps stay collectable.
+        let waiting = hosted(
+            r#"{"name":"Deploy","head_sha":"x","status":"waiting","conclusion":null,
+                "step":null,"html_url":"https://example.test/4"}"#,
+        );
+        assert_eq!(waiting["status"], "pending");
+        let legacy = hosted(
+            r#"{"name":"Old","head_sha":"x","conclusion":"success","started_at":"soon",
+                "step":null,"html_url":"https://example.test/5"}"#,
+        );
+        assert_eq!(legacy["status"], "success");
+        assert!(legacy.get("started_at").is_none());
+
+        let normalized = serde_json::json!({
+            "schema_version": 1,
+            "revision": "0123456789abcdef0123456789abcdef01234567",
+            "created_at": "2026-12-27T10:00:00Z",
+            "workflow": { "name": "CI", "path": ".github/workflows/ci.yml",
+                          "started_at": "2026-12-27T10:00:00Z" },
+            "jobs": [done, running, queued, waiting, legacy],
+        });
+        assert!(Evidence::parse(&normalized.to_string()).is_ok());
+    }
 
     #[test]
     fn a_probed_version_keeps_its_prerelease() {

@@ -22,7 +22,8 @@ Do not commit captured evidence, logs or tokens.
 
 With `--pr`, Quality uses the authenticated GitHub CLI with read access to pull requests and
 Actions. It selects the latest run of each configured workflow for the current PR head and base,
-then reads the latest job results and the first failing step. It checks the revision again before
+then reads the latest job results, the first failing step and each job's start and completion
+times. It checks the revision again before
 reporting. If GitHub omits PR identity or the base changes, obtain a fresh run.
 The policy still comes from the checkout where you run Quality.
 
@@ -94,13 +95,40 @@ Supply one record per workflow as an array or a single record for one workflow.
   "created_at": "2026-12-27T10:00:00Z",
   "workflow": { "name": "CI", "path": ".github/workflows/ci.yml", "event": "pull_request" },
   "jobs": [
-    { "name": "Tests", "status": "failure", "failing_step": "Unit tests", "reason": "Two assertions failed" },
+    {
+      "name": "Tests",
+      "status": "failure",
+      "failing_step": "Unit tests",
+      "reason": "Two assertions failed",
+      "started_at": "2026-12-27T10:00:20Z",
+      "completed_at": "2026-12-27T10:06:20Z"
+    },
     { "name": "Gate", "status": "skipped" }
   ],
   "tools": { "node": "22.23.5" },
   "environment": { "TZ": "UTC" }
 }
 ```
+
+### Release timing
+
+`ci diagnose` reports how long the run took, for passing runs too, when jobs have RFC 3339
+`started_at` and `completed_at` times. Both are optional. Evidence without them gives the same
+report as before. Set `workflow.started_at` to the start of the run attempt, GitHub's
+`run_started_at`; otherwise timing is measured from `created_at`. With `--pr`, Quality collects
+these times itself.
+
+The text report and the `timing` object in JSON show:
+
+- `wall_elapsed_seconds`, from the run start to the latest job timestamp. While `finished` is
+  false it is the time elapsed so far.
+- `slowest`, up to five finished jobs with the longest duration.
+- `start_delays`, up to five jobs with the longest delay between the run start and their own start.
+  A start delay includes waiting for `needs` and for a runner, so it is not pure queue time.
+- `active`, every queued, pending or in-progress job.
+
+Skipped jobs are not timed. Timing uses only the evidence, never the current time, so the same
+offline evidence always gives the same report.
 
 `quality ci parity --evidence PATH` compares the observed versions and settings as well as the
 policy pins. The Actions jobs API does not provide a complete tool inventory. To compare actual
@@ -117,6 +145,7 @@ cannot certify a candidate. Optional jobs are reported as described in
 a reason to check the earlier job, not proof that it caused every downstream failure.
 
 The JSON summary contains `schema_version`, `ok` and `workflows` keyed by workflow path.
-Each workflow has findings and a verdict. Diagnostics also group upstream and downstream jobs.
+Each workflow has findings and a verdict. Diagnostics also group upstream and downstream jobs
+and add `timing` when the evidence has job times.
 Exit status 0 indicates success, 1 indicates findings that block the check, and 2 indicates a
 command, input or collection error.

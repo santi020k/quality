@@ -403,6 +403,10 @@ pub struct HookStepConfig {
     /// GitHub Actions `run:` commands this wrapper step explicitly covers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<String>,
+    /// Repository files a pre-push source check reads. Declaring them lets a local pass be
+    /// reused on another clean commit whose inputs and toolchain are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
     /// Parse failed command output into file, line, rule, and severity diagnostics.
     #[serde(default)]
     pub parser: DiagnosticParser,
@@ -961,6 +965,15 @@ impl Config {
                             index + 1
                         );
                     }
+                }
+                if !step.inputs.is_empty() && event != "pre-push" {
+                    anyhow::bail!(
+                        "step {} in hook `{event}` declares inputs, which only pre-push steps use",
+                        index + 1
+                    );
+                }
+                for input in &step.inputs {
+                    validate_input(&format!("hooks.{event} step {}", index + 1), input)?;
                 }
             }
         }
@@ -1632,6 +1645,7 @@ fn local_binary_hook(
             env: BTreeMap::new(),
             pass_hook_args,
             covers: Vec::new(),
+            inputs: Vec::new(),
             parser: DiagnosticParser::Generic,
         }],
     }
@@ -1648,6 +1662,7 @@ fn commit_check_hook() -> HookConfig {
             env: BTreeMap::new(),
             pass_hook_args: true,
             covers: Vec::new(),
+            inputs: Vec::new(),
             parser: DiagnosticParser::Generic,
         }],
     }
@@ -1713,6 +1728,7 @@ pub(crate) fn detect_repository_hooks(project: &Project) -> BTreeMap<String, Hoo
                         env: BTreeMap::new(),
                         pass_hook_args: false,
                         covers: Vec::new(),
+                        inputs: Vec::new(),
                         parser: DiagnosticParser::Generic,
                     }],
                 },
@@ -1997,6 +2013,28 @@ pub(crate) fn command_invokes_script(command: &str, script: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_step_inputs_are_pre_push_repository_paths() {
+        let hook = |event: &str, inputs: &str| {
+            Config::parse_yaml(&format!(
+                "version: 1\nhooks:\n  {event}:\n    steps:\n      - command: cargo\n        args: [test]\n        inputs: {inputs}\n"
+            ))
+            .and_then(|config| config.validate())
+        };
+        hook("pre-push", "[src/, Cargo.toml, 'crates/**/*.rs']").unwrap();
+        let error = hook("pre-commit", "[src]").unwrap_err().to_string();
+        assert!(error.contains("only pre-push"), "{error}");
+        for input in ["../outside", "/abs", "':(exclude)src'", "'!src'", "''"] {
+            assert!(hook("pre-push", &format!("[{input}]")).is_err(), "{input}");
+        }
+        let config = Config::parse_yaml(
+            "version: 1\nhooks:\n  pre-push:\n    steps:\n      - command: cargo\n",
+        )
+        .unwrap();
+        assert!(config.hooks["pre-push"].steps[0].inputs.is_empty());
+        assert!(!config.to_yaml().unwrap().contains("inputs"));
+    }
 
     #[test]
     fn recursive_hook_detection_keeps_quoted_root_paths_whole() {

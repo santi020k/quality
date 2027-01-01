@@ -15,6 +15,12 @@
 //! runs when its sources can name a path the commit does not hold: a Cargo manifest or
 //! configuration path, a Go `replace` directory, workspace or alternate `go.mod`, a Swift package
 //! path or local URL, or a `file:`, `link:` or `portal:` package source.
+//!
+//! A step that declares `inputs` opts in to reuse across commits. Its key binds the index
+//! entries its inputs select and the ignored files among them instead of the commit, refs and
+//! push input. Everything else still applies, and the step always runs when its inputs leave out
+//! a manifest, lockfile or configuration file its tool reads, or when the hook exposes the push
+//! range. The declaration asserts that the step reads nothing else from the repository.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -68,7 +74,19 @@ pub(super) struct Reuse {
     push: Option<Vec<u8>>,
     /// The environment the steps inherit, read once so that every key of a run agrees.
     environment: BTreeMap<OsString, OsString>,
+    /// Whether steps receive the push range, which differs on every commit.
+    push_range: bool,
 }
+
+/// Why a step runs when Git or the file system cannot answer a question its key needs.
+const UNREADABLE: &str = "Git or the file system could not describe the checkout";
+/// Variables that would change how Git reads the `:(glob)` pathspecs of declared inputs.
+const PATHSPEC_VARIABLES: [&str; 4] = [
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -107,22 +125,45 @@ impl Reuse {
             lookup: matches!(mode, RunMode::Hook | RunMode::Local { step: None }),
             push: input.records()?,
             environment: inherited(std::env::vars_os()),
+            push_range: config
+                .hooks
+                .get(hook_name)
+                .is_some_and(|hook| hook.expose_push_range),
         })
     }
 
     /// The key of a step on the current checkout, or `None` when its pass must not be reused.
     pub(super) fn key(&self, step: &HookStepConfig, hook_args: &[OsString]) -> Option<String> {
-        let tool = reusable_tool(&self.root, step)?;
-        let toolchain = self.toolchain(step, &tool)?;
-        let head = pre_push::clean_head(&self.root)?;
+        self.explain(step, hook_args).ok()
+    }
+
+    /// The key of a step on the current checkout, or why its pass must not be reused.
+    pub(super) fn explain(
+        &self,
+        step: &HookStepConfig,
+        hook_args: &[OsString],
+    ) -> Result<String, String> {
+        let tool = reusable_tool(&self.root, step).ok_or_else(|| ineligible(step))?;
+        let toolchain = self
+            .toolchain(step, &tool)
+            .ok_or("its toolchain or a dependency source cannot be identified from files alone")?;
+        let head = pre_push::clean_head(&self.root)
+            .ok_or("the checkout has uncommitted, untracked or hidden changes")?;
         // A clean status says nothing about what a tracked symlink's target holds.
-        if tracks_symlinks(&self.root)? {
-            return None;
+        if tracks_symlinks(&self.root).ok_or(UNREADABLE)? {
+            return Err("the commit tracks a symlink".to_owned());
         }
-        // Steps can read the branch, tags or remote-tracking refs, such as a merge base.
-        let symbolic = git_stdout(&self.root, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
-        let refs = git_stdout(&self.root, &["show-ref", "--head"])?;
-        let ignored = self.ignored()?;
+        let declared = if step.inputs.is_empty() {
+            None
+        } else {
+            Some(self.declared(step, &tool)?)
+        };
+        let pathspecs = declared
+            .as_ref()
+            .map_or(&[][..], |(_, pathspecs)| pathspecs.as_slice());
+        let ignored = self
+            .ignored(pathspecs)
+            .ok_or("ignored files include a symlink or more than 10000 entries")?;
         let passed_args = if step.pass_hook_args { hook_args } else { &[] };
         let mut hasher = Sha256::new();
         let mut field = |name: &str, value: &[u8]| {
@@ -140,35 +181,116 @@ impl Reuse {
             field("value", value.as_encoded_bytes());
         }
         field("toolchain", &toolchain);
-        field("step", serde_json::to_string(step).ok()?.as_bytes());
+        let configuration = serde_json::to_string(step).map_err(|error| error.to_string())?;
+        field("step", configuration.as_bytes());
         field("args", format!("{passed_args:?}").as_bytes());
-        field("head", head.as_bytes());
-        field("symbolic", &symbolic);
-        field("refs", &refs);
-        field("ignored", &ignored);
-        match &self.push {
-            Some(records) => field("push", records),
-            None => field("no-push", &[]),
+        if let Some((entries, _)) = &declared {
+            // Only what the inputs select, so another commit with the same inputs matches.
+            field("inputs", entries);
+            field("ignored", &ignored);
+        } else {
+            // Steps can read the branch, tags or remote-tracking refs, such as a merge base.
+            let symbolic = git_stdout(&self.root, &["rev-parse", "--symbolic-full-name", "HEAD"])
+                .ok_or(UNREADABLE)?;
+            let refs = git_stdout(&self.root, &["show-ref", "--head"]).ok_or(UNREADABLE)?;
+            field("head", head.as_bytes());
+            field("symbolic", &symbolic);
+            field("refs", &refs);
+            field("ignored", &ignored);
+            match &self.push {
+                Some(records) => field("push", records),
+                None => field("no-push", &[]),
+            }
         }
-        Some(hex(&hasher.finalize()))
+        Ok(hex(&hasher.finalize()))
+    }
+
+    /// The index entries a step's declared inputs select and the pathspecs that select them, or
+    /// why they cannot stand in for the commit.
+    fn declared(
+        &self,
+        step: &HookStepConfig,
+        tool: &str,
+    ) -> Result<(Vec<u8>, Vec<String>), String> {
+        if self.push_range {
+            return Err(
+                "the hook exposes the push range, which differs on every commit".to_owned(),
+            );
+        }
+        let mut pathspecs = Vec::with_capacity(step.inputs.len());
+        for input in &step.inputs {
+            crate::config::validate_input("inputs", input).map_err(|error| error.to_string())?;
+            pathspecs.push(format!(":(glob){}", input.trim_end_matches('/')));
+        }
+        // The checkout is clean, so the index holds exactly what the commit and work tree do.
+        let mut args = vec!["ls-files", "--stage", "-z", "--"];
+        args.extend(pathspecs.iter().map(String::as_str));
+        let entries = pathspec_stdout(&self.root, &args).ok_or(UNREADABLE)?;
+        let mut selected = BTreeSet::new();
+        for entry in entries
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let tab = entry
+                .iter()
+                .position(|byte| *byte == b'\t')
+                .ok_or(UNREADABLE)?;
+            let path = std::str::from_utf8(&entry[tab + 1..]).map_err(|_| UNREADABLE)?;
+            selected.insert(path.to_owned());
+        }
+        if selected.is_empty() {
+            return Err("its declared inputs select no tracked file".to_owned());
+        }
+        let node = step
+            .command
+            .to_str()
+            .is_some_and(|program| PACKAGE_MANAGERS.contains(&program))
+            || NODE_TOOLS.contains(&tool);
+        let tracked = tracked_files(&self.root).ok_or(UNREADABLE)?;
+        if let Some(missing) = tracked
+            .iter()
+            .find(|path| !selected.contains(*path) && always_read(tool, node, path))
+        {
+            return Err(format!(
+                "its declared inputs leave out `{missing}`, which `{tool}` reads"
+            ));
+        }
+        Ok((entries, pathspecs))
     }
 
     /// How long ago a still-fresh pass was recorded under `key`.
-    pub(super) fn lookup(&self, key: &str) -> Option<u128> {
+    #[cfg(test)]
+    fn lookup(&self, key: &str) -> Option<u128> {
+        self.recorded(key).ok()
+    }
+
+    /// How long ago a still-fresh pass was recorded under `key`, or why none can serve.
+    pub(super) fn recorded(&self, key: &str) -> Result<u128, &'static str> {
         if !self.lookup {
-            return None;
+            return Err("a focused `--step` run always runs its step");
         }
         let path = self.path(key);
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            return Err("no pass is recorded for the same inputs, toolchain and configuration");
+        };
+        let record = metadata
+            .is_file()
+            .then(|| fs::read(&path).ok())
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+            .filter(|record| {
+                record.schema_version == SCHEMA_VERSION
+                    && record.quality_version == env!("CARGO_PKG_VERSION")
+                    && record.key == key
+            })
+            .ok_or("the recorded pass is damaged or from another Quality release")?;
+        let age = now_ms()
+            .checked_sub(record.recorded_at_unix_ms)
+            .ok_or("the recorded pass has a time in the future")?;
+        if age > FRESH_FOR.as_millis() {
+            return Err("the recorded pass is more than an hour old");
         }
-        let record: Record = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-        let age = now_ms().checked_sub(record.recorded_at_unix_ms)?;
-        (record.schema_version == SCHEMA_VERSION
-            && record.quality_version == env!("CARGO_PKG_VERSION")
-            && record.key == key
-            && age <= FRESH_FOR.as_millis())
-        .then_some(age)
+        Ok(age)
     }
 
     /// Records a pass whose checkout held while it ran, and forgets the key otherwise.
@@ -240,19 +362,24 @@ impl Reuse {
     /// A clean status says nothing about ignored files, which any tool can read, such as a
     /// fixture or a file `include_str!` embeds. Binds the path and metadata of each one, also
     /// inside ignored directories, but never its contents, and declines on a symlink or beyond
-    /// [`IGNORED_LIMIT`]. Generated directories can contain inputs too.
-    fn ignored(&self) -> Option<Vec<u8>> {
-        let listing = git_stdout(
-            &self.root,
-            &[
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-            ],
-        )?;
+    /// [`IGNORED_LIMIT`]. Generated directories can contain inputs too. Non-empty `pathspecs`
+    /// limit this to the ignored files among a step's declared inputs.
+    fn ignored(&self, pathspecs: &[String]) -> Option<Vec<u8>> {
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ];
+        let listing = if pathspecs.is_empty() {
+            git_stdout(&self.root, &args)?
+        } else {
+            args.push("--");
+            args.extend(pathspecs.iter().map(String::as_str));
+            pathspec_stdout(&self.root, &args)?
+        };
         let mut out = Vec::new();
         let mut pending = Vec::new();
         for path in listing
@@ -1171,6 +1298,78 @@ fn git_stdout(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
+/// Like [`git_stdout`], with the caller's Git configuration, so that ignore rules match what
+/// `status` reports, but with `:(glob)` pathspecs read as globs whatever the environment says.
+fn pathspec_stdout(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = crate::git::command(root);
+    for variable in PATHSPEC_VARIABLES {
+        command.env_remove(variable);
+    }
+    let output = command.args(args).output().ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// Why [`reusable_tool`] declines a step.
+fn ineligible(step: &HookStepConfig) -> String {
+    let reason = if step.pass_hook_args {
+        "it receives the hook's arguments"
+    } else if !step.env.is_empty() {
+        "it sets its own environment variables"
+    } else if step.working_directory.is_some() {
+        "it sets a working directory"
+    } else {
+        "only recognized source checks, such as `cargo test` or `eslint .`, are reused"
+    };
+    reason.to_owned()
+}
+
+/// Whether `tool` reads the tracked file `path` whatever the step's sources are, such as a
+/// manifest, lockfile or tool configuration. Declared inputs must include each of them.
+fn always_read(tool: &str, node: bool, path: &str) -> bool {
+    let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let parent = directory.rsplit('/').next().unwrap_or(directory);
+    let tool_file = match tool {
+        "cargo" => {
+            matches!(
+                name,
+                "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+            ) || (parent == ".cargo" && matches!(name, "config" | "config.toml"))
+        }
+        "go" => matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum"),
+        "swift" => {
+            matches!(name, "Package.swift" | "Package.resolved")
+                || (name.starts_with("Package@swift") && name.ends_with(".swift"))
+        }
+        _ => false,
+    };
+    let node_file = node
+        && (matches!(
+            name,
+            "package.json"
+                | "pnpm-lock.yaml"
+                | "pnpm-workspace.yaml"
+                | "package-lock.json"
+                | "npm-shrinkwrap.json"
+                | "yarn.lock"
+                | "bun.lock"
+                | "bun.lockb"
+                | ".npmrc"
+                | ".yarnrc.yml"
+        ) || [
+            "tsconfig",
+            "jsconfig",
+            "eslint.config.",
+            ".eslintrc",
+            "biome.json",
+            "vitest.config.",
+            "vitest.workspace.",
+            "vite.config.",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix)));
+    tool_file || node_file
+}
+
 fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1200,6 +1399,7 @@ mod tests {
             env: BTreeMap::new(),
             pass_hook_args: false,
             covers: Vec::new(),
+            inputs: Vec::new(),
             parser: crate::config::DiagnosticParser::default(),
         }
     }
@@ -1292,6 +1492,7 @@ mod tests {
             lookup: true,
             push: push.map(<[u8]>::to_vec),
             environment: environment(tools),
+            push_range: false,
         }
     }
 
@@ -2120,5 +2321,158 @@ mod tests {
             ),
             "an unparsed manifest with a local source"
         );
+    }
+
+    fn with_inputs(mut check: HookStepConfig, inputs: &[&str]) -> HookStepConfig {
+        check.inputs = inputs.iter().map(|input| (*input).to_owned()).collect();
+        check
+    }
+
+    /// A Cargo project whose sources are under `src`, beside a `docs` directory.
+    fn cargo_project(root: &Path) {
+        for (path, text) in [
+            ("Cargo.toml", "[package]\nname = \"a\"\n\n[workspace]\n"),
+            ("Cargo.lock", "version = 4\n"),
+            ("src/lib.rs", "pub fn one() {}\n"),
+            ("docs/guide.md", "one\n"),
+            (".gitignore", "/target/\n/src/generated/\n"),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        commit(root, "project");
+    }
+
+    #[test]
+    fn declared_inputs_reuse_a_pass_on_another_commit_with_the_same_inputs() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        let check = with_inputs(
+            step("cargo", &["test"]),
+            &["src/", "Cargo.toml", "Cargo.lock"],
+        );
+        let reuse = reuse_at(
+            root,
+            tools.path(),
+            Some(b"refs/heads/main a refs/heads/main b\n"),
+        );
+        let key = reuse.key(&check, &[]).unwrap();
+        reuse.settle(&key, &check, &[], &passed(&check));
+        let plain = step("cargo", &["test"]);
+        let plain_key = reuse.key(&plain, &[]).unwrap();
+
+        // Another commit, a new ref, other push input and build output outside the inputs.
+        fs::write(root.join("docs/guide.md"), "two\n").unwrap();
+        commit(root, "docs");
+        git(root, &["tag", "v1"]);
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::write(root.join("target/debug/output"), "built\n").unwrap();
+        let other_push = reuse_at(
+            root,
+            tools.path(),
+            Some(b"refs/heads/main c refs/heads/main a\n"),
+        );
+        assert_eq!(other_push.key(&check, &[]).as_deref(), Some(key.as_str()));
+        assert!(other_push.lookup(&key).is_some());
+
+        // Without declared inputs, another commit is other evidence.
+        assert_ne!(reuse.key(&plain, &[]).unwrap(), plain_key);
+
+        // A changed, added or ignored input, or a changed toolchain, is other evidence.
+        fs::write(root.join("src/lib.rs"), "pub fn two() {}\n").unwrap();
+        commit(root, "source");
+        let changed = reuse.key(&check, &[]).unwrap();
+        assert_ne!(changed, key);
+        fs::write(root.join("src/extra.rs"), "\n").unwrap();
+        commit(root, "added");
+        let added = reuse.key(&check, &[]).unwrap();
+        assert_ne!(added, changed);
+        fs::create_dir_all(root.join("src/generated")).unwrap();
+        fs::write(root.join("src/generated/table.rs"), "\n").unwrap();
+        let generated = reuse.key(&check, &[]).unwrap();
+        assert_ne!(generated, added, "an ignored file among the inputs");
+        write_executable(
+            &binary(&tools.path().join("rustup/toolchains/stable/bin"), "rustc"),
+            "rustc 1.1\n",
+        );
+        assert_ne!(
+            reuse.key(&check, &[]).unwrap(),
+            generated,
+            "a new toolchain"
+        );
+    }
+
+    #[test]
+    fn declared_inputs_fail_closed_and_say_why() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        let reuse = reuse_at(root, tools.path(), None);
+        let reason = |check: &HookStepConfig, reuse: &Reuse| reuse.explain(check, &[]).unwrap_err();
+
+        let missing_lock = with_inputs(step("cargo", &["test"]), &["src", "Cargo.toml"]);
+        assert!(reason(&missing_lock, &reuse).contains("`Cargo.lock`"));
+        let manifests = with_inputs(step("cargo", &["test"]), &["missing/**", "Cargo.*"]);
+        assert!(
+            reuse.key(&manifests, &[]).is_some(),
+            "manifests alone are inputs"
+        );
+        let none = with_inputs(step("cargo", &["test"]), &["missing/**"]);
+        assert!(reason(&none, &reuse).contains("no tracked file"));
+
+        let check = with_inputs(step("cargo", &["test"]), &["src", "Cargo.*"]);
+        let exposed = Reuse {
+            push_range: true,
+            ..reuse_at(root, tools.path(), None)
+        };
+        assert!(reason(&check, &exposed).contains("push range"));
+
+        fs::write(root.join("docs/guide.md"), "edited\n").unwrap();
+        assert!(reason(&check, &reuse).contains("uncommitted"));
+        fs::write(root.join("docs/guide.md"), "one\n").unwrap();
+
+        let mut custom = check.clone();
+        custom
+            .env
+            .insert("RUSTFLAGS".to_owned(), "-D warnings".to_owned());
+        assert!(reason(&custom, &reuse).contains("environment"));
+        assert!(
+            reason(&with_inputs(step("sh", &["ci.sh"]), &["src"]), &reuse).contains("recognized")
+        );
+
+        let key = reuse.key(&check, &[]).unwrap();
+        assert!(reuse.recorded(&key).unwrap_err().contains("no pass"));
+        let focused = Reuse {
+            lookup: false,
+            ..reuse_at(root, tools.path(), None)
+        };
+        assert!(focused.recorded(&key).unwrap_err().contains("--step"));
+    }
+
+    #[test]
+    fn tool_files_that_declared_inputs_must_include() {
+        for (tool, node, path) in [
+            ("cargo", false, "Cargo.lock"),
+            ("cargo", false, "crates/a/Cargo.toml"),
+            ("cargo", false, ".cargo/config.toml"),
+            ("go", false, "go.sum"),
+            ("swift", false, "Package@swift-5.9.swift"),
+            ("eslint", true, "eslint.config.js"),
+            ("tsc", true, "packages/a/tsconfig.build.json"),
+            ("vitest", true, "pnpm-lock.yaml"),
+        ] {
+            assert!(always_read(tool, node, path), "{tool} {path}");
+        }
+        for (tool, node, path) in [
+            ("cargo", false, "config.toml"),
+            ("cargo", false, "package.json"),
+            ("go", false, "Cargo.toml"),
+            ("eslint", true, "src/index.ts"),
+        ] {
+            assert!(!always_read(tool, node, path), "{tool} {path}");
+        }
     }
 }
