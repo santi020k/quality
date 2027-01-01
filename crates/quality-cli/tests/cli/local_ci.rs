@@ -383,3 +383,72 @@ fn ci_local_stops_waiting_when_a_descendant_keeps_output_pipes_open() {
     );
     assert_eq!(report["steps"][0]["output_truncated"], true);
 }
+
+#[cfg(unix)]
+#[test]
+fn staged_local_pass_serves_both_hooks_until_source_changes() {
+    use crate::support::git;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    initialize_git(root);
+    let bin = root.join(".git/bin");
+    fs::create_dir(&bin).unwrap();
+    let go = bin.join("go");
+    fs::write(&go, "#!/bin/sh\necho ran >> .git/runs\n").unwrap();
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let step = "{run: [go, test, ./...], inputs: [main.go, go.mod]}";
+    fs::write(
+        root.join("quality.yml"),
+        format!("version: 1\nhooks:\n  pre-commit: [{step}]\n  pre-push: [{step}]\n"),
+    )
+    .unwrap();
+    fs::write(root.join("go.mod"), "module example.test/app\n").unwrap();
+    fs::write(root.join("main.go"), "package main\n").unwrap();
+    git(root, &["add", "."]);
+    let run = |event: Option<&str>, count: usize| {
+        let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
+        command
+            .current_dir(root)
+            .env("PATH", &path)
+            .env_remove("CI")
+            .env_remove("GITHUB_ACTIONS")
+            .env("GOENV", "off")
+            .env("GOWORK", "off")
+            .env_remove("GOFLAGS");
+        if let Some(name) = event {
+            command
+                .env("QUALITY_HOOK", name)
+                .args(["hooks", "run", name]);
+            if name == "pre-commit" {
+                command
+                    .env("GIT_AUTHOR_DATE", "@1234567890 +0000")
+                    .env("GIT_EDITOR", ":");
+            }
+        } else {
+            command.args(["ci", "local", "--hook", "pre-commit"]);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            fs::read_to_string(root.join(".git/runs"))
+                .unwrap()
+                .lines()
+                .count(),
+            count,
+            "{output:?}"
+        );
+    };
+    run(None, 1);
+    run(Some("pre-commit"), 1);
+    git(root, &["commit", "-qm", "initial"]);
+    run(Some("pre-push"), 1);
+    fs::write(root.join("main.go"), "package main\nfunc main() {}\n").unwrap();
+    git(root, &["add", "main.go"]);
+    run(Some("pre-commit"), 2);
+}

@@ -162,6 +162,7 @@ pub fn execute(
         }
         let key = reuse
             .as_ref()
+            .filter(|reuse| reuse.applies(step))
             .map(|reuse| (reuse, reuse.explain(step, hook_args)));
         // Why a step that could have reused a pass runs, for the progress line.
         let rerun_reason = match &key {

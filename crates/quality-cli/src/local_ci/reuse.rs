@@ -21,6 +21,11 @@
 //! push input. Everything else still applies, and the step always runs when its inputs leave out
 //! a manifest, lockfile or configuration file its tool reads, or when the hook exposes the push
 //! range. The declaration asserts that the step reads nothing else from the repository.
+//!
+//! A pre-commit step takes part only when it declares `inputs`, and its key is the one pre-push
+//! computes, so each hook can reuse the other's pass. Staged changes are allowed there, but the
+//! work tree must match the index entirely: every status entry is a staged addition,
+//! modification, deletion or type change with nothing unstaged, and no entry is hidden.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -76,6 +81,9 @@ pub(super) struct Reuse {
     environment: BTreeMap<OsString, OsString>,
     /// Whether steps receive the push range, which differs on every commit.
     push_range: bool,
+    /// Whether this is a pre-commit run, where only steps with declared inputs take part and
+    /// the index, not the commit, must match the work tree.
+    staged: bool,
 }
 
 /// Why a step runs when Git or the file system cannot answer a question its key needs.
@@ -98,7 +106,8 @@ struct Record {
 }
 
 impl Reuse {
-    /// Reuse for a pre-push run outside CI whose cache is enabled, or `None`.
+    /// Reuse for a pre-push run, or a pre-commit run with a step that declares inputs, outside
+    /// CI whose cache is enabled, or `None`.
     pub(super) fn prepare(
         root: &Path,
         config: &Config,
@@ -106,7 +115,12 @@ impl Reuse {
         mode: &RunMode,
         input: &pre_push::HookInput,
     ) -> Option<Self> {
-        if hook_name != "pre-push"
+        let staged = hook_name == "pre-commit";
+        let hook = config.hooks.get(hook_name);
+        if !(hook_name == "pre-push" || staged)
+            // An ordinary pre-commit hook does no extra work.
+            || (staged
+                && !hook.is_some_and(|hook| hook.steps.iter().any(|step| !step.inputs.is_empty())))
             || !config.cache.enabled
             || std::env::var_os("GITHUB_ACTIONS").is_some()
             || std::env::var_os("CI").is_some_and(|value| !value.is_empty())
@@ -125,11 +139,15 @@ impl Reuse {
             lookup: matches!(mode, RunMode::Hook | RunMode::Local { step: None }),
             push: input.records()?,
             environment: inherited(std::env::vars_os()),
-            push_range: config
-                .hooks
-                .get(hook_name)
-                .is_some_and(|hook| hook.expose_push_range),
+            push_range: !staged && hook.is_some_and(|hook| hook.expose_push_range),
+            staged,
         })
+    }
+
+    /// Whether `step` takes part in reuse at all. A pre-commit step without declared inputs
+    /// always runs, without a key or a reason on its progress line.
+    pub(super) fn applies(&self, step: &HookStepConfig) -> bool {
+        !self.staged || !step.inputs.is_empty()
     }
 
     /// The key of a step on the current checkout, or `None` when its pass must not be reused.
@@ -143,12 +161,27 @@ impl Reuse {
         step: &HookStepConfig,
         hook_args: &[OsString],
     ) -> Result<String, String> {
+        if !self.applies(step) {
+            return Err("a pre-commit step is reused only with declared inputs".to_owned());
+        }
         let tool = reusable_tool(&self.root, step).ok_or_else(|| ineligible(step))?;
         let toolchain = self
             .toolchain(step, &tool)
             .ok_or("its toolchain or a dependency source cannot be identified from files alone")?;
-        let head = pre_push::clean_head(&self.root)
-            .ok_or("the checkout has uncommitted, untracked or hidden changes")?;
+        let head = if self.staged {
+            if !index_matches_work_tree(&self.root).ok_or(UNREADABLE)? {
+                return Err(
+                    "the work tree differs from the index, or the index has conflicts or hidden entries"
+                        .to_owned(),
+                );
+            }
+            None
+        } else {
+            Some(
+                pre_push::clean_head(&self.root)
+                    .ok_or("the checkout has uncommitted, untracked or hidden changes")?,
+            )
+        };
         // A clean status says nothing about what a tracked symlink's target holds.
         if tracks_symlinks(&self.root).ok_or(UNREADABLE)? {
             return Err("the commit tracks a symlink".to_owned());
@@ -177,6 +210,13 @@ impl Reuse {
         field("platform", std::env::consts::OS.as_bytes());
         field("architecture", std::env::consts::ARCH.as_bytes());
         for (name, value) in &self.environment {
+            if declared.is_some()
+                && super::step::EVENT_VARIABLES
+                    .iter()
+                    .any(|var| name == OsStr::new(var))
+            {
+                continue;
+            }
             field("name", name.as_encoded_bytes());
             field("value", value.as_encoded_bytes());
         }
@@ -189,6 +229,8 @@ impl Reuse {
             field("inputs", entries);
             field("ignored", &ignored);
         } else {
+            // Only pre-push reaches here: a staged run always has declared inputs.
+            let head = head.ok_or(UNREADABLE)?;
             // Steps can read the branch, tags or remote-tracking refs, such as a merge base.
             let symbolic = git_stdout(&self.root, &["rev-parse", "--symbolic-full-name", "HEAD"])
                 .ok_or(UNREADABLE)?;
@@ -222,7 +264,7 @@ impl Reuse {
             crate::config::validate_input("inputs", input).map_err(|error| error.to_string())?;
             pathspecs.push(format!(":(glob){}", input.trim_end_matches('/')));
         }
-        // The checkout is clean, so the index holds exactly what the commit and work tree do.
+        // The work tree matches the index, so the index holds exactly what the step reads.
         let mut args = vec!["ls-files", "--stage", "-z", "--"];
         args.extend(pathspecs.iter().map(String::as_str));
         let entries = pathspec_stdout(&self.root, &args).ok_or(UNREADABLE)?;
@@ -1205,7 +1247,7 @@ fn shim(path: &Path) -> bool {
 
 /// The tool of a known source check, or `None` when the step always runs. Never guess what a
 /// shell, arbitrary executable, install script or package lifecycle hook might do.
-fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String> {
+pub(super) fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String> {
     if step.pass_hook_args || !step.env.is_empty() || step.working_directory.is_some() {
         return None;
     }
@@ -1291,6 +1333,33 @@ fn tracks_symlinks(root: &Path) -> Option<bool> {
             .split(|byte| *byte == 0)
             .any(|entry| entry.starts_with(b"120000 ")),
     )
+}
+
+/// Whether the work tree matches the index completely, though the index may differ from the
+/// commit, or `None` when unreadable. Accepts only staged additions, modifications, deletions
+/// and type changes with nothing unstaged, and declines conflicts, untracked files, submodule
+/// changes, intent-to-add entries and assume-unchanged or skip-worktree flags.
+fn index_matches_work_tree(root: &Path) -> Option<bool> {
+    let status = git_stdout(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    let staged_only = status
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .all(|entry| matches!(entry, [b'A' | b'M' | b'D' | b'T', b' ', b' ', _, ..]));
+    if !staged_only {
+        return Some(false);
+    }
+    Some(crate::impact::hidden_index_entry(root).ok()?.is_none())
 }
 
 fn git_stdout(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -1493,6 +1562,15 @@ mod tests {
             push: push.map(<[u8]>::to_vec),
             environment: environment(tools),
             push_range: false,
+            staged: false,
+        }
+    }
+
+    /// Reuse as a pre-commit run prepares it.
+    fn staged_at(root: &Path, tools: &Path) -> Reuse {
+        Reuse {
+            staged: true,
+            ..reuse_at(root, tools, None)
         }
     }
 
@@ -2450,6 +2528,133 @@ mod tests {
             ..reuse_at(root, tools.path(), None)
         };
         assert!(focused.recorded(&key).unwrap_err().contains("--step"));
+    }
+
+    #[test]
+    fn a_pre_commit_pass_on_staged_inputs_is_reused_after_the_commit() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        let check = with_inputs(step("cargo", &["test"]), &["src/", "Cargo.*"]);
+        let staged = staged_at(root, tools.path());
+        let pushed = reuse_at(
+            root,
+            tools.path(),
+            Some(b"refs/heads/main a refs/heads/main b\n"),
+        );
+
+        // Staged changes, including a deletion outside the inputs, with a matching work tree.
+        fs::write(root.join("src/lib.rs"), "pub fn two() {}\n").unwrap();
+        fs::write(root.join("src/extra.rs"), "\n").unwrap();
+        git(root, &["add", "src"]);
+        git(root, &["rm", "--quiet", "docs/guide.md"]);
+        let key = staged.key(&check, &[]).unwrap();
+        staged.settle(&key, &check, &[], &passed(&check));
+        assert!(staged.lookup(&key).is_some());
+        assert!(
+            pushed
+                .explain(&check, &[])
+                .unwrap_err()
+                .contains("uncommitted"),
+            "pre-push still requires a clean commit"
+        );
+
+        commit(root, "staged");
+        assert_eq!(pushed.key(&check, &[]).as_deref(), Some(key.as_str()));
+        assert!(pushed.lookup(&key).is_some());
+        assert_eq!(staged.key(&check, &[]).as_deref(), Some(key.as_str()));
+
+        // A pre-commit step without declared inputs never takes part.
+        let plain = step("cargo", &["test"]);
+        assert!(!staged.applies(&plain));
+        assert!(pushed.applies(&plain));
+        assert!(
+            staged
+                .explain(&plain, &[])
+                .unwrap_err()
+                .contains("declared")
+        );
+    }
+
+    #[test]
+    fn a_work_tree_that_differs_from_the_index_runs_pre_commit_steps() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        let check = with_inputs(step("cargo", &["test"]), &["src/", "Cargo.*"]);
+        let staged = staged_at(root, tools.path());
+        let reason = |staged: &Reuse| staged.explain(&check, &[]).unwrap_err();
+        assert!(staged.key(&check, &[]).is_some(), "a clean checkout");
+
+        // Partial staging: the index holds one version and the work tree another.
+        fs::write(root.join("src/lib.rs"), "pub fn two() {}\n").unwrap();
+        git(root, &["add", "src/lib.rs"]);
+        assert!(staged.key(&check, &[]).is_some());
+        fs::write(root.join("src/lib.rs"), "pub fn three() {}\n").unwrap();
+        assert!(reason(&staged).contains("differs from the index"));
+        // An unstaged change outside the inputs counts too.
+        fs::write(root.join("src/lib.rs"), "pub fn two() {}\n").unwrap();
+        fs::write(root.join("docs/guide.md"), "edited\n").unwrap();
+        assert!(reason(&staged).contains("differs from the index"));
+        fs::write(root.join("docs/guide.md"), "one\n").unwrap();
+        assert!(staged.key(&check, &[]).is_some());
+
+        for (path, what) in [
+            ("notes.txt", "an untracked file"),
+            ("src/new.rs", "intent to add"),
+        ] {
+            fs::write(root.join(path), "\n").unwrap();
+            if what == "intent to add" {
+                git(root, &["add", "--intent-to-add", path]);
+            }
+            assert!(reason(&staged).contains("differs from the index"), "{what}");
+            if what == "intent to add" {
+                git(root, &["rm", "--quiet", "--cached", path]);
+            }
+            fs::remove_file(root.join(path)).unwrap();
+            assert!(staged.key(&check, &[]).is_some(), "{what} removed");
+        }
+
+        git(root, &["update-index", "--skip-worktree", "docs/guide.md"]);
+        assert!(reason(&staged).contains("hidden"), "a skip-worktree entry");
+        git(
+            root,
+            &["update-index", "--no-skip-worktree", "docs/guide.md"],
+        );
+        git(
+            root,
+            &["update-index", "--assume-unchanged", "docs/guide.md"],
+        );
+        assert!(
+            reason(&staged).contains("hidden"),
+            "an assume-unchanged entry"
+        );
+        git(
+            root,
+            &["update-index", "--no-assume-unchanged", "docs/guide.md"],
+        );
+
+        // A conflicted path, entered in the index as stages 1 to 3.
+        let blob = crate::git::output(root, &["rev-parse", "HEAD:docs/guide.md"]).unwrap();
+        let blob = String::from_utf8(blob.stdout).unwrap();
+        let blob = blob.trim_end();
+        let entries = format!(
+            "0 {zero}\tdocs/guide.md\n100644 {blob} 1\tdocs/guide.md\n100644 {blob} 2\tdocs/guide.md\n100644 {blob} 3\tdocs/guide.md\n",
+            zero = "0".repeat(blob.len())
+        );
+        let mut update = crate::git::command(root);
+        update
+            .args(["update-index", "--index-info"])
+            .stdin(std::process::Stdio::piped());
+        let mut child = update.spawn().unwrap();
+        io::Write::write_all(&mut child.stdin.take().unwrap(), entries.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(
+            reason(&staged).contains("differs from the index"),
+            "a conflict"
+        );
     }
 
     #[test]

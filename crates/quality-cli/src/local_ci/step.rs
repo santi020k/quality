@@ -53,6 +53,16 @@ pub(super) struct StepEnvironment {
     pub(super) repository: HookRepository,
 }
 
+/// Git sets these for one event, including a fresh timestamp on each commit attempt.
+/// Keep them out of both the source check process and its declared-input cache key.
+pub(super) const EVENT_VARIABLES: [&str; 5] = [
+    crate::hooks::HOOK_VARIABLE,
+    "GIT_AUTHOR_DATE",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_NAME",
+    "GIT_EDITOR",
+];
+
 pub(super) fn execute_step(
     root: &Path,
     hook_name: &str,
@@ -91,6 +101,11 @@ pub(super) fn execute_step(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     environment.repository.apply(&mut command);
+    if !step.inputs.is_empty() && super::reuse::reusable_tool(root, step).is_some() {
+        for variable in EVENT_VARIABLES {
+            command.env_remove(variable);
+        }
+    }
 
     match environment
         .input

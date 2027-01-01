@@ -403,8 +403,8 @@ pub struct HookStepConfig {
     /// GitHub Actions `run:` commands this wrapper step explicitly covers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<String>,
-    /// Repository files a pre-push source check reads. Declaring them lets a local pass be
-    /// reused on another clean commit whose inputs and toolchain are unchanged.
+    /// Repository files a pre-commit or pre-push source check reads. A pass can be shared
+    /// when the index matches the work tree and the inputs and toolchain are unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
     /// Parse failed command output into file, line, rule, and severity diagnostics.
@@ -966,9 +966,9 @@ impl Config {
                         );
                     }
                 }
-                if !step.inputs.is_empty() && event != "pre-push" {
+                if !step.inputs.is_empty() && event != "pre-push" && event != "pre-commit" {
                     anyhow::bail!(
-                        "step {} in hook `{event}` declares inputs, which only pre-push steps use",
+                        "step {} in hook `{event}` declares inputs, which only pre-commit and pre-push steps use",
                         index + 1
                     );
                 }
@@ -2015,7 +2015,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hook_step_inputs_are_pre_push_repository_paths() {
+    fn hook_step_inputs_are_source_check_repository_paths() {
         let hook = |event: &str, inputs: &str| {
             Config::parse_yaml(&format!(
                 "version: 1\nhooks:\n  {event}:\n    steps:\n      - command: cargo\n        args: [test]\n        inputs: {inputs}\n"
@@ -2023,8 +2023,9 @@ mod tests {
             .and_then(|config| config.validate())
         };
         hook("pre-push", "[src/, Cargo.toml, 'crates/**/*.rs']").unwrap();
-        let error = hook("pre-commit", "[src]").unwrap_err().to_string();
-        assert!(error.contains("only pre-push"), "{error}");
+        hook("pre-commit", "[src]").unwrap();
+        let error = hook("commit-msg", "[src]").unwrap_err().to_string();
+        assert!(error.contains("only pre-commit and pre-push"), "{error}");
         for input in ["../outside", "/abs", "':(exclude)src'", "'!src'", "''"] {
             assert!(hook("pre-push", &format!("[{input}]")).is_err(), "{input}");
         }

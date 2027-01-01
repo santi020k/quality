@@ -369,7 +369,7 @@
           "$ref": "#/$defs/stringArray"
         },
         "inputs": {
-          "description": "Pre-push only. Repository-relative files, directories or globs that this source check reads. A local pass is then reused on another clean commit with the same inputs, toolchain and configuration for up to one hour.",
+          "description": "Pre-commit and pre-push only. List every repository-relative file, directory or glob this source check reads. A local pass can be reused for up to one hour when the work tree matches the index and the inputs, toolchain, environment and step configuration match. Pre-push also requires a clean commit.",
           "type": "array",
           "items": {
             "type": "string",

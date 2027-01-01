@@ -113,6 +113,36 @@ hooks:
 
 ## Reuse passes across commits
 
+To run an expensive source check once across an agent session, commit and push,
+declare the same step with the same inputs in both hooks. For example, in a
+single Go module whose tests read only Go files and the module files:
+
+```yaml
+hooks:
+  pre-commit:
+    - run: [go, test, ./...]
+      inputs: ["**/*.go", go.mod, go.sum]
+  pre-push:
+    - run: [go, test, ./...]
+      inputs: ["**/*.go", go.mod, go.sum]
+```
+
+After staging, run `git hook run pre-commit` with the managed hook installed.
+This gives an agent the same Git environment as a commit. You can also run
+`quality ci local --hook pre-commit` directly. A second run can
+reuse the pass, even after a staged documentation edit. Changing a Go file
+runs the tests again. Include fixtures, embedded files and build configuration
+if the tests read them. Leave out `inputs` for formatters, checks that inspect
+the staged diff and commands with side effects.
+
+Pre-commit reuse requires the entire working tree to match the index.
+Unstaged edits, untracked files, conflicts and temporary indexes cause a
+fresh run. Without `inputs`, pre-commit always runs. Pre-push still requires
+a clean commit. A different environment, including a different `PATH`, can
+cause a fresh run. For recognized source checks with declared inputs,
+Quality removes `QUALITY_HOOK`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+`GIT_AUTHOR_DATE` and `GIT_EDITOR` from the check and its cache key.
+
 Outside CI, a pre-push source check such as `cargo test`, `go test ./...`,
 `pnpm exec eslint .` or `pnpm run test` can reuse its own pass from the last hour
 in the same clone. By default the pass is bound to the clean commit, refs and
@@ -133,8 +163,8 @@ hooks:
 Inputs use the same repository-relative paths and globs as task `inputs`. The
 pass is then bound to the tracked files they select, the ignored files among
 them, the step's configuration, every inherited environment variable, the
-platform, the Quality release and the resolved toolchain. The checkout must
-still be clean. The step runs when its inputs leave out a manifest, lockfile or
+platform, the Quality release and the resolved toolchain. The step runs when
+its inputs leave out a manifest, lockfile or
 tool configuration it reads, such as `Cargo.lock`, `go.sum`, `package.json` or
 `tsconfig.json`, and when the hook sets `expose_push_range`. Declare inputs only
 for steps that read nothing else from the repository, its refs or the push
