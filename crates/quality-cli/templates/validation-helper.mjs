@@ -30,7 +30,6 @@ const PART = /^[\w.+-]+$/u;
 const FINAL = new Set(["passed", "failed", "cancelled", "timeout", "error"]);
 const IN_PROGRESS = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
 // The disposable run may only read and write the local cache.
-const REMOTE_CACHE = ["TURBO_TOKEN", "TURBO_TEAM", "TURBO_TEAMID", "TURBO_API", "TURBO_REMOTE_CACHE_SIGNATURE_KEY"];
 
 // `<node_version>-<pnpm_version>-<platform>`, for example `v24.11.0-10.20.0-darwin/arm64`. Undefined when
 // any part is unknown, so callers such as `pushKey` run live instead of sharing an unknown runtime.
@@ -401,7 +400,7 @@ async function work(file) {
       local("clone", "--quiet", "--shared", "--no-checkout", job.root, checkout);
       local("checkout", "--quiet", "--detach", job.head);
       if (local("rev-parse", "HEAD") !== job.head) throw new Error("The disposable checkout has another HEAD");
-      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !REMOTE_CACHE.includes(key)));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("TURBO_")));
       env.TURBO_CACHE = "local:rw";
       if (job.cacheDir) env.TURBO_CACHE_DIR = job.cacheDir;
       const steps = job.prepare ? [job.prepare, [job.command, ...job.args]] : [[job.command, ...job.args]];

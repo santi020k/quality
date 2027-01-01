@@ -571,7 +571,7 @@ const REASONS = new Set([
   "reuse-failed",
   "other",
 ]);
-const SECRET = /token|secret|passw|pwd|credential|auth|api[-_]?key|private/i;
+const SECRET = /token|secret|pass|pwd|credential|auth|api[-_]?key|private/i;
 const RAW_PATH = /^(?:[a-z][\w+.-]*:\/\/|[a-z]:[\\/]|[\\/~]|\.\.?[\\/])|\\/i;
 
 // Keep command names readable while dropping control characters, paths, URLs and secret values.
@@ -741,13 +741,13 @@ export function performanceDashboard(directory) {
     checks.get(record.label)[record.outcome].push(record);
     if (record.outcome !== "hit" && record.reason) reasons.set(record.reason, (reasons.get(record.reason) ?? 0) + 1);
   }
-  let unestimated = 0;
+  let withoutBaseline = 0;
   const rows = [...checks.values()].map((check) => {
     const live = median(check.miss.map(({ ms }) => ms));
     const saved = sum(
       check.hit.map(({ ms, savedMs }) => {
         if (savedMs !== undefined) return savedMs;
-        if (live === undefined) unestimated++;
+        if (live === undefined) withoutBaseline++;
         return live === undefined ? 0 : Math.max(0, live - ms);
       }),
     );
@@ -782,7 +782,7 @@ export function performanceDashboard(directory) {
   const spent = sum(rows.map((row) => row.spent));
   const hits = sum(rows.map((row) => row.hit.length));
   const saved = span(sum(rows.map((row) => row.saved)));
-  const missing = unestimated ? `; ${unestimated} hits had no live run to compare` : "";
+  const missing = withoutBaseline ? `; ${withoutBaseline} hits had no live run to compare` : "";
   const rate = percent(hits, records.length);
   lines.push(
     `Actual time spent: ${span(spent)} (measured); ${hits} of ${records.length} runs reused (${rate})`,
