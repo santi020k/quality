@@ -53,8 +53,13 @@ jobs:
         if: matrix.language == 'rust'
         shell: bash
         run: |
-          trap 'cat "$RUNNER_TEMP/rust-prep.log"' EXIT
-          timeout 180 bash -c 'until test -s "$RUNNER_TEMP/rust-prep.status"; do sleep 1; done'
+          show_rust_prep_log() {
+            cat "$RUNNER_TEMP/rust-prep.log"
+          }
+          trap show_rust_prep_log EXIT
+          timeout 180 bash -s <<'WAIT'
+          until test -s "$RUNNER_TEMP/rust-prep.status"; do sleep 1; done
+          WAIT
           test "$(cat "$RUNNER_TEMP/rust-prep.status")" = 0
       - name: Analyze code with CodeQL
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

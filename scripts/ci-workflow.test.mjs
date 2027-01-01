@@ -1375,7 +1375,9 @@ test("CodeQL prepares Rust concurrently and still scans both languages on every 
   assert.equal(prepare.if, "matrix.language == 'rust'");
   assert.equal(wait.if, prepare.if);
   assert.match(prepare.run, /cargo fetch --locked --target/);
-  assert.match(wait.run, /trap .*rust-prep\.log.* EXIT\s+timeout 180/);
+  assert.match(wait.run, /show_rust_prep_log\(\) \{\s+cat "\$RUNNER_TEMP\/rust-prep\.log"\s+\}/);
+  assert.match(wait.run, /trap show_rust_prep_log EXIT\s+timeout 180/);
+  assert.doesNotMatch(wait.run, /trap '/);
   assert.match(wait.run, /rust-prep\.status.* = 0/);
   assert.match(init.uses, /^github\/codeql-action\/init@/);
   assert.deepEqual(init.with, { languages: `\${{ matrix.language }}`, "build-mode": "none" });
