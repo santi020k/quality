@@ -1473,6 +1473,21 @@ mod tests {
     }
 
     #[test]
+    fn annotation_escapes_are_decoded_once_before_selecting_the_first_line() {
+        let stdout = concat!(
+            "::error file=src/a%252Cb.ts,line=4,col=2,title=lint%3Apath%2Cname::",
+            "Literal %250A and %2525%0D%0Asecond line\n",
+        );
+        let parsed = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", true);
+        assert!(parsed.fully_parsed);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        let finding = &parsed.diagnostics[0];
+        assert_eq!(finding.path.as_deref(), Some("src/a%2Cb.ts"));
+        assert_eq!(finding.rule.as_deref(), Some("lint:path,name"));
+        assert_eq!(finding.message, "Literal %0A and %25");
+    }
+
+    #[test]
     fn annotation_failures_without_findings_explain_themselves_from_stdout() {
         let parsed = parse_streams(
             DiagnosticParser::GithubAnnotations,
