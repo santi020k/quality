@@ -745,7 +745,11 @@ fn parse_github_annotations(
         // Knip titles its annotations `✂️ Knip / Unused dependencies`.
         let rule = rule.map(|rule| knip_rule(&rule).unwrap_or(rule));
         let message = unescape_annotation(message);
-        let message = message.lines().next().unwrap_or_default().trim();
+        let message = message
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default();
         // Oxlint repeats the location as a `path:line:column: ` message prefix.
         let message = path
             .as_deref()
@@ -1485,6 +1489,22 @@ mod tests {
         assert_eq!(finding.path.as_deref(), Some("src/a%2Cb.ts"));
         assert_eq!(finding.rule.as_deref(), Some("lint:path,name"));
         assert_eq!(finding.message, "Literal %0A and %25");
+    }
+
+    #[test]
+    fn annotation_messages_use_the_first_nonempty_line() {
+        let stdout = concat!(
+            "::error file=src/a.ts,line=1::%0A %0D%0A  first%0Asecond\n",
+            "::error file=src/b.ts,line=2::only%0Dafter\n",
+            "::error file=src/c.ts,line=3:: %0D%0A %0A \n",
+        );
+        let parsed = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", true);
+        let messages: Vec<_> = parsed
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages, ["first", "only", "tool finding"]);
     }
 
     #[test]
