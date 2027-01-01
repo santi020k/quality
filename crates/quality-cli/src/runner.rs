@@ -1525,6 +1525,12 @@ pub fn print_check_plan(
                                 .get(&invocation.id)
                                 .is_some_and(|task| task.cache == Some(false)) =>
                             "never cached (`cache: false`)",
+                        (None, _)
+                            if config.tasks.get(&invocation.id).is_some_and(|task| {
+                                !task.inputs.is_empty()
+                                    && crate::config::selects_files_from_git(&task.args)
+                            }) =>
+                            "never cached (`--changed` or `--staged` selects files from Git state)",
                         (None, _) => "never cached (no declared inputs)",
                     }
                 );

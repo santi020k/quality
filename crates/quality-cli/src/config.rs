@@ -359,10 +359,19 @@ impl Default for TaskConfig {
     }
 }
 
+/// Whether the arguments explicitly ask the command to choose its files from Git state,
+/// with `--changed`, `--changed=…` or `--staged`. Staging another file changes such a
+/// result without changing any declared input, so a file-based pass must not be reused.
+pub(crate) fn selects_files_from_git(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg == "--changed" || arg == "--staged" || arg.starts_with("--changed="))
+}
+
 impl TaskConfig {
-    /// A task without declared inputs is never cached.
+    /// A task without declared inputs, or one that selects its files from Git state,
+    /// is never cached.
     pub fn cacheable(&self) -> bool {
-        !self.inputs.is_empty() && self.cache != Some(false)
+        !self.inputs.is_empty() && self.cache != Some(false) && !selects_files_from_git(&self.args)
     }
 
     /// Whether `quality format` or `quality fix` can run this task.

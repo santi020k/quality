@@ -379,6 +379,36 @@ fn pnpm_linked_presets_are_cached_and_invalidated() {
 }
 
 #[test]
+fn staging_another_file_invalidates_a_changed_only_check_without_editing_the_work_tree() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "lint": {
+                "command": "sh",
+                "args": ["pawl", "check", "--changed"],
+                "inputs": ["src/"]
+            }
+        }
+    }));
+    let root = directory.path();
+    let plan = quality(root, &["check", "--dry-run", "--explain"]);
+    let text = String::from_utf8_lossy(&plan.stdout);
+    assert!(text.contains("selects files from Git state"), "{text}");
+
+    // Stand in for an index-sensitive linter that rejects the second file.
+    fs::write(root.join("pawl"), "git diff --cached --quiet -- src/b.ts\n").unwrap();
+    fs::write(root.join("src/b.ts"), "invalid\n").unwrap();
+    git(root, &["add", "src/a.ts"]);
+    let (code, first) = report(root, &[]);
+    assert_eq!(code, Some(0), "{first}");
+
+    git(root, &["add", "src/b.ts"]);
+    let (code, second) = report(root, &[]);
+    assert_eq!(code, Some(1), "{second}");
+    assert_eq!(result(&second, "lint")["status"], "failed", "{second}");
+}
+
+#[test]
 fn tasks_with_inputs_reuse_a_pass_until_an_input_changes() {
     let directory = repository(json!({
         "version": 1,

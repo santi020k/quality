@@ -402,9 +402,12 @@ fn execute_plan(
         .map(|(index, node)| {
             let declared = &plan.config.nodes[&node.id];
             // The cache stores only pass records, not files, so a node with
-            // outputs must run to make sure they belong to this revision.
-            let cacheable =
-                !declared.always && !declared.inputs.is_empty() && declared.outputs.is_empty();
+            // outputs must run to make sure they belong to this revision. A command
+            // that selects its files from Git state can change without any input.
+            let cacheable = !declared.always
+                && !declared.inputs.is_empty()
+                && declared.outputs.is_empty()
+                && !crate::config::selects_files_from_git(&node.args);
             Invocation {
                 id: node.id.clone(),
                 name: node.id.clone(),

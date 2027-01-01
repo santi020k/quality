@@ -153,6 +153,17 @@ for pinned projects. Nested Quality commands use the selected release too.
 - **An npm install outside Git.** Quality cannot confirm that the package was not committed, so
   it uses the cache instead. Initialize the repository or use the cache.
 
+## Checks that read the Git index
+
+Staging a file can change what a check reads while leaving the working tree
+unchanged. Quality runs the `pawl-changed` hook every time. Tasks and impact
+nodes with an explicit `--changed`, `--changed=<base>` or `--staged` argument
+also run every time they are selected, even with declared `inputs`.
+
+If a package script or shell wrapper chooses files from Git internally, set
+`cache: false` on its task. Use `quality check --dry-run --explain` to see
+which tasks can reuse a pass.
+
 ## Parallel pre-push checks
 
 Run `quality hooks parallel-helper > scripts/parallel-hooks.mjs` in a configured
