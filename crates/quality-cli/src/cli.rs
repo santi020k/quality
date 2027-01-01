@@ -245,6 +245,12 @@ pub struct CheckArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum PerfCommand {
+    /// Summarize local hook timings and cache misses from one or more check directories.
+    Dashboard {
+        /// Same directory passed to cachedCheck or recordPerformance.
+        #[arg(required = true, value_name = "DIRECTORY")]
+        directories: Vec<PathBuf>,
+    },
     /// Run the check and report where its time went.
     Check(PerfCheckArgs),
     /// List retained profiles, newest first.
@@ -1148,6 +1154,10 @@ pub struct ExecutionOptions {
 pub enum HooksCommand {
     /// Print the standalone Node module for parallel checks and clean push retries.
     ParallelHelper,
+    /// Print the Node helper for isolated background validation and Turbo runtime keys.
+    ValidationHelper,
+    /// Print the Node helper for incremental screenshot comparisons.
+    ScreenshotHelper,
     /// Install small managed hook launchers for the events in quality.yml.
     Install,
     /// Report whether every configured hook is installed.

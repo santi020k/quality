@@ -3,16 +3,28 @@ use std::fs;
 use crate::support::{git, initialize_git, isolated_command, quality};
 
 #[test]
-fn exports_parallel_hook_helper() {
+fn exports_hook_helpers() {
     let temp = tempfile::tempdir().unwrap();
     initialize_git(temp.path());
     fs::write(temp.path().join("quality.yml"), "version: 1\n").unwrap();
-    let output = quality(temp.path(), &["hooks", "parallel-helper"]);
-    assert!(output.status.success());
-    assert_eq!(
-        output.stdout,
-        include_bytes!("../../templates/parallel-hooks.mjs")
-    );
+    for (name, expected) in [
+        (
+            "parallel-helper",
+            include_str!("../../templates/parallel-hooks.mjs"),
+        ),
+        (
+            "validation-helper",
+            include_str!("../../templates/validation-helper.mjs"),
+        ),
+        (
+            "screenshot-helper",
+            include_str!("../../templates/screenshot-helper.mjs"),
+        ),
+    ] {
+        let output = quality(temp.path(), &["hooks", name]);
+        assert!(output.status.success(), "{name}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{name}");
+    }
 }
 
 #[test]

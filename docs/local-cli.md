@@ -367,6 +367,51 @@ a hit from the previous successful run. For changed inputs, the helper can
 name relevant paths. These estimates describe individual checks. Concurrent
 checks overlap, so adding the estimates overstates the wall time saved.
 
+### Local performance and background checks
+
+Use `quality perf dashboard <directory>` with the directory passed to
+`cachedCheck`. The dashboard reads local diagnostic records with Node. It
+reports hit counts, failures, median live and reuse times, common reasons for
+reruns and the checks that consumed the most time. Totals count concurrent
+work separately. The helper retains up to 50 measurements per label. Use
+`recordPerformance(directory, { label, outcome, ms })` for other checks,
+with a public label and an outcome of `hit`, `miss` or `failed`. Keep credentials
+out of command arguments and labels. History cannot authorize reuse.
+
+Export the optional modules from the checkout of Quality that provides them.
+
+```sh
+quality hooks validation-helper > scripts/validation-helper.mjs
+quality hooks screenshot-helper > scripts/screenshot-helper.mjs
+```
+
+In a post-commit hook, call `startValidation({cwd, command, args, prepare, cacheDir})`
+from the validation helper. The optional `prepare` array starts with the executable,
+for example `["pnpm", "install", "--offline", "--frozen-lockfile"]`.
+Choose local checks that can run in a clean clone without credentials.
+Set `QUALITY_BACKGROUND_VALIDATION=1` to opt in. A detached worker checks out the
+commit in a temporary local clone, runs at low priority and shares only local
+Turbo artifacts. It removes its clone on completion. The default timeout is
+30 minutes. Only one worker runs per Git common directory. Its log and status
+are under `quality/background` there. Run all foreground checks as usual.
+
+Use the same `cacheDir`, CI setting and `turboRuntime()` value in both builds.
+Key Turbo tasks on the runtime value through `globalEnv`. If no runtime can
+be resolved, refuse reuse. The key includes Node, pnpm, platform and architecture.
+At the start of pre-push call `beginPush({cwd})` and call its returned cleanup
+function in a finally block. A direct child of the hook runner can instead pass
+`owner: process.ppid` and let the marker expire with the runner. A push cancels
+speculative work. Background status alone never certifies a pass.
+
+For deterministic pages, call `checkScreenshot({directory, name, baseline,
+identity, fresh, capture, compare})` after live page assertions. Supply the
+baseline path, a unique name, a function returning the rendering key, the
+original fresh assertion, a PNG capture callback and a comparator accepting
+a PNG buffer. Include the page, shared assets, fonts, browser, viewport,
+theme and runtime. Return no key for uncertain inputs. Only captures identical
+to the current baseline after a successful assertion can be reused. A hit
+still calls the comparator. Keep interactive and dynamic scenarios live.
+
 ### Checking a hook against a time budget
 
 `quality ci history --hook pre-push --budget-seconds 900` compares each local
