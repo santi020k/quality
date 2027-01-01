@@ -1,9 +1,11 @@
 // Quality pre-push helper. Keep this file self-contained for pinned CLI consumers.
+import { Buffer } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -271,17 +273,43 @@ function lineageScope(cwd, env, head, record) {
   return [["lineage", remote], base];
 }
 
-// Names the destination branch of one verified fast-forward update of HEAD. It is not proof of
-// clean inputs by itself, so pair it with `pushKey` or another verified source identity.
-export function verifiedPushBranch(cwd, env, record) {
-  if (env.QUALITY_HOOK !== "pre-push" || !env.QUALITY_PUSH_BASE) return;
+// Names HEAD and the destination branch of one verified branch creation or fast-forward of HEAD. It is not
+// proof of clean inputs by itself, so pair it with `pushKey` or another verified source identity.
+export function verifiedPush(cwd, env, record) {
+  if (env.QUALITY_HOOK !== "pre-push") return;
   try {
     const head = git(cwd, "rev-parse", "--verify", "HEAD").trim();
-    return lineageScope(cwd, env, head, record)?.[0][1];
+    const found = lineageScope(cwd, env, head, record);
+    if (found) return { head, target: found[0][1] };
   } catch {
     // Only share captures across local branch names after verifying Git's update.
   }
 }
+
+export function verifiedPushBranch(cwd, env, record) {
+  if (env.QUALITY_PUSH_BASE) return verifiedPush(cwd, env, record)?.target;
+}
+
+// Relevant paths changed since `from`, for diagnostics only. Undefined when `from` is unknown.
+function changedPaths(cwd, from, head, independent, omitted, exact) {
+  if (typeof from !== "string" || !OBJECT_ID.test(from) || from.length !== head.length) return;
+  try {
+    // Plumbing lists root-relative paths and ignores diff configuration.
+    const files = Buffer.from(git(cwd, "diff-tree", "-r", "-z", "--name-only", "--no-renames", from, head), "latin1")
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean);
+    if (exact) return files;
+    return files.filter(
+      (file) => !omitted.includes(file) && !independent.some((directory) => file.startsWith(`${directory}/`)),
+    );
+  } catch {
+    // An unavailable revision gives no path detail.
+  }
+}
+
+// Keep diagnostic details out of the public identity and its serialized cache key.
+const details = new WeakMap();
 
 export function pushKey({
   cwd,
@@ -329,13 +357,23 @@ export function pushKey({
     // An unknown runtime would collide with every other unknown runtime. Run live instead.
     const version = runtime();
     if (version === undefined || version === null) return fresh("the runtime version is unknown");
-    const parts = [scope, args, version, independent, inputs(cwd, head, independent, omittedFiles)];
+    const source = inputs(cwd, head, independent, omittedFiles);
+    const parts = [scope, args, version, independent, source];
     // Consumers that do not opt in keep their existing key.
     if (omittedFiles.length) parts.push(omittedFiles);
     const key = digest(parts);
     if (head !== git(cwd, "rev-parse", "HEAD").trim()) return fresh("HEAD changed while reading inputs");
-    if (!lineage) return { key, head };
-    return base ? { key, head, lineage, base } : { key, head, lineage };
+    // Diagnostic facets are digests only, so no runtime plaintext is ever recorded.
+    const result = { key, head };
+    if (lineage) result.lineage = true;
+    if (base) result.base = base;
+    details.set(result, {
+      runtime: digest(["runtime", version]),
+      policy: digest([independent, omittedFiles]),
+      scope: digest(scope),
+      paths: (from) => changedPaths(cwd, from, head, independent, omittedFiles, source === head),
+    });
+    return result;
   } catch {
     // An unavailable tool or unreadable checkout must run live.
     return fresh("the checkout or runtime could not be verified");
@@ -369,7 +407,9 @@ function combinedIdentity(identity, dependencies, note) {
     if (!evidence || evidence.head !== own.head) return;
     keys.push(evidence.key);
   }
-  return { ...own, key: digest(keys) };
+  const combined = { ...own, key: digest(keys) };
+  details.set(combined, details.get(own));
+  return combined;
 }
 
 const short = (id) => id.slice(0, 12);
@@ -444,22 +484,100 @@ function evidenceTime(passTime, maxAge) {
   if (Number.isSafeInteger(time) && time > 0 && time <= now && (maxAge === null || now - time < maxAge)) return time;
 }
 
+const FACETS = ["runtime", "policy", "scope"];
+const FACET_NAMES = { runtime: "runtime", policy: "policy", scope: "push scope" };
+const DIGEST = /^[0-9a-f]{64}$/;
+const NO_PASS = "no previous pass is recorded";
+const MAX_PATHS = 5;
+
+// The last successful live run of one command, for diagnostics only: identity digests, the
+// commit and its duration. It is never evidence that anything passed.
+function readLast(file) {
+  try {
+    const content = readFileSync(file, "utf8");
+    if (content.length > 2048) return;
+    const value = JSON.parse(content);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    if (typeof value.key !== "string" || !/^\S{1,512}$/.test(value.key)) return;
+    if (typeof value.head !== "string" || !/^\S{1,128}$/.test(value.head)) return;
+    if (!Number.isSafeInteger(value.ms) || value.ms < 0) return;
+    const invalid = (name) =>
+      value[name] !== undefined && !(typeof value[name] === "string" && DIGEST.test(value[name]));
+    if (FACETS.some(invalid)) return;
+    const { key, head, ms, runtime, policy, scope } = value;
+    return { key, head, ms, runtime, policy, scope };
+  } catch {
+    // Missing or malformed history only removes detail.
+  }
+}
+
+function lastRecord(identity, ms) {
+  const record = { key: identity.key, head: identity.head, ms };
+  for (const name of FACETS) {
+    const value = details.get(identity)?.[name];
+    if (typeof value === "string" && DIGEST.test(value)) record[name] = value;
+  }
+  return JSON.stringify(record);
+}
+
+// Names what differs from the last successful run: runtime, policy, scope or relevant paths.
+function changes(last, before) {
+  if (!last || last.key === before.key) return;
+  const facets = details.get(before) ?? {};
+  const found = FACETS.filter(
+    (name) => last[name] && typeof facets[name] === "string" && facets[name] !== last[name],
+  ).map((name) => FACET_NAMES[name]);
+  if (last.head !== before.head && typeof facets.paths === "function") {
+    let paths;
+    try {
+      paths = facets.paths(last.head);
+    } catch {
+      // Detail only.
+    }
+    if (!Array.isArray(paths)) found.push("paths since an unavailable revision");
+    else if (paths.length) {
+      const shown = paths.slice(0, MAX_PATHS).map((path) => printable(String(path)).slice(0, 120));
+      const more = paths.length > MAX_PATHS ? ` (+${paths.length - MAX_PATHS} more)` : "";
+      found.push(`paths ${shown.join(", ")}${more}`);
+    }
+  }
+  return found.length ? found.join("; ") : "dependencies or other inputs";
+}
+
+const duration = (ms) => (ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
+
+function reuseTiming(label, last, started) {
+  const elapsed = Math.max(0, performance.now() - started);
+  const took = `Reused ${label} in ${duration(elapsed)}`;
+  if (!last) return `${took}; no successful run duration is recorded\n`;
+  const saved = duration(Math.max(0, last.ms - elapsed));
+  return `${took}, saving about ${saved} against the last successful run (${duration(last.ms)})\n`;
+}
+
+// `diagnostics` explains each miss, names what changed since the last successful run, and
+// reports the time a hit saved. It records digests, a commit and a duration, never plaintext.
 export function cachedCheck(
-  { directory, args, identity, maxAge, dependencies = [], explain = false, passTime, onReuse },
+  { directory, args, identity, maxAge, dependencies = [], explain = false, diagnostics = false, passTime, onReuse },
   run,
 ) {
   if (typeof explain !== "boolean") throw new Error("Invalid cached check explain");
+  if (typeof diagnostics !== "boolean") throw new Error("Invalid cached check diagnostics");
   if (passTime !== undefined && typeof passTime !== "function") throw new Error("Invalid cached check passTime");
   if (onReuse !== undefined && typeof onReuse !== "function") throw new Error("Invalid cached check onReuse");
-  const file = join(directory, digest(args));
+  const started = performance.now();
+  const verbose = explain || diagnostics;
   const label = args.join(" ");
   let noted;
-  const note = explain
+  const note = verbose
     ? (message) => {
         noted ??= printable(String(message));
       }
     : undefined;
   const before = combinedIdentity(identity, dependencies, note);
+  // Lineage records are content-addressed, so a pass for other inputs is never evicted.
+  const file = join(directory, digest(before?.lineage ? [args, before.key] : args));
+  const history = join(directory, `${digest(args)}.last`);
+  const last = diagnostics ? readLast(history) : undefined;
   let reused;
   let reason = `no verified identity${noted ? ` (${noted})` : ""}`;
   if (before) {
@@ -470,36 +588,53 @@ export function cachedCheck(
       if (!onReuse && previous.passed)
         writeEvidence(directory, file, `${before.key} ${previous.time} ${before.head} ${before.base ?? "-"}`);
       process.stdout.write(
-        explain || previous.passed ? `Reusing passed ${label}: ${previous.reason}\n` : `Reusing passed ${label}\n`,
+        verbose || previous.passed ? `Reusing passed ${label}: ${previous.reason}\n` : `Reusing passed ${label}\n`,
       );
-      if (!onReuse) return 0;
+      if (!onReuse) {
+        if (diagnostics) process.stdout.write(reuseTiming(label, last, started));
+        return 0;
+      }
       // Some consumers still need to check the reused output against current references.
       // Remove the record first. Only a successful comparison may carry its original time forward.
       reused = previous.time;
     }
     reason = previous.reason;
+    const changed = diagnostics && !reused ? changes(last, before) : undefined;
+    if (changed) {
+      const summary = reason === NO_PASS ? "inputs, command or runtime changed since the last pass" : reason;
+      reason = `${summary} (changed: ${changed})`;
+    }
   }
-  if (explain && !reused) process.stdout.write(`Running ${label}: ${reason}\n`);
+  if (verbose && !reused) process.stdout.write(`Running ${label}: ${reason}\n`);
   try {
     rmSync(file, { force: true });
   } catch {
     // A blocked cache path must not prevent the check from running.
     return run();
   }
+  const began = performance.now();
   const save = (status) => {
     if (status === 0 && before) {
-      const after = combinedIdentity(identity, dependencies);
+      const after = combinedIdentity(identity, dependencies, note);
       const time =
         after?.key === before.key && after.head === before.head && after.base === before.base
           ? evidenceTime(reused ? () => Number(reused) : passTime, maxAge)
           : undefined;
-      if (time !== undefined)
+      if (time !== undefined) {
         writeEvidence(
           directory,
           file,
           before.lineage ? `${before.key} ${time} ${before.head} ${before.base ?? "-"}` : `${before.key} ${time}`,
         );
+        if (diagnostics && !reused)
+          writeEvidence(directory, history, lastRecord(before, Math.round(Math.max(0, performance.now() - began))));
+      } else if (diagnostics) {
+        process.stdout.write(
+          `Not recording ${label}: ${noted ?? "inputs, revision or runtime changed during the check"}\n`,
+        );
+      }
     }
+    if (diagnostics && reused && status === 0) process.stdout.write(reuseTiming(label, last, started));
     return status;
   };
   const result = reused ? onReuse() : run();

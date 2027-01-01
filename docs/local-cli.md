@@ -301,7 +301,10 @@ verified push to the same branch when only `independent` or
 ```js
 const identity = (explain) =>
   pushKey({ cwd, env: process.env, args, runtime, record, independent: ["docs"], lineage: true, explain });
-const status = await cachedCheck({ directory, args, identity, maxAge: 30 * 60000, explain: true }, run);
+const status = await cachedCheck(
+  { directory, args, identity, maxAge: 30 * 60000, explain: true, diagnostics: true },
+  run,
+);
 ```
 
 The exported `inputs(cwd, head, independent, independentFiles)` computes the
@@ -323,6 +326,16 @@ branch, such as `refs/heads/topic`, only for that verified fast-forward update
 in the pre-push hook, and `undefined` otherwise, including for a branch
 creation. Use it to share captures across local branch names. It is not proof
 of clean inputs by itself, so keep a `pushKey` or `inputs` identity alongside.
+
+Use `verifiedPush(cwd, env, record)` for the pair `{ head, target }` on a
+verified branch creation or fast-forward. It returns `undefined` for an
+unverified update. As with `verifiedPushBranch`, verify inputs separately.
+
+Lineage passes are stored by command and input key in the chosen directory.
+Use a directory under Git's common directory to share passes across linked
+worktrees. An attempt with different inputs or a different destination leaves
+the previous pass available for a matching retry. Plain checks still use one
+record per command.
 
 A lineage pass records the commit it verified and the push base. Reuse requires
 a matching key and an unexpired pass. The new push must have the same base
@@ -348,6 +361,11 @@ sink to `identity`, and `pushKey({explain})` reports why no key was produced,
 such as `the working tree has uncommitted or untracked files`. Without
 `explain`, only lineage reuse adds its reason to the existing
 `Reusing passed <args>` line. Reasons never change a result.
+
+Add `diagnostics: true` to report elapsed time and estimate the time saved on
+a hit from the previous successful run. For changed inputs, the helper can
+name relevant paths. These estimates describe individual checks. Concurrent
+checks overlap, so adding the estimates overstates the wall time saved.
 
 ### Checking a hook against a time budget
 
