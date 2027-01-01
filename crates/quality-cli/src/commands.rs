@@ -140,6 +140,14 @@ pub fn run(root: &Path, command: Command) -> Result<bool> {
                     print!("{}", include_str!("../templates/parallel-hooks.mjs"));
                     Ok(true)
                 }
+                HooksCommand::ValidationHelper => {
+                    print!("{}", include_str!("../templates/validation-helper.mjs"));
+                    Ok(true)
+                }
+                HooksCommand::ScreenshotHelper => {
+                    print!("{}", include_str!("../templates/screenshot-helper.mjs"));
+                    Ok(true)
+                }
                 HooksCommand::Install => passed(hooks::install(root, &config)),
                 HooksCommand::Status {
                     format: cli::CiOutputFormat::Json,

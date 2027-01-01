@@ -245,9 +245,36 @@ pub fn finish_check(
     Ok(ok)
 }
 
-/// `quality perf history`, `quality perf compare` and `quality perf release`.
+// Feed the embedded helper over stdin. Paths stay separate arguments and the checkout never
+// supplies executable JavaScript. Passing the module on the command line exceeds Windows limits.
+fn dashboard(root: &Path, directories: &[std::path::PathBuf]) -> Result<bool> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("node")
+        .args(["--input-type=module", "-"])
+        .args(directories)
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let script = concat!(
+        include_str!("../templates/parallel-hooks.mjs"),
+        "\nfor (const dir of process.argv.slice(2)) process.stdout.write(performanceDashboard(dir));\n"
+    );
+    let written = child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(script.as_bytes());
+    let status = child.wait()?;
+    written?;
+    Ok(status.success())
+}
+
+/// Run a performance report.
 pub fn run(root: &Path, command: PerfCommand) -> Result<bool> {
     match command {
+        PerfCommand::Dashboard { directories } => dashboard(root, &directories),
         PerfCommand::Check(_) => unreachable!("commands runs the profiled check"),
         PerfCommand::Release(args) => release::run(
             root,

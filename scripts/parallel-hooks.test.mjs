@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,7 +9,9 @@ import {
   cachedCheck,
   inputs,
   parallelChecks,
+  performanceDashboard,
   pushKey,
+  recordPerformance,
   verifiedPush,
   verifiedPushBranch,
 } from "../crates/quality-cli/templates/parallel-hooks.mjs";
@@ -1314,6 +1316,147 @@ test("diagnostics are opt-in and estimate savings from valid history only", (t) 
   ]);
   assert.equal(JSON.parse(readFileSync(history, "utf8")).key, "changed");
   assert.equal(check({ diagnostics: true }, () => 3).value, 0);
+});
+
+const performanceFolder = (directory, label) => join(directory, "performance", sha(label).slice(0, 32));
+const performanceFiles = (directory) => {
+  const root = join(directory, "performance");
+  return readdirSync(root).flatMap((folder) => readdirSync(join(root, folder)).map((file) => join(root, folder, file)));
+};
+const EMPTY_DASHBOARD = "Quality performance: no history recorded yet.\n";
+
+test("diagnostics record categorized runs without changing output or evidence", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-performance-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let key = "shared";
+  const identity = () => ({ head: "revision", key });
+  const args = ["lint", "/Users/someone/project", "--token", "abc123"];
+  const check = (status, extra = {}) =>
+    stdoutOf(() => cachedCheck({ directory, args, identity, maxAge: 60000, ...extra }, () => status));
+  // Telemetry is opt-in with diagnostics.
+  assert.equal(check(3).value, 3);
+  assert.throws(() => readdirSync(join(directory, "performance")));
+  assert.deepEqual(check(0, { diagnostics: true }).writes.length, 1);
+  const hit = check(7, { diagnostics: true });
+  assert.equal(hit.value, 0);
+  assert.equal(hit.writes.length, 2);
+  key = "changed";
+  assert.equal(check(5, { diagnostics: true }).value, 5);
+  assert.equal(check(0, { diagnostics: true }).value, 0);
+  assert.equal(readFileSync(join(directory, sha(args)), "utf8").split(" ")[0], "changed");
+  const files = performanceFiles(directory);
+  assert.equal(files.length, 4);
+  const stored = files.map((file) => readFileSync(file, "utf8")).join("\n");
+  assert.doesNotMatch(stored, /Users|someone|abc123|revision|shared/);
+  assert.deepEqual(files.map((file) => JSON.parse(readFileSync(file, "utf8")).outcome).sort(), [
+    "failed",
+    "hit",
+    "miss",
+    "miss",
+  ]);
+  const text = performanceDashboard(directory);
+  assert.match(text, /^Quality performance: 4 runs across 1 checks\n/);
+  assert.match(text, /^lint <path> --token <redacted>\s+4\s+1\s+2\s+1\s/m);
+  assert.match(text, /^Actual time spent: \S+ \(measured\); 1 of 4 runs reused \(25%\)$/m);
+  assert.match(text, /^Estimated time saved: \S+ \(estimate from earlier live runs, not measured\)$/m);
+  // Sub-millisecond checks may all round to zero. Fixed-duration records below test the ranking.
+  assert.match(text, /^Why checks ran live: inputs-changed 2, first-run 1\n$/m);
+});
+
+test("external measurements are validated, bounded and summarized despite corrupt records", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-performance-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  assert.equal(performanceDashboard(directory), EMPTY_DASHBOARD);
+  assert.equal(performanceDashboard(join(directory, "missing")), EMPTY_DASHBOARD);
+  assert.equal(performanceDashboard(undefined), EMPTY_DASHBOARD);
+  for (const invalid of [
+    undefined,
+    null,
+    {},
+    { label: " ", outcome: "hit", ms: 1 },
+    { label: "x", outcome: "passed", ms: 1 },
+    { label: "x", outcome: "hit", ms: -1 },
+    { label: "x", outcome: "hit", ms: Number.NaN },
+    { label: "x", outcome: "hit", ms: "1" },
+  ])
+    assert.equal(recordPerformance(directory, invalid), false, JSON.stringify(invalid));
+  assert.equal(recordPerformance("", { label: "x", outcome: "hit", ms: 1 }), false);
+  assert.throws(() => readdirSync(join(directory, "performance")));
+  for (let index = 0; index < 55; index++) {
+    const reason = `changed /Users/me/secret.txt ${index}`;
+    assert.equal(recordPerformance(directory, { label: "build", outcome: "miss", ms: 1000, reason }), true);
+  }
+  // Without savedMs, a hit is estimated from this check's live median.
+  assert.equal(recordPerformance(directory, { label: "build", outcome: "hit", ms: 100 }), true);
+  const deploy = "deploy TOKEN=hunter2 https://user:pw@example.com";
+  assert.equal(recordPerformance(directory, { label: deploy, outcome: "hit", ms: 50, savedMs: 2000 }), true);
+  assert.equal(recordPerformance(directory, { label: "e2e", outcome: "hit", ms: 10 }), true);
+  assert.equal(recordPerformance(directory, { label: "e2e", outcome: "failed", ms: 3000, reason: "mystery" }), true);
+  // The oldest build records were pruned: 49 misses and the hit remain.
+  assert.equal(readdirSync(performanceFolder(directory, "build")).length, 50);
+  const stored = performanceFiles(directory)
+    .map((file) => readFileSync(file, "utf8"))
+    .join("\n");
+  assert.doesNotMatch(stored, /Users|secret\.txt|hunter2|user:pw|example/);
+  // Partial, oversized, unknown and in-flight records are ignored.
+  const e2e = performanceFolder(directory, "e2e");
+  const record = (extra) => JSON.stringify({ v: 1, t: 1, label: "e2e", outcome: "hit", ms: 1, ...extra });
+  writeFileSync(join(e2e, "a.json"), "{");
+  writeFileSync(join(e2e, "b.json"), record({ pad: "x".repeat(2048) }));
+  writeFileSync(join(e2e, "c.json"), record({ outcome: "skipped" }));
+  writeFileSync(join(e2e, "d.json"), record({ reason: "/etc" }));
+  writeFileSync(join(e2e, "e.tmp"), record({}));
+  const row = (label, cells) => `${label.padEnd(30)}${cells}`;
+  assert.equal(
+    performanceDashboard(directory),
+    [
+      "Quality performance: 53 runs across 3 checks",
+      row("Check", "  Runs  Hits  Misses  Failed  Live p50  Reuse p50  Actual  Est. saved"),
+      row("build", "    50     1      49       0      1.0s      100ms   49.1s       900ms"),
+      row("e2e", "     2     1       0       1         -       10ms    3.0s         0ms"),
+      row("deploy TOKEN=<redacted> <path>", "     1     1       0       0         -       50ms    50ms        2.0s"),
+      "Actual time spent: 52.2s (measured); 3 of 53 runs reused (6%)",
+      "Estimated time saved: 2.9s (estimate from earlier live runs, not measured); 1 hits had no live run to compare",
+      "Bottlenecks: build 49.1s (94%), e2e 3.0s (6%), deploy TOKEN=<redacted> <path> 50ms (0%)",
+      "Why checks ran live: inputs-changed 49, other 1",
+      "",
+    ].join("\n"),
+  );
+});
+
+test("telemetry failures never change results and concurrent writers keep readable bounded history", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "quality-performance-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const blocked = join(directory, "blocked");
+  mkdirSync(blocked);
+  writeFileSync(join(blocked, "performance"), "not a directory");
+  assert.equal(recordPerformance(blocked, { label: "x", outcome: "miss", ms: 1 }), false);
+  const options = { directory: blocked, args: ["x"], identity: () => ({ head: "h", key: "k" }), maxAge: 60000 };
+  assert.deepEqual(stdoutOf(() => cachedCheck({ ...options, diagnostics: true }, () => 0)).writes, [
+    "Running x: no previous pass is recorded\n",
+  ]);
+  const hit = stdoutOf(() => cachedCheck({ ...options, diagnostics: true }, () => 7));
+  assert.equal(hit.value, 0);
+  assert.equal(hit.writes[0], "Reusing passed x: same inputs at this revision\n");
+  assert.equal(performanceDashboard(blocked), EMPTY_DASHBOARD);
+  const helper = new URL("../crates/quality-cli/templates/parallel-hooks.mjs", import.meta.url).href;
+  const writer = (id) =>
+    new Promise((resolve, reject) => {
+      const script = `import { recordPerformance } from ${JSON.stringify(helper)};
+for (let i = 0; i < 15; i++)
+  if (!recordPerformance(process.argv[1], { label: "shared", outcome: "miss", ms: ${id} })) process.exit(3);`;
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script, directory], { stdio: "ignore" });
+      child.on("error", reject);
+      child.on("exit", resolve);
+    });
+  assert.deepEqual(await Promise.all([1, 2, 3, 4].map(writer)), [0, 0, 0, 0]);
+  const files = readdirSync(performanceFolder(directory, "shared"));
+  assert.ok(files.length >= 40 && files.length <= 50, String(files.length));
+  assert.ok(files.every((file) => file.endsWith(".json")));
+  assert.match(
+    performanceDashboard(directory),
+    new RegExp(`^Quality performance: ${files.length} runs across 1 checks\n`),
+  );
 });
 
 test("a group retry runs failed and blocked checks while reusing only an independent pass", async (t) => {
