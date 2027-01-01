@@ -94,6 +94,24 @@ analyzer versions or generated policy, but `quality preset diff` and
 Do not parse human-readable output to distinguish results. Use JSON or SARIF
 and inspect normalized statuses, `failure_kind`, diagnostics, and summaries.
 
+`quality pull` follows this table. A failed `pre-pull` gate is `1`. A `git pull` that fails
+after the gate passed is `2`, and the message names Git's status. Earlier releases exited with
+Git's own status, which could be `1` and read as a failed gate. Status `2` also covers a missing
+gate, invalid configuration and invalid arguments. A script that needs Git's own status can run
+the gate and the pull as two commands:
+
+```bash
+quality ci local --hook pre-pull -- --ff-only origin main && git pull --ff-only origin main
+```
+
+Arguments after `--` reach steps with `pass_hook_args: true`, as they do with `quality pull`.
+
+An invocation that this binary cannot parse still exits with `2`. When the project pins another
+version, Quality first tries to hand a project command to the pinned release, which may know it.
+If that release does not run, the pin's diagnostic follows the parse error on stderr. Arguments
+that name no command, and commands that run under any pin, keep the parse error alone. See
+[local CLI resolution](https://github.com/santi020k/quality/blob/main/docs/local-cli.md).
+
 ## Supported platforms
 
 Prebuilt releases support:

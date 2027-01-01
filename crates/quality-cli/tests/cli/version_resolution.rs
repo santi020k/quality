@@ -66,7 +66,15 @@ impl Project {
     }
 
     fn cached(&self) -> PathBuf {
-        self.home.join("versions").join(PIN).join("quality")
+        self.cached_version(PIN)
+    }
+
+    fn cached_version(&self, version: &str) -> PathBuf {
+        self.home.join("versions").join(version).join("quality")
+    }
+
+    fn pin(&self, text: &str) {
+        fs::write(self.root.join(".quality-version"), text).unwrap();
     }
 
     fn run(&self, args: &[&str], variables: &[(&str, &OsStr)]) -> Output {
@@ -81,6 +89,36 @@ impl Project {
             command.env(name, value);
         }
         command.output().unwrap()
+    }
+
+    /// Runs from `directory` with only the given arguments, after clearing the record.
+    fn run_in(&self, directory: &Path, args: &[&str], variables: &[(&str, &OsStr)]) -> Output {
+        let _ = fs::remove_file(&self.record);
+        let mut command = isolated_command(env!("CARGO_BIN_EXE_quality"));
+        command
+            .current_dir(directory)
+            .args(args)
+            .env("QUALITY_HOME", &self.home)
+            .env("QUALITY_TEST_RECORD", &self.record);
+        for (name, value) in variables {
+            command.env(name, value);
+        }
+        command.output().unwrap()
+    }
+
+    /// Caches a wrapper that claims the pin but runs this binary, and returns the variable it
+    /// needs. Resolution must refuse it instead of looping.
+    fn cache_a_looping_wrapper(&self) -> [(&'static str, &'static OsStr); 1] {
+        script(
+            &self.cached(),
+            &format!(
+                "if [ \"$1\" = --version ]; then echo 'quality {PIN}'; exit 0; fi\nexec \"$QUALITY_TEST_REAL\" \"$@\"\n"
+            ),
+        );
+        [(
+            "QUALITY_TEST_REAL",
+            OsStr::new(env!("CARGO_BIN_EXE_quality")),
+        )]
     }
 
     /// The arguments and marks that the handed-over release recorded.
@@ -117,6 +155,68 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// Invocations that this binary cannot parse, whose commands never consult the pin when parsed:
+/// `stack`, `migrate`, `deploy audit`, `deploy migrate`, `completions`, `help`, and `instructions`
+/// without `--write`. A word after an unknown flag may be that flag's value. Quality accepts
+/// `--write` only as a bare flag.
+const PIN_EXEMPT: &[&[&str]] = &[
+    &["stack", "--flag-from-the-future"],
+    &["migrate", "--flag-from-the-future"],
+    &["deploy", "audit", "--flag-from-the-future"],
+    &["deploy", "migrate", "--write", "--flag-from-the-future"],
+    &["deploy", "migrate", "--write", "quality.yml"],
+    &["deploy", "--flag-from-the-future", "value", "audit"],
+    &[
+        "deploy",
+        "--flag-from-the-future",
+        "value",
+        "migrate",
+        "--write",
+    ],
+    &["completions", "not-a-shell"],
+    &["instructions", "--flag-from-the-future"],
+    &["instructions", "--write=true"],
+    &["help", "brand-new-command"],
+    &["--global-from-the-future", "value", "stack", "check"],
+    &["--global-from-the-future", "value", "migrate", "--write"],
+    &[
+        "--global-from-the-future",
+        "value",
+        "deploy",
+        "migrate",
+        "--write",
+    ],
+    &["--global-from-the-future=value", "deploy", "audit"],
+];
+
+/// Invocations that this binary cannot parse and whose commands are judged against the pin, so
+/// the exact pinned release, which may know them, runs instead. Words after `--` are never
+/// Quality's command.
+const HANDED_OVER: &[&[&str]] = &[
+    &["brand-new-command", "--its-flag"],
+    &["ci", "history", "--flag-from-the-future"],
+    &["--global-from-the-future", "check"],
+    &["--global-from-the-future", "value", "check"],
+    &["--global-from-the-future", "brand-new-command"],
+    &[
+        "--global-from-the-future",
+        "value",
+        "brand-new-command",
+        "stack",
+    ],
+    &["instructions", "--write", "--flag-from-the-future"],
+    &["deploy", "brand-new-subcommand"],
+    &[
+        "deploy",
+        "--flag-from-the-future",
+        "value",
+        "brand-new-subcommand",
+    ],
+    &["deploy", "plan", "--flag-from-the-future"],
+    &["hooks", "brand-new-subcommand"],
+    &["brand-new-command", "--", "deploy", "migrate", "--write"],
+];
+
 #[test]
 fn a_direct_command_runs_the_cached_pinned_release_with_the_same_arguments() {
     let project = Project::new();
@@ -135,11 +235,7 @@ fn arguments_only_the_pinned_release_knows_are_handed_over_before_parsing() {
     let project = Project::new();
     fake_release(&project.cached(), PIN, "cache");
     let root = project.root.to_str().unwrap();
-    for args in [
-        &["brand-new-command", "--its-flag"][..],
-        &["ci", "history", "--flag-from-the-future"],
-        &["--global-from-the-future", "check"],
-    ] {
+    for &args in HANDED_OVER {
         let _ = fs::remove_file(&project.record);
         let output = project.run(args, &[]);
         assert_eq!(output.status.code(), Some(7), "{args:?}: {output:?}");
@@ -149,21 +245,78 @@ fn arguments_only_the_pinned_release_knows_are_handed_over_before_parsing() {
         assert!(recorded.contains(&project.marker()), "{recorded:?}");
     }
 
-    // `--root` after the command, in either spelling, still locates the pin.
-    for root_args in [
-        vec!["--root".to_owned(), root.to_owned()],
-        vec![format!("--root={root}")],
+    // `--root` after the command, in either spelling, still locates the pin, and `--root` after
+    // `--` belongs to the unknown command, not to Quality.
+    let elsewhere = project.root.parent().unwrap();
+    let other = elsewhere.to_str().unwrap();
+    let spelled = format!("--root={root}");
+    for args in [
+        &["brand-new-command", "--root", root][..],
+        &["brand-new-command", spelled.as_str()],
+        &["brand-new-command", "--root", root, "--", "--root", other],
     ] {
-        let _ = fs::remove_file(&project.record);
-        let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
-            .args(["brand-new-command"])
-            .args(&root_args)
-            .env("QUALITY_HOME", &project.home)
-            .env("QUALITY_TEST_RECORD", &project.record)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(7), "{output:?}");
-        assert!(project.recorded().contains(&project.marker()));
+        let output = project.run_in(elsewhere, args, &[]);
+        assert_eq!(output.status.code(), Some(7), "{args:?}: {output:?}");
+        assert!(project.recorded().contains(&project.marker()), "{args:?}");
+    }
+    let output = project.run_in(elsewhere, &["brand-new-command", "--", "--root", root], &[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!project.record.exists(), "{output:?}");
+}
+
+#[test]
+fn a_removed_deploy_migration_is_never_handed_to_an_older_pinned_release() {
+    // Quality 5 still writes deploy markers from `deploy migrate --write`. Quality 6 removed the
+    // command, so no spelling of it, parsed or not, may reach a pinned Quality 5 release.
+    let project = Project::new();
+    let old = "5.9.0";
+    project.pin(&format!("{old}\n"));
+    fake_release(&project.cached_version(old), old, "cache");
+    let root = project.root.to_str().unwrap();
+    for args in [
+        &["deploy", "migrate"][..],
+        &["deploy", "migrate", "--write"],
+    ] {
+        let output = project.run(args, &[]);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        let stderr = stderr(&output);
+        assert!(
+            stderr.contains("was removed in Quality 6"),
+            "{args:?}: {stderr}"
+        );
+        assert!(!project.record.exists(), "{args:?}: {stderr}");
+    }
+    for args in [
+        &["deploy", "migrate", "--write", "--format", "json"][..],
+        &["deploy", "migrate", "--write", "--flag-from-the-future"],
+        &["deploy", "migrate", "--write", "--", "quality.yml"],
+        &[
+            "--global-from-the-future",
+            "value",
+            "deploy",
+            "migrate",
+            "--write",
+        ],
+        &[
+            "--global-from-the-future=value",
+            "deploy",
+            "migrate",
+            "--write",
+        ],
+        &[
+            "deploy",
+            "--global-from-the-future",
+            "value",
+            "migrate",
+            "--write",
+        ],
+        &["deploy", "--root", root, "migrate", "--write", "--future"],
+        &["deploy", "migrate", "--write=true"],
+    ] {
+        let output = project.run(args, &[]);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(stderr(&output).contains("error:"), "{args:?}: {output:?}");
+        assert!(!project.record.exists(), "{args:?}: {output:?}");
     }
 }
 
@@ -171,17 +324,44 @@ fn arguments_only_the_pinned_release_knows_are_handed_over_before_parsing() {
 fn unparsed_arguments_keep_their_errors_where_the_pin_does_not_apply() {
     let project = Project::new();
     fake_release(&project.cached(), PIN, "cache");
-    // Commands that run under any pin, or need no project, keep this binary's parse error.
+    // Commands that run under any pin, or need no project, keep this binary's parse error. They
+    // are neither handed over nor judged against the pin, which may even be invalid.
+    for pin in [format!("{PIN}\n"), "v9.9.9\n".to_owned()] {
+        project.pin(&pin);
+        for &args in PIN_EXEMPT {
+            let output = project.run(args, &[]);
+            let stderr = stderr(&output);
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{pin:?} {args:?}: {output:?}"
+            );
+            assert!(stderr.contains("error:"), "{pin:?} {args:?}: {stderr}");
+            assert!(
+                !stderr.contains(".quality-version"),
+                "{pin:?} {args:?}: {stderr}"
+            );
+            assert!(!project.record.exists(), "{pin:?} {args:?}: {stderr}");
+        }
+    }
+    project.pin(&format!("{PIN}\n"));
+    // Without a word that could name a command, the parse error stands alone, even in the
+    // pinned project's folder and with a resolution setting that would stop any command.
+    let invalid = [("QUALITY_PIN_BINARY", OsStr::new("bin/quality"))];
     for args in [
-        &["stack", "--flag-from-the-future"][..],
-        &["migrate", "--flag-from-the-future"],
-        &["completions", "not-a-shell"],
-        &["instructions", "--flag-from-the-future"],
+        &["--root"][..],
+        &["--flag-from-the-future"],
+        &["--", "--"],
+        &["--", "check"],
     ] {
-        let output = project.run(args, &[]);
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
-        assert!(stderr(&output).contains("error:"), "{args:?}: {output:?}");
-        assert!(!project.record.exists(), "{args:?}");
+        for variables in [&invalid[..], &[]] {
+            let output = project.run_in(&project.root, args, variables);
+            let stderr = stderr(&output);
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            assert!(!stderr.contains(".quality-version"), "{args:?}: {stderr}");
+            assert!(!stderr.contains("QUALITY_PIN_BINARY"), "{args:?}: {stderr}");
+            assert!(!project.record.exists(), "{args:?}: {stderr}");
+        }
     }
     // Help and version are this binary's own.
     let help = project.run(&["--help"], &[]);
@@ -193,16 +373,8 @@ fn unparsed_arguments_keep_their_errors_where_the_pin_does_not_apply() {
     assert!(printed.contains(env!("CARGO_PKG_VERSION")), "{printed}");
     assert!(!project.record.exists());
 
-    // Without a pinned release to run, the parse error is unchanged.
-    fs::remove_file(project.cached()).unwrap();
-    let output = project.run(&["brand-new-command"], &[]);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(
-        stderr(&output).contains("unrecognized subcommand"),
-        "{output:?}"
-    );
+    // With resolution off, the parse error stands and nothing is handed over.
     let off = [("QUALITY_PIN_RESOLUTION", OsStr::new("off"))];
-    fake_release(&project.cached(), PIN, "cache");
     let output = project.run(&["brand-new-command"], &off);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(
@@ -211,11 +383,151 @@ fn unparsed_arguments_keep_their_errors_where_the_pin_does_not_apply() {
     );
     assert!(!project.record.exists());
 
-    // A project without a pin is never handed over.
+    // A project without a pin is never handed over, and its parse error mentions no pin.
     fs::remove_file(project.root.join(".quality-version")).unwrap();
     let output = project.run(&["brand-new-command"], &[]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!stderr(&output).contains(".quality-version"), "{output:?}");
     assert!(!project.record.exists());
+}
+
+#[test]
+fn unparsed_commands_stop_with_the_same_pin_errors_as_parsed_ones() {
+    let project = Project::new();
+    // A trusted cached release exists, so any fallback to it would show in the record.
+    fake_release(&project.cached(), PIN, "cache");
+    let chosen = project.home.join("chosen/quality");
+    fake_release(&chosen, "9.9.8", "explicit");
+    let missing = project.home.join("missing/quality");
+    let cached = project.cached();
+    // A parsed command, an unknown one, and a known one with an unknown flag.
+    let invocations = [
+        (&["ci", "history"][..], None),
+        (&["brand-new-command"][..], Some("unrecognized subcommand")),
+        (
+            &["ci", "history", "--flag-from-the-future"][..],
+            Some("unexpected argument"),
+        ),
+    ];
+    let refused = |pin: &str, variables: &[(&str, &OsStr)], expected: &[&str]| {
+        project.pin(pin);
+        for (args, parse_error) in invocations {
+            let output = project.run(args, variables);
+            let stderr = stderr(&output);
+            let context = format!("{pin:?} {variables:?} {args:?}: {stderr}");
+            assert_eq!(output.status.code(), Some(2), "{context}");
+            for fragment in expected.iter().chain(&parse_error) {
+                assert!(
+                    stderr.contains(fragment),
+                    "missing `{fragment}` in {context}"
+                );
+            }
+            // Diagnostics never reach stdout, where a JSON consumer reads its report.
+            assert!(output.stdout.is_empty(), "{context}");
+            assert!(!project.record.exists(), "{context}");
+        }
+    };
+    let pinned = format!("{PIN}\n");
+    let pinned = pinned.as_str();
+    refused(
+        "v9.9.9\n",
+        &[],
+        &[
+            "invalid version `v9.9.9` in .quality-version",
+            "Write `9.9.9` instead",
+        ],
+    );
+    refused(
+        pinned,
+        &[("QUALITY_PIN_RESOLUTION", OsStr::new("download"))],
+        &["QUALITY_PIN_RESOLUTION is `download`"],
+    );
+    refused(
+        pinned,
+        &[("QUALITY_HOME", OsStr::new("relative/home"))],
+        &["QUALITY_HOME must be an absolute path"],
+    );
+    refused(
+        pinned,
+        &[("QUALITY_PIN_BINARY", OsStr::new("bin/quality"))],
+        &["QUALITY_PIN_BINARY must be an absolute path"],
+    );
+    refused(
+        pinned,
+        &[("QUALITY_PIN_BINARY", missing.as_os_str())],
+        &["QUALITY_PIN_BINARY names", "does not exist"],
+    );
+    refused(
+        pinned,
+        &[("QUALITY_PIN_BINARY", chosen.as_os_str())],
+        &["Quality refused it", "reports `quality 9.9.8`"],
+    );
+    refused(
+        pinned,
+        &[
+            ("QUALITY_PIN_BINARY", cached.as_os_str()),
+            ("QUALITY_PIN_RESOLUTION", OsStr::new("off")),
+        ],
+        &["QUALITY_PIN_RESOLUTION=off turns resolution off"],
+    );
+}
+
+#[test]
+fn an_unparsed_command_explains_why_the_pinned_release_did_not_run() {
+    let project = Project::new();
+    let folder = project.home.join("versions").join(PIN);
+    let cache = format!("QUALITY_INSTALL_DIR='{}'", folder.display());
+    let check = |args: &[&str], parse_error: &str, variables: &[(&str, &OsStr)], notes: &[&str]| {
+        let output = project.run(args, variables);
+        let stderr = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        // This binary's parse error stays, followed by what the pin needed.
+        assert!(stderr.contains(parse_error), "{args:?}: {stderr}");
+        assert!(stderr.contains(".quality-version"), "{args:?}: {stderr}");
+        assert!(stderr.contains("quality 9.9.9"), "{args:?}: {stderr}");
+        // How to install the pinned release, and where to keep it for automatic hand-over.
+        assert!(
+            stderr.contains("santi020k/quality v9.9.9"),
+            "{args:?}: {stderr}"
+        );
+        assert!(stderr.contains(&cache), "{args:?}: {stderr}");
+        for note in notes {
+            assert!(
+                stderr.contains(note),
+                "missing `{note}` in {args:?}: {stderr}"
+            );
+        }
+        assert!(output.stdout.is_empty(), "{args:?}: {stderr}");
+        assert!(!project.record.exists(), "{args:?}: {stderr}");
+    };
+
+    // Nothing is installed, and nothing is downloaded.
+    check(&["brand-new-command"], "unrecognized subcommand", &[], &[]);
+    check(
+        &["ci", "history", "--flag-from-the-future"],
+        "unexpected argument",
+        &[],
+        &[],
+    );
+    assert!(!project.home.exists());
+
+    // Each refused candidate is listed, as a parsed command lists it.
+    fake_release(&project.cached(), "9.9.8", "cache");
+    check(
+        &["brand-new-command"],
+        "unrecognized subcommand",
+        &[],
+        &["reports `quality 9.9.8`"],
+    );
+
+    // A wrapper that claims the pin but runs this binary is refused instead of looping.
+    let real = project.cache_a_looping_wrapper();
+    check(
+        &["brand-new-command"],
+        "unrecognized subcommand",
+        &real,
+        &["not handed over again"],
+    );
 }
 
 #[test]
@@ -335,17 +647,7 @@ fn a_wrong_explicit_binary_stops_the_command_without_falling_back() {
 #[test]
 fn a_wrapper_that_runs_another_version_is_not_handed_over_again() {
     let project = Project::new();
-    // It claims the pin, then runs this binary, which must refuse instead of looping.
-    script(
-        &project.cached(),
-        &format!(
-            "if [ \"$1\" = --version ]; then echo 'quality {PIN}'; exit 0; fi\nexec \"$QUALITY_TEST_REAL\" \"$@\"\n"
-        ),
-    );
-    let real = [(
-        "QUALITY_TEST_REAL",
-        OsStr::new(env!("CARGO_BIN_EXE_quality")),
-    )];
+    let real = project.cache_a_looping_wrapper();
     let output = project.run(&["ci", "history"], &real);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let stderr = stderr(&output);
@@ -366,5 +668,18 @@ fn a_matching_pin_never_hands_over() {
     fake_release(&cached, version, "cache");
     let output = project.run(&["ci", "history"], &[]);
     assert!(output.status.success(), "{output:?}");
+    assert!(!project.record.exists());
+
+    // Resolution settings are read only on a mismatch, parsed or not, and an unknown command
+    // keeps the plain parse error without pin guidance.
+    let unknown = [("QUALITY_PIN_RESOLUTION", OsStr::new("download"))];
+    let output = project.run(&["ci", "history"], &unknown);
+    assert!(output.status.success(), "{output:?}");
+    let output = project.run(&["brand-new-command"], &unknown);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = stderr(&output);
+    assert!(stderr.contains("unrecognized subcommand"), "{stderr}");
+    assert!(!stderr.contains(".quality-version"), "{stderr}");
+    assert!(!stderr.contains("QUALITY_PIN_RESOLUTION"), "{stderr}");
     assert!(!project.record.exists());
 }

@@ -220,7 +220,7 @@ quality ci local --hook pre-pull       # Run only the checks
 quality pull -- --ff-only origin main  # Check, then pull
 ```
 
-The wrapper requires a configured gate, passes arguments after `--` directly to Git, and stops on a failed check. Use `pass_hook_args: true` on a step that needs the same pull arguments. This gate works alongside other Git hook managers. Plain `git pull` keeps Git's usual behavior.
+The wrapper requires a configured gate, passes arguments after `--` directly to Git, and stops on a failed check with exit code `1`. If Git then fails, the command exits with `2` and names Git's status. Status `2` also reports a missing gate or invalid configuration. A script that needs Git's own status can run `quality ci local --hook pre-pull -- <args> && git pull <args>`. Use `pass_hook_args: true` on a step that needs the same pull arguments. This gate works alongside other Git hook managers. Plain `git pull` keeps Git's usual behavior.
 
 ## Reports and privacy
 
@@ -305,7 +305,7 @@ version without a leading `v`:
 installed=$(quality --version) && printf '%s\n' "${installed#quality }" > .quality-version
 ```
 
-When the running version differs, Quality 5 tries to run the exact release
+When the running version differs, Quality tries to run the exact release
 from the project’s installed `@santi020k/quality` package, then from
 `$QUALITY_HOME/versions/<version>`. It checks the candidate before handing
 over the command. No download is required. To choose a binary explicitly,
@@ -318,7 +318,13 @@ a newer CLI in the same major version warns and continues. Hooks accept any
 newer release with a warning so the commit updating the pin can run. Other
 mismatches stop with installation instructions.
 
-`quality stack` and `quality migrate --dry-run` can inspect an outdated pin.
+The pinned release may know a command or flag that the running CLI cannot
+parse. Quality hands such a project command over in the same way. If no exact
+release runs, the parse error comes first and the pin's diagnostic follows it
+on stderr, with exit code `2`.
+
+`quality stack`, `quality migrate` and `quality deploy audit` can inspect an
+outdated pin. They run with the current CLI and keep their own parse errors.
 A parent repository’s pin does not apply automatically to another `--root`.
 See [local CLI resolution](https://github.com/santi020k/quality/blob/main/docs/local-cli.md)
 for cache locations and trust checks.

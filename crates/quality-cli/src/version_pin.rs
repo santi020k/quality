@@ -1,9 +1,11 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use clap::{ArgMatches, CommandFactory};
 
+use crate::cli::Cli;
 use crate::pin_resolver::{self, Resolution};
 use crate::release::Version;
 
@@ -19,107 +21,183 @@ pub enum Leniency {
     AnyNewer,
 }
 
+/// How a command path is judged against the pin, or `None` for a command that runs under any
+/// pin or needs no project: migration guidance and deployment audits must work before a project
+/// moves its pin, and a removed deploy migration must never reach an older release that still
+/// writes. `instructions` needs a project only with `--write`. Parsed and unparsed invocations
+/// both ask this, so they cannot drift apart.
+fn policy(path: &[&str], write: bool) -> Option<Leniency> {
+    match path {
+        ["stack" | "migrate" | "completions" | "help", ..]
+        | ["deploy", "audit" | "migrate", ..] => None,
+        ["instructions", ..] if !write => None,
+        // A hook must not block the merge or the commit that moves the pin forward.
+        ["hooks", "run", ..] => Some(Leniency::AnyNewer),
+        _ => Some(Leniency::SameMajor),
+    }
+}
+
+/// The policy for arguments that clap parsed.
+pub fn parsed_policy(matches: &ArgMatches) -> Option<Leniency> {
+    let mut path = Vec::new();
+    let mut leaf = matches;
+    while let Some((name, next)) = leaf.subcommand() {
+        path.push(name);
+        leaf = next;
+    }
+    let write = matches!(leaf.try_get_one::<bool>("write"), Ok(Some(true)));
+    policy(&path, write)
+}
+
+/// What raw arguments say before clap has parsed them.
+#[derive(Debug, Default, PartialEq)]
+struct Invocation {
+    root: Option<PathBuf>,
+    /// The known subcommand names, as clap would route them.
+    path: Vec<String>,
+    /// Whether any word outside a flag could name a command, known or not.
+    command: bool,
+    write: bool,
+}
+
+impl Invocation {
+    /// Reads `arguments` along Quality's command tree without knowing every flag. `--root` counts
+    /// in either spelling and position. A word right after a flag may be that flag's value, so it
+    /// is skipped when it names no subcommand. Any other such word ends the path, so an argument
+    /// never names a command. Nothing after `--` belongs to Quality. `--write` counts only as the
+    /// bare flag that Quality accepts. Words are classified by their ASCII markers, so a flag or
+    /// root that is not Unicode is still read as one.
+    fn scan(arguments: &[OsString]) -> Self {
+        let mut tree = Cli::command();
+        tree.build();
+        let mut invocation = Self::default();
+        let mut level = Some(&tree);
+        let mut after_flag = false;
+        let mut words = arguments.iter().skip(1);
+        while let Some(word) = words.next() {
+            // ASCII bytes stand only for themselves in the platform encoding, even on Windows.
+            let bytes = word.as_encoded_bytes();
+            match bytes {
+                b"--" => break,
+                b"--root" => invocation.root = words.next().map(PathBuf::from),
+                _ if bytes.starts_with(ROOT_ASSIGNMENT.as_bytes()) => {
+                    invocation.root = Some(assigned_root(word));
+                }
+                [b'-', _, ..] => {
+                    invocation.write |= bytes == b"--write";
+                    after_flag = !bytes.contains(&b'=');
+                    continue;
+                }
+                _ => {
+                    invocation.command = true;
+                    match level.and_then(|level| level.find_subcommand(word)) {
+                        Some(command) => {
+                            invocation.path.push(command.get_name().to_owned());
+                            level = Some(command);
+                        }
+                        None if after_flag => {}
+                        None => level = None,
+                    }
+                }
+            }
+            after_flag = false;
+        }
+        invocation
+    }
+
+    /// Without any word that could name a command, the parse error stands alone, as it always
+    /// has. A word that names no known command is judged like any project command.
+    fn policy(&self) -> Option<Leniency> {
+        if !self.command {
+            return None;
+        }
+        let path: Vec<&str> = self.path.iter().map(String::as_str).collect();
+        policy(&path, self.write)
+    }
+}
+
+const ROOT_ASSIGNMENT: &str = "--root=";
+
+/// The native path after `--root=` in `word`, which starts with it.
+#[cfg(unix)]
+fn assigned_root(word: &OsStr) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    PathBuf::from(OsStr::from_bytes(&word.as_bytes()[ROOT_ASSIGNMENT.len()..]))
+}
+
+/// The native path after `--root=` in `word`, which starts with it. Each ASCII character of the
+/// prefix is one UTF-16 unit.
+#[cfg(windows)]
+fn assigned_root(word: &OsStr) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = word.encode_wide().skip(ROOT_ASSIGNMENT.len()).collect();
+    PathBuf::from(OsString::from_wide(&wide))
+}
+
+/// Without native access, a path that is not Unicode keeps its replacement characters, so it
+/// names no existing folder and the pin is not consulted from the current folder instead.
+#[cfg(not(any(unix, windows)))]
+fn assigned_root(word: &OsStr) -> PathBuf {
+    PathBuf::from(&word.to_string_lossy()[ROOT_ASSIGNMENT.len()..])
+}
+
 /// Checks the running binary against `.quality-version`. When they differ, the exact pinned
 /// release runs instead if [`pin_resolver`] finds a trusted one: this process is replaced and
 /// this function does not return. Otherwise the pin is judged as before.
 pub fn enforce(root: &Path, leniency: Leniency) -> Result<()> {
-    let actual = env!("CARGO_PKG_VERSION");
-    let Some((required, pinned)) = read(root)? else {
-        return Ok(());
-    };
-    let mut notes = Vec::new();
-    let mut home = None;
-    if required != actual {
-        let settings = pin_resolver::Settings::from_environment()?;
-        match pin_resolver::resolve(root, &required, &settings)? {
-            Resolution::Delegate(candidate) => {
-                match pin_resolver::delegate(root, &required, &candidate)? {}
-            }
-            Resolution::Unavailable(found) => notes = found,
-        }
-        home = settings.home;
-    }
-    match compare(&required, pinned, actual, leniency) {
-        Ok(None) => Ok(()),
-        Ok(Some(warning)) => {
-            eprintln!("warning: {warning}{}", listed(&notes));
-            Ok(())
-        }
-        Err(message) => {
-            let guidance = home
-                .map(|home| cache_guidance(&home, &required))
-                .unwrap_or_default();
-            anyhow::bail!("{message}{}{guidance}", listed(&notes))
-        }
-    }
-}
-
-/// Commands that run whatever version is pinned, or that need no project, keep this binary's
-/// parse error rather than being handed over. `instructions` needs a project only with `--write`.
-fn handled_without_the_pin(command: &str, arguments: &[OsString]) -> bool {
-    match command {
-        "stack" | "migrate" | "completions" | "help" => true,
-        "instructions" => !arguments.iter().any(|argument| argument == "--write"),
-        _ => false,
-    }
-}
-
-/// The global `--root` value and the first word that can name a command, read from raw
-/// arguments without knowing which flags take values.
-fn scan(arguments: &[OsString]) -> (Option<PathBuf>, Option<String>) {
-    let mut root = None;
-    let mut command = None;
-    let mut words = arguments.iter().skip(1);
-    while let Some(word) = words.next() {
-        match word.to_str() {
-            Some("--") => break,
-            Some("--root") => root = words.next().map(PathBuf::from),
-            Some(text) if text.starts_with("--root=") => {
-                root = Some(PathBuf::from(&text["--root=".len()..]));
-            }
-            Some(text) if text.starts_with('-') => {}
-            _ => {
-                if command.is_none() {
-                    command = Some(word.to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-    (root, command)
-}
-
-/// Runs before arguments are parsed, when this binary cannot parse them: if the project pins
-/// another version and [`pin_resolver`] finds that exact trusted release, this process is
-/// replaced by it, since a newer release may know the command or flag. Otherwise it returns and
-/// the parse error stands unchanged; only a release that cannot start is an error here.
-pub fn delegate_unparsed(arguments: &[OsString]) -> Result<()> {
-    let (root, command) = scan(arguments);
-    let Some(command) = command else {
-        return Ok(());
-    };
-    if handled_without_the_pin(&command, arguments) {
-        return Ok(());
-    }
-    let Some(root) = root.or_else(|| std::env::current_dir().ok()) else {
-        return Ok(());
-    };
-    let Ok(root) = root.canonicalize() else {
-        return Ok(());
-    };
-    let Ok(Some((required, _))) = read(&root) else {
-        return Ok(());
-    };
-    if required == env!("CARGO_PKG_VERSION") {
-        return Ok(());
-    }
-    let Ok(settings) = pin_resolver::Settings::from_environment() else {
-        return Ok(());
-    };
-    if let Ok(Resolution::Delegate(candidate)) = pin_resolver::resolve(&root, &required, &settings)
-    {
-        match pin_resolver::delegate(&root, &required, &candidate)? {}
+    if let Some(warning) = judge(root, leniency)? {
+        eprintln!("warning: {warning}");
     }
     Ok(())
+}
+
+/// Runs when this binary cannot parse `arguments`, before the parse error is shown. A command
+/// that the pin governs gets the same treatment as a parsed one: the exact pinned release, which
+/// may know the command or flag, replaces this process when it is found. Otherwise the result is
+/// what follows the parse error: a warning for an accepted older pin, or the refusal, invalid pin
+/// or resolution setting that a parsed command would report. `None` keeps the parse error alone,
+/// as for arguments that name no command at all.
+pub fn judge_unparsed(arguments: &[OsString]) -> Result<Option<String>> {
+    let invocation = Invocation::scan(arguments);
+    let Some(leniency) = invocation.policy() else {
+        return Ok(None);
+    };
+    // A root that does not exist is reported by the parse error or by a corrected invocation.
+    let root = invocation.root.or_else(|| std::env::current_dir().ok());
+    match root.and_then(|root| root.canonicalize().ok()) {
+        Some(root) => judge(&root, leniency),
+        None => Ok(None),
+    }
+}
+
+/// `Ok(None)` without a pin or when it matches, a warning when an older pin is accepted, and an
+/// error for an invalid pin or setting and for a refusal, which lists what resolution rejected
+/// and how to install or keep the pinned release. A trusted pinned release replaces this process.
+fn judge(root: &Path, leniency: Leniency) -> Result<Option<String>> {
+    let actual = env!("CARGO_PKG_VERSION");
+    let Some((required, pinned)) = read(root)? else {
+        return Ok(None);
+    };
+    if required == actual {
+        return Ok(None);
+    }
+    let settings = pin_resolver::Settings::from_environment()?;
+    let notes = match pin_resolver::resolve(root, &required, &settings)? {
+        Resolution::Delegate(candidate) => {
+            match pin_resolver::delegate(root, &required, &candidate)? {}
+        }
+        Resolution::Unavailable(notes) => listed(&notes),
+    };
+    match compare(&required, pinned, actual, leniency) {
+        Ok(warning) => Ok(warning.map(|warning| format!("{warning}{notes}"))),
+        Err(message) => {
+            let guidance = settings
+                .home
+                .map(|home| cache_guidance(&home, &required))
+                .unwrap_or_default();
+            anyhow::bail!("{message}{notes}{guidance}")
+        }
+    }
 }
 
 /// What resolution found and refused, one line each.
@@ -373,37 +451,194 @@ mod tests {
         assert_eq!(read(temporary.path()).unwrap(), None);
     }
 
-    fn words(text: &[&str]) -> Vec<OsString> {
-        text.iter().map(OsString::from).collect()
+    fn words<S: AsRef<str>>(text: &[S]) -> Vec<OsString> {
+        std::iter::once("quality")
+            .chain(text.iter().map(AsRef::as_ref))
+            .map(OsString::from)
+            .collect()
     }
 
-    #[test]
-    fn scans_the_root_and_command_from_raw_arguments() {
-        let scanned = |text: &[&str]| scan(&words(text));
-        assert_eq!(
-            scanned(&["quality", "--root", "/p", "new-command", "--new-flag"]),
-            (Some(PathBuf::from("/p")), Some("new-command".to_owned()))
-        );
-        assert_eq!(
-            scanned(&["quality", "--verbose", "ci", "history", "--root=/q"]),
-            (Some(PathBuf::from("/q")), Some("ci".to_owned()))
-        );
-        assert_eq!(scanned(&["quality", "--new-flag"]), (None, None));
-        assert_eq!(scanned(&["quality", "--", "--root", "/p"]), (None, None));
+    fn scanned<S: AsRef<str>>(text: &[S]) -> Invocation {
+        Invocation::scan(&words(text))
     }
 
-    #[test]
-    fn commands_that_ignore_the_pin_are_never_handed_over() {
-        for command in ["stack", "migrate", "completions", "help", "instructions"] {
-            assert!(handled_without_the_pin(
-                command,
-                &words(&["quality", command])
-            ));
+    fn path(text: &[&str]) -> Vec<String> {
+        text.iter().map(|&name| name.to_owned()).collect()
+    }
+
+    /// Every command path in the tree, except the generated `help` trees.
+    fn command_paths(command: &clap::Command, prefix: &[String], paths: &mut Vec<Vec<String>>) {
+        for subcommand in command.get_subcommands() {
+            let mut path = prefix.to_vec();
+            path.push(subcommand.get_name().to_owned());
+            if subcommand.get_name() != "help" {
+                command_paths(subcommand, &path, paths);
+            }
+            paths.push(path);
         }
-        let write = words(&["quality", "instructions", "--write", "--new"]);
-        assert!(!handled_without_the_pin("instructions", &write));
-        assert!(!handled_without_the_pin("ci", &words(&["quality", "ci"])));
-        assert!(!handled_without_the_pin("new-command", &[]));
+    }
+
+    #[test]
+    fn scans_the_root_and_command_path_from_raw_arguments() {
+        let root = |text: &[&str]| scanned(text).root;
+        assert_eq!(
+            root(&["--root", "/p", "new-command", "--new-flag"]),
+            Some(PathBuf::from("/p"))
+        );
+        assert_eq!(
+            root(&["ci", "history", "--root=/q"]),
+            Some(PathBuf::from("/q"))
+        );
+        assert_eq!(
+            scanned(&["--", "--root", "/p", "stack"]),
+            Invocation::default()
+        );
+
+        let routed = |text: &[&str]| scanned(text).path;
+        assert_eq!(
+            routed(&["--new-flag", "value", "deploy", "migrate"]),
+            path(&["deploy", "migrate"])
+        );
+        assert_eq!(
+            routed(&["deploy", "--new-flag", "value", "migrate"]),
+            path(&["deploy", "migrate"])
+        );
+        assert_eq!(routed(&["--new-flag=value", "check"]), path(&["check"]));
+        // An unknown word ends the path, so an argument never names a command.
+        assert!(routed(&["--new-flag", "new-command"]).is_empty());
+        assert!(routed(&["--new-flag", "value", "new-command", "stack"]).is_empty());
+        assert!(routed(&["--new-flag=value", "new-command", "stack"]).is_empty());
+        assert!(routed(&["new-command", "stack"]).is_empty());
+        assert!(routed(&["new-command", "--", "stack"]).is_empty());
+        assert_eq!(routed(&["ci", "stack", "migrate"]), path(&["ci"]));
+        assert_eq!(routed(&["hooks", "run", "stack"]), path(&["hooks", "run"]));
+
+        assert!(scanned(&["instructions", "--write"]).write);
+        assert!(!scanned(&["instructions", "--", "--write"]).write);
+        // Quality accepts only the bare flag, so an assignment is not a write.
+        assert!(!scanned(&["instructions", "--write=true"]).write);
+    }
+
+    #[test]
+    fn every_command_path_is_read_as_clap_routes_it() {
+        let mut tree = Cli::command();
+        tree.build();
+        let mut paths = Vec::new();
+        command_paths(&tree, &[], &mut paths);
+        // The commands that the policy names still exist, so a rename cannot exempt nothing.
+        for named in [
+            &["stack"][..],
+            &["migrate"],
+            &["completions"],
+            &["help"],
+            &["instructions"],
+            &["deploy", "audit"],
+            &["deploy", "migrate"],
+            &["hooks", "run"],
+        ] {
+            assert!(paths.contains(&path(named)), "{named:?} is not a command");
+        }
+        for expected in &paths {
+            let mut trailing = expected.clone();
+            trailing.extend([
+                "--flag-from-the-future".to_owned(),
+                "--root".to_owned(),
+                "/p".to_owned(),
+            ]);
+            let invocation = scanned(&trailing);
+            assert_eq!(&invocation.path, expected);
+            assert_eq!(invocation.root, Some(PathBuf::from("/p")));
+
+            // An unknown flag and its possible value, before the command or between a parent
+            // and its subcommand, change nothing.
+            for split in 0..expected.len() {
+                let mut between = expected[..split].to_vec();
+                between.extend(["--flag-from-the-future".to_owned(), "value".to_owned()]);
+                between.extend(expected[split..].iter().cloned());
+                assert_eq!(&scanned(&between).path, expected, "{between:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn parsed_and_unparsed_invocations_share_one_policy() {
+        use Leniency::{AnyNewer, SameMajor};
+        for (text, expected) in [
+            (&["stack", "check"][..], None),
+            (&["migrate", "--write"][..], None),
+            (&["deploy", "audit"][..], None),
+            (&["deploy", "migrate", "--write"][..], None),
+            (&["completions", "bash"][..], None),
+            (&["instructions"][..], None),
+            (&["instructions", "--write"][..], Some(SameMajor)),
+            (&["hooks", "run", "pre-commit"][..], Some(AnyNewer)),
+            (&["ci", "history"][..], Some(SameMajor)),
+            (&["check"][..], Some(SameMajor)),
+        ] {
+            let matches = Cli::command().try_get_matches_from(words(text)).unwrap();
+            assert_eq!(parsed_policy(&matches), expected, "{text:?}");
+            assert_eq!(scanned(text).policy(), expected, "{text:?}");
+            // A flag this binary does not know changes neither the command nor its policy.
+            let mut unknown = text.to_vec();
+            unknown.push("--flag-from-the-future");
+            assert_eq!(scanned(&unknown).policy(), expected, "{unknown:?}");
+        }
+        assert_eq!(scanned(&["instructions", "--write=true"]).policy(), None);
+        // An unknown command is judged like any project command, even after an unknown flag that
+        // might take it as a value.
+        for text in [
+            &["new-command"][..],
+            &["--new-flag", "new-command"],
+            &["--new-flag", "value", "new-command", "stack"],
+            &["deploy", "new-subcommand"],
+            &["deploy", "--new-flag", "value", "new-subcommand"],
+        ] {
+            assert_eq!(scanned(text).policy(), Some(SameMajor), "{text:?}");
+        }
+        // Without a word that could name a command, the parse error stands alone.
+        for text in [
+            &["--new-flag"][..],
+            &[],
+            &["--root"],
+            &["--root", "/p"],
+            &["--root=/p", "--new-flag"],
+            &["--", "--"],
+            &["--", "check"],
+        ] {
+            assert_eq!(scanned(text).policy(), None, "{text:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scans_arguments_that_are_not_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+        fn raw(parts: &[&[u8]]) -> Invocation {
+            let mut arguments = vec![OsString::from("quality")];
+            arguments.extend(parts.iter().map(|part| OsString::from_vec(part.to_vec())));
+            Invocation::scan(&arguments)
+        }
+        // The root keeps its native bytes in either spelling.
+        let root = Some(PathBuf::from(OsString::from_vec(b"pr\xff".to_vec())));
+        for invocation in [
+            raw(&[b"--root=pr\xff", b"new-command"]),
+            raw(&[b"--root", b"pr\xff", b"new-command"]),
+        ] {
+            assert_eq!(invocation.root, root);
+            assert_eq!(invocation.policy(), Some(Leniency::SameMajor));
+        }
+        assert_eq!(raw(&[b"--root=pr\xff"]).policy(), None);
+        // A flag stays a flag whatever its value, so it names no command and keeps exemptions.
+        assert_eq!(raw(&[b"--x=\xff"]).policy(), None);
+        let exempt = raw(&[b"--x=\xff", b"deploy", b"migrate", b"--write"]);
+        assert_eq!(exempt.path, path(&["deploy", "migrate"]));
+        assert_eq!(exempt.policy(), None);
+        assert_eq!(raw(&[b"--x\xff", b"\xff", b"stack"]).policy(), None);
+        // A word that is not Unicode and follows no flag could name a command.
+        assert_eq!(
+            raw(&[b"\xff", b"stack"]).policy(),
+            Some(Leniency::SameMajor)
+        );
     }
 
     #[test]

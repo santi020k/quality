@@ -15,34 +15,12 @@ use crate::project::Project;
 use crate::{
     baseline, cache, changes, commit, deploy, ecosystem_presets, github_workflow, hooks, impact,
     local_ci, output, presets, progress, release, repositories, runner, stack, task_import, term,
-    version_pin, workflow,
+    workflow,
 };
 
-/// Runs a command that works on a repository. Returns whether it passed.
+/// Runs a command that works on a repository. Returns whether it passed. The caller has already
+/// judged the project's pin with [`crate::version_pin::parsed_policy`].
 pub fn run(root: &Path, command: Command) -> Result<bool> {
-    // Migration guidance and deployment audits must work before the project updates its pin.
-    // Never delegate a removed deploy migration to a pinned CLI that might write the file.
-    if !matches!(
-        command,
-        Command::Stack { .. }
-            | Command::Migrate { .. }
-            | Command::Deploy {
-                command: cli::DeployCommand::Audit { .. } | cli::DeployCommand::Migrate { .. }
-            }
-    ) {
-        // A hook must not block the merge or the commit that moves the pin forward.
-        let leniency = if matches!(
-            command,
-            Command::Hooks {
-                command: HooksCommand::Run { .. }
-            }
-        ) {
-            version_pin::Leniency::AnyNewer
-        } else {
-            version_pin::Leniency::SameMajor
-        };
-        version_pin::enforce(root, leniency)?;
-    }
     let config = || Config::load_or_default(root);
     let project = || Project::discover(root);
     deploy::audit::preflight(root, &command)?;
@@ -865,10 +843,13 @@ fn pull(root: &Path, args: &[OsString]) -> Result<bool> {
         .current_dir(root)
         .status()
         .context("could not start git pull")?;
-    if !status.success() {
-        // Scripts can tell Git's failures apart by its own exit code.
-        std::process::exit(status.code().unwrap_or(1));
-    }
+    // A failed gate is 1. A pull that Git could not complete is an error, 2, so that it never
+    // reads as a failed check; Git has already printed why, and its status, or the signal that
+    // stopped it, follows in the platform's own words.
+    anyhow::ensure!(
+        status.success(),
+        "git pull failed after the pre-pull gate passed ({status})"
+    );
     Ok(true)
 }
 

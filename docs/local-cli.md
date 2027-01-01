@@ -9,7 +9,8 @@ it runs only binaries it can trust.
 ## What happens when a command starts
 
 Every project command, and every hook that a managed launcher starts, reads `.quality-version`
-first. `quality stack` and `quality migrate` can inspect outdated pins without switching binaries.
+first. `quality stack`, `quality migrate` and `quality deploy audit` can inspect outdated pins
+without switching binaries.
 
 1. Without `.quality-version`, nothing changes: the running binary handles the command.
 2. A pin that is empty or not `MAJOR.MINOR.PATCH` (with optional prerelease or build metadata)
@@ -29,6 +30,34 @@ first. `quality stack` and `quality migrate` can inspect outdated pins without s
 
 A newer binary that would have run with a warning now hands the command to the exact pin when
 one is available. The pin is the project's choice, so an exact match wins.
+
+### Commands and flags this binary does not know
+
+The pinned release may know a command or flag that the running binary cannot parse. Such an
+invocation follows the same rules as a parsed command of the same name. The binary reads the
+command from the arguments it cannot parse, together with `--root` in either spelling, and
+ignores everything after `--`. A word right after an unknown flag may be that flag's value, so
+it is skipped when it names no subcommand at that point. This applies before the command and
+between a command and its subcommand, as in `quality deploy --new-flag value migrate`.
+
+- A trusted binary of the pinned version replaces the process, with the same arguments.
+- Otherwise the parse error stays, with status 2, and the pin's diagnostic follows it on
+  stderr. The diagnostic is the refusal with each refused candidate and how to install or cache
+  the pinned release, an invalid `.quality-version`, or an invalid resolution setting. An older
+  pin that a newer binary accepts adds its warning instead.
+- Without a pin, or with a pin that matches the running version, the parse error appears alone.
+  `QUALITY_PIN_RESOLUTION=off` only stops the handover. The pin is still judged.
+- Arguments with no word that could name a command, such as a lone unknown flag, `--root`
+  without a value, or `-- --`, keep the parse error alone. A word that names no known command
+  counts as a command, so the pinned release may take it.
+
+`quality stack`, `quality migrate`, `quality deploy audit`, `quality deploy migrate`,
+`quality completions`, `quality help` and `quality instructions` without `--write` never consult
+the pin, parsed or not. Their parse errors are never handed over, so a mistyped
+`quality deploy migrate --write` cannot reach a Quality 5 release that still writes deploy
+markers. Only the bare `--write` flag counts, because Quality accepts no value for it, so
+`quality instructions --write=true` also keeps its parse error alone. `quality --help` and
+`quality --version` always describe the running binary.
 
 ## Trust model
 
@@ -142,6 +171,9 @@ for pinned projects. Nested Quality commands use the selected release too.
   the release into the cache.
 - **Pinned releases before Quality 5** do not resolve pins themselves, but they can be handed a
   command: they answer `--version` in the expected form.
+- **Scripts that read a parse error** still get status 2 and the same first lines. When a project
+  command is not handed to the pinned release, the pin's diagnostic now follows on stderr.
+  Stdout stays empty.
 
 ## Troubleshooting
 
