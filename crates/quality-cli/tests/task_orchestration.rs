@@ -1621,12 +1621,18 @@ fn a_baseline_covers_ordered_tasks_whose_prerequisites_have_findings() {
     assert_eq!(checked["suppressed"], 2);
     assert_eq!(runs(root, "post.log"), 2);
 
-    // A finding the baseline does not cover still blocks the dependent.
-    configure(root, "new finding");
-    let (code, blocked) = report(root, &[]);
-    assert_eq!(code, Some(1), "{blocked}");
-    assert_eq!(blocked["skipped"][0]["tool"], "post", "{blocked}");
-    assert_eq!(runs(root, "post.log"), 2);
+    // A finding the baseline does not cover, or a known finding followed by
+    // an incomplete annotation, still blocks the dependent.
+    for message in ["new finding", "old finding\n::error file=b.txt,line=2"] {
+        configure(root, message);
+        let (code, blocked) = report(root, &[]);
+        assert_eq!(code, Some(1), "{message:?}: {blocked}");
+        assert_eq!(
+            blocked["skipped"][0]["tool"], "post",
+            "{message:?}: {blocked}"
+        );
+        assert_eq!(runs(root, "post.log"), 2, "{message:?}");
+    }
 }
 
 #[test]

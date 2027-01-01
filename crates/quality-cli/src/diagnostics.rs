@@ -80,7 +80,9 @@ pub(crate) fn parse_output(
         return pawl::parse(tool, root, working_directory, output, exit_code);
     }
     let synthesize_failure = exit_code != Some(0);
-    let structured = parse_structured(parser, tool, root, working_directory, output.stdout);
+    // A finding the parser skipped cannot be vouched for by the ones it read.
+    let (structured, skipped_findings) =
+        parse_structured(parser, tool, root, working_directory, output.stdout);
     let resembles_structured = resembles_structured_output(parser, output.stdout);
     let parsed_structured = structured.is_some();
     // A bounded prefix can stop before the first JSON token (for example, in
@@ -110,7 +112,7 @@ pub(crate) fn parse_output(
             }
             return ParsedOutput {
                 diagnostics,
-                fully_parsed: true,
+                fully_parsed: !skipped_findings,
                 unreadable,
             };
         }
@@ -242,8 +244,10 @@ pub(crate) fn parse_output(
             rule,
         });
     }
-    let fully_parsed =
-        !unreadable && !diagnostics.is_empty() && diagnostics.len() == meaningful_lines.len();
+    let fully_parsed = !unreadable
+        && !skipped_findings
+        && !diagnostics.is_empty()
+        && diagnostics.len() == meaningful_lines.len();
     if unreadable {
         diagnostics.push(unreadable_output_diagnostic(
             tool,
@@ -275,14 +279,16 @@ pub(crate) fn parse_output(
     }
 }
 
+/// Structured findings, if the output could be read, and whether the parser
+/// recognized a finding it could not read.
 fn parse_structured(
     parser: DiagnosticParser,
     tool: &str,
     root: &Path,
     working_directory: &Path,
     stdout: &str,
-) -> Option<Vec<Diagnostic>> {
-    match parser {
+) -> (Option<Vec<Diagnostic>>, bool) {
+    let findings = match parser {
         DiagnosticParser::Codespell => parse_codespell(tool, root, working_directory, stdout),
         DiagnosticParser::EslintJson => parse_eslint_json(tool, root, working_directory, stdout),
         DiagnosticParser::SwiftlintJson => {
@@ -293,10 +299,13 @@ fn parse_structured(
         DiagnosticParser::TyposJson => parse_typos_json(tool, root, working_directory, stdout),
         DiagnosticParser::TildeJson => parse_tilde_json(tool, root, working_directory, stdout),
         DiagnosticParser::GithubAnnotations => {
-            parse_github_annotations(tool, root, working_directory, stdout)
+            let (diagnostics, skipped) =
+                parse_github_annotations(tool, root, working_directory, stdout);
+            return (Some(diagnostics), skipped);
         }
         DiagnosticParser::Generic | DiagnosticParser::PawlJson => None,
-    }
+    };
+    (findings, false)
 }
 
 /// Whether standard output contains a line that starts like the parser's JSON
@@ -702,20 +711,23 @@ fn parse_tilde_json(
 
 /// Reads GitHub workflow-command annotations (`::error file=…,line=…::message`),
 /// which Biome and Oxlint emit with their `github` reporters. Other lines are
-/// summaries and progress output, not findings.
+/// summaries and progress output, not findings. Also reports whether a finding
+/// annotation lacked the `::` that opens its message and so was skipped.
 fn parse_github_annotations(
     tool: &str,
     root: &Path,
     working_directory: &Path,
     output: &str,
-) -> Option<Vec<Diagnostic>> {
+) -> (Vec<Diagnostic>, bool) {
     let mut diagnostics = Vec::new();
+    let mut skipped = false;
     for line in output.lines().map(str::trim) {
         let Some(command) = line.strip_prefix("::") else {
             continue;
         };
-        let Some((header, message)) = command.split_once("::") else {
-            continue;
+        let (header, message) = match command.split_once("::") {
+            Some((header, message)) => (header, Some(message)),
+            None => (command, None),
         };
         let (level, properties) = header.split_once(' ').unwrap_or((header, ""));
         let severity = match level {
@@ -724,6 +736,10 @@ fn parse_github_annotations(
             "notice" => "info",
             // Other workflow commands, such as `::group::`, are not findings.
             _ => continue,
+        };
+        let Some(message) = message else {
+            skipped = true;
+            continue;
         };
         let mut path = None;
         let mut source_line = None;
@@ -777,7 +793,7 @@ fn parse_github_annotations(
             rule,
         });
     }
-    Some(diagnostics)
+    (diagnostics, skipped)
 }
 
 /// `knip/unused-dependencies` for Knip's `✂️ Knip / Unused dependencies` title.
@@ -1505,6 +1521,66 @@ mod tests {
             .map(|diagnostic| diagnostic.message.as_str())
             .collect();
         assert_eq!(messages, ["first", "only", "tool finding"]);
+    }
+
+    #[test]
+    fn incomplete_annotations_keep_valid_findings_but_block_full_parsing() {
+        for failed in [true, false] {
+            let parsed = parse_streams(
+                DiagnosticParser::GithubAnnotations,
+                "::error file=a::known\n::error file=b,line=2\n",
+                "",
+                failed,
+            );
+            assert!(!parsed.fully_parsed);
+            assert!(!parsed.unreadable);
+            assert_eq!(parsed.diagnostics.len(), 1);
+            assert_eq!(parsed.diagnostics[0].path.as_deref(), Some("a"));
+            assert_eq!(parsed.diagnostics[0].message, "known");
+        }
+
+        for (stdout, severity) in [
+            (
+                "::warning file=a,line=1::kept\n::warning file=b,line=2\n",
+                "warning",
+            ),
+            ("::notice file=a::kept\n::notice file=b\n", "info"),
+            (
+                "::notice file=b\n::warning file=a,line=1::kept\n",
+                "warning",
+            ),
+        ] {
+            let mixed = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", false);
+            assert!(!mixed.fully_parsed);
+            assert!(!mixed.unreadable);
+            assert_eq!(mixed.diagnostics.len(), 1);
+            assert_eq!(mixed.diagnostics[0].path.as_deref(), Some("a"));
+            assert_eq!(mixed.diagnostics[0].severity, severity);
+            assert_eq!(mixed.diagnostics[0].message, "kept");
+        }
+
+        for stdout in ["::warning file=b,line=2\n", "::notice\n"] {
+            let alone = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", true);
+            assert!(!alone.fully_parsed);
+            assert_eq!(alone.diagnostics.len(), 1);
+            assert_eq!(alone.diagnostics[0].severity, "error");
+        }
+    }
+
+    #[test]
+    fn other_workflow_commands_and_summaries_do_not_block_full_parsing() {
+        let stdout = concat!(
+            "::group::Lint\n",
+            "::error file=a,line=1::known\n",
+            "::endgroup\n",
+            "::debug::detail\n",
+            "::add-mask value\n",
+            "Found 0 warnings and 1 error.\n",
+        );
+        let parsed = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", true);
+        assert!(parsed.fully_parsed);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(parsed.diagnostics[0].message, "known");
     }
 
     #[test]
