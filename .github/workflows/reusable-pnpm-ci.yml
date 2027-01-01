@@ -339,7 +339,7 @@ jobs:
         env:
           QUALITY_VERSION: ${{ inputs.version }}
           QUALITY_VERSION_FILE: ${{ inputs.version-file }}
-          QUALITY_DEFAULT_VERSION: "6.0.0"
+          QUALITY_DEFAULT_VERSION: "6.0.1"
         shell: bash
         run: |
           if [[ -z "$QUALITY_VERSION" && -z "$QUALITY_VERSION_FILE" ]]; then

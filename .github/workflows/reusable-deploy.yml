@@ -89,10 +89,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Quality
-        uses: santi020k/quality/actions/setup-quality@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+        uses: santi020k/quality/actions/setup-quality@f7607c02b5cb73387f4c689429cb3a1be291c6a5 # Quality 6.0.0
       - name: Set up the pnpm workspace
         if: inputs.site-id == '' || inputs.metadata-script != ''
-        uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+        uses: santi020k/quality/actions/setup-pnpm@f7607c02b5cb73387f4c689429cb3a1be291c6a5 # Quality 6.0.0
         with:
           node-version: 26
           cache-save: default-branch
@@ -172,9 +172,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Quality
-        uses: santi020k/quality/actions/setup-quality@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+        uses: santi020k/quality/actions/setup-quality@f7607c02b5cb73387f4c689429cb3a1be291c6a5 # Quality 6.0.0
       - name: Set up the pnpm workspace
-        uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+        uses: santi020k/quality/actions/setup-pnpm@f7607c02b5cb73387f4c689429cb3a1be291c6a5 # Quality 6.0.0
         with:
           node-version: 26
           cache-save: default-branch

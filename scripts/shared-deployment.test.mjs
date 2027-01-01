@@ -24,8 +24,8 @@ test("review is opt-in, read-only, and never runs a pull request checkout", () =
   }
   assert.doesNotMatch(review, /checkout|: write|pull_request_target|run:|secrets: inherit/);
   assert.match(review, /publish-review: "false"/);
-  // Quality 5.3.0 keeps the review exclusion fixes.
-  const pin = "santi020k/quality/actions/review@f453f04baa50a91d6ba47a37ff853fc64fe1c82a";
+  // Quality 6.0.0 keeps the review exclusion fixes.
+  const pin = "santi020k/quality/actions/review@f7607c02b5cb73387f4c689429cb3a1be291c6a5";
   assert.deepEqual(
     [...review.matchAll(/uses: (santi020k\/quality\/actions\/review@\S+)/gu)].map((match) => match[1]),
     [pin],
@@ -41,19 +41,25 @@ test("the reusable title check defaults to the exact Quality release", () => {
   assert.match(title, /if \(file !== "\.quality-version"\)/u);
 });
 
-test("planning, building and publishing use the reviewed Quality 5 pin resolver", () => {
-  // Quality 5.3.0 keeps BOM handling and strict SemVer in setup-quality.
-  const setup = "santi020k/quality/actions/setup-quality@f453f04baa50a91d6ba47a37ff853fc64fe1c82a";
-  for (const [name, count] of [
-    ["deploy-plan", 1],
-    ["deploy", 2],
+test("planning, building and publishing use the reviewed Quality 6 actions", () => {
+  // Quality 6.0.0 keeps BOM handling and strict SemVer in setup-quality.
+  const release = "f7607c02b5cb73387f4c689429cb3a1be291c6a5";
+  for (const [action, name, count] of [
+    ["setup-quality", "deploy-plan", 1],
+    ["setup-quality", "deploy", 2],
+    ["setup-pnpm", "deploy-plan", 0],
+    ["setup-pnpm", "deploy", 2],
   ]) {
-    const actions = [...workflow(name).matchAll(/uses: (santi020k\/quality\/actions\/setup-quality@\S+)/gu)];
+    const pattern = new RegExp(`uses: (santi020k/quality/actions/${action}@\\S+)`, "gu");
     assert.deepEqual(
-      actions.map((match) => match[1]),
-      Array(count).fill(setup),
-      name,
+      [...workflow(name).matchAll(pattern)].map((match) => match[1]),
+      Array(count).fill(`santi020k/quality/actions/${action}@${release}`),
+      `${name} ${action}`,
     );
+  }
+  for (const name of ["deploy-plan", "deploy", "quality-review"]) {
+    assert.doesNotMatch(workflow(name), new RegExp(`santi020k/quality/actions/[\\w-]+@(?!${release}\\s)`, "u"), name);
+    assert.doesNotMatch(workflow(name), /Quality 5\.\d+\.\d+/u, name);
   }
 });
 

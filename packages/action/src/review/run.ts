@@ -195,7 +195,9 @@ async function review(env: NodeJS.ProcessEnv) {
   const answer = await generateReview({ provider, model, key, input, maxOutput });
   core.setOutput("input-tokens", answer.input);
   core.setOutput("output-tokens", answer.output);
-  const served = answer.fallback ? `${model} → ${answer.fallback}` : model;
+  let served = model;
+  if (answer.fallback) served = `${model} → ${answer.fallback}`;
+  else if (answer.withoutFallback) served = `${model} (without server-side fallback)`;
   const usage = `${provider} / ${served} · ${count.format(answer.input)} input tokens · ${count.format(answer.output)} output tokens`;
   if (!answer.complete || !answer.text.trim()) {
     const stop = answer.stop ? ` It stopped with ${answer.stop}.` : "";

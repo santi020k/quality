@@ -30,7 +30,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: santi020k/quality@v6.0.0
+      - uses: santi020k/quality@v6.0.1
         id: quality
         with:
           changed-only: true
@@ -55,9 +55,9 @@ that says why. Quality 6 refuses `profile: minimal` without one.
 
 Omitting `version` installs the release that `version-file` names. It defaults
 to `.quality-version` in `working-directory`; when that default file is absent,
-the Action installs its own release, so `santi020k/quality@v6.0.0` installs
+the Action installs its own release, so `santi020k/quality@v6.0.1` installs
 the CLI with that same version. A `version-file` you set must exist. An explicit `version` must be one
-exact release, with or without the `v` prefix (for example `v6.0.0`); prerelease
+exact release, with or without the `v` prefix (for example `v6.0.1`); prerelease
 and build identifiers are supported. Quality 5 no longer accepts `latest`.
 Downloaded and cached exact-version binaries are checked with `quality --version`
 before checks run.
@@ -95,7 +95,7 @@ after your Node setup step.
     restore-keys: |
       quality-cache-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.runtime.outputs.node-version }}-
 
-- uses: santi020k/quality@v6.0.0
+- uses: santi020k/quality@v6.0.1
   with:
     cache-directory: .quality/cache
     prune-cache: true
@@ -126,7 +126,7 @@ Generate a workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v6.0.0 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v6.0.1 --locked'
 ```
 
 The generated workflow:
@@ -256,7 +256,7 @@ Keep repository-specific commands, conditions, matrices, credentials and deploym
 gates in the consuming workflow:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+- uses: santi020k/quality/actions/setup-pnpm@f7607c02b5cb73387f4c689429cb3a1be291c6a5 # Quality 6.0.0
   with:
     node-version-file: .node-version
 
@@ -290,7 +290,7 @@ reviewed commit, configure the registry without a token, and expose the token on
 to the publishing step:
 
 ```yaml
-- uses: santi020k/quality/actions/setup-pnpm@f453f04baa50a91d6ba47a37ff853fc64fe1c82a # Quality 5.3.0
+- uses: santi020k/quality/actions/setup-pnpm@f7607c02b5cb73387f4c689429cb3a1be291c6a5 # Quality 6.0.0
   with:
     node-version: 26
     registry-url: https://registry.npmjs.org

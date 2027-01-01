@@ -3,6 +3,12 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 6.0.1
+
+### Patch Changes
+
+- Retry a rejected Claude review request once without the optional server-side fallback. Report whether token counting or review generation failed. Prepare Rust dependencies during CodeQL setup while keeping both language scans.
+
 ## 6.0.0
 
 Start with the [Quality 6 upgrade guide](https://quality.santi020k.com/upgrading-to-quality-6/).
