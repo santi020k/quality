@@ -198,6 +198,9 @@ fn impact_rechecks_git_selections_but_reuses_file_only_passes() {
     let (temporary, base) = repository(json!({
         "staged": {"command": "sh", "args": ["-c", "echo run >> staged.log", "check", "--staged"], "inputs": ["app/"]},
         "changed": {"command": "sh", "args": ["-c", "echo run >> changed.log", "check", "--changed=HEAD"], "inputs": ["app/"]},
+        "since": {"command": "sh", "args": ["-c", "echo run >> since.log", "check", "--since", "HEAD"], "inputs": ["app/"]},
+        "since_joined": {"command": "sh", "args": ["-c", "echo run >> since_joined.log", "check", "--since=HEAD"], "inputs": ["app/"]},
+        "sincere": {"command": "sh", "args": ["-c", "echo run >> sincere.log", "check", "--sincere"], "inputs": ["app/"]},
         "ordinary": node(shell("echo run >> ordinary.log"), json!({"inputs": ["app/"]}))
     }));
     let root = temporary.path();
@@ -207,6 +210,13 @@ fn impact_rechecks_git_selections_but_reuses_file_only_passes() {
     }
     assert_eq!(runs(root, "staged.log"), 2);
     assert_eq!(runs(root, "changed.log"), 2);
+    assert_eq!(runs(root, "since.log"), 2);
+    assert_eq!(runs(root, "since_joined.log"), 2);
+    assert_eq!(
+        runs(root, "sincere.log"),
+        1,
+        "a similar flag keeps the cache"
+    );
     assert_eq!(runs(root, "ordinary.log"), 1);
 }
 

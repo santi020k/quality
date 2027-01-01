@@ -1530,10 +1530,11 @@ fn always_read(tool: &str, configuration: &[&str], node: bool, path: &str) -> bo
         }
         // Biome reads `.editorconfig` and, with `vcs.useIgnoreFile`, Git's ignore files.
         "biome" => matches!(name, ".editorconfig" | ".gitignore"),
-        // Pawl's policy and the engines it runs besides ESLint and Biome, which no other
-        // Node command reads.
+        // Pawl's policy, its tracked `.pawl/baseline.json` and the engines it runs besides
+        // ESLint and Biome, which no other Node command reads.
         "pawl" => {
             matches!(name, ".editorconfig" | ".gitignore" | ".prettierignore")
+                || path == ".pawl/baseline.json"
                 || [
                     "pawl.config.",
                     "oxlint.config.",
@@ -2845,6 +2846,35 @@ mod tests {
         assert!(reuse.key(&covered, &[]).is_some());
     }
 
+    /// A changed Pawl baseline must not reuse a pass whose declared inputs left it out.
+    #[test]
+    fn declared_inputs_must_include_the_tracked_pawl_baseline() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        write_executable(&binary(&tools.path().join("cargo/bin"), "pawl"), "pawl\n");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/index.ts"), "export {}\n").unwrap();
+        // A similar-looking file elsewhere is not Pawl's baseline.
+        fs::write(root.join("src/baseline.json"), "{}\n").unwrap();
+        commit(root, "sources");
+        let reuse = reuse_at(root, tools.path(), None);
+        let narrow = with_inputs(step("pawl", &["check"]), &["src/"]);
+        assert!(
+            reuse.key(&narrow, &[]).is_some(),
+            "no baseline is tracked yet"
+        );
+
+        fs::create_dir(root.join(".pawl")).unwrap();
+        fs::write(root.join(".pawl/baseline.json"), "{}\n").unwrap();
+        commit(root, "baseline");
+        let reuse = reuse_at(root, tools.path(), None);
+        let reason = reuse.explain(&narrow, &[]).unwrap_err();
+        assert!(reason.contains("`.pawl/baseline.json`"), "{reason}");
+        let covered = with_inputs(step("pawl", &["check"]), &["src/", ".pawl/baseline.json"]);
+        assert!(reuse.key(&covered, &[]).is_some());
+    }
+
     #[test]
     fn tool_files_that_declared_inputs_must_include() {
         for (tool, node, path) in [
@@ -2863,6 +2893,7 @@ mod tests {
             ("pawl", true, ".prettierignore"),
             ("pawl", true, ".editorconfig"),
             ("pawl", true, "packages/a/.gitignore"),
+            ("pawl", true, ".pawl/baseline.json"),
             ("biome", true, ".editorconfig"),
             ("biome", true, ".gitignore"),
         ] {
@@ -2881,6 +2912,15 @@ mod tests {
             ("vitest", true, ".prettierrc"),
             ("eslint", true, ".editorconfig"),
             ("tsc", true, ".gitignore"),
+            // Only Pawl's own baseline at the root, not similar names or other tools' baselines.
+            ("eslint", true, ".pawl/baseline.json"),
+            ("pawl", true, "baseline.json"),
+            ("pawl", true, ".pawl/cache.json"),
+            ("pawl", true, ".pawl/baseline.json.bak"),
+            ("pawl", true, ".pawl/nested/baseline.json"),
+            ("pawl", true, "packages/a/.pawl/baseline.json"),
+            ("pawl", true, "pawl/baseline.json"),
+            ("pawl", true, ".quality-baseline.json"),
         ] {
             assert!(!always_read(tool, &[], node, path), "{tool} {path}");
         }

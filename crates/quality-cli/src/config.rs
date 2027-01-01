@@ -360,11 +360,15 @@ impl Default for TaskConfig {
 }
 
 /// Whether the arguments explicitly ask the command to choose its files from Git state,
-/// with `--changed`, `--changed=…` or `--staged`. Staging another file changes such a
-/// result without changing any declared input, so a file-based pass must not be reused.
+/// with `--changed`, `--changed=…`, `--since <ref>`, `--since=<ref>` or `--staged`.
+/// Staging another file or moving the reference changes such a result without changing
+/// any declared input, so a file-based pass must not be reused.
 pub(crate) fn selects_files_from_git(args: &[String]) -> bool {
-    args.iter()
-        .any(|arg| arg == "--changed" || arg == "--staged" || arg.starts_with("--changed="))
+    args.iter().any(|arg| {
+        matches!(arg.as_str(), "--changed" | "--staged" | "--since")
+            || arg.starts_with("--changed=")
+            || arg.starts_with("--since=")
+    })
 }
 
 impl TaskConfig {
@@ -2455,6 +2459,49 @@ hooks:
             schema["properties"]["extends"]["not"]["enum"],
             serde_json::json!(crate::extends::LEGACY_WAY_ALIASES)
         );
+    }
+
+    #[test]
+    fn git_selection_flags_disable_the_file_pass_cache() {
+        let args = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        for selecting in [
+            &["pawl", "check", "--changed"][..],
+            &["check", "--changed=origin/main"],
+            &["check", "--staged"],
+            &["pawl", "check", "--since", "origin/main"],
+            &["pawl", "check", "--since=origin/main"],
+        ] {
+            let task = TaskConfig {
+                args: args(selecting),
+                inputs: vec!["src/".to_owned()],
+                cache: Some(true),
+                ..TaskConfig::default()
+            };
+            assert!(selects_files_from_git(&task.args), "{selecting:?}");
+            assert!(!task.cacheable(), "{selecting:?}");
+        }
+        for ordinary in [
+            &["pawl", "check"][..],
+            &["check", "--sincere"],
+            &["check", "--since-origin"],
+            &["check", "since=origin/main"],
+            &["check", "-since", "origin/main"],
+            &["check", "origin/main..HEAD"],
+        ] {
+            let task = TaskConfig {
+                args: args(ordinary),
+                inputs: vec!["src/".to_owned()],
+                cache: Some(true),
+                ..TaskConfig::default()
+            };
+            assert!(!selects_files_from_git(&task.args), "{ordinary:?}");
+            assert!(task.cacheable(), "{ordinary:?}");
+        }
     }
 
     #[test]

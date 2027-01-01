@@ -348,9 +348,10 @@ quality check                    # independent tasks run in parallel
 ```
 
 Tasks accept `depends_on` for ordering and `inputs` for the content-addressed
-result cache under `.quality/cache`; a task without `inputs` is never cached and
-`--no-cache` disables reuse. Reports show each task's wall time, and GitHub
-Actions runs get a timing table in the job summary. `quality impact run`
+result cache under `.quality/cache`. Quality skips caching for tasks without
+`inputs` and for commands that select files with `--changed`, `--since` or
+`--staged`. Use `--no-cache` to disable reuse for a run. Reports show each
+task's wall time, and GitHub Actions runs get a timing table in the job summary. `quality impact run`
 executes an impact plan through the same pool. See the
 [configuration guide](https://quality.santi020k.com/configuration) and the
 [recommended CI workflow](https://quality.santi020k.com/github-actions).

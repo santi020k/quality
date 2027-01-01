@@ -157,12 +157,18 @@ for pinned projects. Nested Quality commands use the selected release too.
 
 Staging a file can change what a check reads while leaving the working tree
 unchanged. Quality runs the `pawl-changed` hook every time. Tasks and impact
-nodes with an explicit `--changed`, `--changed=<base>` or `--staged` argument
-also run every time they are selected, even with declared `inputs`.
+nodes with an explicit `--changed`, `--changed=<base>`, `--since <ref>`,
+`--since=<ref>` or `--staged` argument also run every time they are selected,
+even with declared `inputs`. Moving the reference, such as `origin/main`, can
+change the result without changing any input.
 
 If a package script or shell wrapper chooses files from Git internally, set
-`cache: false` on its task. Use `quality check --dry-run --explain` to see
-which tasks can reuse a pass.
+`cache: false` on its task. For an impact node, use `always: true`,
+which also selects that node in every plan. Use
+`quality check --dry-run --explain` to see which tasks can reuse a pass.
+
+A reused Pawl hook step must declare `.pawl/baseline.json` in its `inputs`
+when the repository tracks it, because Pawl applies that baseline on every run.
 
 ## Parallel pre-push checks
 

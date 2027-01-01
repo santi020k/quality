@@ -532,6 +532,10 @@ cache:
   need only task `inputs`.
 - A task **without `inputs` is never cached**. Set `cache: false` to run a task
   every time it is selected. Its changed-file filters still apply.
+- A task whose `args` select files from Git state with `--changed`,
+  `--changed=<base>`, `--since <ref>`, `--since=<ref>` or `--staged` is never
+  cached, even with `cache: true`. Set `cache: false` when a package script or
+  shell wrapper makes that choice internally.
 - Reports distinguish `unchanged` (outside the selected changes), `cached`
   (a previous pass with identical inputs), and `skipped` (for example, a
   prerequisite failed).

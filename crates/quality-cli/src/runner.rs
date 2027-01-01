@@ -1530,7 +1530,7 @@ pub fn print_check_plan(
                                 !task.inputs.is_empty()
                                     && crate::config::selects_files_from_git(&task.args)
                             }) =>
-                            "never cached (`--changed` or `--staged` selects files from Git state)",
+                            "never cached (`--changed`, `--since` or `--staged` selects files from Git state)",
                         (None, _) => "never cached (no declared inputs)",
                     }
                 );

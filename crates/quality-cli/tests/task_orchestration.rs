@@ -408,6 +408,51 @@ fn staging_another_file_invalidates_a_changed_only_check_without_editing_the_wor
     assert_eq!(result(&second, "lint")["status"], "failed", "{second}");
 }
 
+/// `--since <ref>` selects files from Git state like `--changed`, so moving the
+/// reference must not reuse a pass. Similar-looking arguments keep the cache.
+#[test]
+fn since_selections_are_never_cached_but_similar_arguments_are() {
+    let task = |log: &str, flags: &[&str]| {
+        let mut args = vec![
+            json!("-c"),
+            json!(format!("echo run >> {log}")),
+            json!("check"),
+        ];
+        args.extend(flags.iter().map(|flag| json!(flag)));
+        json!({"command": "sh", "args": args, "inputs": ["src/"], "cache": true})
+    };
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "spaced": task("spaced.log", &["--since", "origin/main"]),
+            "joined": task("joined.log", &["--since=origin/main"]),
+            "sincere": task("sincere.log", &["--sincere"]),
+            "prefixed": task("prefixed.log", &["--since-origin"]),
+            "bare": task("bare.log", &["since=origin/main"])
+        }
+    }));
+    let root = directory.path();
+    let plan = quality(root, &["check", "--dry-run", "--explain"]);
+    assert!(plan.status.success(), "{plan:?}");
+    let text = String::from_utf8_lossy(&plan.stdout);
+    assert_eq!(
+        text.matches("`--changed`, `--since` or `--staged` selects files from Git state")
+            .count(),
+        2,
+        "{text}"
+    );
+
+    for _ in 0..2 {
+        let (code, actual) = report(root, &[]);
+        assert_eq!(code, Some(0), "{actual}");
+    }
+    assert_eq!(runs(root, "spaced.log"), 2);
+    assert_eq!(runs(root, "joined.log"), 2);
+    for log in ["sincere.log", "prefixed.log", "bare.log"] {
+        assert_eq!(runs(root, log), 1, "{log}");
+    }
+}
+
 #[test]
 fn tasks_with_inputs_reuse_a_pass_until_an_input_changes() {
     let directory = repository(json!({
