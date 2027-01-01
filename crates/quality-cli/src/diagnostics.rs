@@ -1974,11 +1974,14 @@ mod tests {
             DiagnosticParser::Generic,
             "tsc",
             Path::new(PROJECT),
-            "\u{1b}[96msrc/a.ts\u{1b}[0m:\u{1b}[93m3\u{1b}[0m:\u{1b}[93m5\u{1b}[0m - \u{1b}[91merror\u{1b}[0m\u{1b}[90m TS2322: \u{1b}[0mType 'string' is not assignable to type 'number'.\n\
-             \n\
-             \u{1b}[7m3\u{1b}[0m const a: number = 'x';\n\
-             \n\
-             Found 1 error in src/a.ts\u{1b}[90m:3\u{1b}[0m",
+            concat!(
+                "\u{1b}[96m",
+                "src/a.ts\u{1b}[0m:\u{1b}[93m3\u{1b}[0m:\u{1b}[93m5\u{1b}[0m - \u{1b}[91m",
+                "error\u{1b}[0m\u{1b}[90m TS2322: \u{1b}[0m",
+                "Type 'string' is not assignable to type 'number'.\n\n",
+                "\u{1b}[7m3\u{1b}[0m const a: number = 'x';\n\n",
+                "Found 1 error in src/a.ts\u{1b}[90m:3\u{1b}[0m",
+            ),
             true,
         );
         assert_eq!(found.len(), 1);
