@@ -374,7 +374,12 @@
           "items": {
             "type": "string",
             "minLength": 1,
-            "not": { "pattern": "^[:!/-]" }
+            "pattern": "\\S",
+            "allOf": [
+              { "not": { "pattern": "^(?:[A-Za-z]:[/\\\\]|[:!/\\\\-])" } },
+              { "not": { "pattern": "[\\n\\r\\u0000]" } },
+              { "not": { "pattern": "(^|[/\\\\])\\.\\.([/\\\\]|$)" } }
+            ]
           }
         }
       }

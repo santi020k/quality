@@ -124,6 +124,19 @@ fn dashboard_resolves_directories_relative_to_the_project_root() {
 }
 
 #[test]
+fn dashboard_reports_a_node_failure_even_if_stdin_closes_early() {
+    let directory = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", directory.path().join("node")).unwrap();
+    let output = isolated_command(env!("CARGO_BIN_EXE_quality"))
+        .current_dir(directory.path())
+        .env("PATH", directory.path())
+        .args(["perf", "dashboard", "cache"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
+#[test]
 fn profiles_a_real_check_and_retains_only_sanitized_timings() {
     let directory = repository(json!({
         "build": {

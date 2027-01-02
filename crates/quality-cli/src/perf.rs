@@ -267,9 +267,13 @@ fn dashboard(root: &Path, directories: &[std::path::PathBuf]) -> Result<bool> {
         .take()
         .expect("piped stdin")
         .write_all(script.as_bytes());
-    let status = child.wait()?;
-    written?;
-    Ok(status.success())
+    // Node can close stdin early when it fails. Keep its failure status and stderr
+    // instead of turning the resulting broken pipe into a CLI invocation error.
+    if !child.wait()?.success() {
+        return Ok(false);
+    }
+    written.context("could not send the performance dashboard to Node.js")?;
+    Ok(true)
 }
 
 /// Run a performance report.
