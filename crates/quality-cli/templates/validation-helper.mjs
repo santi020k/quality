@@ -21,7 +21,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { setPriority, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, win32 } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const WORKER = "--quality-background-worker";
@@ -321,33 +322,109 @@ export function lastValidation({ cwd, directory, env = process.env }) {
   }
 }
 
-function terminate(child) {
-  const kill = (signal) => {
-    try {
-      // POSIX children lead their own process group, so task runners stop with their workers.
-      if (process.platform === "win32") child.kill(signal);
-      else process.kill(-child.pid, signal);
-    } catch {
-      child.kill(signal);
-    }
-  };
-  kill("SIGTERM");
-  setTimeout(() => {
-    if (child.exitCode === null && child.signalCode === null) kill("SIGKILL");
-  }, 5000).unref();
+// Windows variables are case-insensitive, but a copied environment keeps each key's spelling.
+function variable(env, name) {
+  const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === name);
+  return key === undefined ? undefined : env[key];
 }
 
-function run([command, ...args], options, track) {
+// Shell-free spawn cannot start Windows command shims such as pnpm.cmd, and it never searches
+// PATHEXT. Resolve the executable like Windows does and run a .cmd or .bat file through cmd.exe
+// with every argument quoted. Characters that cmd.exe or the shim would still expand inside quotes
+// are refused instead of escaped, so no argument can change the command line.
+export function launchCommand(
+  [command, ...args],
+  { platform = process.platform, env = process.env, cwd = process.cwd(), exists = existsSync } = {},
+) {
+  if (platform !== "win32") return { file: command, args, verbatim: false };
+  const pathExtensions = (variable(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  const extensions = win32.extname(command) ? [""] : pathExtensions.map((ext) => ext.toLowerCase());
+  const folders = /[\\/]/u.test(command)
+    ? [win32.dirname(win32.resolve(cwd, command))]
+    : (variable(env, "PATH") ?? "").split(";").filter(Boolean);
+  const name = win32.basename(command);
+  let found;
+  for (const folder of folders) {
+    found = extensions.map((extension) => win32.join(folder, name + extension)).find((file) => exists(file));
+    if (found) break;
+  }
+  if (!found) return { file: command, args, verbatim: false };
+  if (!/\.(?:cmd|bat)$/iu.test(found)) return { file: found, args, verbatim: false };
+  const quote = (value) => {
+    if (/["%!\r\n\0]/u.test(value))
+      throw new Error('Windows command shims cannot safely receive ", %, !, line breaks or NUL');
+    // Backslashes before the closing quote are doubled so they stay literal.
+    return `"${value.replace(/(\\+)$/u, "$1$1")}"`;
+  };
+  const line = [found, ...args].map(quote).join(" ");
+  // /d skips AutoRun, /v:off keeps ! literal and /s strips only the outer quotes.
+  const shell = variable(env, "COMSPEC") ?? "cmd.exe";
+  return { file: shell, args: ["/d", "/s", "/v:off", "/c", `"${line}"`], verbatim: true };
+}
+
+const GRACE = 5000;
+
+// A process group exists while any member does, including descendants that outlive the leader.
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+// The leader can exit before a worker. Hold the lock while the group shuts down,
+// and never leave a delayed signal scheduled after the group has gone away.
+async function terminate(child) {
+  if (process.platform === "win32") {
+    // A command shim adds a shell between the worker and the actual tool.
+    try {
+      const killer = join(variable(process.env, "SYSTEMROOT"), "System32", "taskkill.exe");
+      execFileSync(killer, ["/PID", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+        timeout: GRACE,
+      });
+    } catch {
+      child.kill("SIGTERM");
+    }
+    return;
+  }
+  const signalGroup = (signal) => {
+    try {
+      process.kill(-child.pid, signal);
+    } catch (error) {
+      if (error.code !== "ESRCH") child.kill(signal);
+    }
+  };
+  const waitForExit = async (deadline) => {
+    if (!groupAlive(child.pid)) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(50);
+    return waitForExit(deadline);
+  };
+  signalGroup("SIGTERM");
+  if (await waitForExit(Date.now() + GRACE)) return;
+  signalGroup("SIGKILL");
+  if (!(await waitForExit(Date.now() + GRACE)))
+    process.stderr.write("Background validation process group did not stop after SIGKILL\n");
+}
+
+function run(argv, options, track) {
   return new Promise((done) => {
     let child;
     try {
-      child = spawn(command, args, {
+      const { file, args, verbatim } = launchCommand(argv, { env: options.env, cwd: options.cwd });
+      child = spawn(file, args, {
         ...options,
         stdio: ["ignore", "inherit", "inherit"],
         detached: process.platform !== "win32",
         windowsHide: true,
+        windowsVerbatimArguments: verbatim,
       });
     } catch {
+      process.stderr.write("Could not start the background validation step\n");
       done({ code: 127, signal: null });
       return;
     }
@@ -377,11 +454,12 @@ async function work(file) {
     writeJson(job.status, { version: 1, state: phase, head: job.head, started, ...extra });
   record("running", { pid: process.pid });
   let child;
+  let stopping;
   let reason;
   let checkout;
   const stop = (why) => {
     reason ??= why;
-    if (child && child.exitCode === null && child.signalCode === null) terminate(child);
+    if (child?.pid && child.exitCode === null && child.signalCode === null) stopping ??= terminate(child);
   };
   const interrupted = () => {
     if (pushing(job.push)) stop("cancelled");
@@ -419,6 +497,7 @@ async function work(file) {
   }
   clearInterval(watch);
   clearTimeout(limit);
+  await stopping;
   try {
     if (checkout) rmSync(checkout, { recursive: true, force: true, maxRetries: 3 });
   } catch {

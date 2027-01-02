@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   beginPush,
   lastValidation,
+  launchCommand,
   startValidation,
   turboRuntime,
 } from "../crates/quality-cli/templates/validation-helper.mjs";
@@ -175,6 +176,105 @@ test("a push stops a running validation and prevents new ones until it ends", as
   done();
   assert.equal(startValidation({ cwd, ...node(""), env: optedIn, log: quiet }).started, true);
   assert.equal((await settle(cwd, lock)).state, "passed");
+});
+
+test("a cancelled validation stops descendants before releasing the lock", async (t) => {
+  const { directory, cwd, lock } = repository(t);
+  const pidFile = join(directory, "descendant.pid");
+  // The leader exits on SIGTERM, but its descendant in the same process group ignores it.
+  const descendant = `process.on("SIGTERM", () => {});
+      require("node:fs").writeFileSync(process.env.PID_FILE, String(process.pid));
+      setInterval(() => {}, 1000);`;
+  const leader = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], {
+      stdio: "ignore",
+    });
+    setInterval(() => {}, 1000);`;
+  const alive = (candidate) => {
+    try {
+      process.kill(candidate, 0);
+      return true;
+    } catch (error) {
+      return error.code === "EPERM";
+    }
+  };
+  let pid;
+  t.after(() => {
+    if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  const env = { ...optedIn, PID_FILE: pidFile };
+  assert.equal(startValidation({ cwd, ...node(leader), env, log: quiet }).started, true);
+  pid = Number(await poll(() => existsSync(pidFile) && readFileSync(pidFile, "utf8")));
+  assert.equal(alive(pid), true);
+  const done = beginPush({ cwd, env: optedIn });
+  t.after(done);
+  const status = await settle(cwd, lock);
+  // The lock is released only after the escalation stopped the whole group.
+  assert.equal(alive(pid), false);
+  assert.equal(status.state, "cancelled");
+  if (process.platform !== "win32") assert.equal(status.signal, "SIGTERM");
+});
+
+test("Windows runs both validation steps through real command shims", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const { cwd, directory, lock, log } = repository(t);
+  const shim = join(directory, "tool with spaces.cmd");
+  const report = join(directory, "args.jsonl");
+  writeFileSync(shim, '@echo off\r\n"%NODE_BIN%" "%~dp0record.cjs" %*\r\n');
+  writeFileSync(
+    join(directory, "record.cjs"),
+    'require("node:fs").appendFileSync(process.env.REPORT, JSON.stringify(process.argv.slice(2)) + "\\n");',
+  );
+  const args = ["run", "a b&c", "", "dir\\"];
+  const prepare = [shim, "install", "--offline", "--frozen-lockfile"];
+  const env = { ...optedIn, NODE_BIN: process.execPath, REPORT: report };
+  assert.equal(startValidation({ cwd, prepare, command: shim, args, env, log: quiet }).started, true);
+  const result = await settle(cwd, lock);
+  assert.equal(result.state, "passed", readFileSync(log, "utf8"));
+  assert.equal(
+    readFileSync(report, "utf8"),
+    [prepare.slice(1), args].map((step) => `${JSON.stringify(step)}\n`).join(""),
+  );
+});
+
+test("Windows command shims run through cmd.exe with quoted arguments and no variable expansion", () => {
+  const files = new Set(["C:\\tools\\pnpm.cmd", "C:\\tools\\pnpm", "C:\\bin\\node.exe", "C:\\repo\\run.bat"]);
+  const options = {
+    platform: "win32",
+    env: { Path: "C:\\missing;C:\\tools;C:\\bin", PathExt: ".COM;.EXE;.BAT;.CMD", ComSpec: "C:\\cmd.exe" },
+    cwd: "C:\\repo",
+    exists: (file) => files.has(file),
+  };
+  const shim = (line) => ({ file: "C:\\cmd.exe", args: ["/d", "/s", "/v:off", "/c", `"${line}"`], verbatim: true });
+  // The POSIX script without an extension beside the shim is never chosen.
+  assert.deepEqual(
+    launchCommand(["pnpm", "install", "--frozen-lockfile"], options),
+    shim('"C:\\tools\\pnpm.cmd" "install" "--frozen-lockfile"'),
+  );
+  // Each argument keeps its boundary, and cmd.exe operators stay literal inside quotes.
+  assert.deepEqual(
+    launchCommand(["pnpm", "run", "a b&c|d>e^f", "", "dir\\"], options),
+    shim('"C:\\tools\\pnpm.cmd" "run" "a b&c|d>e^f" "" "dir\\\\"'),
+  );
+  assert.deepEqual(launchCommand([".\\run.bat", "x"], options), shim('"C:\\repo\\run.bat" "x"'));
+  const explicit = { ...options, exists: (file) => file === "C:\\tools\\pnpm.CMD" };
+  assert.deepEqual(launchCommand(["pnpm.CMD"], explicit), shim('"C:\\tools\\pnpm.CMD"'));
+  // Executables spawn directly, and unknown commands are left for spawn to report.
+  assert.deepEqual(launchCommand(["node", "-e", "%PATH%"], options), {
+    file: "C:\\bin\\node.exe",
+    args: ["-e", "%PATH%"],
+    verbatim: false,
+  });
+  assert.deepEqual(launchCommand(["turbo", "run"], options), { file: "turbo", args: ["run"], verbatim: false });
+  // Characters that cmd.exe or the shim would expand even inside quotes are refused.
+  for (const unsafe of ["%PATH%", 'a"b', "a!b", "a\nb", "a\rb", "a\0b"])
+    assert.throws(() => launchCommand(["pnpm", unsafe], options), /Windows command shims cannot safely receive/);
+  // Other platforms spawn the command unchanged.
+  assert.deepEqual(launchCommand(["pnpm", "%PATH%"], { ...options, platform: "linux" }), {
+    file: "pnpm",
+    args: ["%PATH%"],
+    verbatim: false,
+  });
 });
 
 test("dirty trees, Git operations and unverifiable checkouts never start a validation", (t) => {

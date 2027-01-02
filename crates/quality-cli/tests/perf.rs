@@ -98,19 +98,28 @@ fn history_files(root: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn dashboard_reads_each_requested_directory() {
+fn dashboard_resolves_directories_relative_to_the_project_root() {
     let directory = tempfile::tempdir().unwrap();
+    let records = directory
+        .path()
+        .join("first cache/performance")
+        .join("a".repeat(32));
+    fs::create_dir_all(&records).unwrap();
+    fs::write(
+        records.join("1.json"),
+        r#"{"v":1,"t":1,"label":"lint","outcome":"hit","ms":3}"#,
+    )
+    .unwrap();
     let output = quality(
         directory.path(),
         &["perf", "dashboard", "first cache", "second"],
     );
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        ["Quality performance: no history recorded yet."; 2]
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.contains("lint"), "{report}");
+    assert!(
+        report.ends_with("Quality performance: no history recorded yet.\n"),
+        "{report}"
     );
 }
 

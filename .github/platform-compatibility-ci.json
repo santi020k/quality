@@ -32,7 +32,7 @@
       "steps": {
         "cli": {
           "name": "Test portable CLI behavior",
-          "paths": ["crates/quality-cli/**", "crates/quality-cli-alias/**"]
+          "paths": ["crates/quality-cli/**", "crates/quality-cli-alias/**", "scripts/validation-helper.test.mjs"]
         },
         "action": {
           "name": "Test GitHub Action logic",

@@ -419,7 +419,9 @@ checks overlap, so adding the estimates overstates the wall time saved.
 ### Local performance and background checks
 
 Use `quality perf dashboard <directory>` with the directory passed to
-`cachedCheck`. The dashboard reads local diagnostic records with Node. It
+`cachedCheck`. Relative paths start at the project directory specified by
+`--root`, which defaults to the current directory. The dashboard reads
+local diagnostic records with Node. It
 reports hit counts, failures, median live and reuse times, common reasons for
 reruns and the checks that consumed the most time. Totals count concurrent
 work separately. The helper retains up to 50 measurements per label. Use
