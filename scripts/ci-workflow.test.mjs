@@ -1256,6 +1256,7 @@ test("Platform Compatibility follow-ups rerun the matrix only when it reads a ch
       "rust-toolchain.toml",
       "crates/quality-cli/src/main.rs",
       "scripts/install-ps1.test.mjs",
+      "scripts/validation-helper.test.mjs",
       ".github/platform-compatibility-ci.json",
       "quality.yml",
     ].map(async (file) => {

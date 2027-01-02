@@ -19,6 +19,13 @@ Checking never calls an AI service.
 5. Report disabled checks and their reasons. Never disable a check to make a
    run pass.
 
+For a small edit, preview the affected checks with
+`quality check --changed --explain`, then run `quality check --changed --quick`.
+Use `--job-budget 2` to limit parallel work. When changes are already staged,
+`git hook run pre-commit` with managed hooks can [share a passing check with both Git
+hooks](/local-ci/#reuse-passes-across-commits) if they declare matching inputs.
+This hook cache is separate from the task cache used by `quality check`.
+
 ## Choose the project CLI
 
 Use the command in the repository’s instructions for every example below,

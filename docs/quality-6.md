@@ -109,6 +109,9 @@ these records. Unrecognized scripts, steps with custom environments, security
 checks and commands that publish or depend on live services run fresh.
 The cache cannot track uncommitted changes to ignored dependencies. Use a fresh
 `QUALITY_CACHE_SALT` after changing local tools outside the repository.
+A step that declares `inputs` can also reuse its pass on another clean commit with
+the same inputs; see [Reuse passes across commits](../apps/site/src/content/docs/local-ci.md#reuse-passes-across-commits).
+The progress line of a step that runs names the reason it did not reuse a pass.
 
 ## Run source checks once
 

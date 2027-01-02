@@ -139,6 +139,34 @@ test("performance compares five successful deployments, excluding plans, reruns 
   assert.ok(summary.includes("Only complete, successful first attempts count toward the release goal (under 8m)."));
 });
 
+test("expired job listings leave current timings intact and backfill the comparison", async () => {
+  const current = pair(10, 130);
+  const history = [pair(9, 400), pair(8, 400), pair(7, 80), pair(6, 90), pair(5, 100), pair(4, 110), pair(3, 120)];
+  const api = fixture(current, history);
+  const summary = await report(current.site, (path) => {
+    if (path.startsWith("runs/9/") || path.startsWith("runs/108/")) return Promise.resolve(null);
+    return api(path);
+  });
+  assert.match(summary, /5 previous successful/);
+  assert.ok(summary.includes("| Release | 2m 10s | 1m 40s | **+30s** |"));
+});
+
+test("missing current jobs and unexpected API errors are still reported", async () => {
+  const current = pair(10, 130);
+  const api = fixture(current, [pair(9, 80)]);
+  await assert.rejects(
+    report(current.site, (path) => (path.startsWith("runs/110/") ? Promise.resolve(null) : api(path))),
+    /jobs.*110/i,
+  );
+  await assert.rejects(
+    report(current.site, (path) => {
+      if (path.startsWith("runs/9/")) return Promise.reject(new Error("request failed"));
+      return api(path);
+    }),
+    /request failed/,
+  );
+});
+
 const build = (name, length, conclusion = "success") => ({
   name,
   conclusion,

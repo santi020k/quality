@@ -34,6 +34,10 @@ pub(crate) struct EvidenceWorkflow {
     pub(crate) run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) url: Option<String>,
+    /// When the current run attempt started (GitHub's `run_started_at`). Timing measures from here,
+    /// or from `created_at` when it is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -49,6 +53,12 @@ pub(crate) struct EvidenceJob {
     pub(crate) needs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) url: Option<String>,
+    /// When a runner started the job. Absent while it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_at: Option<String>,
+    /// When the job finished. Absent until it has a conclusion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) completed_at: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -132,7 +142,30 @@ impl Evidence {
         if evidence.jobs.iter().any(|job| job.name.trim().is_empty()) {
             bail!("a job name must not be empty");
         }
+        if let Some(started) = &evidence.workflow.started_at {
+            parse_timestamp(started).map_err(|error| anyhow!("workflow.started_at: {error}"))?;
+        }
+        for job in &evidence.jobs {
+            for (field, value) in [
+                ("started_at", &job.started_at),
+                ("completed_at", &job.completed_at),
+            ] {
+                if let Some(value) = value {
+                    parse_timestamp(value)
+                        .map_err(|error| anyhow!("job `{}` {field}: {error}", job.name))?;
+                }
+            }
+        }
         Ok(evidence)
+    }
+
+    /// The Unix second that job timing is measured from: the run attempt's start, else creation.
+    pub(crate) fn timing_origin_unix(&self) -> i64 {
+        self.workflow
+            .started_at
+            .as_deref()
+            .and_then(|started| parse_timestamp(started).ok())
+            .unwrap_or_else(|| self.created_at_unix())
     }
 
     pub(crate) fn created_at_unix(&self) -> i64 {
@@ -368,6 +401,40 @@ pub(super) mod tests {
         );
         assert!(JobStatus::Unknown.is_incomplete());
         assert!(evidence.job("None").is_none());
+    }
+
+    #[test]
+    fn job_and_run_timestamps_are_optional_but_must_be_valid() {
+        let timed = evidence(
+            r#"[{"name":"Rust","status":"success",
+                 "started_at":"2026-12-27T10:00:05Z","completed_at":"2026-12-27T10:01:05Z"}]"#,
+        );
+        assert_eq!(
+            timed.jobs[0].started_at.as_deref(),
+            Some("2026-12-27T10:00:05Z")
+        );
+        assert_eq!(timed.timing_origin_unix(), CREATED);
+        let mut restarted = timed.clone();
+        restarted.workflow.started_at = Some("2026-12-27T10:05:00Z".to_owned());
+        assert_eq!(restarted.timing_origin_unix(), CREATED + 300);
+        let round_trip =
+            Evidence::parse(&serde_json::to_string(&restarted).expect("evidence serializes"))
+                .expect("serialized evidence parses");
+        assert_eq!(round_trip, restarted);
+
+        let base = r#"{"schema_version":1,"revision":"0123456789abcdef0123456789abcdef01234567","created_at":"2026-12-27T10:00:00Z","workflow":{"name":"CI","path":"x"JOB_RUN},"jobs":[{"name":"Rust","status":"success"JOB}]}"#;
+        let bad_job = base
+            .replace("JOB_RUN", "")
+            .replace("JOB", r#","started_at":"yesterday""#);
+        let error = Evidence::parse(&bad_job).expect_err("bad job timestamp");
+        assert!(
+            error.to_string().contains("job `Rust` started_at"),
+            "{error}"
+        );
+        let bad_run = base
+            .replace("JOB_RUN", r#","started_at":"2026-12-27""#)
+            .replace("JOB", "");
+        assert!(Evidence::parse(&bad_run).is_err());
     }
 
     #[test]

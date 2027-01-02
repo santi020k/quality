@@ -102,20 +102,30 @@ fn run_command() -> Result<bool> {
     let arguments: Vec<OsString> = env::args_os().collect();
     let matches = match Cli::command().color(color).try_get_matches_from(&arguments) {
         Ok(matches) => matches,
-        Err(error) => {
-            // The exact pinned release may know a command or flag this one does not. Help and
-            // version requests are answered here, as before.
-            if !matches!(
+        // Help and version requests are this binary's own.
+        Err(error)
+            if matches!(
                 error.kind(),
                 ErrorKind::DisplayHelp
                     | ErrorKind::DisplayVersion
                     | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-            ) {
-                version_pin::delegate_unparsed(&arguments)?;
-            }
+            ) =>
+        {
             error.exit()
         }
+        Err(error) => {
+            // The exact pinned release may know a command or flag this one does not, and runs
+            // instead when it is found. Otherwise the parse error stands, followed on stderr by
+            // what the pin needs, with the same status.
+            let pin = version_pin::judge_unparsed(&arguments);
+            let _ = error.print();
+            if let Some(warning) = pin? {
+                eprintln!("warning: {warning}");
+            }
+            std::process::exit(error.exit_code());
+        }
     };
+    let leniency = version_pin::parsed_policy(&matches);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     match cli.command {
         Command::Completions { shell } => {
@@ -147,6 +157,9 @@ fn run_command() -> Result<bool> {
                 )?
                 .canonicalize()
                 .context("project root does not exist")?;
+            if let Some(leniency) = leniency {
+                version_pin::enforce(&root, leniency)?;
+            }
             commands::run(&root, command)
         }
     }

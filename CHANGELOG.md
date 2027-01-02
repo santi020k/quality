@@ -3,6 +3,28 @@
 Every Quality release, newest first. `quality release version` writes each section
 from the change files in `.changeset`, and the GitHub Release uses the same text.
 
+## 6.1.0
+
+### Minor Changes
+
+- Keep independent pre-push passes across retries and explain cache misses and estimated time saved in the parallel hook helper.
+
+- Measure local hook performance, reuse verified screenshots and warm Turbo tasks in an isolated checkout after commits.
+
+- Report each TypeScript compiler error with its file, line, column and diagnostic code so editors and CI can point to the affected code.
+
+- Reuse eligible pre-push checks across commits, qualify release pull requests in full when ready, show job timings in CI diagnoses, and get periodic warnings during slow deployments.
+
+- Reuse passing source checks across local agent runs, pre-commit and pre-push when both hooks declare the same inputs and the working tree matches the index.
+
+### Patch Changes
+
+- Explain the project's pin after a parse error when a project command did not reach the pinned release. Migration and deployment audit commands keep their parse errors and never reach the pinned release. `quality pull` exits with `2` when `git pull` fails after the gate passed, and names Git's status.
+
+- Keep failed checks visible when GitHub output mixes known findings with incomplete annotations.
+
+- Show the first nonempty line of a GitHub annotation, including messages that start with a blank line or use carriage returns.
+
 ## 6.0.1
 
 ### Patch Changes

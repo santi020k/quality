@@ -80,7 +80,9 @@ pub(crate) fn parse_output(
         return pawl::parse(tool, root, working_directory, output, exit_code);
     }
     let synthesize_failure = exit_code != Some(0);
-    let structured = parse_structured(parser, tool, root, working_directory, output.stdout);
+    // A finding the parser skipped cannot be vouched for by the ones it read.
+    let (structured, skipped_findings) =
+        parse_structured(parser, tool, root, working_directory, output.stdout);
     let resembles_structured = resembles_structured_output(parser, output.stdout);
     let parsed_structured = structured.is_some();
     // A bounded prefix can stop before the first JSON token (for example, in
@@ -101,6 +103,18 @@ pub(crate) fn parse_output(
             output.stderr
         };
         if !(synthesize_failure && diagnostics.is_empty() && has_meaningful_line(explanation)) {
+            // A tool can emit warnings before failing for an unrelated reason.
+            // A baseline covering those warnings must not clear the failure.
+            let unexplained_failure = synthesize_failure
+                && parser == DiagnosticParser::GithubAnnotations
+                && !diagnostics.is_empty()
+                && !diagnostics
+                    .iter()
+                    .any(|finding| finding.severity == "error")
+                && has_meaningful_line(output.stderr);
+            if unexplained_failure {
+                diagnostics.push(unparsed_failure(tool, output.stderr));
+            }
             if unreadable {
                 diagnostics.push(unreadable_output_diagnostic(
                     tool,
@@ -110,7 +124,7 @@ pub(crate) fn parse_output(
             }
             return ParsedOutput {
                 diagnostics,
-                fully_parsed: true,
+                fully_parsed: !skipped_findings && !unexplained_failure,
                 unreadable,
             };
         }
@@ -182,6 +196,11 @@ pub(crate) fn parse_output(
             }
             continue;
         }
+        if let Some(diagnostic) = typescript_diagnostic(tool, root, working_directory, line.trim())
+        {
+            diagnostics.push(diagnostic);
+            continue;
+        }
         let Some(captures) = pattern.captures(line.trim()) else {
             continue;
         };
@@ -237,8 +256,10 @@ pub(crate) fn parse_output(
             rule,
         });
     }
-    let fully_parsed =
-        !unreadable && !diagnostics.is_empty() && diagnostics.len() == meaningful_lines.len();
+    let fully_parsed = !unreadable
+        && !skipped_findings
+        && !diagnostics.is_empty()
+        && diagnostics.len() == meaningful_lines.len();
     if unreadable {
         diagnostics.push(unreadable_output_diagnostic(
             tool,
@@ -253,15 +274,7 @@ pub(crate) fn parse_output(
         } else {
             output.combined
         };
-        diagnostics.push(Diagnostic {
-            tool: tool.to_owned(),
-            path: None,
-            line: None,
-            column: None,
-            severity: "error".to_owned(),
-            message: unparsed_failure_message(explanation),
-            rule: None,
-        });
+        diagnostics.push(unparsed_failure(tool, explanation));
     }
     ParsedOutput {
         diagnostics,
@@ -270,14 +283,16 @@ pub(crate) fn parse_output(
     }
 }
 
+/// Structured findings, if the output could be read, and whether the parser
+/// recognized a finding it could not read.
 fn parse_structured(
     parser: DiagnosticParser,
     tool: &str,
     root: &Path,
     working_directory: &Path,
     stdout: &str,
-) -> Option<Vec<Diagnostic>> {
-    match parser {
+) -> (Option<Vec<Diagnostic>>, bool) {
+    let findings = match parser {
         DiagnosticParser::Codespell => parse_codespell(tool, root, working_directory, stdout),
         DiagnosticParser::EslintJson => parse_eslint_json(tool, root, working_directory, stdout),
         DiagnosticParser::SwiftlintJson => {
@@ -288,10 +303,13 @@ fn parse_structured(
         DiagnosticParser::TyposJson => parse_typos_json(tool, root, working_directory, stdout),
         DiagnosticParser::TildeJson => parse_tilde_json(tool, root, working_directory, stdout),
         DiagnosticParser::GithubAnnotations => {
-            parse_github_annotations(tool, root, working_directory, stdout)
+            let (diagnostics, skipped) =
+                parse_github_annotations(tool, root, working_directory, stdout);
+            return (Some(diagnostics), skipped);
         }
         DiagnosticParser::Generic | DiagnosticParser::PawlJson => None,
-    }
+    };
+    (findings, false)
 }
 
 /// Whether standard output contains a line that starts like the parser's JSON
@@ -331,6 +349,18 @@ fn self_delimiting(parser: DiagnosticParser, stdout: &str) -> bool {
         | DiagnosticParser::GithubAnnotations
         | DiagnosticParser::Generic
         | DiagnosticParser::PawlJson => false,
+    }
+}
+
+fn unparsed_failure(tool: &str, explanation: &str) -> Diagnostic {
+    Diagnostic {
+        tool: tool.to_owned(),
+        path: None,
+        line: None,
+        column: None,
+        severity: "error".to_owned(),
+        message: unparsed_failure_message(explanation),
+        rule: None,
     }
 }
 
@@ -418,6 +448,65 @@ fn rust_pointer_pattern() -> &'static Regex {
     PATTERN.get_or_init(|| {
         Regex::new(r"^-->\s+(?P<path>.+?):(?P<line>\d+):(?P<column>\d+)$")
             .expect("valid Rust pointer regular expression")
+    })
+}
+
+/// A TypeScript compiler finding: `src/a.ts(3,5): error TS2322: message` as `tsc`
+/// prints it without `--pretty`, `src/a.ts:3:5 - error TS2322: message` as it prints
+/// it with `--pretty`, or `error TS18003: message` for a finding without a file.
+fn typescript_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(
+            r"^(?:(?P<path>.+?)(?:\((?P<paren_line>\d+),(?P<paren_column>\d+)\):|:(?P<line>\d+):(?P<column>\d+) -)\s+)?(?P<severity>error|warning|message)\s+(?P<code>TS\d+):\s*(?P<message>.+)$",
+        )
+        .expect("valid TypeScript diagnostic regular expression")
+    })
+}
+
+fn typescript_diagnostic(
+    tool: &str,
+    root: &Path,
+    working_directory: &Path,
+    line: &str,
+) -> Option<Diagnostic> {
+    // Every finding names its `TS` code, so other lines skip the regular expression.
+    if !line.contains("TS") {
+        return None;
+    }
+    // `--pretty` colors each part of the finding; only the match reads it without color.
+    let plain;
+    let line = if line.contains('\u{1b}') {
+        plain = crate::term::strip_ansi(line);
+        plain.trim()
+    } else {
+        line
+    };
+    let captures = typescript_pattern().captures(line)?;
+    // Positions are one-based; a 0 marks a finding without a location.
+    let position = |names: [&str; 2]| {
+        names
+            .iter()
+            .find_map(|name| captures.name(name))
+            .and_then(|value| value.as_str().parse::<u64>().ok())
+            .filter(|position| *position > 0)
+    };
+    let source_line = position(["paren_line", "line"]);
+    Some(Diagnostic {
+        tool: tool.to_owned(),
+        path: captures
+            .name("path")
+            .map(|value| normalize_path(root, working_directory, value.as_str())),
+        line: source_line,
+        column: source_line.and(position(["paren_column", "column"])),
+        severity: match &captures["severity"] {
+            // TypeScript's `message` category is informational.
+            "message" => "info",
+            severity => severity,
+        }
+        .to_owned(),
+        message: captures["message"].trim_end().to_owned(),
+        rule: Some(captures["code"].to_owned()),
     })
 }
 
@@ -638,20 +727,23 @@ fn parse_tilde_json(
 
 /// Reads GitHub workflow-command annotations (`::error file=…,line=…::message`),
 /// which Biome and Oxlint emit with their `github` reporters. Other lines are
-/// summaries and progress output, not findings.
+/// summaries and progress output, not findings. Also reports whether a finding
+/// annotation lacked the `::` that opens its message and so was skipped.
 fn parse_github_annotations(
     tool: &str,
     root: &Path,
     working_directory: &Path,
     output: &str,
-) -> Option<Vec<Diagnostic>> {
+) -> (Vec<Diagnostic>, bool) {
     let mut diagnostics = Vec::new();
+    let mut skipped = false;
     for line in output.lines().map(str::trim) {
         let Some(command) = line.strip_prefix("::") else {
             continue;
         };
-        let Some((header, message)) = command.split_once("::") else {
-            continue;
+        let (header, message) = match command.split_once("::") {
+            Some((header, message)) => (header, Some(message)),
+            None => (command, None),
         };
         let (level, properties) = header.split_once(' ').unwrap_or((header, ""));
         let severity = match level {
@@ -660,6 +752,10 @@ fn parse_github_annotations(
             "notice" => "info",
             // Other workflow commands, such as `::group::`, are not findings.
             _ => continue,
+        };
+        let Some(message) = message else {
+            skipped = true;
+            continue;
         };
         let mut path = None;
         let mut source_line = None;
@@ -681,7 +777,11 @@ fn parse_github_annotations(
         // Knip titles its annotations `✂️ Knip / Unused dependencies`.
         let rule = rule.map(|rule| knip_rule(&rule).unwrap_or(rule));
         let message = unescape_annotation(message);
-        let message = message.lines().next().unwrap_or_default().trim();
+        let message = message
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default();
         // Oxlint repeats the location as a `path:line:column: ` message prefix.
         let message = path
             .as_deref()
@@ -709,7 +809,7 @@ fn parse_github_annotations(
             rule,
         });
     }
-    Some(diagnostics)
+    (diagnostics, skipped)
 }
 
 /// `knip/unused-dependencies` for Knip's `✂️ Knip / Unused dependencies` title.
@@ -1409,6 +1509,120 @@ mod tests {
     }
 
     #[test]
+    fn annotation_escapes_are_decoded_once_before_selecting_the_first_line() {
+        let stdout = concat!(
+            "::error file=src/a%252Cb.ts,line=4,col=2,title=lint%3Apath%2Cname::",
+            "Literal %250A and %2525%0D%0Asecond line\n",
+        );
+        let parsed = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", true);
+        assert!(parsed.fully_parsed);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        let finding = &parsed.diagnostics[0];
+        assert_eq!(finding.path.as_deref(), Some("src/a%2Cb.ts"));
+        assert_eq!(finding.rule.as_deref(), Some("lint:path,name"));
+        assert_eq!(finding.message, "Literal %0A and %25");
+    }
+
+    #[test]
+    fn annotation_messages_use_the_first_nonempty_line() {
+        let stdout = concat!(
+            "::error file=src/a.ts,line=1::%0A %0D%0A  first%0Asecond\n",
+            "::error file=src/b.ts,line=2::only%0Dafter\n",
+            "::error file=src/c.ts,line=3:: %0D%0A %0A \n",
+        );
+        let parsed = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", true);
+        let messages: Vec<_> = parsed
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages, ["first", "only", "tool finding"]);
+    }
+
+    #[test]
+    fn incomplete_annotations_keep_valid_findings_but_block_full_parsing() {
+        for failed in [true, false] {
+            let parsed = parse_streams(
+                DiagnosticParser::GithubAnnotations,
+                "::error file=a::known\n::error file=b,line=2\n",
+                "",
+                failed,
+            );
+            assert!(!parsed.fully_parsed);
+            assert!(!parsed.unreadable);
+            assert_eq!(parsed.diagnostics.len(), 1);
+            assert_eq!(parsed.diagnostics[0].path.as_deref(), Some("a"));
+            assert_eq!(parsed.diagnostics[0].message, "known");
+        }
+
+        for (stdout, severity) in [
+            (
+                "::warning file=a,line=1::kept\n::warning file=b,line=2\n",
+                "warning",
+            ),
+            ("::notice file=a::kept\n::notice file=b\n", "info"),
+            (
+                "::notice file=b\n::warning file=a,line=1::kept\n",
+                "warning",
+            ),
+        ] {
+            let mixed = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", false);
+            assert!(!mixed.fully_parsed);
+            assert!(!mixed.unreadable);
+            assert_eq!(mixed.diagnostics.len(), 1);
+            assert_eq!(mixed.diagnostics[0].path.as_deref(), Some("a"));
+            assert_eq!(mixed.diagnostics[0].severity, severity);
+            assert_eq!(mixed.diagnostics[0].message, "kept");
+        }
+
+        for stdout in ["::warning file=b,line=2\n", "::notice\n"] {
+            let alone = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", true);
+            assert!(!alone.fully_parsed);
+            assert_eq!(alone.diagnostics.len(), 1);
+            assert_eq!(alone.diagnostics[0].severity, "error");
+        }
+    }
+
+    #[test]
+    fn other_workflow_commands_and_summaries_do_not_block_full_parsing() {
+        let stdout = concat!(
+            "::group::Lint\n",
+            "::error file=a,line=1::known\n",
+            "::endgroup\n",
+            "::debug::detail\n",
+            "::add-mask value\n",
+            "Found 0 warnings and 1 error.\n",
+        );
+        let parsed = parse_streams(DiagnosticParser::GithubAnnotations, stdout, "", true);
+        assert!(parsed.fully_parsed);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(parsed.diagnostics[0].message, "known");
+    }
+
+    #[test]
+    fn failed_annotation_runs_keep_stderr_alongside_warnings() {
+        for level in ["warning", "notice"] {
+            let stdout = format!("::{level} file=a::known\n");
+            let parsed = parse_streams(
+                DiagnosticParser::GithubAnnotations,
+                &stdout,
+                "Failed to read configuration\n",
+                true,
+            );
+            assert!(!parsed.fully_parsed);
+            assert_eq!(parsed.diagnostics.len(), 2);
+            assert_eq!(parsed.diagnostics[0].message, "known");
+            assert_eq!(parsed.diagnostics[1].severity, "error");
+            assert_eq!(
+                parsed.diagnostics[1].message,
+                "Failed to read configuration"
+            );
+            let only = parse_streams(DiagnosticParser::GithubAnnotations, &stdout, "", true);
+            assert!(only.fully_parsed);
+        }
+    }
+
+    #[test]
     fn annotation_failures_without_findings_explain_themselves_from_stdout() {
         let parsed = parse_streams(
             DiagnosticParser::GithubAnnotations,
@@ -1841,6 +2055,94 @@ mod tests {
         assert_eq!(found[0].rule.as_deref(), Some("clippy::needless_return"));
         assert_eq!(found[1].rule.as_deref(), Some("E0308"));
         assert_eq!(found[1].severity, "error");
+    }
+
+    #[test]
+    fn generic_findings_read_typescript_compiler_output() {
+        let (found, baseline_safe) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "tsc",
+            Path::new("/project/packages/app"),
+            "src/a.ts(3,5): error TS2322: Type 'string' is not assignable to type 'number'.\n\
+             /project/packages/app/src/(group)/b.tsx(12,1): warning TS6133: 'x' is declared but its value is never read.\n\
+             src/c.ts:7:9 - error TS2304: Cannot find name 'foo'.\n\
+             src/d.ts(0,0): message TS6194: Found 0 errors.\n\
+             error TS18003: No inputs were found in config file 'tsconfig.json'.",
+            true,
+        );
+        assert!(baseline_safe);
+        assert_eq!(found.len(), 5);
+        assert_eq!(found[0].path.as_deref(), Some("packages/app/src/a.ts"));
+        assert_eq!((found[0].line, found[0].column), (Some(3), Some(5)));
+        assert_eq!(found[0].severity, "error");
+        assert_eq!(found[0].rule.as_deref(), Some("TS2322"));
+        assert_eq!(
+            found[0].message,
+            "Type 'string' is not assignable to type 'number'."
+        );
+        assert_eq!(
+            found[1].path.as_deref(),
+            Some("packages/app/src/(group)/b.tsx")
+        );
+        assert_eq!((found[1].line, found[1].column), (Some(12), Some(1)));
+        assert_eq!(found[1].severity, "warning");
+        assert_eq!(found[1].rule.as_deref(), Some("TS6133"));
+        assert_eq!(found[2].path.as_deref(), Some("packages/app/src/c.ts"));
+        assert_eq!((found[2].line, found[2].column), (Some(7), Some(9)));
+        assert_eq!(found[2].severity, "error");
+        assert_eq!(found[2].rule.as_deref(), Some("TS2304"));
+        assert_eq!(found[2].message, "Cannot find name 'foo'.");
+        assert_eq!((found[3].line, found[3].column), (None, None));
+        assert_eq!(found[3].severity, "info");
+        assert_eq!(found[4].path, None);
+        assert_eq!((found[4].line, found[4].column), (None, None));
+        assert_eq!(found[4].rule.as_deref(), Some("TS18003"));
+        assert_eq!(found[4].severity, "error");
+    }
+
+    #[test]
+    fn typescript_pretty_output_with_a_summary_is_not_safe_to_baseline() {
+        let (found, baseline_safe) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "tsc",
+            Path::new(PROJECT),
+            "src/a.ts:3:5 - error TS2322: Type 'string' is not assignable to type 'number'.\n\
+             \n\
+             3 const a: number = 'x';\n  \
+             ~\n\
+             \n\
+             Found 1 error in src/a.ts:3",
+            true,
+        );
+        assert!(!baseline_safe);
+        assert_eq!(found[0].path.as_deref(), Some("src/a.ts"));
+        assert_eq!(found[0].rule.as_deref(), Some("TS2322"));
+        assert_eq!(found[0].severity, "error");
+
+        // `tsc --pretty true` colors the location, severity and code.
+        let (found, _) = parse_diagnostics(
+            DiagnosticParser::Generic,
+            "tsc",
+            Path::new(PROJECT),
+            concat!(
+                "\u{1b}[96m",
+                "src/a.ts\u{1b}[0m:\u{1b}[93m3\u{1b}[0m:\u{1b}[93m5\u{1b}[0m - \u{1b}[91m",
+                "error\u{1b}[0m\u{1b}[90m TS2322: \u{1b}[0m",
+                "Type 'string' is not assignable to type 'number'.\n\n",
+                "\u{1b}[7m3\u{1b}[0m const a: number = 'x';\n\n",
+                "Found 1 error in src/a.ts\u{1b}[90m:3\u{1b}[0m",
+            ),
+            true,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path.as_deref(), Some("src/a.ts"));
+        assert_eq!(found[0].line, Some(3));
+        assert_eq!(found[0].column, Some(5));
+        assert_eq!(found[0].rule.as_deref(), Some("TS2322"));
+        assert_eq!(
+            found[0].message,
+            "Type 'string' is not assignable to type 'number'."
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ mod run;
 mod settings;
 mod timing;
 mod turbo;
+mod watch;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
@@ -136,6 +137,7 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                 &planner,
                 &selected,
                 run::Log::for_format(format),
+                None,
             )?;
             if json {
                 report::print(&report::BuildReport {
@@ -157,8 +159,10 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
             verify_only,
             no_record,
             jobs,
+            warn_after,
             format,
         } => {
+            let warn_after = warn_after.map(std::time::Duration::from_secs);
             // Prebuilt deployments must also match the checkout.
             require_commit(root)?;
             let (planner, plan) = make_plan(root, settings, repository, &selection, None)?;
@@ -219,7 +223,7 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                     timing::skipped("build", id, "prebuilt");
                 }
             }
-            if !skip_build && !run::build(root, settings, &planner, &selected, log)? {
+            if !skip_build && !run::build(root, settings, &planner, &selected, log, warn_after)? {
                 finish(report::BuildState::Failed, &BTreeMap::new())?;
                 return Ok(false);
             }
@@ -232,6 +236,7 @@ pub fn run(root: &Path, config: &Config, command: DeployCommand) -> Result<bool>
                 log,
                 receipts,
                 verify_only,
+                warn_after,
             }
             .run(&selected);
             if json {

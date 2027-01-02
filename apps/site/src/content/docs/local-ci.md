@@ -111,6 +111,71 @@ hooks:
 
 `quality init` and presets import root package scripts named `pre-commit`, `pre-pull`, or `pre-push`, including the spellings without hyphens. A declared Commitprompt dependency supplies the commit-message validator; otherwise, [`quality commit check`](/commands/#quality-commit-check) does when the repository has Commitlint rules that Quality can read. A declared Pawl dependency supplies `pawl check --changed` when the repository has no pre-commit script. In a Git commit hook, Pawl selects the staged paths and reads their working-tree contents. Keep an existing staged-snapshot workflow such as lint-staged when partial staging matters. Presets keep explicitly configured hooks.
 
+## Reuse passes across commits
+
+To run an expensive source check once across an agent session, commit and push,
+declare the same step with the same inputs in both hooks. For example, in a
+single Go module whose tests read only Go files and the module files:
+
+```yaml
+hooks:
+  pre-commit:
+    - run: [go, test, ./...]
+      inputs: ["**/*.go", go.mod, go.sum]
+  pre-push:
+    - run: [go, test, ./...]
+      inputs: ["**/*.go", go.mod, go.sum]
+```
+
+After staging, run `git hook run pre-commit` with the managed hook installed.
+This gives an agent the same Git environment as a commit. You can also run
+`quality ci local --hook pre-commit` directly. A second run can
+reuse the pass, even after a staged documentation edit. Changing a Go file
+runs the tests again. Include fixtures, embedded files and build configuration
+if the tests read them. Leave out `inputs` for formatters, checks that inspect
+the staged diff and commands with side effects.
+
+Pre-commit reuse requires the entire working tree to match the index.
+Unstaged edits, untracked files, conflicts and temporary indexes cause a
+fresh run. Without `inputs`, pre-commit always runs. Pre-push still requires
+a clean commit. A different environment, including a different `PATH`, can
+cause a fresh run. For recognized source checks with declared inputs,
+Quality removes `QUALITY_HOOK`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+`GIT_AUTHOR_DATE` and `GIT_EDITOR` from the check and its cache key.
+
+Outside CI, a pre-push source check such as `cargo test`, `go test ./...`,
+`pnpm exec eslint .` or `pnpm run test` can reuse its own pass from the last hour
+in the same clone. By default the pass is bound to the clean commit, refs and
+push input. To reuse it on another clean commit, such as after rewording a
+commit or changing only documentation, declare every repository file the step
+reads:
+
+```yaml
+hooks:
+  pre-push:
+    steps:
+      - name: Test the crate
+        command: cargo
+        args: [test, --locked]
+        inputs: [src/, tests/, Cargo.toml, Cargo.lock]
+```
+
+Inputs use the same repository-relative paths and globs as task `inputs`. The
+pass is then bound to the tracked files they select, the ignored files among
+them, the step's configuration, every inherited environment variable, the
+platform, the Quality release and the resolved toolchain. The step runs when
+its inputs leave out a manifest, lockfile or
+tool configuration it reads, such as `Cargo.lock`, `go.sum`, `package.json` or
+`tsconfig.json`, and when the hook sets `expose_push_range`. Declare inputs only
+for steps that read nothing else from the repository, its refs or the push
+input. `quality ci local --step N` always runs the step.
+
+When a pre-push step runs instead of reusing a pass, its progress line says why:
+
+```text
+Running step 2/3: Test the crate (not reused: its declared inputs leave out `Cargo.lock`, which `cargo` reads)
+```
+
 ## Use the actual push range with Turbo
 
 Git sends the proposed ref updates to the pre-push hook on standard input. Each step in a managed pre-push hook receives the complete stream, even when an earlier step reads it to the end. This also works with another hook manager that calls `quality hooks run pre-push "$@"`. [Git pre-push protocol](https://git-scm.com/docs/githooks#pre-push)
@@ -155,7 +220,7 @@ quality ci local --hook pre-pull       # Run only the checks
 quality pull -- --ff-only origin main  # Check, then pull
 ```
 
-The wrapper requires a configured gate, passes arguments after `--` directly to Git, and stops on a failed check. Use `pass_hook_args: true` on a step that needs the same pull arguments. This gate works alongside other Git hook managers. Plain `git pull` keeps Git's usual behavior.
+The wrapper requires a configured gate, passes arguments after `--` directly to Git, and stops on a failed check with exit code `1`. If Git then fails, the command exits with `2` and names Git's status. Status `2` also reports a missing gate or invalid configuration. A script that needs Git's own status can run `quality ci local --hook pre-pull -- <args> && git pull <args>`. Use `pass_hook_args: true` on a step that needs the same pull arguments. This gate works alongside other Git hook managers. Plain `git pull` keeps Git's usual behavior.
 
 ## Reports and privacy
 
@@ -240,7 +305,7 @@ version without a leading `v`:
 installed=$(quality --version) && printf '%s\n' "${installed#quality }" > .quality-version
 ```
 
-When the running version differs, Quality 5 tries to run the exact release
+When the running version differs, Quality tries to run the exact release
 from the project’s installed `@santi020k/quality` package, then from
 `$QUALITY_HOME/versions/<version>`. It checks the candidate before handing
 over the command. No download is required. To choose a binary explicitly,
@@ -253,7 +318,13 @@ a newer CLI in the same major version warns and continues. Hooks accept any
 newer release with a warning so the commit updating the pin can run. Other
 mismatches stop with installation instructions.
 
-`quality stack` and `quality migrate --dry-run` can inspect an outdated pin.
+The pinned release may know a command or flag that the running CLI cannot
+parse. Quality hands such a project command over in the same way. If no exact
+release runs, the parse error comes first and the pin's diagnostic follows it
+on stderr, with exit code `2`.
+
+`quality stack`, `quality migrate` and `quality deploy audit` can inspect an
+outdated pin. They run with the current CLI and keep their own parse errors.
 A parent repository’s pin does not apply automatically to another `--root`.
 See [local CLI resolution](https://github.com/santi020k/quality/blob/main/docs/local-cli.md)
 for cache locations and trust checks.

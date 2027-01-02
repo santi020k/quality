@@ -23,6 +23,7 @@ on:
       - "actions/incremental-ci/**"
       - "scripts/npm-launcher.test.mjs"
       - "scripts/install-ps1.test.mjs"
+      - "scripts/validation-helper.test.mjs"
   workflow_dispatch: {}
 
 permissions:
@@ -121,6 +122,9 @@ jobs:
       - name: Test portable CLI behavior
         if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].cli
         run: cargo test --locked --package quality --test cross_platform --test runner_processes --test incremental
+      - name: Exercise Windows validation shims
+        if: runner.os == 'Windows' && fromJSON(needs.plan.outputs.checks).test[matrix.lane].cli
+        run: node --test --test-name-pattern="Windows|cancelled validation" scripts/validation-helper.test.mjs
       - name: Test GitHub Action logic
         if: fromJSON(needs.plan.outputs.checks).test[matrix.lane].action
         run: pnpm --filter @quality/action test

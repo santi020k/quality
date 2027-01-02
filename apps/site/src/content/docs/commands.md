@@ -600,6 +600,8 @@ quality pull -- --ff-only origin main
 
 Configure the gate under `hooks.pre-pull`. To run just its checks, use `quality ci local --hook pre-pull`. [Pre-pull configuration](/local-ci/#check-before-pulling)
 
+A failed gate exits with `1` before Git runs. When the gate passes and `git pull` fails, Git prints its own error and the command exits with `2`. The message names Git's exit status, or the signal that stopped it. A missing gate or invalid configuration also exits with `2`. See [exit codes](/compatibility/#exit-codes) to keep Git's own status in a script.
+
 ## `quality ci plan` and `quality ci local`
 
 Inspect pull-request workflow coverage, then run the configured `pre-push`
@@ -854,7 +856,7 @@ Generate a GitHub Actions workflow with an explicit installation command:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v6.0.1 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v6.1.0 --locked'
 ```
 
 The generator selects Linux or macOS from the detected platforms and adds

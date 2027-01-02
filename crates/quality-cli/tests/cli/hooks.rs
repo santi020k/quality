@@ -3,16 +3,28 @@ use std::fs;
 use crate::support::{git, initialize_git, isolated_command, quality};
 
 #[test]
-fn exports_parallel_hook_helper() {
+fn exports_hook_helpers() {
     let temp = tempfile::tempdir().unwrap();
     initialize_git(temp.path());
     fs::write(temp.path().join("quality.yml"), "version: 1\n").unwrap();
-    let output = quality(temp.path(), &["hooks", "parallel-helper"]);
-    assert!(output.status.success());
-    assert_eq!(
-        output.stdout,
-        include_bytes!("../../templates/parallel-hooks.mjs")
-    );
+    for (name, expected) in [
+        (
+            "parallel-helper",
+            include_str!("../../templates/parallel-hooks.mjs"),
+        ),
+        (
+            "validation-helper",
+            include_str!("../../templates/validation-helper.mjs"),
+        ),
+        (
+            "screenshot-helper",
+            include_str!("../../templates/screenshot-helper.mjs"),
+        ),
+    ] {
+        let output = quality(temp.path(), &["hooks", name]);
+        assert!(output.status.success(), "{name}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{name}");
+    }
 }
 
 #[test]
@@ -274,15 +286,40 @@ fn pull_checks_the_gate_before_fetching_and_forwards_git_arguments() {
         fs::read_to_string(checkout.join("incoming")).unwrap(),
         "change"
     );
-    // A passing gate must also propagate a failed pull.
-    assert!(
-        !quality(
-            &checkout,
-            &["pull", "--", remote.to_str().unwrap(), "missing"]
-        )
-        .status
-        .success()
-    );
+    // Once the gate passes, a pull that Git cannot complete is 2, whatever Git exited with, so it
+    // never reads as the failed gate's 1. Git's own output and status stay visible. A missing
+    // branch and an absent repository fail the fetch; an unknown option is a Git usage error,
+    // whose status is above 2.
+    let absent = temp.path().join("no-such-repository");
+    let mut statuses = Vec::new();
+    for git_args in [
+        [remote.to_str().unwrap(), "missing"],
+        [absent.to_str().unwrap(), "main"],
+        ["--ff-only", "--option-git-does-not-know"],
+    ] {
+        let direct = isolated_command("git")
+            .current_dir(&checkout)
+            .arg("pull")
+            .args(git_args)
+            .output()
+            .unwrap();
+        assert!(!direct.status.success(), "{git_args:?}: {direct:?}");
+        let mut args = vec!["pull", "--"];
+        args.extend(git_args);
+        let output = quality(&checkout, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{git_args:?}: {stderr}");
+        let gits = String::from_utf8_lossy(&direct.stderr);
+        let first = gits.lines().next().unwrap_or_default();
+        assert!(stderr.contains(first), "{git_args:?}: {stderr}");
+        let diagnostic = format!(
+            "git pull failed after the pre-pull gate passed ({})",
+            direct.status
+        );
+        assert!(stderr.contains(&diagnostic), "{git_args:?}: {stderr}");
+        statuses.extend(direct.status.code());
+    }
+    assert!(statuses.iter().any(|&code| code > 2), "{statuses:?}");
 }
 
 #[test]

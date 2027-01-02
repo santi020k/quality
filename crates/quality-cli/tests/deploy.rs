@@ -776,6 +776,69 @@ printf '\n%s %s' "$(cat "$FAKE/live-status")" "$url"
     }
 
     #[test]
+    fn warn_after_reports_a_slow_step_on_stderr_without_its_arguments() {
+        let remote = Remote::new();
+        let root = remote.root();
+        write(
+            root,
+            "quality.yml",
+            &CONFIG.replace(
+                "args: [steps.sh, docs]",
+                "args: [slow.sh, --token=hidden-value]",
+            ),
+        );
+        write(
+            root,
+            "slow.sh",
+            "sleep 2\necho \"[ok] $QUALITY_DEPLOY_TARGET\"\n",
+        );
+        commit(root, "Slow docs upload");
+        let output = remote.run(&[
+            "run",
+            "--force",
+            "--target",
+            "docs",
+            "--no-record",
+            "--format",
+            "json",
+            "--warn-after",
+            "1",
+        ]);
+        assert!(output.status.success(), "{output:?}");
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["ok"], true, "{json}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let notices: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("Still running"))
+            .collect();
+        assert!(!notices.is_empty(), "{stderr}");
+        for notice in &notices {
+            assert!(
+                notice.starts_with("[docs] Still running publish step 1 after "),
+                "{notice}"
+            );
+            assert!(!notice.contains("hidden-value") && !notice.contains("slow.sh"));
+        }
+        assert!(stderr.contains("[docs] [ok] docs"), "{stderr}");
+
+        let quiet = remote.run(&["run", "--force", "--target", "docs", "--no-record"]);
+        assert!(quiet.status.success(), "{quiet:?}");
+        assert!(
+            !String::from_utf8(quiet.stderr)
+                .unwrap()
+                .contains("Still running")
+        );
+        let zero = remote.run(&["run", "--warn-after", "0"]);
+        assert!(!zero.status.success(), "{zero:?}");
+        assert!(
+            String::from_utf8(zero.stderr)
+                .unwrap()
+                .contains("--warn-after")
+        );
+    }
+
+    #[test]
     fn deploys_everything_once_and_then_only_changes() {
         let remote = Remote::new();
         let output = remote.ok(&["run"]);

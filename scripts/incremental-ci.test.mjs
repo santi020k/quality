@@ -703,13 +703,119 @@ test("the pull request context comes from the GitHub event payload", () => {
       pull_request: {
         number: 7,
         head: { sha: head, ref: "feature", repo: { full_name: repository } },
-        base: { sha: base },
+        base: { sha: base, ref: "main" },
+        draft: false,
         labels: [{ name: "ci:full" }, {}],
       },
     },
     { full: true },
   );
-  assert.deepEqual(result, { ...context, labels: ["ci:full"], force: true });
+  assert.deepEqual(result, { ...context, baseRef: "main", draft: false, labels: ["ci:full"], force: true });
+});
+
+const releaseConfig = loadConfig({
+  workflow: "ci.yml",
+  releaseBranches: ["release/"],
+  jobs: { lint: { paths: ["src/**"] }, publish: { name: "Publish dry run", fresh: true } },
+});
+const releaseContext = { ...context, headRef: "release/6.1", baseRef: "main", draft: false };
+
+test("releaseBranches is validated and stays absent unless configured", () => {
+  assert.equal(Object.hasOwn(config, "releaseBranches"), false);
+  assert.deepEqual(releaseConfig.releaseBranches, ["release/"]);
+  const load = (releaseBranches) => loadConfig({ workflow: "ci.yml", releaseBranches, jobs: { a: { fresh: true } } });
+  assert.throws(() => load([]), /nonempty list/u);
+  assert.throws(() => load("release/"), /nonempty list/u);
+  for (const bad of ["", " release/", "release/*", "rel?", 7])
+    assert.throws(() => load([bad]), /literal branch prefix/u);
+  assert.throws(() => load(["release/", "release/"]), /twice/u);
+});
+
+test("a ready release pull request always runs every job", async () => {
+  const { api, requested } = fixture({});
+  const result = await plan({ config: releaseConfig, context: releaseContext, api, inputs });
+  assert.equal(result.full, true);
+  assert.deepEqual(result.jobs, { lint: true, publish: true });
+  assert.match(result.reasons.lint, /ready pull request on release branch prefix release\//u);
+  assert.deepEqual(result.release, { state: "ready", prefix: "release/" });
+  assert.deepEqual(requested, []);
+  assert.ok(outputLines(result).includes("release=ready"));
+  const intoRelease = await plan({
+    config: releaseConfig,
+    context: { ...releaseContext, headRef: "feature", baseRef: "release/6.1" },
+    api,
+    inputs,
+  });
+  assert.equal(intoRelease.full, true);
+});
+
+test("a draft release pull request stays incremental on existing evidence", async () => {
+  const draftContext = { ...releaseContext, headRef: "feature", baseRef: "release/6.1", draft: true };
+  const { api } = scenario({
+    jobResults: { 800: jobs(previous, { lint: "success", "Publish dry run": "success" }) },
+    comparison: compare("ahead", ["README.txt"]),
+  });
+  const quiet = loadConfig({
+    workflow: "ci.yml",
+    releaseBranches: ["release/"],
+    ignore: ["README.txt"],
+    jobs: { lint: { paths: ["src/**"] } },
+  });
+  const result = await plan({ config: quiet, context: draftContext, api, inputs });
+  assert.equal(result.full, false);
+  assert.equal(result.jobs.lint, false);
+  assert.deepEqual(result.release, { state: "draft", prefix: "release/" });
+  assert.ok(outputLines(result).includes("release=draft"));
+});
+
+test("uncertain release metadata fails closed to a full run", async () => {
+  const { api, requested } = fixture({});
+  await Promise.all(
+    [
+      [{ draft: undefined }, "draft state"],
+      [{ draft: "false" }, "draft state"],
+      [{ headRef: undefined }, "head branch"],
+      [{ baseRef: "" }, "base branch"],
+      [{ headRef: 7, baseRef: undefined }, "head branch and base branch"],
+    ].map(async ([overrides, missing]) => {
+      const result = await plan({ config: releaseConfig, context: { ...releaseContext, ...overrides }, api, inputs });
+      assert.equal(result.full, true, missing);
+      assert.equal(result.release.state, "uncertain", missing);
+      assert.match(result.reasons.lint, new RegExp(`cannot read the pull request's ${missing}`, "u"));
+    }),
+  );
+  assert.deepEqual(requested, []);
+});
+
+test("non-release pull requests ignore the draft state", async () => {
+  const { api } = scenario({ comparison: compare("ahead", []) });
+  const result = await plan({
+    config: releaseConfig,
+    context: { ...releaseContext, headRef: "feature", baseRef: "main", draft: undefined },
+    api,
+    inputs,
+  });
+  assert.deepEqual(result.release, { state: "not-release" });
+  assert.equal(result.full, false);
+});
+
+test("--full and full labels win over release qualification", async () => {
+  const { api } = fixture({});
+  const draft = { ...releaseContext, draft: true };
+  const forced = await plan({ config: releaseConfig, context: { ...draft, force: true }, api, inputs });
+  assert.equal(forced.full, true);
+  assert.match(forced.reasons.lint, /A full run was requested/u);
+  const labelled = await plan({ config: releaseConfig, context: { ...draft, labels: ["ci:full"] }, api, inputs });
+  assert.match(labelled.reasons.lint, /ci:full label requests a full run/u);
+  const uncertain = await plan({ config: releaseConfig, context: { ...draft, draft: null, force: true }, api, inputs });
+  assert.match(uncertain.reasons.lint, /A full run was requested/u);
+});
+
+test("non-pull_request events keep running every job without release state", async () => {
+  const { api } = fixture({});
+  const result = await plan({ config: releaseConfig, context: { ...releaseContext, eventName: "push" }, api, inputs });
+  assert.equal(result.full, true);
+  assert.equal(Object.hasOwn(result, "release"), false);
 });
 
 test("the pull request context forces a full run only through the full option", () => {

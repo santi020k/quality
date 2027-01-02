@@ -35,8 +35,75 @@
         "revision": { "type": "string" },
         "evidence": { "$ref": "#/$defs/evidence" },
         "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
-        "diagnosis": { "$ref": "#/$defs/diagnosis" }
+        "diagnosis": { "$ref": "#/$defs/diagnosis" },
+        "timing": { "$ref": "#/$defs/timing" }
       }
+    },
+    "timing": {
+      "description": "Hosted run timing from ci diagnose, computed only from evidence timestamps. Absent when the evidence has no job timestamps and no active job.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "finished", "timed_jobs", "slowest", "start_delays", "active"],
+      "properties": {
+        "origin": {
+          "description": "The timestamp durations are measured from: the run attempt's start, else the run's creation.",
+          "type": "string"
+        },
+        "wall_elapsed_seconds": {
+          "description": "Seconds from origin to the latest job timestamp. While finished is false, the time so far.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "finished": { "description": "False while any job is queued, pending or in progress.", "type": "boolean" },
+        "timed_jobs": {
+          "description": "Jobs that ran and have a timestamp. Skipped jobs are not counted.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "slowest": {
+          "description": "Up to five finished jobs with the longest duration, longest first.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/timedJob" }
+        },
+        "start_delays": {
+          "description": "Up to five started jobs with the longest delay after origin, longest first. A delay includes waiting for needs and for a runner, so it is not pure queue time.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/timedJob" }
+        },
+        "active": {
+          "description": "Jobs without a final result, in evidence order.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/timedJob" }
+        }
+      }
+    },
+    "timedJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "status"],
+      "properties": {
+        "name": { "type": "string" },
+        "status": { "$ref": "#/$defs/jobStatus" },
+        "started_at": { "type": "string" },
+        "completed_at": { "type": "string" },
+        "start_delay_seconds": { "type": "integer", "minimum": 0 },
+        "duration_seconds": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "jobStatus": {
+      "type": "string",
+      "enum": [
+        "success",
+        "failure",
+        "cancelled",
+        "timed_out",
+        "skipped",
+        "neutral",
+        "in_progress",
+        "queued",
+        "pending",
+        "unknown"
+      ]
     },
     "evidence": {
       "type": "object",
@@ -115,21 +182,7 @@
       "required": ["name", "status", "required", "hosted_only", "blocked_by"],
       "properties": {
         "name": { "type": "string" },
-        "status": {
-          "type": "string",
-          "enum": [
-            "success",
-            "failure",
-            "cancelled",
-            "timed_out",
-            "skipped",
-            "neutral",
-            "in_progress",
-            "queued",
-            "pending",
-            "unknown"
-          ]
-        },
+        "status": { "$ref": "#/$defs/jobStatus" },
         "failing_step": { "type": "string" },
         "reason": { "type": "string" },
         "url": { "type": "string" },

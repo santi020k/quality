@@ -156,17 +156,25 @@ function format(release, site, current, history) {
   return `${lines.join("\n")}\n`;
 }
 
+class MissingJobs extends Error {}
+
 export async function report(site, api) {
   const match = source(site);
   if (!match) throw new Error("Missing triggering release identity.");
   const release = await api(`runs/${match[1]}/attempts/${match[2]}`);
+  if (release === null) throw new Error(`Missing release ${match[1]} attempt ${match[2]}.`);
   const jobs = async (run, attempt = run.run_attempt) => {
     const path = `runs/${run.id}/attempts/${attempt}/jobs?per_page=100`;
-    const data = await api(path);
+    const page = async (number) => {
+      const result = await api(number === 1 ? path : `${path}&page=${number}`);
+      if (result === null) throw new MissingJobs(`Missing jobs for run ${run.id} attempt ${attempt}.`);
+      return result;
+    };
+    const data = await page(1);
     const entries = [...data.jobs];
     const pages = Math.ceil(data.total_count / 100);
     if (pages > 10) throw new Error("Too many job pages");
-    const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, index) => api(`${path}&page=${index + 2}`)));
+    const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, index) => page(index + 2)));
     for (const next of rest) {
       if (next.total_count !== data.total_count || !next.jobs.length) throw new Error("Inconsistent job listing");
       entries.push(...next.jobs);
@@ -222,9 +230,17 @@ export async function report(site, api) {
   async function baseline(history = []) {
     if (!pairs.length || history.length === 5) return history;
     const batch = await Promise.all(
-      pairs.splice(0, 5 - history.length).map(([run, deployment]) => sample(run, deployment)),
+      pairs.splice(0, 5 - history.length).map(async ([run, deployment]) => {
+        try {
+          return await sample(run, deployment);
+        } catch (error) {
+          // Older jobs may have expired. Only skip missing listings, never API or validation failures.
+          if (error instanceof MissingJobs) return null;
+          throw error;
+        }
+      }),
     );
-    return baseline([...history, ...batch.filter((item) => item.complete)]);
+    return baseline([...history, ...batch.filter((item) => item?.complete)]);
   }
   return format(release, site, current, await baseline());
 }

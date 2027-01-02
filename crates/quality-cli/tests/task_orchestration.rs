@@ -379,6 +379,81 @@ fn pnpm_linked_presets_are_cached_and_invalidated() {
 }
 
 #[test]
+fn staging_another_file_invalidates_a_changed_only_check_without_editing_the_work_tree() {
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "lint": {
+                "command": "sh",
+                "args": ["pawl", "check", "--changed"],
+                "inputs": ["src/"]
+            }
+        }
+    }));
+    let root = directory.path();
+    let plan = quality(root, &["check", "--dry-run", "--explain"]);
+    let text = String::from_utf8_lossy(&plan.stdout);
+    assert!(text.contains("selects files from Git state"), "{text}");
+
+    // Stand in for an index-sensitive linter that rejects the second file.
+    fs::write(root.join("pawl"), "git diff --cached --quiet -- src/b.ts\n").unwrap();
+    fs::write(root.join("src/b.ts"), "invalid\n").unwrap();
+    git(root, &["add", "src/a.ts"]);
+    let (code, first) = report(root, &[]);
+    assert_eq!(code, Some(0), "{first}");
+
+    git(root, &["add", "src/b.ts"]);
+    let (code, second) = report(root, &[]);
+    assert_eq!(code, Some(1), "{second}");
+    assert_eq!(result(&second, "lint")["status"], "failed", "{second}");
+}
+
+/// `--since <ref>` selects files from Git state like `--changed`, so moving the
+/// reference must not reuse a pass. Similar-looking arguments keep the cache.
+#[test]
+fn since_selections_are_never_cached_but_similar_arguments_are() {
+    let task = |log: &str, flags: &[&str]| {
+        let mut args = vec![
+            json!("-c"),
+            json!(format!("echo run >> {log}")),
+            json!("check"),
+        ];
+        args.extend(flags.iter().map(|flag| json!(flag)));
+        json!({"command": "sh", "args": args, "inputs": ["src/"], "cache": true})
+    };
+    let directory = repository(json!({
+        "version": 1,
+        "tasks": {
+            "spaced": task("spaced.log", &["--since", "origin/main"]),
+            "joined": task("joined.log", &["--since=origin/main"]),
+            "sincere": task("sincere.log", &["--sincere"]),
+            "prefixed": task("prefixed.log", &["--since-origin"]),
+            "bare": task("bare.log", &["since=origin/main"])
+        }
+    }));
+    let root = directory.path();
+    let plan = quality(root, &["check", "--dry-run", "--explain"]);
+    assert!(plan.status.success(), "{plan:?}");
+    let text = String::from_utf8_lossy(&plan.stdout);
+    assert_eq!(
+        text.matches("`--changed`, `--since` or `--staged` selects files from Git state")
+            .count(),
+        2,
+        "{text}"
+    );
+
+    for _ in 0..2 {
+        let (code, actual) = report(root, &[]);
+        assert_eq!(code, Some(0), "{actual}");
+    }
+    assert_eq!(runs(root, "spaced.log"), 2);
+    assert_eq!(runs(root, "joined.log"), 2);
+    for log in ["sincere.log", "prefixed.log", "bare.log"] {
+        assert_eq!(runs(root, log), 1, "{log}");
+    }
+}
+
+#[test]
 fn tasks_with_inputs_reuse_a_pass_until_an_input_changes() {
     let directory = repository(json!({
         "version": 1,
@@ -1546,12 +1621,18 @@ fn a_baseline_covers_ordered_tasks_whose_prerequisites_have_findings() {
     assert_eq!(checked["suppressed"], 2);
     assert_eq!(runs(root, "post.log"), 2);
 
-    // A finding the baseline does not cover still blocks the dependent.
-    configure(root, "new finding");
-    let (code, blocked) = report(root, &[]);
-    assert_eq!(code, Some(1), "{blocked}");
-    assert_eq!(blocked["skipped"][0]["tool"], "post", "{blocked}");
-    assert_eq!(runs(root, "post.log"), 2);
+    // A finding the baseline does not cover, or a known finding followed by
+    // an incomplete annotation, still blocks the dependent.
+    for message in ["new finding", "old finding\n::error file=b.txt,line=2"] {
+        configure(root, message);
+        let (code, blocked) = report(root, &[]);
+        assert_eq!(code, Some(1), "{message:?}: {blocked}");
+        assert_eq!(
+            blocked["skipped"][0]["tool"], "post",
+            "{message:?}: {blocked}"
+        );
+        assert_eq!(runs(root, "post.log"), 2, "{message:?}");
+    }
 }
 
 #[test]

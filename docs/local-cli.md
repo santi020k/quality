@@ -9,7 +9,8 @@ it runs only binaries it can trust.
 ## What happens when a command starts
 
 Every project command, and every hook that a managed launcher starts, reads `.quality-version`
-first. `quality stack` and `quality migrate` can inspect outdated pins without switching binaries.
+first. `quality stack`, `quality migrate` and `quality deploy audit` can inspect outdated pins
+without switching binaries.
 
 1. Without `.quality-version`, nothing changes: the running binary handles the command.
 2. A pin that is empty or not `MAJOR.MINOR.PATCH` (with optional prerelease or build metadata)
@@ -29,6 +30,34 @@ first. `quality stack` and `quality migrate` can inspect outdated pins without s
 
 A newer binary that would have run with a warning now hands the command to the exact pin when
 one is available. The pin is the project's choice, so an exact match wins.
+
+### Commands and flags this binary does not know
+
+The pinned release may know a command or flag that the running binary cannot parse. Such an
+invocation follows the same rules as a parsed command of the same name. The binary reads the
+command from the arguments it cannot parse, together with `--root` in either spelling, and
+ignores everything after `--`. A word right after an unknown flag may be that flag's value, so
+it is skipped when it names no subcommand at that point. This applies before the command and
+between a command and its subcommand, as in `quality deploy --new-flag value migrate`.
+
+- A trusted binary of the pinned version replaces the process, with the same arguments.
+- Otherwise the parse error stays, with status 2, and the pin's diagnostic follows it on
+  stderr. The diagnostic is the refusal with each refused candidate and how to install or cache
+  the pinned release, an invalid `.quality-version`, or an invalid resolution setting. An older
+  pin that a newer binary accepts adds its warning instead.
+- Without a pin, or with a pin that matches the running version, the parse error appears alone.
+  `QUALITY_PIN_RESOLUTION=off` only stops the handover. The pin is still judged.
+- Arguments with no word that could name a command, such as a lone unknown flag, `--root`
+  without a value, or `-- --`, keep the parse error alone. A word that names no known command
+  counts as a command, so the pinned release may take it.
+
+`quality stack`, `quality migrate`, `quality deploy audit`, `quality deploy migrate`,
+`quality completions`, `quality help` and `quality instructions` without `--write` never consult
+the pin, parsed or not. Their parse errors are never handed over, so a mistyped
+`quality deploy migrate --write` cannot reach a Quality 5 release that still writes deploy
+markers. Only the bare `--write` flag counts, because Quality accepts no value for it, so
+`quality instructions --write=true` also keeps its parse error alone. `quality --help` and
+`quality --version` always describe the running binary.
 
 ## Trust model
 
@@ -142,6 +171,9 @@ for pinned projects. Nested Quality commands use the selected release too.
   the release into the cache.
 - **Pinned releases before Quality 5** do not resolve pins themselves, but they can be handed a
   command: they answer `--version` in the expected form.
+- **Scripts that read a parse error** still get status 2 and the same first lines. When a project
+  command is not handed to the pinned release, the pin's diagnostic now follows on stderr.
+  Stdout stays empty.
 
 ## Troubleshooting
 
@@ -152,6 +184,23 @@ for pinned projects. Nested Quality commands use the selected release too.
   binary reports on its own, and run the candidate with `--version`.
 - **An npm install outside Git.** Quality cannot confirm that the package was not committed, so
   it uses the cache instead. Initialize the repository or use the cache.
+
+## Checks that read the Git index
+
+Staging a file can change what a check reads while leaving the working tree
+unchanged. Quality runs the `pawl-changed` hook every time. Tasks and impact
+nodes with an explicit `--changed`, `--changed=<base>`, `--since <ref>`,
+`--since=<ref>` or `--staged` argument also run every time they are selected,
+even with declared `inputs`. Moving the reference, such as `origin/main`, can
+change the result without changing any input.
+
+If a package script or shell wrapper chooses files from Git internally, set
+`cache: false` on its task. For an impact node, use `always: true`,
+which also selects that node in every plan. Use
+`quality check --dry-run --explain` to see which tasks can reuse a pass.
+
+A reused Pawl hook step must declare `.pawl/baseline.json` in its `inputs`
+when the repository tracks it, because Pawl applies that baseline on every run.
 
 ## Parallel pre-push checks
 
@@ -301,7 +350,10 @@ verified push to the same branch when only `independent` or
 ```js
 const identity = (explain) =>
   pushKey({ cwd, env: process.env, args, runtime, record, independent: ["docs"], lineage: true, explain });
-const status = await cachedCheck({ directory, args, identity, maxAge: 30 * 60000, explain: true }, run);
+const status = await cachedCheck(
+  { directory, args, identity, maxAge: 30 * 60000, explain: true, diagnostics: true },
+  run,
+);
 ```
 
 The exported `inputs(cwd, head, independent, independentFiles)` computes the
@@ -323,6 +375,16 @@ branch, such as `refs/heads/topic`, only for that verified fast-forward update
 in the pre-push hook, and `undefined` otherwise, including for a branch
 creation. Use it to share captures across local branch names. It is not proof
 of clean inputs by itself, so keep a `pushKey` or `inputs` identity alongside.
+
+Use `verifiedPush(cwd, env, record)` for the pair `{ head, target }` on a
+verified branch creation or fast-forward. It returns `undefined` for an
+unverified update. As with `verifiedPushBranch`, verify inputs separately.
+
+Lineage passes are stored by command and input key in the chosen directory.
+Use a directory under Git's common directory to share passes across linked
+worktrees. An attempt with different inputs or a different destination leaves
+the previous pass available for a matching retry. Plain checks still use one
+record per command.
 
 A lineage pass records the commit it verified and the push base. Reuse requires
 a matching key and an unexpired pass. The new push must have the same base
@@ -348,6 +410,58 @@ sink to `identity`, and `pushKey({explain})` reports why no key was produced,
 such as `the working tree has uncommitted or untracked files`. Without
 `explain`, only lineage reuse adds its reason to the existing
 `Reusing passed <args>` line. Reasons never change a result.
+
+Add `diagnostics: true` to report elapsed time and estimate the time saved on
+a hit from the previous successful run. For changed inputs, the helper can
+name relevant paths. These estimates describe individual checks. Concurrent
+checks overlap, so adding the estimates overstates the wall time saved.
+
+### Local performance and background checks
+
+Use `quality perf dashboard <directory>` with the directory passed to
+`cachedCheck`. Relative paths start at the project directory specified by
+`--root`, which defaults to the current directory. The dashboard reads
+local diagnostic records with Node. It
+reports hit counts, failures, median live and reuse times, common reasons for
+reruns and the checks that consumed the most time. Totals count concurrent
+work separately. The helper retains up to 50 measurements per label. Use
+`recordPerformance(directory, { label, outcome, ms })` for other checks,
+with a public label and an outcome of `hit`, `miss` or `failed`. Keep credentials
+out of command arguments and labels. History cannot authorize reuse.
+
+Export the optional modules from the checkout of Quality that provides them.
+
+```sh
+quality hooks validation-helper > scripts/validation-helper.mjs
+quality hooks screenshot-helper > scripts/screenshot-helper.mjs
+```
+
+In a post-commit hook, call `startValidation({cwd, command, args, prepare, cacheDir})`
+from the validation helper. The optional `prepare` array starts with the executable,
+for example `["pnpm", "install", "--offline", "--frozen-lockfile"]`.
+Choose local checks that can run in a clean clone without credentials.
+Set `QUALITY_BACKGROUND_VALIDATION=1` to opt in. A detached worker checks out the
+commit in a temporary local clone, runs at low priority and shares only local
+Turbo artifacts. It removes its clone on completion. The default timeout is
+30 minutes. Only one worker runs per Git common directory. Its log and status
+are under `quality/background` there. Run all foreground checks as usual.
+
+Use the same `cacheDir`, CI setting and `turboRuntime()` value in both builds.
+Key Turbo tasks on the runtime value through `globalEnv`. If no runtime can
+be resolved, refuse reuse. The key includes Node, pnpm, platform and architecture.
+At the start of pre-push call `beginPush({cwd})` and call its returned cleanup
+function in a finally block. A direct child of the hook runner can instead pass
+`owner: process.ppid` and let the marker expire with the runner. A push cancels
+speculative work. Background status alone never certifies a pass.
+
+For deterministic pages, call `checkScreenshot({directory, name, baseline,
+identity, fresh, capture, compare})` after live page assertions. Supply the
+baseline path, a unique name, a function returning the rendering key, the
+original fresh assertion, a PNG capture callback and a comparator accepting
+a PNG buffer. Include the page, shared assets, fonts, browser, viewport,
+theme and runtime. Return no key for uncertain inputs. Only captures identical
+to the current baseline after a successful assertion can be reused. A hit
+still calls the comparator. Keep interactive and dynamic scenarios live.
 
 ### Checking a hook against a time budget
 

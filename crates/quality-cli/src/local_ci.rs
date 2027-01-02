@@ -162,22 +162,39 @@ pub fn execute(
         }
         let key = reuse
             .as_ref()
-            .and_then(|reuse| Some((reuse, reuse.key(step, hook_args)?)));
-        if let Some(age_ms) = key.as_ref().and_then(|(reuse, key)| reuse.lookup(key)) {
-            if show_progress {
-                eprintln!(
-                    "Reusing step {number}/{}: {} (passed {}s ago on this commit)",
-                    hook.steps.len(),
-                    step_name(step),
-                    age_ms / 1000
-                );
-            }
-            results.push(reused_step(number, step, hook_name, age_ms));
-            continue;
-        }
+            .filter(|reuse| reuse.applies(step))
+            .map(|reuse| (reuse, reuse.explain(step, hook_args)));
+        // Why a step that could have reused a pass runs, for the progress line.
+        let rerun_reason = match &key {
+            Some((reuse, Ok(key))) => match reuse.recorded(key) {
+                Ok(age_ms) => {
+                    if show_progress {
+                        let scope = if step.inputs.is_empty() {
+                            "on this commit"
+                        } else {
+                            "with the same declared inputs"
+                        };
+                        eprintln!(
+                            "Reusing step {number}/{}: {} (passed {}s ago {scope})",
+                            hook.steps.len(),
+                            step_name(step),
+                            age_ms / 1000
+                        );
+                    }
+                    results.push(reused_step(number, step, hook_name, age_ms));
+                    continue;
+                }
+                Err(reason) => Some(reason.to_owned()),
+            },
+            Some((_, Err(reason))) => Some(reason.clone()),
+            None => None,
+        };
         if show_progress {
+            let note = rerun_reason
+                .map(|reason| format!(" (not reused: {reason})"))
+                .unwrap_or_default();
             eprintln!(
-                "Running step {number}/{}: {}",
+                "Running step {number}/{}: {}{note}",
                 hook.steps.len(),
                 step_name(step)
             );
@@ -191,7 +208,7 @@ pub fn execute(
             max_output_bytes,
             &environment,
         );
-        if let Some((reuse, key)) = &key {
+        if let Some((reuse, Ok(key))) = &key {
             reuse.settle(key, step, hook_args, &result);
         }
         failed = result.status == LocalCiStatus::Failed;

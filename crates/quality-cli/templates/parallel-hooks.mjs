@@ -1,9 +1,11 @@
 // Quality pre-push helper. Keep this file self-contained for pinned CLI consumers.
+import { Buffer } from "node:buffer";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -271,17 +273,43 @@ function lineageScope(cwd, env, head, record) {
   return [["lineage", remote], base];
 }
 
-// Names the destination branch of one verified fast-forward update of HEAD. It is not proof of
-// clean inputs by itself, so pair it with `pushKey` or another verified source identity.
-export function verifiedPushBranch(cwd, env, record) {
-  if (env.QUALITY_HOOK !== "pre-push" || !env.QUALITY_PUSH_BASE) return;
+// Names HEAD and the destination branch of one verified branch creation or fast-forward of HEAD. It is not
+// proof of clean inputs by itself, so pair it with `pushKey` or another verified source identity.
+export function verifiedPush(cwd, env, record) {
+  if (env.QUALITY_HOOK !== "pre-push") return;
   try {
     const head = git(cwd, "rev-parse", "--verify", "HEAD").trim();
-    return lineageScope(cwd, env, head, record)?.[0][1];
+    const found = lineageScope(cwd, env, head, record);
+    if (found) return { head, target: found[0][1] };
   } catch {
     // Only share captures across local branch names after verifying Git's update.
   }
 }
+
+export function verifiedPushBranch(cwd, env, record) {
+  if (env.QUALITY_PUSH_BASE) return verifiedPush(cwd, env, record)?.target;
+}
+
+// Relevant paths changed since `from`, for diagnostics only. Undefined when `from` is unknown.
+function changedPaths(cwd, from, head, independent, omitted, exact) {
+  if (typeof from !== "string" || !OBJECT_ID.test(from) || from.length !== head.length) return;
+  try {
+    // Plumbing lists root-relative paths and ignores diff configuration.
+    const files = Buffer.from(git(cwd, "diff-tree", "-r", "-z", "--name-only", "--no-renames", from, head), "latin1")
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean);
+    if (exact) return files;
+    return files.filter(
+      (file) => !omitted.includes(file) && !independent.some((directory) => file.startsWith(`${directory}/`)),
+    );
+  } catch {
+    // An unavailable revision gives no path detail.
+  }
+}
+
+// Keep diagnostic details out of the public identity and its serialized cache key.
+const details = new WeakMap();
 
 export function pushKey({
   cwd,
@@ -329,13 +357,23 @@ export function pushKey({
     // An unknown runtime would collide with every other unknown runtime. Run live instead.
     const version = runtime();
     if (version === undefined || version === null) return fresh("the runtime version is unknown");
-    const parts = [scope, args, version, independent, inputs(cwd, head, independent, omittedFiles)];
+    const source = inputs(cwd, head, independent, omittedFiles);
+    const parts = [scope, args, version, independent, source];
     // Consumers that do not opt in keep their existing key.
     if (omittedFiles.length) parts.push(omittedFiles);
     const key = digest(parts);
     if (head !== git(cwd, "rev-parse", "HEAD").trim()) return fresh("HEAD changed while reading inputs");
-    if (!lineage) return { key, head };
-    return base ? { key, head, lineage, base } : { key, head, lineage };
+    // Diagnostic facets are digests only, so no runtime plaintext is ever recorded.
+    const result = { key, head };
+    if (lineage) result.lineage = true;
+    if (base) result.base = base;
+    details.set(result, {
+      runtime: digest(["runtime", version]),
+      policy: digest([independent, omittedFiles]),
+      scope: digest(scope),
+      paths: (from) => changedPaths(cwd, from, head, independent, omittedFiles, source === head),
+    });
+    return result;
   } catch {
     // An unavailable tool or unreadable checkout must run live.
     return fresh("the checkout or runtime could not be verified");
@@ -369,7 +407,9 @@ function combinedIdentity(identity, dependencies, note) {
     if (!evidence || evidence.head !== own.head) return;
     keys.push(evidence.key);
   }
-  return { ...own, key: digest(keys) };
+  const combined = { ...own, key: digest(keys) };
+  details.set(combined, details.get(own));
+  return combined;
 }
 
 const short = (id) => id.slice(0, 12);
@@ -444,22 +484,354 @@ function evidenceTime(passTime, maxAge) {
   if (Number.isSafeInteger(time) && time > 0 && time <= now && (maxAge === null || now - time < maxAge)) return time;
 }
 
+const FACETS = ["runtime", "policy", "scope"];
+const FACET_NAMES = { runtime: "runtime", policy: "policy", scope: "push scope" };
+const DIGEST = /^[0-9a-f]{64}$/;
+const NO_PASS = "no previous pass is recorded";
+const MAX_PATHS = 5;
+
+// The last successful live run of one command, for diagnostics only: identity digests, the
+// commit and its duration. It is never evidence that anything passed.
+function readLast(file) {
+  try {
+    const content = readFileSync(file, "utf8");
+    if (content.length > 2048) return;
+    const value = JSON.parse(content);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    if (typeof value.key !== "string" || !/^\S{1,512}$/.test(value.key)) return;
+    if (typeof value.head !== "string" || !/^\S{1,128}$/.test(value.head)) return;
+    if (!Number.isSafeInteger(value.ms) || value.ms < 0) return;
+    const invalid = (name) =>
+      value[name] !== undefined && !(typeof value[name] === "string" && DIGEST.test(value[name]));
+    if (FACETS.some(invalid)) return;
+    const { key, head, ms, runtime, policy, scope } = value;
+    return { key, head, ms, runtime, policy, scope };
+  } catch {
+    // Missing or malformed history only removes detail.
+  }
+}
+
+function lastRecord(identity, ms) {
+  const record = { key: identity.key, head: identity.head, ms };
+  for (const name of FACETS) {
+    const value = details.get(identity)?.[name];
+    if (typeof value === "string" && DIGEST.test(value)) record[name] = value;
+  }
+  return JSON.stringify(record);
+}
+
+// Names what differs from the last successful run: runtime, policy, scope or relevant paths.
+function changes(last, before) {
+  if (!last || last.key === before.key) return;
+  const facets = details.get(before) ?? {};
+  const found = FACETS.filter(
+    (name) => last[name] && typeof facets[name] === "string" && facets[name] !== last[name],
+  ).map((name) => FACET_NAMES[name]);
+  if (last.head !== before.head && typeof facets.paths === "function") {
+    let paths;
+    try {
+      paths = facets.paths(last.head);
+    } catch {
+      // Detail only.
+    }
+    if (!Array.isArray(paths)) found.push("paths since an unavailable revision");
+    else if (paths.length) {
+      const shown = paths.slice(0, MAX_PATHS).map((path) => printable(String(path)).slice(0, 120));
+      const more = paths.length > MAX_PATHS ? ` (+${paths.length - MAX_PATHS} more)` : "";
+      found.push(`paths ${shown.join(", ")}${more}`);
+    }
+  }
+  return found.length ? found.join("; ") : "dependencies or other inputs";
+}
+
+const duration = (ms) => (ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
+
+function reuseTiming(label, last, elapsed) {
+  const took = `Reused ${label} in ${duration(elapsed)}`;
+  if (!last) return `${took}; no successful run duration is recorded\n`;
+  const saved = duration(Math.max(0, last.ms - elapsed));
+  return `${took}, saving about ${saved} against the last successful run (${duration(last.ms)})\n`;
+}
+
+// Performance telemetry: one small JSON file per run under `<directory>/performance/<check>/`,
+// at most HISTORY_LIMIT per check. Unique names and atomic renames let concurrent hooks write
+// safely. Telemetry is never evidence, never prints and never fails a check.
+const PERFORMANCE = "performance";
+const HISTORY_LIMIT = 50;
+const MAX_CHECKS = 200;
+const OUTCOMES = new Set(["hit", "miss", "failed"]);
+const REASONS = new Set([
+  "first-run",
+  "inputs-changed",
+  "expired",
+  "invalid-record",
+  "no-identity",
+  "lineage-base",
+  "reused",
+  "reuse-failed",
+  "other",
+]);
+const SECRET = /token|secret|pass|pwd|credential|auth|api[-_]?key|private/i;
+const RAW_PATH = /^(?:[a-z][\w+.-]*:\/\/|[a-z]:[\\/]|[\\/~]|\.\.?[\\/])|\\/i;
+
+// Keep command names readable while dropping control characters, paths, URLs and secret values.
+function safeLabel(label) {
+  if (typeof label !== "string") return;
+  let hide = false;
+  const words = printable(label)
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => {
+      if (hide) {
+        hide = false;
+        return "<redacted>";
+      }
+      const equals = word.indexOf("=");
+      const name = equals > 0 ? word.slice(0, equals) : word;
+      const value = equals > 0 ? word.slice(equals + 1) : word;
+      if (SECRET.test(name)) {
+        if (equals > 0) return `${name}=<redacted>`;
+        hide = word.startsWith("-");
+        return word;
+      }
+      if (RAW_PATH.test(value)) return equals > 0 ? `${name}=<path>` : "<path>";
+      return word;
+    });
+  return words.join(" ").slice(0, 80) || undefined;
+}
+
+// Free-form reasons can name paths or commits, so only a fixed category is ever stored.
+function reasonCategory(reason) {
+  if (typeof reason !== "string") return "other";
+  if (REASONS.has(reason)) return reason;
+  const text = reason.toLowerCase();
+  if (text.includes("no verified identity")) return "no-identity";
+  if (text.includes("no previous pass")) return "first-run";
+  if (text.includes("expired")) return "expired";
+  if (text.includes("not valid evidence") || text.includes("invalid timestamp")) return "invalid-record";
+  if (text.includes("the last pass was at")) return "lineage-base";
+  if (text.includes("changed")) return "inputs-changed";
+  return "other";
+}
+
+let sequence = 0;
+
+function writeRecord(directory, record) {
+  const folder = join(directory, PERFORMANCE, digest(record.label).slice(0, 32));
+  const order = String(sequence++ % 1e6).padStart(6, "0");
+  const name = `${String(record.t).padStart(16, "0")}-${order}-${process.pid}-${randomBytes(4).toString("hex")}`;
+  const temporary = join(folder, `${name}.tmp`);
+  try {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(temporary, JSON.stringify(record), { flag: "wx" });
+    renameSync(temporary, join(folder, `${name}.json`));
+  } catch {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // Nothing else to clean up.
+    }
+    return false;
+  }
+  try {
+    // Names sort by time. A concurrent pruner may already have removed a file.
+    const files = readdirSync(folder)
+      .filter((file) => file.endsWith(".json"))
+      .sort();
+    for (const file of files.slice(0, Math.max(0, files.length - HISTORY_LIMIT)))
+      rmSync(join(folder, file), { force: true });
+  } catch {
+    // An unpruned folder is still bounded on read.
+  }
+  return true;
+}
+
+// Records one external measurement. Returns whether it was saved; invalid input is ignored.
+export function recordPerformance(directory, measurement) {
+  try {
+    const { label, outcome, ms, reason, savedMs } = measurement;
+    const name = safeLabel(label);
+    const rounded = typeof ms === "number" ? Math.round(ms) : Number.NaN;
+    if (typeof directory !== "string" || !directory || !name || !OUTCOMES.has(outcome)) return false;
+    if (!Number.isSafeInteger(rounded) || rounded < 0) return false;
+    const record = { v: 1, t: Date.now(), label: name, outcome, ms: rounded };
+    if (reason !== undefined) record.reason = reasonCategory(reason);
+    const saved = typeof savedMs === "number" ? Math.round(savedMs) : Number.NaN;
+    if (outcome === "hit" && Number.isSafeInteger(saved) && saved >= 0) record.savedMs = saved;
+    return writeRecord(directory, record);
+  } catch {
+    return false;
+  }
+}
+
+function readRecord(file) {
+  try {
+    if (statSync(file).size > 1024) return;
+    const value = JSON.parse(readFileSync(file, "utf8"));
+    if (!value || typeof value !== "object" || value.v !== 1) return;
+    const label = safeLabel(value.label);
+    const { outcome, ms, t, reason, savedMs } = value;
+    if (!label || !OUTCOMES.has(outcome) || !Number.isSafeInteger(ms) || ms < 0 || !Number.isSafeInteger(t)) return;
+    if (reason !== undefined && !REASONS.has(reason)) return;
+    if (savedMs !== undefined && (!Number.isSafeInteger(savedMs) || savedMs < 0)) return;
+    return { label, outcome, ms, reason, savedMs: outcome === "hit" ? savedMs : undefined };
+  } catch {
+    // A missing, partial or corrupt record only removes detail.
+  }
+}
+
+function readRecords(directory) {
+  const root = join(directory, PERFORMANCE);
+  const records = [];
+  let folders;
+  try {
+    folders = readdirSync(root)
+      .filter((folder) => /^[0-9a-f]{32}$/.test(folder))
+      .slice(0, MAX_CHECKS);
+  } catch {
+    return records;
+  }
+  for (const folder of folders) {
+    let files;
+    try {
+      files = readdirSync(join(root, folder))
+        .filter((file) => file.endsWith(".json"))
+        .sort()
+        .slice(-HISTORY_LIMIT);
+    } catch {
+      continue;
+    }
+    for (const file of files) {
+      const record = readRecord(join(root, folder, file));
+      if (record) records.push(record);
+    }
+  }
+  return records;
+}
+
+const span = (ms) => {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60000)}m ${Math.floor((ms % 60000) / 1000)}s`;
+};
+
+const median = (values) => {
+  if (!values.length) return;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+};
+
+const sum = (values) => values.reduce((total, value) => total + value, 0);
+
+// Readable terminal summary of the recorded history. Actual durations are measured; savings are
+// estimates from the last successful live run, or this history's live median when none was saved.
+export function performanceDashboard(directory) {
+  let records = [];
+  try {
+    if (typeof directory === "string" && directory) records = readRecords(directory);
+  } catch {
+    // Unreadable history reads as empty.
+  }
+  if (!records.length) return "Quality performance: no history recorded yet.\n";
+  const checks = new Map();
+  const reasons = new Map();
+  for (const record of records) {
+    if (!checks.has(record.label)) checks.set(record.label, { label: record.label, hit: [], miss: [], failed: [] });
+    checks.get(record.label)[record.outcome].push(record);
+    if (record.outcome !== "hit" && record.reason) reasons.set(record.reason, (reasons.get(record.reason) ?? 0) + 1);
+  }
+  let withoutBaseline = 0;
+  const rows = [...checks.values()].map((check) => {
+    const live = median(check.miss.map(({ ms }) => ms));
+    const saved = sum(
+      check.hit.map(({ ms, savedMs }) => {
+        if (savedMs !== undefined) return savedMs;
+        if (live === undefined) withoutBaseline++;
+        return live === undefined ? 0 : Math.max(0, live - ms);
+      }),
+    );
+    const all = [...check.hit, ...check.miss, ...check.failed];
+    const reuse = median(check.hit.map(({ ms }) => ms));
+    return { ...check, runs: all.length, live, reuse, spent: sum(all.map(({ ms }) => ms)), saved };
+  });
+  rows.sort((left, right) => right.spent - left.spent || left.label.localeCompare(right.label));
+  const width = Math.min(40, Math.max(5, ...rows.map(({ label }) => label.length)));
+  const header = ["Runs", "Hits", "Misses", "Failed", "Live p50", "Reuse p50", "Actual", "Est. saved"];
+  const line = (name, cells) =>
+    [name.slice(0, width).padEnd(width), ...cells.map((cell, index) => String(cell).padStart(header[index].length))]
+      .join("  ")
+      .trimEnd();
+  const percent = (part, whole) => `${Math.round((part / (whole || 1)) * 100)}%`;
+  const lines = [
+    `Quality performance: ${records.length} runs across ${rows.length} checks`,
+    line("Check", header),
+    ...rows.map((row) =>
+      line(row.label, [
+        row.runs,
+        row.hit.length,
+        row.miss.length,
+        row.failed.length,
+        row.live === undefined ? "-" : span(row.live),
+        row.reuse === undefined ? "-" : span(row.reuse),
+        span(row.spent),
+        row.hit.length ? span(row.saved) : "-",
+      ]),
+    ),
+  ];
+  const spent = sum(rows.map((row) => row.spent));
+  const hits = sum(rows.map((row) => row.hit.length));
+  const saved = span(sum(rows.map((row) => row.saved)));
+  const missing = withoutBaseline ? `; ${withoutBaseline} hits had no live run to compare` : "";
+  const rate = percent(hits, records.length);
+  lines.push(
+    `Actual time spent: ${span(spent)} (measured); ${hits} of ${records.length} runs reused (${rate})`,
+    `Estimated time saved: ${saved} (estimate from earlier live runs, not measured)${missing}`,
+  );
+  const slow = rows.filter((row) => row.spent > 0).slice(0, 3);
+  if (slow.length)
+    lines.push(
+      `Bottlenecks: ${slow.map((row) => `${row.label} ${span(row.spent)} (${percent(row.spent, spent)})`).join(", ")}`,
+    );
+  const why = [...reasons].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+  if (why.length) lines.push(`Why checks ran live: ${why.map(([name, count]) => `${name} ${count}`).join(", ")}`);
+  return `${lines.join("\n")}\n`;
+}
+
+// `diagnostics` explains each miss, names what changed since the last successful run, and
+// reports the time a hit saved. It records digests, a commit and a duration, never plaintext.
+// It also appends a categorized run to the performance history read by `performanceDashboard`.
 export function cachedCheck(
-  { directory, args, identity, maxAge, dependencies = [], explain = false, passTime, onReuse },
+  { directory, args, identity, maxAge, dependencies = [], explain = false, diagnostics = false, passTime, onReuse },
   run,
 ) {
   if (typeof explain !== "boolean") throw new Error("Invalid cached check explain");
+  if (typeof diagnostics !== "boolean") throw new Error("Invalid cached check diagnostics");
   if (passTime !== undefined && typeof passTime !== "function") throw new Error("Invalid cached check passTime");
   if (onReuse !== undefined && typeof onReuse !== "function") throw new Error("Invalid cached check onReuse");
-  const file = join(directory, digest(args));
+  const started = performance.now();
+  const verbose = explain || diagnostics;
   const label = args.join(" ");
   let noted;
-  const note = explain
+  const note = verbose
     ? (message) => {
         noted ??= printable(String(message));
       }
     : undefined;
   const before = combinedIdentity(identity, dependencies, note);
+  // Lineage records are content-addressed, so a pass for other inputs is never evicted.
+  const file = join(directory, digest(before?.lineage ? [args, before.key] : args));
+  const history = join(directory, `${digest(args)}.last`);
+  const last = diagnostics ? readLast(history) : undefined;
+  const track = (outcome, ms, why, savedMs) => {
+    if (diagnostics) recordPerformance(directory, { label, outcome, ms, reason: why, savedMs });
+  };
+  const reportHit = () => {
+    if (!diagnostics) return;
+    const elapsed = Math.max(0, performance.now() - started);
+    process.stdout.write(reuseTiming(label, last, elapsed));
+    track("hit", elapsed, "reused", last ? Math.max(0, last.ms - elapsed) : undefined);
+  };
   let reused;
   let reason = `no verified identity${noted ? ` (${noted})` : ""}`;
   if (before) {
@@ -470,40 +842,68 @@ export function cachedCheck(
       if (!onReuse && previous.passed)
         writeEvidence(directory, file, `${before.key} ${previous.time} ${before.head} ${before.base ?? "-"}`);
       process.stdout.write(
-        explain || previous.passed ? `Reusing passed ${label}: ${previous.reason}\n` : `Reusing passed ${label}\n`,
+        verbose || previous.passed ? `Reusing passed ${label}: ${previous.reason}\n` : `Reusing passed ${label}\n`,
       );
-      if (!onReuse) return 0;
+      if (!onReuse) {
+        reportHit();
+        return 0;
+      }
       // Some consumers still need to check the reused output against current references.
       // Remove the record first. Only a successful comparison may carry its original time forward.
       reused = previous.time;
     }
     reason = previous.reason;
+    const changed = diagnostics && !reused ? changes(last, before) : undefined;
+    if (changed) {
+      const summary = reason === NO_PASS ? "inputs, command or runtime changed since the last pass" : reason;
+      reason = `${summary} (changed: ${changed})`;
+    }
   }
-  if (explain && !reused) process.stdout.write(`Running ${label}: ${reason}\n`);
+  if (verbose && !reused) process.stdout.write(`Running ${label}: ${reason}\n`);
   try {
     rmSync(file, { force: true });
   } catch {
     // A blocked cache path must not prevent the check from running.
     return run();
   }
+  const began = performance.now();
   const save = (status) => {
+    const ms = Math.max(0, performance.now() - began);
     if (status === 0 && before) {
-      const after = combinedIdentity(identity, dependencies);
+      const after = combinedIdentity(identity, dependencies, note);
       const time =
         after?.key === before.key && after.head === before.head && after.base === before.base
           ? evidenceTime(reused ? () => Number(reused) : passTime, maxAge)
           : undefined;
-      if (time !== undefined)
+      if (time !== undefined) {
         writeEvidence(
           directory,
           file,
           before.lineage ? `${before.key} ${time} ${before.head} ${before.base ?? "-"}` : `${before.key} ${time}`,
         );
+        if (diagnostics && !reused) writeEvidence(directory, history, lastRecord(before, Math.round(ms)));
+      } else if (diagnostics) {
+        process.stdout.write(
+          `Not recording ${label}: ${noted ?? "inputs, revision or runtime changed during the check"}\n`,
+        );
+      }
     }
+    if (reused && status === 0) reportHit();
+    else if (reused) track("failed", ms, "reuse-failed");
+    else track(status === 0 ? "miss" : "failed", ms, reason);
     return status;
   };
-  const result = reused ? onReuse() : run();
-  return result instanceof Promise ? result.then(save) : save(result);
+  const failed = (error) => {
+    track("failed", performance.now() - started, reused ? "reuse-failed" : reason);
+    throw error;
+  };
+  let result;
+  try {
+    result = reused ? onReuse() : run();
+  } catch (error) {
+    return failed(error);
+  }
+  return result instanceof Promise ? result.then(save, failed) : save(result);
 }
 
 // Opt in only for HTTPS pushes authenticated by the same GitHub CLI account.

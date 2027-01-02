@@ -14,6 +14,9 @@ inputs:
     description: Pass the needs context as JSON to validate results instead of planning.
     default: ""
 outputs:
+  release:
+    description: Release planning state for configured pull requests (draft, ready, uncertain or not-release).
+    value: ${{ steps.plan.outputs.release }}
   jobs:
     description: JSON object mapping each configured job ID to whether it should run.
     value: ${{ steps.plan.outputs.jobs }}

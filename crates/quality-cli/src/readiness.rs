@@ -12,6 +12,7 @@ mod evidence;
 mod generate;
 mod policy;
 mod text;
+mod timing;
 
 use serde::Serialize;
 
@@ -23,6 +24,7 @@ pub(crate) use generate::{
     workflow_path,
 };
 pub(crate) use policy::{Policy, PolicyJob, VersionMatch};
+pub(crate) use timing::Timing;
 
 const REPORT_SCHEMA_VERSION: u32 = 1;
 
@@ -202,6 +204,9 @@ pub(crate) struct Report {
     pub(crate) findings: Vec<Finding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) diagnosis: Option<Diagnosis>,
+    /// Hosted run timing from the evidence timestamps; `ci diagnose` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) timing: Option<Timing>,
 }
 
 impl Report {
@@ -225,6 +230,7 @@ impl Report {
             evidence: evidence.map(EvidenceSummary::of),
             findings,
             diagnosis: diagnosis.filter(|diagnosis| !diagnosis.is_empty()),
+            timing: None,
         }
     }
 
@@ -299,6 +305,9 @@ impl Report {
         }
         if let Some(diagnosis) = &self.diagnosis {
             diagnosis.render_human(&mut out);
+        }
+        if let Some(timing) = &self.timing {
+            timing.render_human(&mut out);
         }
         out
     }

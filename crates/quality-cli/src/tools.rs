@@ -6,6 +6,9 @@ use crate::config::{DiagnosticParser, FileMode, TaskConfig, ToolConfig};
 use crate::project::Project;
 use crate::runner::Operation;
 
+pub(crate) const RUSTFMT_CONFIG: [&str; 2] = ["rustfmt.toml", ".rustfmt.toml"];
+pub(crate) const CLIPPY_CONFIG: [&str; 2] = ["clippy.toml", ".clippy.toml"];
+
 #[derive(Clone, Debug)]
 pub struct Tool {
     pub id: &'static str,
@@ -428,10 +431,12 @@ impl Tool {
         match self.id {
             "swiftlint" => name == ".swiftlint.yml",
             "swiftformat" => name == ".swiftformat",
-            "cargo-fmt" | "cargo-clippy" => matches!(
-                name,
-                "Cargo.toml" | "Cargo.lock" | "rustfmt.toml" | ".rustfmt.toml"
-            ),
+            "cargo-fmt" => {
+                matches!(name, "Cargo.toml" | "Cargo.lock") || RUSTFMT_CONFIG.contains(&name)
+            }
+            "cargo-clippy" => {
+                matches!(name, "Cargo.toml" | "Cargo.lock") || CLIPPY_CONFIG.contains(&name)
+            }
             "astro-check" => {
                 name == "package.json"
                     || name.starts_with("astro.config.")
@@ -469,9 +474,11 @@ impl Tool {
                     || javascript_workspace_configuration(name)
             }
             "biome" => {
+                // Biome reads `.editorconfig` and, with `vcs.useIgnoreFile`, Git's ignore files,
+                // which can exclude a tracked file that no changed path names.
                 matches!(
                     name,
-                    "package.json" | "biome.json" | "biome.jsonc" | ".editorconfig"
+                    "package.json" | "biome.json" | "biome.jsonc" | ".editorconfig" | ".gitignore"
                 ) || javascript_workspace_configuration(name)
             }
             "oxlint" => {
@@ -2209,6 +2216,25 @@ jobs: {}
             );
         }
         assert!(!find("prettier").configuration_path(config, workspace));
+    }
+
+    #[test]
+    fn rust_and_biome_configuration_changes_select_only_their_readers() {
+        let workspace = Path::new("");
+        let selects =
+            |id: &str, file: &str| find(id).configuration_path(Path::new(file), workspace);
+        for file in ["rustfmt.toml", "crates/a/.rustfmt.toml"] {
+            assert!(selects("cargo-fmt", file), "{file}");
+            assert!(!selects("cargo-clippy", file), "{file}");
+        }
+        for file in ["clippy.toml", "crates/a/.clippy.toml"] {
+            assert!(selects("cargo-clippy", file), "{file}");
+            assert!(!selects("cargo-fmt", file), "{file}");
+        }
+        for file in [".editorconfig", "packages/a/.gitignore"] {
+            assert!(selects("biome", file), "{file}");
+            assert!(!selects("eslint", file), "{file}");
+        }
     }
 
     #[test]

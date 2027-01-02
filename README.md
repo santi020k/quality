@@ -76,7 +76,7 @@ to update your configuration, report flags, workflow pins and Git hooks.
   with:
     fetch-depth: 0
 
-- uses: santi020k/quality@v6.0.1
+- uses: santi020k/quality@v6.1.0
   with:
     changed-only: true
     fail-fast: true
@@ -173,7 +173,7 @@ irm https://quality.santi020k.com/install.ps1 | iex
 ```
 
 Both install the latest release. To install a version, pass it to the script, like
-`sh -s -- v6.0.1`, or set `$env:QUALITY_VERSION = "v6.0.1"` before PowerShell runs
+`sh -s -- v6.1.0`, or set `$env:QUALITY_VERSION = "v6.1.0"` before PowerShell runs
 it. Set `QUALITY_INSTALL_DIR` to use another directory. Native binaries are
 published for Intel and Apple Silicon macOS, x86-64 and ARM64 Linux with glibc, and
 x86-64 Windows. See [Getting started](https://quality.santi020k.com/getting-started/)
@@ -348,9 +348,10 @@ quality check                    # independent tasks run in parallel
 ```
 
 Tasks accept `depends_on` for ordering and `inputs` for the content-addressed
-result cache under `.quality/cache`; a task without `inputs` is never cached and
-`--no-cache` disables reuse. Reports show each task's wall time, and GitHub
-Actions runs get a timing table in the job summary. `quality impact run`
+result cache under `.quality/cache`. Quality skips caching for tasks without
+`inputs` and for commands that select files with `--changed`, `--since` or
+`--staged`. Use `--no-cache` to disable reuse for a run. Reports show each
+task's wall time, and GitHub Actions runs get a timing table in the job summary. `quality impact run`
 executes an impact plan through the same pool. See the
 [configuration guide](https://quality.santi020k.com/configuration) and the
 [recommended CI workflow](https://quality.santi020k.com/github-actions).
@@ -703,7 +704,7 @@ from repository files, including Actionlint when its use is detected:
 
 ```bash
 quality ci github --install \
-  'cargo install --git https://github.com/santi020k/quality --tag v6.0.1 --locked'
+  'cargo install --git https://github.com/santi020k/quality --tag v6.1.0 --locked'
 ```
 
 Run the configured `pre-push` gate before spending a GitHub-hosted runner:

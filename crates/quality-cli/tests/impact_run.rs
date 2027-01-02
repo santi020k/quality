@@ -194,6 +194,33 @@ fn runs_selected_nodes_in_order_and_produces_verifiable_results() {
 }
 
 #[test]
+fn impact_rechecks_git_selections_but_reuses_file_only_passes() {
+    let (temporary, base) = repository(json!({
+        "staged": {"command": "sh", "args": ["-c", "echo run >> staged.log", "check", "--staged"], "inputs": ["app/"]},
+        "changed": {"command": "sh", "args": ["-c", "echo run >> changed.log", "check", "--changed=HEAD"], "inputs": ["app/"]},
+        "since": {"command": "sh", "args": ["-c", "echo run >> since.log", "check", "--since", "HEAD"], "inputs": ["app/"]},
+        "since_joined": {"command": "sh", "args": ["-c", "echo run >> since_joined.log", "check", "--since=HEAD"], "inputs": ["app/"]},
+        "sincere": {"command": "sh", "args": ["-c", "echo run >> sincere.log", "check", "--sincere"], "inputs": ["app/"]},
+        "ordinary": node(shell("echo run >> ordinary.log"), json!({"inputs": ["app/"]}))
+    }));
+    let root = temporary.path();
+    for _ in 0..2 {
+        let output = quality(root, &["impact", "run", "--base", &base, "--cache"]);
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(runs(root, "staged.log"), 2);
+    assert_eq!(runs(root, "changed.log"), 2);
+    assert_eq!(runs(root, "since.log"), 2);
+    assert_eq!(runs(root, "since_joined.log"), 2);
+    assert_eq!(
+        runs(root, "sincere.log"),
+        1,
+        "a similar flag keeps the cache"
+    );
+    assert_eq!(runs(root, "ordinary.log"), 1);
+}
+
+#[test]
 fn a_failed_node_skips_its_dependents_and_cannot_be_verified() {
     let (temporary, base) = repository(json!({
         "build": node(shell("exit 1"), json!({"inputs": ["app/"]})),

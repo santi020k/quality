@@ -53,6 +53,16 @@ pub(super) struct StepEnvironment {
     pub(super) repository: HookRepository,
 }
 
+/// Git sets these for one event, including a fresh timestamp on each commit attempt.
+/// Keep them out of both the source check process and its declared-input cache key.
+pub(super) const EVENT_VARIABLES: [&str; 5] = [
+    crate::hooks::HOOK_VARIABLE,
+    "GIT_AUTHOR_DATE",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_NAME",
+    "GIT_EDITOR",
+];
+
 pub(super) fn execute_step(
     root: &Path,
     hook_name: &str,
@@ -91,6 +101,11 @@ pub(super) fn execute_step(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     environment.repository.apply(&mut command);
+    if !step.inputs.is_empty() && super::reuse::reusable_tool(root, step).is_some() {
+        for variable in EVENT_VARIABLES {
+            command.env_remove(variable);
+        }
+    }
 
     match environment
         .input
@@ -262,8 +277,16 @@ pub(super) fn reused_step(
         working_directory: relative_working_directory(step),
         exit_code: None,
         output: format!(
-            "Reused the pass recorded {}s ago for this clean commit, its refs and push input. Set a new {} to run every step again, or run only this one with `{}`.\n",
+            "Reused the pass recorded {}s ago for {}. Set a new {} to run every step again, or run only this one with `{}`.\n",
             age_ms / 1000,
+            if step.inputs.is_empty() {
+                "this clean commit, its refs and push input"
+            } else if hook_name == "pre-push" {
+                "the same declared inputs in a clean checkout"
+            } else {
+                // A pre-commit pass holds staged changes; only unstaged ones decline.
+                "the same declared inputs with nothing unstaged"
+            },
             crate::cache::SALT_VARIABLE,
             rerun_command(hook_name, number, step.pass_hook_args)
         ),

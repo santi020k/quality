@@ -23,3 +23,32 @@ test("the Quality 6 schema accepts migrated tasks, Way pins and other installed 
     assert.equal(validate(config), true, ajv.errorsText(validate.errors));
   }
 });
+
+test("hook step inputs follow the CLI's repository-relative input rules", () => {
+  const withInput = (input) => ({ hooks: { "pre-commit": [{ command: "lint", inputs: [input] }] } });
+  for (const input of [
+    "..",
+    "../outside",
+    "src/../../outside",
+    "src/..",
+    "./../outside",
+    "src\\..\\outside",
+    "/etc/passwd",
+    "C:\\outside",
+    "D:/outside",
+    "\\outside",
+    ":(glob)src",
+    "!src",
+    "-src",
+    "",
+    "   ",
+    "src\nother",
+    "src\rother",
+    "src\u0000other",
+  ]) {
+    assert.equal(validate(withInput(input)), false, JSON.stringify(input));
+  }
+  for (const input of ["src", "src/**/*.ts", "file..txt", "src/..hidden", "src/name..", "...", "a/.../b", ".config"]) {
+    assert.equal(validate(withInput(input)), true, `${JSON.stringify(input)}: ${ajv.errorsText(validate.errors)}`);
+  }
+});

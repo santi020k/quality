@@ -993,6 +993,37 @@ mod tests {
     }
 
     #[test]
+    fn bundled_way_hooks_keep_their_v1_behavior_without_local_migration_hints() {
+        let inherited = load("version: 1\nextends: '@santi020k/way@1'\n").unwrap();
+        // The original explicit steps freeze the v1 commands, labels and hook arguments.
+        let original = load(
+            r#"version: 1
+extends: "@santi020k/way@1"
+hooks:
+  commit-msg:
+    steps:
+      - name: Validate commit message
+        command: quality
+        args: [commit, check]
+        pass_hook_args: true
+  pre-pull:
+    steps:
+      - name: Check local changes for whitespace errors
+        command: git
+        args: [diff, --check, HEAD, --]
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&inherited).unwrap(),
+            serde_json::to_value(&original).unwrap()
+        );
+        assert!(suggestions(&inherited).is_empty());
+        assert_eq!(suggestions(&original).len(), 2);
+        assert!(!inherited.to_yaml().unwrap().contains("hooks:"));
+    }
+
+    #[test]
     fn doctor_has_no_alias_hint_because_loading_refuses_removed_aliases() {
         let path = Path::new("quality.yml");
         let error = Config::from_text("version: 1\nextends: santi020k@1\n", path).unwrap_err();

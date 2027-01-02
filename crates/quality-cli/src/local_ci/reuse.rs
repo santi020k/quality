@@ -9,12 +9,24 @@
 //!
 //! Only a SHA-256 digest of these inputs is stored, never the variables themselves. The toolchain
 //! is identified from files alone: the executables the step resolves on `PATH`, rustup's
-//! settings and toolchains, Cargo configuration, Go's environment file, the selected Xcode and the
-//! record of the last package install. No tool runs to find it. When the toolchain cannot be known
+//! settings and toolchains, Cargo configuration, the rustfmt or Clippy configuration that `cargo
+//! fmt` or `cargo clippy` finds outside the commit, Go's environment file, the selected Xcode and
+//! the record of the last package install. No tool runs to find it. When the toolchain cannot be known
 //! that way, such as behind a version manager's shim, the step always runs. A step also always
 //! runs when its sources can name a path the commit does not hold: a Cargo manifest or
 //! configuration path, a Go `replace` directory, workspace or alternate `go.mod`, a Swift package
 //! path or local URL, or a `file:`, `link:` or `portal:` package source.
+//!
+//! A step that declares `inputs` opts in to reuse across commits. Its key binds the index
+//! entries its inputs select and the ignored files among them instead of the commit, refs and
+//! push input. Everything else still applies, and the step always runs when its inputs leave out
+//! a manifest, lockfile or configuration file its tool reads, or when the hook exposes the push
+//! range. The declaration asserts that the step reads nothing else from the repository.
+//!
+//! A pre-commit step takes part only when it declares `inputs`, and its key is the one pre-push
+//! computes, so each hook can reuse the other's pass. Staged changes are allowed there, but the
+//! work tree must match the index entirely: every status entry is a staged addition,
+//! modification, deletion or type change with nothing unstaged, and no entry is hidden.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -31,6 +43,7 @@ use sha2::{Digest, Sha256};
 
 use super::{LocalCiStatus, LocalCiStepResult, RunMode, pre_push};
 use crate::config::{Config, HookStepConfig};
+use crate::tools::{CLIPPY_CONFIG, RUSTFMT_CONFIG};
 
 const SCHEMA_VERSION: u8 = 2;
 /// Bound how long a pass remains valid even with the same commit and toolchain.
@@ -59,6 +72,12 @@ const RUST_COMPONENTS: [&str; 6] = [
     "clippy-driver",
 ];
 
+/// Keep only the facts needed after resolving a direct command or package script.
+pub(super) struct SourceCheck {
+    tool: String,
+    rust_config: &'static [&'static str],
+}
+
 pub(super) struct Reuse {
     root: PathBuf,
     directory: PathBuf,
@@ -68,7 +87,22 @@ pub(super) struct Reuse {
     push: Option<Vec<u8>>,
     /// The environment the steps inherit, read once so that every key of a run agrees.
     environment: BTreeMap<OsString, OsString>,
+    /// Whether steps receive the push range, which differs on every commit.
+    push_range: bool,
+    /// Whether this is a pre-commit run, where only steps with declared inputs take part and
+    /// the index, not the commit, must match the work tree.
+    staged: bool,
 }
+
+/// Why a step runs when Git or the file system cannot answer a question its key needs.
+const UNREADABLE: &str = "Git or the file system could not describe the checkout";
+/// Variables that would change how Git reads the `:(glob)` pathspecs of declared inputs.
+const PATHSPEC_VARIABLES: [&str; 4] = [
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +114,8 @@ struct Record {
 }
 
 impl Reuse {
-    /// Reuse for a pre-push run outside CI whose cache is enabled, or `None`.
+    /// Reuse for a pre-push run, or a pre-commit run with a step that declares inputs, outside
+    /// CI whose cache is enabled, or `None`.
     pub(super) fn prepare(
         root: &Path,
         config: &Config,
@@ -88,7 +123,12 @@ impl Reuse {
         mode: &RunMode,
         input: &pre_push::HookInput,
     ) -> Option<Self> {
-        if hook_name != "pre-push"
+        let staged = hook_name == "pre-commit";
+        let hook = config.hooks.get(hook_name);
+        if !(hook_name == "pre-push" || staged)
+            // An ordinary pre-commit hook does no extra work.
+            || (staged
+                && !hook.is_some_and(|hook| hook.steps.iter().any(|step| !step.inputs.is_empty())))
             || !config.cache.enabled
             || std::env::var_os("GITHUB_ACTIONS").is_some()
             || std::env::var_os("CI").is_some_and(|value| !value.is_empty())
@@ -107,22 +147,61 @@ impl Reuse {
             lookup: matches!(mode, RunMode::Hook | RunMode::Local { step: None }),
             push: input.records()?,
             environment: inherited(std::env::vars_os()),
+            push_range: !staged && hook.is_some_and(|hook| hook.expose_push_range),
+            staged,
         })
+    }
+
+    /// Whether `step` takes part in reuse at all. A pre-commit step without declared inputs
+    /// always runs, without a key or a reason on its progress line.
+    pub(super) fn applies(&self, step: &HookStepConfig) -> bool {
+        !self.staged || !step.inputs.is_empty()
     }
 
     /// The key of a step on the current checkout, or `None` when its pass must not be reused.
     pub(super) fn key(&self, step: &HookStepConfig, hook_args: &[OsString]) -> Option<String> {
-        let tool = reusable_tool(&self.root, step)?;
-        let toolchain = self.toolchain(step, &tool)?;
-        let head = pre_push::clean_head(&self.root)?;
-        // A clean status says nothing about what a tracked symlink's target holds.
-        if tracks_symlinks(&self.root)? {
-            return None;
+        self.explain(step, hook_args).ok()
+    }
+
+    /// The key of a step on the current checkout, or why its pass must not be reused.
+    pub(super) fn explain(
+        &self,
+        step: &HookStepConfig,
+        hook_args: &[OsString],
+    ) -> Result<String, String> {
+        if !self.applies(step) {
+            return Err("a pre-commit step is reused only with declared inputs".to_owned());
         }
-        // Steps can read the branch, tags or remote-tracking refs, such as a merge base.
-        let symbolic = git_stdout(&self.root, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
-        let refs = git_stdout(&self.root, &["show-ref", "--head"])?;
-        let ignored = self.ignored()?;
+        let check = reusable_tool(&self.root, step).ok_or_else(|| ineligible(step))?;
+        let toolchain = self
+            .toolchain(step, &check.tool, check.rust_config)
+            .ok_or("its toolchain or a dependency source cannot be identified from files alone")?;
+        let head = if self.staged {
+            if !index_matches_work_tree(&self.root).ok_or(UNREADABLE)? {
+                return Err(
+                    "the work tree differs from the index, or the index has conflicts or hidden entries"
+                        .to_owned(),
+                );
+            }
+            None
+        } else {
+            Some(
+                pre_push::clean_head(&self.root)
+                    .ok_or("the checkout has uncommitted, untracked or hidden changes")?,
+            )
+        };
+        // A clean status says nothing about what a tracked symlink's target holds, or about
+        // ignored files inside a tracked gitlink.
+        reject_tracked_links(&self.root)?;
+        let declared = if step.inputs.is_empty() {
+            None
+        } else {
+            Some(self.declared(step, &check.tool, check.rust_config)?)
+        };
+        let pathspecs = declared
+            .as_ref()
+            .map_or(&[][..], |(_, pathspecs)| pathspecs.as_slice());
+        let ignored = self.ignored(pathspecs)?;
         let passed_args = if step.pass_hook_args { hook_args } else { &[] };
         let mut hasher = Sha256::new();
         let mut field = |name: &str, value: &[u8]| {
@@ -136,39 +215,130 @@ impl Reuse {
         field("platform", std::env::consts::OS.as_bytes());
         field("architecture", std::env::consts::ARCH.as_bytes());
         for (name, value) in &self.environment {
+            if declared.is_some()
+                && super::step::EVENT_VARIABLES
+                    .iter()
+                    .any(|var| name == OsStr::new(var))
+            {
+                continue;
+            }
             field("name", name.as_encoded_bytes());
             field("value", value.as_encoded_bytes());
         }
         field("toolchain", &toolchain);
-        field("step", serde_json::to_string(step).ok()?.as_bytes());
+        let configuration = serde_json::to_string(step).map_err(|error| error.to_string())?;
+        field("step", configuration.as_bytes());
         field("args", format!("{passed_args:?}").as_bytes());
-        field("head", head.as_bytes());
-        field("symbolic", &symbolic);
-        field("refs", &refs);
-        field("ignored", &ignored);
-        match &self.push {
-            Some(records) => field("push", records),
-            None => field("no-push", &[]),
+        if let Some((entries, _)) = &declared {
+            // Only what the inputs select, so another commit with the same inputs matches.
+            field("inputs", entries);
+            field("ignored", &ignored);
+        } else {
+            // Only pre-push reaches here: a staged run always has declared inputs.
+            let head = head.ok_or(UNREADABLE)?;
+            // Steps can read the branch, tags or remote-tracking refs, such as a merge base.
+            let symbolic = git_stdout(&self.root, &["rev-parse", "--symbolic-full-name", "HEAD"])
+                .ok_or(UNREADABLE)?;
+            let refs = git_stdout(&self.root, &["show-ref", "--head"]).ok_or(UNREADABLE)?;
+            field("head", head.as_bytes());
+            field("symbolic", &symbolic);
+            field("refs", &refs);
+            field("ignored", &ignored);
+            match &self.push {
+                Some(records) => field("push", records),
+                None => field("no-push", &[]),
+            }
         }
-        Some(hex(&hasher.finalize()))
+        Ok(hex(&hasher.finalize()))
+    }
+
+    /// The index entries a step's declared inputs select and the pathspecs that select them, or
+    /// why they cannot stand in for the commit.
+    fn declared(
+        &self,
+        step: &HookStepConfig,
+        tool: &str,
+        configuration: &[&str],
+    ) -> Result<(Vec<u8>, Vec<String>), String> {
+        if self.push_range {
+            return Err(
+                "the hook exposes the push range, which differs on every commit".to_owned(),
+            );
+        }
+        let mut pathspecs = Vec::with_capacity(step.inputs.len());
+        for input in &step.inputs {
+            crate::config::validate_input("inputs", input).map_err(|error| error.to_string())?;
+            pathspecs.push(format!(":(glob){}", input.trim_end_matches('/')));
+        }
+        // The work tree matches the index, so the index holds exactly what the step reads.
+        let mut args = vec!["ls-files", "--stage", "-z", "--"];
+        args.extend(pathspecs.iter().map(String::as_str));
+        let entries = pathspec_stdout(&self.root, &args).ok_or(UNREADABLE)?;
+        let mut selected = BTreeSet::new();
+        for entry in entries
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let tab = entry
+                .iter()
+                .position(|byte| *byte == b'\t')
+                .ok_or(UNREADABLE)?;
+            let path = std::str::from_utf8(&entry[tab + 1..]).map_err(|_| UNREADABLE)?;
+            selected.insert(path.to_owned());
+        }
+        if selected.is_empty() {
+            return Err("its declared inputs select no tracked file".to_owned());
+        }
+        let node = step
+            .command
+            .to_str()
+            .is_some_and(|program| PACKAGE_MANAGERS.contains(&program))
+            || NODE_TOOLS.contains(&tool);
+        let tracked = tracked_files(&self.root).ok_or(UNREADABLE)?;
+        if let Some(missing) = tracked
+            .iter()
+            .find(|path| !selected.contains(*path) && always_read(tool, configuration, node, path))
+        {
+            return Err(format!(
+                "its declared inputs leave out `{missing}`, which `{tool}` reads"
+            ));
+        }
+        Ok((entries, pathspecs))
     }
 
     /// How long ago a still-fresh pass was recorded under `key`.
-    pub(super) fn lookup(&self, key: &str) -> Option<u128> {
+    #[cfg(test)]
+    fn lookup(&self, key: &str) -> Option<u128> {
+        self.recorded(key).ok()
+    }
+
+    /// How long ago a still-fresh pass was recorded under `key`, or why none can serve.
+    pub(super) fn recorded(&self, key: &str) -> Result<u128, &'static str> {
         if !self.lookup {
-            return None;
+            return Err("a focused `--step` run always runs its step");
         }
         let path = self.path(key);
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            return Err("no pass is recorded for the same inputs, toolchain and configuration");
+        };
+        let record = metadata
+            .is_file()
+            .then(|| fs::read(&path).ok())
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+            .filter(|record| {
+                record.schema_version == SCHEMA_VERSION
+                    && record.quality_version == env!("CARGO_PKG_VERSION")
+                    && record.key == key
+            })
+            .ok_or("the recorded pass is damaged or from another Quality release")?;
+        let age = now_ms()
+            .checked_sub(record.recorded_at_unix_ms)
+            .ok_or("the recorded pass has a time in the future")?;
+        if age > FRESH_FOR.as_millis() {
+            return Err("the recorded pass is more than an hour old");
         }
-        let record: Record = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-        let age = now_ms().checked_sub(record.recorded_at_unix_ms)?;
-        (record.schema_version == SCHEMA_VERSION
-            && record.quality_version == env!("CARGO_PKG_VERSION")
-            && record.key == key
-            && age <= FRESH_FOR.as_millis())
-        .then_some(age)
+        Ok(age)
     }
 
     /// Records a pass whose checkout held while it ran, and forgets the key otherwise.
@@ -240,56 +410,74 @@ impl Reuse {
     /// A clean status says nothing about ignored files, which any tool can read, such as a
     /// fixture or a file `include_str!` embeds. Binds the path and metadata of each one, also
     /// inside ignored directories, but never its contents, and declines on a symlink or beyond
-    /// [`IGNORED_LIMIT`]. Generated directories can contain inputs too.
-    fn ignored(&self) -> Option<Vec<u8>> {
-        let listing = git_stdout(
-            &self.root,
-            &[
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-            ],
-        )?;
+    /// [`IGNORED_LIMIT`]. Generated directories can contain inputs too. Non-empty `pathspecs`
+    /// limit this to the ignored files among a step's declared inputs.
+    fn ignored(&self, pathspecs: &[String]) -> Result<Vec<u8>, String> {
+        let too_many = || {
+            let hint = if pathspecs.is_empty() {
+                ". Declare `inputs` to narrow the scan"
+            } else {
+                ""
+            };
+            format!("more than {IGNORED_LIMIT} ignored entries match this step{hint}")
+        };
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ];
+        let listing = if pathspecs.is_empty() {
+            git_stdout(&self.root, &args)
+        } else {
+            args.push("--");
+            args.extend(pathspecs.iter().map(String::as_str));
+            pathspec_stdout(&self.root, &args)
+        }
+        .ok_or(UNREADABLE)?;
         let mut out = Vec::new();
         let mut pending = Vec::new();
         for path in listing
             .split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
         {
-            let path = std::str::from_utf8(path).ok()?;
+            let path = std::str::from_utf8(path).map_err(|_| UNREADABLE)?;
             pending.push(PathBuf::from(path.trim_end_matches('/')));
             if pending.len() > IGNORED_LIMIT {
-                return None;
+                return Err(too_many());
             }
         }
         let mut walked = 0;
         while let Some(path) = pending.pop() {
             walked += 1;
+            if walked > IGNORED_LIMIT {
+                return Err(too_many());
+            }
             let full = self.root.join(&path);
-            let metadata = fs::symlink_metadata(&full).ok()?;
-            if walked > IGNORED_LIMIT || metadata.file_type().is_symlink() {
-                return None;
+            let metadata = fs::symlink_metadata(&full).map_err(|_| UNREADABLE)?;
+            // Never echo the path: it is untracked and may be local or private.
+            if metadata.file_type().is_symlink() {
+                return Err("an ignored path is a symlink".to_owned());
             }
             entry(&mut out, "path", path.as_os_str().as_encoded_bytes());
-            stat(&mut out, &metadata)?;
+            stat(&mut out, &metadata).ok_or(UNREADABLE)?;
             if metadata.is_dir() {
                 let mut names = fs::read_dir(&full)
-                    .ok()?
+                    .map_err(|_| UNREADABLE)?
                     .take(IGNORED_LIMIT + 1 - walked - pending.len())
                     .map(|item| item.map(|item| item.file_name()))
                     .collect::<Result<Vec<_>, _>>()
-                    .ok()?;
+                    .map_err(|_| UNREADABLE)?;
                 if walked + pending.len() + names.len() > IGNORED_LIMIT {
-                    return None;
+                    return Err(too_many());
                 }
                 names.sort();
                 pending.extend(names.into_iter().rev().map(|name| path.join(name)));
             }
         }
-        Some(out)
+        Ok(out)
     }
 
     fn variable(&self, name: &str) -> Option<&OsStr> {
@@ -309,9 +497,14 @@ impl Reuse {
             .or_else(|| self.directory_variable("USERPROFILE"))
     }
 
-    /// What decides which toolchain a step's `tool` is, or `None` when that cannot be known
-    /// from files.
-    fn toolchain(&self, step: &HookStepConfig, tool: &str) -> Option<Vec<u8>> {
+    /// What decides which toolchain a step's `tool` is and, for Cargo, the driver
+    /// `configuration` it reads, or `None` when that cannot be known from files.
+    fn toolchain(
+        &self,
+        step: &HookStepConfig,
+        tool: &str,
+        configuration: &[&str],
+    ) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         let (_, command) = self.locate(&step.command)??;
         entry(&mut out, "command", &command);
@@ -326,7 +519,7 @@ impl Reuse {
             }
         };
         match tool {
-            "cargo" => self.rust(&mut out)?,
+            "cargo" => self.rust(&mut out, configuration)?,
             "go" => self.go(&mut out)?,
             "swift" => {
                 self.swift(&mut out, tool_path.as_deref()?)?;
@@ -397,7 +590,9 @@ impl Reuse {
 
     /// Rustup picks the toolchain from its settings, override files and the environment, and
     /// Cargo adds flags from configuration files in every parent directory and its home.
-    fn rust(&self, out: &mut Vec<u8>) -> Option<()> {
+    /// rustfmt and Clippy read their own `configuration`, which [`Self::rust_configuration`]
+    /// binds.
+    fn rust(&self, out: &mut Vec<u8>, configuration: &[&str]) -> Option<()> {
         for variable in [
             "RUSTC",
             "RUSTC_WRAPPER",
@@ -470,7 +665,87 @@ impl Reuse {
                 entry(out, name, &file);
             }
         }
+        self.rust_configuration(out, configuration)?;
         self.cargo_sources()
+    }
+
+    /// Binds the rustfmt or Clippy configuration the driver can find
+    /// outside the commit: in each directory above the checkout, in ignored directories inside
+    /// it, in `CLIPPY_CONF_DIR` and its parents, and in rustfmt's home and user configuration
+    /// directories. A file that is not a regular file, such as a symlink, declines.
+    fn rust_configuration(&self, out: &mut Vec<u8>, configuration: &[&str]) -> Option<()> {
+        if configuration.is_empty() {
+            return Some(());
+        }
+        let mut directories = self
+            .root
+            .ancestors()
+            .map(Path::to_path_buf)
+            .collect::<Vec<_>>();
+        if configuration == CLIPPY_CONFIG {
+            if let Some(directory) = self.directory_variable("CLIPPY_CONF_DIR") {
+                directories.extend(self.root.join(directory).ancestors().map(Path::to_path_buf));
+            }
+        } else {
+            directories.extend(self.home());
+            directories.extend(self.config_directory().map(|path| path.join("rustfmt")));
+        }
+        for directory in directories {
+            for name in configuration {
+                let path = directory.join(name);
+                entry(
+                    out,
+                    "rust-configuration",
+                    path.as_os_str().as_encoded_bytes(),
+                );
+                entry(out, name, &contents(&path)?);
+            }
+        }
+        // A file Git ignores, such as one in build output, is not in the commit.
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+        ];
+        let pathspecs = configuration
+            .iter()
+            .map(|name| format!(":(glob)**/{name}"))
+            .collect::<Vec<_>>();
+        args.extend(pathspecs.iter().map(String::as_str));
+        let ignored = pathspec_stdout(&self.root, &args)?;
+        for (index, path) in ignored
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .enumerate()
+        {
+            if index >= IGNORED_LIMIT {
+                return None;
+            }
+            let file = self.root.join(std::str::from_utf8(path).ok()?);
+            let metadata = fs::symlink_metadata(file).ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            entry(out, "ignored-rust-configuration", path);
+            stat(out, &metadata)?;
+        }
+        Some(())
+    }
+
+    /// The user's configuration directory, where Go keeps `go env -w` settings and rustfmt
+    /// looks for its configuration.
+    fn config_directory(&self) -> Option<PathBuf> {
+        if cfg!(windows) {
+            self.directory_variable("APPDATA")
+        } else if cfg!(target_os = "macos") {
+            Some(self.home()?.join("Library/Application Support"))
+        } else {
+            self.directory_variable("XDG_CONFIG_HOME")
+                .or_else(|| Some(self.home()?.join(".config")))
+        }
     }
 
     /// Cargo also builds what path dependencies, patches and workspaces name, which the clean
@@ -528,15 +803,7 @@ impl Reuse {
         let file = match self.directory_variable("GOENV") {
             Some(path) if path.as_os_str() == "off" => None,
             Some(path) => Some(path),
-            None if cfg!(windows) => Some(self.directory_variable("APPDATA")?.join("go/env")),
-            None if cfg!(target_os = "macos") => {
-                Some(self.home()?.join("Library/Application Support/go/env"))
-            }
-            None => Some(
-                self.directory_variable("XDG_CONFIG_HOME")
-                    .or_else(|| Some(self.home()?.join(".config")))?
-                    .join("go/env"),
-            ),
+            None => Some(self.config_directory()?.join("go/env")),
         };
         let settings = match file {
             Some(file) => {
@@ -1076,33 +1343,19 @@ fn shim(path: &Path) -> bool {
     })
 }
 
-/// The tool of a known source check, or `None` when the step always runs. Never guess what a
-/// shell, arbitrary executable, install script or package lifecycle hook might do.
-fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String> {
-    if step.pass_hook_args || !step.env.is_empty() || step.working_directory.is_some() {
-        return None;
-    }
-    if step.name.as_deref().is_some_and(|name| {
-        let name = name.to_ascii_lowercase();
-        [
-            "audit",
-            "live",
-            "deploy",
-            "secret",
-            "security",
-            "smoke",
-            "publish",
-            "credential",
-            "device",
-        ]
-        .iter()
-        .any(|word| name.contains(word))
-    }) {
+/// Recognize only direct source checks. Never guess what a shell, arbitrary executable,
+/// install script or package lifecycle hook might do.
+pub(super) fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<SourceCheck> {
+    if step.pass_hook_args
+        || !step.env.is_empty()
+        || step.working_directory.is_some()
+        || guarded_name(step)
+    {
         return None;
     }
     let program = step.command.to_str()?;
     let args = step.args.iter().map(String::as_str).collect::<Vec<_>>();
-    let source_check = |words: &[&str]| -> Option<String> {
+    let source_check = |words: &[&str]| -> Option<SourceCheck> {
         let tool = words.first()?;
         matches!(
             words,
@@ -1123,7 +1376,14 @@ fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String> {
                 | ["pawl", "check"]
                 | ["vitest", "run"]
         )
-        .then(|| (*tool).to_owned())
+        .then(|| SourceCheck {
+            tool: (*tool).to_owned(),
+            rust_config: match words {
+                ["cargo", "fmt", ..] => &RUSTFMT_CONFIG,
+                ["cargo", "clippy", ..] => &CLIPPY_CONFIG,
+                _ => &[],
+            },
+        })
     };
     if !PACKAGE_MANAGERS.contains(&program) {
         return source_check(
@@ -1134,6 +1394,8 @@ fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String> {
     }
     let name = match args.as_slice() {
         ["exec", rest @ ..] if program == "pnpm" => return source_check(rest),
+        // `bun test` is Bun's own test runner, not the `test` script.
+        ["test"] if program == "bun" => return None,
         [name] | ["run", name] if matches!(*name, "test" | "lint" | "typecheck" | "type-check") => {
             *name
         }
@@ -1156,19 +1418,164 @@ fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<String> {
     source_check(&script.split_ascii_whitespace().collect::<Vec<_>>())
 }
 
-/// Whether the index tracks any symlink, read from its entry modes, or `None` when unreadable.
-fn tracks_symlinks(root: &Path) -> Option<bool> {
-    let index = git_stdout(root, &["ls-files", "--stage", "-z"])?;
-    Some(
-        index
-            .split(|byte| *byte == 0)
-            .any(|entry| entry.starts_with(b"120000 ")),
-    )
+/// Reject index entries whose contents Git cannot describe in the parent repository.
+fn reject_tracked_links(root: &Path) -> Result<(), &'static str> {
+    let index = git_stdout(root, &["ls-files", "--stage", "-z"]).ok_or(UNREADABLE)?;
+    for entry in index.split(|byte| *byte == 0) {
+        if entry.starts_with(b"120000 ") {
+            return Err("the commit tracks a symlink");
+        }
+        if entry.starts_with(b"160000 ") {
+            return Err("the commit tracks a submodule or nested repository");
+        }
+    }
+    Ok(())
+}
+
+/// Whether the work tree matches the index completely, though the index may differ from the
+/// commit, or `None` when unreadable. Accepts only staged additions, modifications, deletions
+/// and type changes with nothing unstaged, and declines conflicts, untracked files, submodule
+/// changes, intent-to-add entries and assume-unchanged or skip-worktree flags.
+fn index_matches_work_tree(root: &Path) -> Option<bool> {
+    let status = git_stdout(
+        root,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    let staged_only = status
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .all(|entry| matches!(entry, [b'A' | b'M' | b'D' | b'T', b' ', b' ', _, ..]));
+    if !staged_only {
+        return Some(false);
+    }
+    Some(crate::impact::hidden_index_entry(root).ok()?.is_none())
 }
 
 fn git_stdout(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = crate::git::output(root, args).ok()?;
     output.status.success().then_some(output.stdout)
+}
+
+/// Like [`git_stdout`], with the caller's Git configuration, so that ignore rules match what
+/// `status` reports, but with `:(glob)` pathspecs read as globs whatever the environment says.
+fn pathspec_stdout(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = crate::git::command(root);
+    for variable in PATHSPEC_VARIABLES {
+        command.env_remove(variable);
+    }
+    let output = command.args(args).output().ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// Words in a step name that mark a guard whose value is running now, such as an audit that
+/// consults an advisory database or a smoke test against a live service.
+const GUARD_WORDS: [&str; 9] = [
+    "audit",
+    "live",
+    "deploy",
+    "secret",
+    "security",
+    "smoke",
+    "publish",
+    "credential",
+    "device",
+];
+
+fn guarded_name(step: &HookStepConfig) -> bool {
+    step.name.as_deref().is_some_and(|name| {
+        let name = name.to_ascii_lowercase();
+        GUARD_WORDS.iter().any(|word| name.contains(word))
+    })
+}
+
+/// Why [`reusable_tool`] declines a step.
+fn ineligible(step: &HookStepConfig) -> String {
+    let reason = if step.pass_hook_args {
+        "it receives the hook's arguments"
+    } else if !step.env.is_empty() {
+        "it sets its own environment variables"
+    } else if step.working_directory.is_some() {
+        "it sets a working directory"
+    } else if guarded_name(step) {
+        "its name identifies a guard that must run every time"
+    } else {
+        "only recognized source checks, such as `cargo test` or `eslint .`, are reused"
+    };
+    reason.to_owned()
+}
+
+/// Whether `tool` reads the tracked file `path` whatever the step's sources are, such as a
+/// manifest, lockfile or tool configuration, including the driver `configuration` of a Cargo
+/// check. Declared inputs must include each of them.
+fn always_read(tool: &str, configuration: &[&str], node: bool, path: &str) -> bool {
+    let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let parent = directory.rsplit('/').next().unwrap_or(directory);
+    let tool_file = match tool {
+        "cargo" => {
+            matches!(
+                name,
+                "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+            ) || (parent == ".cargo" && matches!(name, "config" | "config.toml"))
+                || configuration.contains(&name)
+        }
+        "go" => matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum"),
+        "swift" => {
+            matches!(name, "Package.swift" | "Package.resolved")
+                || (name.starts_with("Package@swift") && name.ends_with(".swift"))
+        }
+        // Biome reads `.editorconfig` and, with `vcs.useIgnoreFile`, Git's ignore files.
+        "biome" => matches!(name, ".editorconfig" | ".gitignore"),
+        // Pawl's policy, its tracked `.pawl/baseline.json` and the engines it runs besides
+        // ESLint and Biome, which no other Node command reads.
+        "pawl" => {
+            matches!(name, ".editorconfig" | ".gitignore" | ".prettierignore")
+                || path == ".pawl/baseline.json"
+                || [
+                    "pawl.config.",
+                    "oxlint.config.",
+                    ".oxlintrc",
+                    "prettier.config.",
+                    ".prettierrc",
+                ]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        }
+        _ => false,
+    };
+    let node_file = node
+        && (matches!(
+            name,
+            "package.json"
+                | "pnpm-lock.yaml"
+                | "pnpm-workspace.yaml"
+                | "package-lock.json"
+                | "npm-shrinkwrap.json"
+                | "yarn.lock"
+                | "bun.lock"
+                | "bun.lockb"
+                | ".npmrc"
+                | ".yarnrc.yml"
+        ) || [
+            "tsconfig",
+            "jsconfig",
+            "eslint.config.",
+            ".eslintrc",
+            "biome.json",
+            "vitest.config.",
+            "vitest.workspace.",
+            "vite.config.",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix)));
+    tool_file || node_file
 }
 
 fn now_ms() -> u128 {
@@ -1200,6 +1607,7 @@ mod tests {
             env: BTreeMap::new(),
             pass_hook_args: false,
             covers: Vec::new(),
+            inputs: Vec::new(),
             parser: crate::config::DiagnosticParser::default(),
         }
     }
@@ -1292,6 +1700,16 @@ mod tests {
             lookup: true,
             push: push.map(<[u8]>::to_vec),
             environment: environment(tools),
+            push_range: false,
+            staged: false,
+        }
+    }
+
+    /// Reuse as a pre-commit run prepares it.
+    fn staged_at(root: &Path, tools: &Path) -> Reuse {
+        Reuse {
+            staged: true,
+            ..reuse_at(root, tools, None)
         }
     }
 
@@ -1349,6 +1767,37 @@ mod tests {
         )
         .unwrap();
         assert!(always_runs(root, &step("pnpm", &["run", "test"])));
+
+        // A changed-file check depends on the index even if the work tree is identical.
+        assert!(always_runs(root, &step("pawl", &["check", "--changed"])));
+        assert!(always_runs(
+            root,
+            &step("pnpm", &["exec", "pawl", "check", "--changed"])
+        ));
+
+        // `bun test` runs Bun's own test runner, whatever the `test` script says.
+        fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"test":"vitest run"}}"#,
+        )
+        .unwrap();
+        assert!(!always_runs(root, &step("pnpm", &["test"])));
+        assert!(!always_runs(root, &step("bun", &["run", "test"])));
+        assert!(always_runs(root, &step("bun", &["test"])));
+    }
+
+    #[test]
+    fn a_guard_name_says_why_the_step_always_runs() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let reuse = reuse_at(root, tools.path(), None);
+        let mut guard = step("cargo", &["test"]);
+        guard.name = Some("Security tests".to_owned());
+        assert!(always_runs(root, &guard));
+        let reason = reuse.explain(&guard, &[]).unwrap_err();
+        assert!(reason.contains("guard"), "{reason}");
+        assert!(!reason.contains("recognized"), "{reason}");
     }
 
     #[test]
@@ -1440,7 +1889,9 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(root.join("file.txt"), root.join("fixtures/link")).unwrap();
-            assert_eq!(reuse.key(&check, &[]), None, "an ignored symlink");
+            let reason = reuse.explain(&check, &[]).unwrap_err();
+            assert!(reason.contains("ignored path is a symlink"), "{reason}");
+            assert!(!reason.contains("fixtures/link"), "{reason}");
         }
     }
 
@@ -1462,6 +1913,29 @@ mod tests {
         std::os::unix::fs::symlink(&target, root.join("src/lib.rs")).unwrap();
         commit(root, "link");
         assert_eq!(reuse.key(&check, &[]), None);
+    }
+
+    /// A clean status does not cover ignored files inside a tracked gitlink.
+    #[test]
+    fn a_tracked_gitlink_declines_reuse() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let check = step("cargo", &["test"]);
+        let reuse = reuse_at(root, tools.path(), None);
+        assert!(reuse.key(&check, &[]).is_some());
+
+        let nested = root.join("vendor/nested");
+        fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "--quiet"]);
+        fs::write(nested.join("lib.rs"), "pub fn one() {}\n").unwrap();
+        commit(&nested, "nested");
+        commit(root, "gitlink");
+        let reason = reuse.explain(&check, &[]).unwrap_err();
+        assert!(
+            reason.contains("submodule or nested repository"),
+            "{reason}"
+        );
     }
 
     /// Cargo builds path dependencies, patches and workspaces that a clean commit does not bind
@@ -1814,18 +2288,18 @@ mod tests {
         let reuse = reuse_at(root, tools.path(), None);
         let lint = step("pnpm", &["exec", "eslint", "."]);
 
-        let none_installed = reuse.toolchain(&lint, "eslint").unwrap();
+        let none_installed = reuse.toolchain(&lint, "eslint", &[]).unwrap();
         fs::create_dir_all(root.join("node_modules/eslint")).unwrap();
         assert_eq!(
-            reuse.toolchain(&lint, "eslint"),
+            reuse.toolchain(&lint, "eslint", &[]),
             None,
             "installed packages without a record of their install"
         );
         fs::write(root.join("node_modules/.modules.yaml"), "one\n").unwrap();
-        let installed = reuse.toolchain(&lint, "eslint").unwrap();
+        let installed = reuse.toolchain(&lint, "eslint", &[]).unwrap();
         assert_ne!(installed, none_installed);
         fs::write(root.join("node_modules/.modules.yaml"), "after install\n").unwrap();
-        assert_ne!(reuse.toolchain(&lint, "eslint").unwrap(), installed);
+        assert_ne!(reuse.toolchain(&lint, "eslint", &[]).unwrap(), installed);
     }
 
     /// Writes `files`, commits them and reports whether `check` may reuse a pass.
@@ -2120,5 +2594,477 @@ mod tests {
             ),
             "an unparsed manifest with a local source"
         );
+    }
+
+    fn with_inputs(mut check: HookStepConfig, inputs: &[&str]) -> HookStepConfig {
+        check.inputs = inputs.iter().map(|input| (*input).to_owned()).collect();
+        check
+    }
+
+    /// A Cargo project whose sources are under `src`, beside a `docs` directory.
+    fn cargo_project(root: &Path) {
+        for (path, text) in [
+            ("Cargo.toml", "[package]\nname = \"a\"\n\n[workspace]\n"),
+            ("Cargo.lock", "version = 4\n"),
+            ("src/lib.rs", "pub fn one() {}\n"),
+            ("docs/guide.md", "one\n"),
+            (".gitignore", "/target/\n/src/generated/\n"),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        commit(root, "project");
+    }
+
+    #[test]
+    fn declared_inputs_reuse_a_pass_on_another_commit_with_the_same_inputs() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        let check = with_inputs(
+            step("cargo", &["test"]),
+            &["src/", "Cargo.toml", "Cargo.lock"],
+        );
+        let reuse = reuse_at(
+            root,
+            tools.path(),
+            Some(b"refs/heads/main a refs/heads/main b\n"),
+        );
+        let key = reuse.key(&check, &[]).unwrap();
+        reuse.settle(&key, &check, &[], &passed(&check));
+        let plain = step("cargo", &["test"]);
+        let plain_key = reuse.key(&plain, &[]).unwrap();
+
+        // Another commit, a new ref, other push input and build output outside the inputs.
+        fs::write(root.join("docs/guide.md"), "two\n").unwrap();
+        commit(root, "docs");
+        git(root, &["tag", "v1"]);
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::write(root.join("target/debug/output"), "built\n").unwrap();
+        let other_push = reuse_at(
+            root,
+            tools.path(),
+            Some(b"refs/heads/main c refs/heads/main a\n"),
+        );
+        assert_eq!(other_push.key(&check, &[]).as_deref(), Some(key.as_str()));
+        assert!(other_push.lookup(&key).is_some());
+
+        // Without declared inputs, another commit is other evidence.
+        assert_ne!(reuse.key(&plain, &[]).unwrap(), plain_key);
+
+        // A changed, added or ignored input, or a changed toolchain, is other evidence.
+        fs::write(root.join("src/lib.rs"), "pub fn two() {}\n").unwrap();
+        commit(root, "source");
+        let changed = reuse.key(&check, &[]).unwrap();
+        assert_ne!(changed, key);
+        fs::write(root.join("src/extra.rs"), "\n").unwrap();
+        commit(root, "added");
+        let added = reuse.key(&check, &[]).unwrap();
+        assert_ne!(added, changed);
+        fs::create_dir_all(root.join("src/generated")).unwrap();
+        fs::write(root.join("src/generated/table.rs"), "\n").unwrap();
+        let generated = reuse.key(&check, &[]).unwrap();
+        assert_ne!(generated, added, "an ignored file among the inputs");
+        write_executable(
+            &binary(&tools.path().join("rustup/toolchains/stable/bin"), "rustc"),
+            "rustc 1.1\n",
+        );
+        assert_ne!(
+            reuse.key(&check, &[]).unwrap(),
+            generated,
+            "a new toolchain"
+        );
+    }
+
+    #[test]
+    fn declared_inputs_fail_closed_and_say_why() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        let reuse = reuse_at(root, tools.path(), None);
+        let reason = |check: &HookStepConfig, reuse: &Reuse| reuse.explain(check, &[]).unwrap_err();
+
+        let missing_lock = with_inputs(step("cargo", &["test"]), &["src", "Cargo.toml"]);
+        assert!(reason(&missing_lock, &reuse).contains("`Cargo.lock`"));
+        let manifests = with_inputs(step("cargo", &["test"]), &["missing/**", "Cargo.*"]);
+        assert!(
+            reuse.key(&manifests, &[]).is_some(),
+            "manifests alone are inputs"
+        );
+        let none = with_inputs(step("cargo", &["test"]), &["missing/**"]);
+        assert!(reason(&none, &reuse).contains("no tracked file"));
+
+        let check = with_inputs(step("cargo", &["test"]), &["src", "Cargo.*"]);
+        let exposed = Reuse {
+            push_range: true,
+            ..reuse_at(root, tools.path(), None)
+        };
+        assert!(reason(&check, &exposed).contains("push range"));
+
+        fs::write(root.join("docs/guide.md"), "edited\n").unwrap();
+        assert!(reason(&check, &reuse).contains("uncommitted"));
+        fs::write(root.join("docs/guide.md"), "one\n").unwrap();
+
+        let mut custom = check.clone();
+        custom
+            .env
+            .insert("RUSTFLAGS".to_owned(), "-D warnings".to_owned());
+        assert!(reason(&custom, &reuse).contains("environment"));
+        assert!(
+            reason(&with_inputs(step("sh", &["ci.sh"]), &["src"]), &reuse).contains("recognized")
+        );
+
+        let key = reuse.key(&check, &[]).unwrap();
+        assert!(reuse.recorded(&key).unwrap_err().contains("no pass"));
+        let focused = Reuse {
+            lookup: false,
+            ..reuse_at(root, tools.path(), None)
+        };
+        assert!(focused.recorded(&key).unwrap_err().contains("--step"));
+    }
+
+    #[test]
+    fn a_pre_commit_pass_on_staged_inputs_is_reused_after_the_commit() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        let check = with_inputs(step("cargo", &["test"]), &["src/", "Cargo.*"]);
+        let staged = staged_at(root, tools.path());
+        let pushed = reuse_at(
+            root,
+            tools.path(),
+            Some(b"refs/heads/main a refs/heads/main b\n"),
+        );
+
+        // Staged changes, including a deletion outside the inputs, with a matching work tree.
+        fs::write(root.join("src/lib.rs"), "pub fn two() {}\n").unwrap();
+        fs::write(root.join("src/extra.rs"), "\n").unwrap();
+        git(root, &["add", "src"]);
+        git(root, &["rm", "--quiet", "docs/guide.md"]);
+        let key = staged.key(&check, &[]).unwrap();
+        staged.settle(&key, &check, &[], &passed(&check));
+        assert!(staged.lookup(&key).is_some());
+        assert!(
+            pushed
+                .explain(&check, &[])
+                .unwrap_err()
+                .contains("uncommitted"),
+            "pre-push still requires a clean commit"
+        );
+
+        commit(root, "staged");
+        assert_eq!(pushed.key(&check, &[]).as_deref(), Some(key.as_str()));
+        assert!(pushed.lookup(&key).is_some());
+        assert_eq!(staged.key(&check, &[]).as_deref(), Some(key.as_str()));
+
+        // A pre-commit step without declared inputs never takes part.
+        let plain = step("cargo", &["test"]);
+        assert!(!staged.applies(&plain));
+        assert!(pushed.applies(&plain));
+        assert!(
+            staged
+                .explain(&plain, &[])
+                .unwrap_err()
+                .contains("declared")
+        );
+    }
+
+    #[test]
+    fn a_work_tree_that_differs_from_the_index_runs_pre_commit_steps() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        let check = with_inputs(step("cargo", &["test"]), &["src/", "Cargo.*"]);
+        let staged = staged_at(root, tools.path());
+        let reason = |staged: &Reuse| staged.explain(&check, &[]).unwrap_err();
+        assert!(staged.key(&check, &[]).is_some(), "a clean checkout");
+
+        // Partial staging: the index holds one version and the work tree another.
+        fs::write(root.join("src/lib.rs"), "pub fn two() {}\n").unwrap();
+        git(root, &["add", "src/lib.rs"]);
+        assert!(staged.key(&check, &[]).is_some());
+        fs::write(root.join("src/lib.rs"), "pub fn three() {}\n").unwrap();
+        assert!(reason(&staged).contains("differs from the index"));
+        // An unstaged change outside the inputs counts too.
+        fs::write(root.join("src/lib.rs"), "pub fn two() {}\n").unwrap();
+        fs::write(root.join("docs/guide.md"), "edited\n").unwrap();
+        assert!(reason(&staged).contains("differs from the index"));
+        fs::write(root.join("docs/guide.md"), "one\n").unwrap();
+        assert!(staged.key(&check, &[]).is_some());
+
+        for (path, what) in [
+            ("notes.txt", "an untracked file"),
+            ("src/new.rs", "intent to add"),
+        ] {
+            fs::write(root.join(path), "\n").unwrap();
+            if what == "intent to add" {
+                git(root, &["add", "--intent-to-add", path]);
+            }
+            assert!(reason(&staged).contains("differs from the index"), "{what}");
+            if what == "intent to add" {
+                git(root, &["rm", "--quiet", "--cached", path]);
+            }
+            fs::remove_file(root.join(path)).unwrap();
+            assert!(staged.key(&check, &[]).is_some(), "{what} removed");
+        }
+
+        git(root, &["update-index", "--skip-worktree", "docs/guide.md"]);
+        assert!(reason(&staged).contains("hidden"), "a skip-worktree entry");
+        git(
+            root,
+            &["update-index", "--no-skip-worktree", "docs/guide.md"],
+        );
+        git(
+            root,
+            &["update-index", "--assume-unchanged", "docs/guide.md"],
+        );
+        assert!(
+            reason(&staged).contains("hidden"),
+            "an assume-unchanged entry"
+        );
+        git(
+            root,
+            &["update-index", "--no-assume-unchanged", "docs/guide.md"],
+        );
+
+        // A conflicted path, entered in the index as stages 1 to 3.
+        let blob = crate::git::output(root, &["rev-parse", "HEAD:docs/guide.md"]).unwrap();
+        let blob = String::from_utf8(blob.stdout).unwrap();
+        let blob = blob.trim_end();
+        let entries = format!(
+            "0 {zero}\tdocs/guide.md\n100644 {blob} 1\tdocs/guide.md\n100644 {blob} 2\tdocs/guide.md\n100644 {blob} 3\tdocs/guide.md\n",
+            zero = "0".repeat(blob.len())
+        );
+        let mut update = crate::git::command(root);
+        update
+            .args(["update-index", "--index-info"])
+            .stdin(std::process::Stdio::piped());
+        let mut child = update.spawn().unwrap();
+        io::Write::write_all(&mut child.stdin.take().unwrap(), entries.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(
+            reason(&staged).contains("differs from the index"),
+            "a conflict"
+        );
+    }
+
+    /// A changed Pawl policy must not reuse a pass whose declared inputs left it out.
+    #[test]
+    fn declared_inputs_must_include_the_pawl_policy() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        write_executable(&binary(&tools.path().join("cargo/bin"), "pawl"), "pawl\n");
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/index.ts"), "export {}\n").unwrap();
+        fs::write(root.join("pawl.config.json"), "{}\n").unwrap();
+        commit(root, "pawl");
+        let reuse = reuse_at(root, tools.path(), None);
+
+        let narrow = with_inputs(step("pawl", &["check"]), &["src/"]);
+        let reason = reuse.explain(&narrow, &[]).unwrap_err();
+        assert!(reason.contains("`pawl.config.json`"), "{reason}");
+        let covered = with_inputs(step("pawl", &["check"]), &["src/", "pawl.config.json"]);
+        assert!(reuse.key(&covered, &[]).is_some());
+    }
+
+    /// A changed Pawl baseline must not reuse a pass whose declared inputs left it out.
+    #[test]
+    fn declared_inputs_must_include_the_tracked_pawl_baseline() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        write_executable(&binary(&tools.path().join("cargo/bin"), "pawl"), "pawl\n");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/index.ts"), "export {}\n").unwrap();
+        // A similar-looking file elsewhere is not Pawl's baseline.
+        fs::write(root.join("src/baseline.json"), "{}\n").unwrap();
+        commit(root, "sources");
+        let reuse = reuse_at(root, tools.path(), None);
+        let narrow = with_inputs(step("pawl", &["check"]), &["src/"]);
+        assert!(
+            reuse.key(&narrow, &[]).is_some(),
+            "no baseline is tracked yet"
+        );
+
+        fs::create_dir(root.join(".pawl")).unwrap();
+        fs::write(root.join(".pawl/baseline.json"), "{}\n").unwrap();
+        commit(root, "baseline");
+        let reuse = reuse_at(root, tools.path(), None);
+        let reason = reuse.explain(&narrow, &[]).unwrap_err();
+        assert!(reason.contains("`.pawl/baseline.json`"), "{reason}");
+        let covered = with_inputs(step("pawl", &["check"]), &["src/", ".pawl/baseline.json"]);
+        assert!(reuse.key(&covered, &[]).is_some());
+    }
+
+    #[test]
+    fn tool_files_that_declared_inputs_must_include() {
+        for (tool, node, path) in [
+            ("cargo", false, "Cargo.lock"),
+            ("cargo", false, "crates/a/Cargo.toml"),
+            ("cargo", false, ".cargo/config.toml"),
+            ("go", false, "go.sum"),
+            ("swift", false, "Package@swift-5.9.swift"),
+            ("eslint", true, "eslint.config.js"),
+            ("tsc", true, "packages/a/tsconfig.build.json"),
+            ("vitest", true, "pnpm-lock.yaml"),
+            ("pawl", true, "pawl.config.json"),
+            ("pawl", true, "pawl.config.ts"),
+            ("pawl", true, ".oxlintrc.json"),
+            ("pawl", true, "packages/a/.prettierrc"),
+            ("pawl", true, ".prettierignore"),
+            ("pawl", true, ".editorconfig"),
+            ("pawl", true, "packages/a/.gitignore"),
+            ("pawl", true, ".pawl/baseline.json"),
+            ("biome", true, ".editorconfig"),
+            ("biome", true, ".gitignore"),
+        ] {
+            assert!(always_read(tool, &[], node, path), "{tool} {path}");
+        }
+        for (tool, node, path) in [
+            ("cargo", false, "config.toml"),
+            ("cargo", false, "package.json"),
+            ("cargo", false, "rustfmt.toml"),
+            ("cargo", false, "clippy.toml"),
+            ("go", false, "Cargo.toml"),
+            ("eslint", true, "src/index.ts"),
+            // Pawl's engines and Biome's settings are not inputs of other Node commands.
+            ("eslint", true, "pawl.config.json"),
+            ("tsc", true, ".oxlintrc.json"),
+            ("vitest", true, ".prettierrc"),
+            ("eslint", true, ".editorconfig"),
+            ("tsc", true, ".gitignore"),
+            // Only Pawl's own baseline at the root, not similar names or other tools' baselines.
+            ("eslint", true, ".pawl/baseline.json"),
+            ("pawl", true, "baseline.json"),
+            ("pawl", true, ".pawl/cache.json"),
+            ("pawl", true, ".pawl/baseline.json.bak"),
+            ("pawl", true, ".pawl/nested/baseline.json"),
+            ("pawl", true, "packages/a/.pawl/baseline.json"),
+            ("pawl", true, "pawl/baseline.json"),
+            ("pawl", true, ".quality-baseline.json"),
+        ] {
+            assert!(!always_read(tool, &[], node, path), "{tool} {path}");
+        }
+        for (configuration, path) in [
+            (&RUSTFMT_CONFIG, "rustfmt.toml"),
+            (&RUSTFMT_CONFIG, "crates/a/.rustfmt.toml"),
+            (&CLIPPY_CONFIG, "clippy.toml"),
+            (&CLIPPY_CONFIG, "crates/a/.clippy.toml"),
+        ] {
+            assert!(always_read("cargo", configuration, false, path), "{path}");
+        }
+        assert!(!always_read("cargo", &RUSTFMT_CONFIG, false, "clippy.toml"));
+        assert!(!always_read(
+            "cargo",
+            &CLIPPY_CONFIG,
+            false,
+            ".rustfmt.toml"
+        ));
+    }
+
+    /// `cargo fmt` and `cargo clippy` find their configuration above the checkout, in the
+    /// user's directories and in ignored directories, which a clean commit does not bind.
+    /// Declared inputs keep the ignored files out of every other part of the key.
+    #[test]
+    fn driver_configuration_outside_the_commit_changes_only_its_own_key() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("repository");
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "--quiet"]);
+        fs::write(root.join(".gitignore"), "/local/\n").unwrap();
+        commit(&root, "first");
+        let tools = tools();
+        let conf = tools.path().join("clippy-conf");
+        fs::create_dir(&conf).unwrap();
+        let mut reuse = reuse_at(&root, tools.path(), None);
+        reuse
+            .environment
+            .insert("CLIPPY_CONF_DIR".into(), conf.clone().into_os_string());
+        let checks = [
+            step("cargo", &["fmt", "--check"]),
+            step("cargo", &["clippy"]),
+            step("cargo", &["test"]),
+        ]
+        .map(|check| with_inputs(check, &[".gitignore"]));
+        let keys = || {
+            checks
+                .iter()
+                .map(|check| reuse.key(check, &[]).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let mut previous = keys();
+        let mut changed = |path: PathBuf, text: &str, reader: usize| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            let current = keys();
+            for (index, (before, after)) in previous.iter().zip(&current).enumerate() {
+                if index == reader {
+                    assert_ne!(before, after, "{}", path.display());
+                } else {
+                    assert_eq!(before, after, "{}", path.display());
+                }
+            }
+            previous = current;
+        };
+        changed(outer.path().join("rustfmt.toml"), "max_width = 80\n", 0);
+        changed(outer.path().join("rustfmt.toml"), "max_width = 90\n", 0);
+        changed(
+            tools.path().join("home/.rustfmt.toml"),
+            "tab_spaces = 4\n",
+            0,
+        );
+        changed(root.join("local/.rustfmt.toml"), "tab_spaces = 2\n", 0);
+        changed(outer.path().join("clippy.toml"), "msrv = \"1.70\"\n", 1);
+        changed(conf.join("clippy.toml"), "msrv = \"1.80\"\n", 1);
+        changed(root.join("local/.clippy.toml"), "msrv = \"1.81\"\n", 1);
+
+        #[cfg(unix)]
+        {
+            let link = root.join("local/clippy.toml");
+            std::os::unix::fs::symlink(conf.join("clippy.toml"), link).unwrap();
+            assert_eq!(reuse.key(&checks[1], &[]), None, "an ignored symlink");
+            assert!(
+                reuse.key(&checks[0], &[]).is_some(),
+                "rustfmt never reads it"
+            );
+        }
+    }
+
+    /// Declared inputs of `cargo fmt` and `cargo clippy` must include the tracked driver
+    /// configuration, which `cargo test` never reads.
+    #[test]
+    fn declared_inputs_must_include_tracked_driver_configuration() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        cargo_project(root);
+        fs::write(root.join("rustfmt.toml"), "max_width = 100\n").unwrap();
+        fs::write(root.join(".clippy.toml"), "msrv = \"1.80\"\n").unwrap();
+        commit(root, "drivers");
+        let reuse = reuse_at(root, tools.path(), None);
+        let inputs = ["src/", "Cargo.toml", "Cargo.lock"];
+        for (args, missing) in [
+            (&["fmt", "--check"][..], "`rustfmt.toml`"),
+            (&["clippy"][..], "`.clippy.toml`"),
+        ] {
+            let narrow = with_inputs(step("cargo", args), &inputs);
+            let reason = reuse.explain(&narrow, &[]).unwrap_err();
+            assert!(reason.contains(missing), "{reason}");
+        }
+        assert!(
+            reuse
+                .key(&with_inputs(step("cargo", &["test"]), &inputs), &[])
+                .is_some()
+        );
+        let covered = with_inputs(
+            step("cargo", &["fmt", "--check"]),
+            &["src/", "Cargo.toml", "Cargo.lock", "rustfmt.toml"],
+        );
+        assert!(reuse.key(&covered, &[]).is_some());
     }
 }

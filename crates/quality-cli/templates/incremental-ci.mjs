@@ -73,6 +73,25 @@ function globList(value, field) {
   return list;
 }
 
+// Branch name prefixes, such as "release/". Literal text only, so a prefix cannot match more than it says.
+function releaseBranchList(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error('releaseBranches must be a nonempty list of branch prefixes such as "release/".');
+  }
+  const seen = new Set();
+  for (const prefix of value) {
+    if (typeof prefix !== "string" || prefix.length === 0 || /[\s*?[\]~^:\\]/u.test(prefix)) {
+      throw new Error(
+        `releaseBranches entry ${JSON.stringify(prefix)} must be a literal branch prefix without spaces or wildcards.`,
+      );
+    }
+    if (seen.has(prefix)) throw new Error(`releaseBranches lists "${prefix}" twice. Remove the duplicate prefix.`);
+    seen.add(prefix);
+  }
+  return value;
+}
+
 function rejectUnknownKeys(object, allowed, field) {
   const unknown = Object.keys(object).filter((key) => !allowed.includes(key));
   if (unknown.length > 0) throw new Error(`${field} has unknown field ${unknown.join(", ")}.`);
@@ -362,9 +381,11 @@ export function loadConfig(raw, graph) {
       "maxAgeHours",
       "baseFromRunName",
       "baseFromPlanStep",
+      "releaseBranches",
     ],
     "Configuration",
   );
+  const releaseBranches = releaseBranchList(raw.releaseBranches);
   if (raw.baseFromRunName !== undefined && typeof raw.baseFromRunName !== "boolean") {
     throw new Error("baseFromRunName must be true or false.");
   }
@@ -482,6 +503,7 @@ export function loadConfig(raw, graph) {
     maxAgeHours,
     baseFromRunName: raw.baseFromRunName === true,
     baseFromPlanStep: raw.baseFromPlanStep === true,
+    ...(releaseBranches.length > 0 && { releaseBranches }),
   };
 }
 
@@ -502,6 +524,8 @@ export function pullRequestContext(env, event, { full = false } = {}) {
     headRef: pullRequest?.head?.ref,
     headRepo: pullRequest?.head?.repo?.full_name,
     baseSha: pullRequest?.base?.sha,
+    baseRef: pullRequest?.base?.ref,
+    draft: pullRequest?.draft,
     labels: Array.isArray(pullRequest?.labels)
       ? pullRequest.labels.map((label) => label?.name).filter((name) => typeof name === "string")
       : [],
@@ -738,20 +762,64 @@ export async function plan({ config, context, api, inputs = [], checkout }) {
   if (context.eventName !== "pull_request") {
     return everyJob(config, `The ${context.eventName || "unknown"} event runs every job.`, true, "full-run");
   }
-  if (context.force) return everyJob(config, "A full run was requested.", true, "full-run");
+  const release = releaseQualification(config, context);
+  const withRelease = (result) => (release ? { ...result, release } : result);
+  if (context.force) return withRelease(everyJob(config, "A full run was requested.", true, "full-run"));
   const label = config.fullLabels.find((name) => context.labels.includes(name));
-  if (label) return everyJob(config, `The ${label} label requests a full run.`, true, "full-run");
-  try {
-    return await selectJobs({ config, context, api, inputs, checkout });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "unknown error";
-    return everyJob(
-      config,
-      `Previous results are unavailable (${message}), so every job runs.`,
-      true,
-      "history-unavailable",
+  if (label) return withRelease(everyJob(config, `The ${label} label requests a full run.`, true, "full-run"));
+  if (release?.state === "uncertain") {
+    return withRelease(
+      everyJob(
+        config,
+        `Release qualification cannot read the pull request's ${release.missing}, so every job runs.`,
+        true,
+        "full-run",
+      ),
     );
   }
+  if (release?.state === "ready") {
+    return withRelease(
+      everyJob(
+        config,
+        `A ready pull request on release branch prefix ${release.prefix} requires every job to run.`,
+        true,
+        "full-run",
+      ),
+    );
+  }
+  try {
+    return withRelease(await selectJobs({ config, context, api, inputs, checkout }));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "unknown error";
+    return withRelease(
+      everyJob(
+        config,
+        `Previous results are unavailable (${message}), so every job runs.`,
+        true,
+        "history-unavailable",
+      ),
+    );
+  }
+}
+
+// Opt-in release qualification for pull_request events. A pull request whose head or base branch starts
+// with a configured prefix runs every job once it is ready for review. Drafts stay incremental. Any
+// metadata the decision depends on that is missing or malformed fails closed to a full run.
+// Returns undefined when releaseBranches is not configured.
+export function releaseQualification(config, context) {
+  const prefixes = config.releaseBranches;
+  if (!Array.isArray(prefixes) || prefixes.length === 0) return;
+  const validRef = (ref) => typeof ref === "string" && ref.trim().length > 0;
+  const missing = [];
+  if (!validRef(context.headRef)) missing.push("head branch");
+  if (!validRef(context.baseRef)) missing.push("base branch");
+  if (missing.length > 0) return { state: "uncertain", missing: missing.join(" and ") };
+  const prefix = prefixes.find(
+    (candidate) => context.headRef.startsWith(candidate) || context.baseRef.startsWith(candidate),
+  );
+  if (prefix === undefined) return { state: "not-release" };
+  if (typeof context.draft !== "boolean") return { state: "uncertain", prefix, missing: "draft state" };
+  return { state: context.draft ? "draft" : "ready", prefix };
 }
 
 function samePullRequest(run, context, workflowPath) {
@@ -1247,6 +1315,7 @@ export function outputLines(result) {
   ];
   for (const [id, selected] of Object.entries(result.jobs)) lines.push(`run-${id}=${selected}`);
   if (result.metrics) lines.push(`metrics=${JSON.stringify(result.metrics)}`);
+  if (result.release) lines.push(`release=${result.release.state}`);
   return lines;
 }
 

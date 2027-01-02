@@ -359,10 +359,23 @@ impl Default for TaskConfig {
     }
 }
 
+/// Whether the arguments explicitly ask the command to choose its files from Git state,
+/// with `--changed`, `--changed=…`, `--since <ref>`, `--since=<ref>` or `--staged`.
+/// Staging another file or moving the reference changes such a result without changing
+/// any declared input, so a file-based pass must not be reused.
+pub(crate) fn selects_files_from_git(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        matches!(arg.as_str(), "--changed" | "--staged" | "--since")
+            || arg.starts_with("--changed=")
+            || arg.starts_with("--since=")
+    })
+}
+
 impl TaskConfig {
-    /// A task without declared inputs is never cached.
+    /// A task without declared inputs, or one that selects its files from Git state,
+    /// is never cached.
     pub fn cacheable(&self) -> bool {
-        !self.inputs.is_empty() && self.cache != Some(false)
+        !self.inputs.is_empty() && self.cache != Some(false) && !selects_files_from_git(&self.args)
     }
 
     /// Whether `quality format` or `quality fix` can run this task.
@@ -403,6 +416,10 @@ pub struct HookStepConfig {
     /// GitHub Actions `run:` commands this wrapper step explicitly covers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<String>,
+    /// Repository files a pre-commit or pre-push source check reads. A pass can be shared
+    /// when the index matches the work tree and the inputs and toolchain are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
     /// Parse failed command output into file, line, rule, and severity diagnostics.
     #[serde(default)]
     pub parser: DiagnosticParser,
@@ -961,6 +978,15 @@ impl Config {
                             index + 1
                         );
                     }
+                }
+                if !step.inputs.is_empty() && event != "pre-push" && event != "pre-commit" {
+                    anyhow::bail!(
+                        "step {} in hook `{event}` declares inputs, which only pre-commit and pre-push steps use",
+                        index + 1
+                    );
+                }
+                for input in &step.inputs {
+                    validate_input(&format!("hooks.{event} step {}", index + 1), input)?;
                 }
             }
         }
@@ -1632,6 +1658,7 @@ fn local_binary_hook(
             env: BTreeMap::new(),
             pass_hook_args,
             covers: Vec::new(),
+            inputs: Vec::new(),
             parser: DiagnosticParser::Generic,
         }],
     }
@@ -1648,6 +1675,7 @@ fn commit_check_hook() -> HookConfig {
             env: BTreeMap::new(),
             pass_hook_args: true,
             covers: Vec::new(),
+            inputs: Vec::new(),
             parser: DiagnosticParser::Generic,
         }],
     }
@@ -1713,6 +1741,7 @@ pub(crate) fn detect_repository_hooks(project: &Project) -> BTreeMap<String, Hoo
                         env: BTreeMap::new(),
                         pass_hook_args: false,
                         covers: Vec::new(),
+                        inputs: Vec::new(),
                         parser: DiagnosticParser::Generic,
                     }],
                 },
@@ -1997,6 +2026,29 @@ pub(crate) fn command_invokes_script(command: &str, script: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_step_inputs_are_source_check_repository_paths() {
+        let hook = |event: &str, inputs: &str| {
+            Config::parse_yaml(&format!(
+                "version: 1\nhooks:\n  {event}:\n    steps:\n      - command: cargo\n        args: [test]\n        inputs: {inputs}\n"
+            ))
+            .and_then(|config| config.validate())
+        };
+        hook("pre-push", "[src/, Cargo.toml, 'crates/**/*.rs']").unwrap();
+        hook("pre-commit", "[src]").unwrap();
+        let error = hook("commit-msg", "[src]").unwrap_err().to_string();
+        assert!(error.contains("only pre-commit and pre-push"), "{error}");
+        for input in ["../outside", "/abs", "':(exclude)src'", "'!src'", "''"] {
+            assert!(hook("pre-push", &format!("[{input}]")).is_err(), "{input}");
+        }
+        let config = Config::parse_yaml(
+            "version: 1\nhooks:\n  pre-push:\n    steps:\n      - command: cargo\n",
+        )
+        .unwrap();
+        assert!(config.hooks["pre-push"].steps[0].inputs.is_empty());
+        assert!(!config.to_yaml().unwrap().contains("inputs"));
+    }
 
     #[test]
     fn recursive_hook_detection_keeps_quoted_root_paths_whole() {
@@ -2407,6 +2459,49 @@ hooks:
             schema["properties"]["extends"]["not"]["enum"],
             serde_json::json!(crate::extends::LEGACY_WAY_ALIASES)
         );
+    }
+
+    #[test]
+    fn git_selection_flags_disable_the_file_pass_cache() {
+        let args = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        for selecting in [
+            &["pawl", "check", "--changed"][..],
+            &["check", "--changed=origin/main"],
+            &["check", "--staged"],
+            &["pawl", "check", "--since", "origin/main"],
+            &["pawl", "check", "--since=origin/main"],
+        ] {
+            let task = TaskConfig {
+                args: args(selecting),
+                inputs: vec!["src/".to_owned()],
+                cache: Some(true),
+                ..TaskConfig::default()
+            };
+            assert!(selects_files_from_git(&task.args), "{selecting:?}");
+            assert!(!task.cacheable(), "{selecting:?}");
+        }
+        for ordinary in [
+            &["pawl", "check"][..],
+            &["check", "--sincere"],
+            &["check", "--since-origin"],
+            &["check", "since=origin/main"],
+            &["check", "-since", "origin/main"],
+            &["check", "origin/main..HEAD"],
+        ] {
+            let task = TaskConfig {
+                args: args(ordinary),
+                inputs: vec!["src/".to_owned()],
+                cache: Some(true),
+                ..TaskConfig::default()
+            };
+            assert!(!selects_files_from_git(&task.args), "{ordinary:?}");
+            assert!(task.cacheable(), "{ordinary:?}");
+        }
     }
 
     #[test]

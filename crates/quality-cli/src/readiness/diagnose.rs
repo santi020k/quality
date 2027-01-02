@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::{
     Evidence, EvidenceJob, Finding, FindingCode, JobStatus, Policy, PolicyJob, Report,
-    ReportCommand, Severity, text,
+    ReportCommand, Severity, Timing, text,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -37,18 +37,20 @@ pub(crate) struct DiagnosedJob {
     pub(crate) rerun_in_ci: Option<Vec<String>>,
 }
 
-/// `quality ci diagnose`: explains one run's failures. It does not judge revision or age, so an
-/// older run can still be diagnosed.
+/// `quality ci diagnose`: explains one run's failures and, when the evidence has job timestamps,
+/// where its time went. It does not judge revision or age, so an older run can still be diagnosed.
 pub(crate) fn ci_diagnose(policy: &Policy, evidence: &Evidence) -> Report {
     let diagnosis = Diagnosis::of(policy, evidence);
     let findings = job_findings(policy, evidence, &diagnosis);
-    Report::new(
+    let mut report = Report::new(
         ReportCommand::CiDiagnose,
         None,
         Some(evidence),
         findings,
         Some(diagnosis),
-    )
+    );
+    report.timing = Timing::of(evidence);
+    report
 }
 
 impl Diagnosis {
@@ -708,7 +710,49 @@ mod tests {
         let report = ci_diagnose(&policy(), &evidence);
         assert!(report.ok);
         assert!(report.diagnosis.is_none());
+        assert!(
+            report.timing.is_none(),
+            "evidence without timestamps adds no timing"
+        );
         assert_eq!(report.findings.len(), 1);
         assert_eq!(report.findings[0].code, FindingCode::HostedOnly);
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert!(json.get("timing").is_none());
+        assert!(!report.render_human().contains("Timing"));
+    }
+
+    #[test]
+    fn a_passing_run_still_reports_its_timing() {
+        let evidence = evidence(
+            r#"[
+                {"name":"Rust","status":"success",
+                 "started_at":"2026-12-27T10:00:20Z","completed_at":"2026-12-27T10:08:20Z"},
+                {"name":"Site","status":"success",
+                 "started_at":"2026-12-27T10:00:05Z","completed_at":"2026-12-27T10:03:05Z"},
+                {"name":"Windows","status":"success","needs":["Rust"],
+                 "started_at":"2026-12-27T10:09:00Z","completed_at":"2026-12-27T10:12:00Z"}
+            ]"#,
+        );
+        let report = ci_diagnose(&policy(), &evidence);
+        assert!(report.ok, "{}", report.render_human());
+        let timing = report.timing.as_ref().expect("timing");
+        assert_eq!(timing.wall_elapsed_seconds, Some(720));
+        assert_eq!(timing.slowest[0].name, "Rust");
+        assert_eq!(timing.start_delays[0].name, "Windows");
+        let human = report.render_human();
+        assert!(human.contains("no failures to diagnose"));
+        assert!(human.contains("wall elapsed: 12m 00s"));
+        assert!(human.contains("    Rust: 8m 00s"));
+        assert!(human.contains("    Windows: 9m 00s"));
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(json["timing"]["wall_elapsed_seconds"], 720);
+        assert_eq!(json["timing"]["finished"], true);
+        assert_eq!(json["timing"]["origin"], "2026-12-27T10:00:00Z");
+        assert_eq!(json["timing"]["slowest"][0]["duration_seconds"], 480);
+        assert_eq!(
+            json["timing"]["start_delays"][0]["start_delay_seconds"],
+            540
+        );
+        assert_eq!(json["timing"]["active"], serde_json::json!([]));
     }
 }
