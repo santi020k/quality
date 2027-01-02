@@ -103,6 +103,18 @@ pub(crate) fn parse_output(
             output.stderr
         };
         if !(synthesize_failure && diagnostics.is_empty() && has_meaningful_line(explanation)) {
+            // A tool can emit warnings before failing for an unrelated reason.
+            // A baseline covering those warnings must not clear the failure.
+            let unexplained_failure = synthesize_failure
+                && parser == DiagnosticParser::GithubAnnotations
+                && !diagnostics.is_empty()
+                && !diagnostics
+                    .iter()
+                    .any(|finding| finding.severity == "error")
+                && has_meaningful_line(output.stderr);
+            if unexplained_failure {
+                diagnostics.push(unparsed_failure(tool, output.stderr));
+            }
             if unreadable {
                 diagnostics.push(unreadable_output_diagnostic(
                     tool,
@@ -112,7 +124,7 @@ pub(crate) fn parse_output(
             }
             return ParsedOutput {
                 diagnostics,
-                fully_parsed: !skipped_findings,
+                fully_parsed: !skipped_findings && !unexplained_failure,
                 unreadable,
             };
         }
@@ -262,15 +274,7 @@ pub(crate) fn parse_output(
         } else {
             output.combined
         };
-        diagnostics.push(Diagnostic {
-            tool: tool.to_owned(),
-            path: None,
-            line: None,
-            column: None,
-            severity: "error".to_owned(),
-            message: unparsed_failure_message(explanation),
-            rule: None,
-        });
+        diagnostics.push(unparsed_failure(tool, explanation));
     }
     ParsedOutput {
         diagnostics,
@@ -345,6 +349,18 @@ fn self_delimiting(parser: DiagnosticParser, stdout: &str) -> bool {
         | DiagnosticParser::GithubAnnotations
         | DiagnosticParser::Generic
         | DiagnosticParser::PawlJson => false,
+    }
+}
+
+fn unparsed_failure(tool: &str, explanation: &str) -> Diagnostic {
+    Diagnostic {
+        tool: tool.to_owned(),
+        path: None,
+        line: None,
+        column: None,
+        severity: "error".to_owned(),
+        message: unparsed_failure_message(explanation),
+        rule: None,
     }
 }
 
@@ -1581,6 +1597,29 @@ mod tests {
         assert!(parsed.fully_parsed);
         assert_eq!(parsed.diagnostics.len(), 1);
         assert_eq!(parsed.diagnostics[0].message, "known");
+    }
+
+    #[test]
+    fn failed_annotation_runs_keep_stderr_alongside_warnings() {
+        for level in ["warning", "notice"] {
+            let stdout = format!("::{level} file=a::known\n");
+            let parsed = parse_streams(
+                DiagnosticParser::GithubAnnotations,
+                &stdout,
+                "Failed to read configuration\n",
+                true,
+            );
+            assert!(!parsed.fully_parsed);
+            assert_eq!(parsed.diagnostics.len(), 2);
+            assert_eq!(parsed.diagnostics[0].message, "known");
+            assert_eq!(parsed.diagnostics[1].severity, "error");
+            assert_eq!(
+                parsed.diagnostics[1].message,
+                "Failed to read configuration"
+            );
+            let only = parse_streams(DiagnosticParser::GithubAnnotations, &stdout, "", true);
+            assert!(only.fully_parsed);
+        }
     }
 
     #[test]

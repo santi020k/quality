@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::cli::{CiOutputFormat, PerfCommand};
@@ -256,7 +256,8 @@ fn dashboard(root: &Path, directories: &[std::path::PathBuf]) -> Result<bool> {
         .args(directories)
         .current_dir(root)
         .stdin(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .context("could not start Node.js for the performance dashboard")?;
     let script = concat!(
         include_str!("../templates/parallel-hooks.mjs"),
         "\nfor (const dir of process.argv.slice(2)) process.stdout.write(performanceDashboard(dir));\n"

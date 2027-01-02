@@ -281,6 +281,8 @@ pub(super) fn reused_step(
             age_ms / 1000,
             if step.inputs.is_empty() {
                 "this clean commit, its refs and push input"
+            } else if hook_name == "pre-push" {
+                "the same declared inputs in a clean checkout"
             } else {
                 // A pre-commit pass holds staged changes; only unstaged ones decline.
                 "the same declared inputs with nothing unstaged"

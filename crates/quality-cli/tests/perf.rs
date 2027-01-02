@@ -98,6 +98,23 @@ fn history_files(root: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn dashboard_reads_each_requested_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = quality(
+        directory.path(),
+        &["perf", "dashboard", "first cache", "second"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["Quality performance: no history recorded yet."; 2]
+    );
+}
+
+#[test]
 fn profiles_a_real_check_and_retains_only_sanitized_timings() {
     let directory = repository(json!({
         "build": {

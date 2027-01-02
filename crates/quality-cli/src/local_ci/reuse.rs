@@ -190,10 +190,9 @@ impl Reuse {
                     .ok_or("the checkout has uncommitted, untracked or hidden changes")?,
             )
         };
-        // A clean status says nothing about what a tracked symlink's target holds.
-        if tracks_symlinks(&self.root).ok_or(UNREADABLE)? {
-            return Err("the commit tracks a symlink".to_owned());
-        }
+        // A clean status says nothing about what a tracked symlink's target holds, or about
+        // ignored files inside a tracked gitlink.
+        reject_tracked_links(&self.root)?;
         let declared = if step.inputs.is_empty() {
             None
         } else {
@@ -1419,14 +1418,18 @@ pub(super) fn reusable_tool(root: &Path, step: &HookStepConfig) -> Option<Source
     source_check(&script.split_ascii_whitespace().collect::<Vec<_>>())
 }
 
-/// Whether the index tracks any symlink, read from its entry modes, or `None` when unreadable.
-fn tracks_symlinks(root: &Path) -> Option<bool> {
-    let index = git_stdout(root, &["ls-files", "--stage", "-z"])?;
-    Some(
-        index
-            .split(|byte| *byte == 0)
-            .any(|entry| entry.starts_with(b"120000 ")),
-    )
+/// Reject index entries whose contents Git cannot describe in the parent repository.
+fn reject_tracked_links(root: &Path) -> Result<(), &'static str> {
+    let index = git_stdout(root, &["ls-files", "--stage", "-z"]).ok_or(UNREADABLE)?;
+    for entry in index.split(|byte| *byte == 0) {
+        if entry.starts_with(b"120000 ") {
+            return Err("the commit tracks a symlink");
+        }
+        if entry.starts_with(b"160000 ") {
+            return Err("the commit tracks a submodule or nested repository");
+        }
+    }
+    Ok(())
 }
 
 /// Whether the work tree matches the index completely, though the index may differ from the
@@ -1910,6 +1913,29 @@ mod tests {
         std::os::unix::fs::symlink(&target, root.join("src/lib.rs")).unwrap();
         commit(root, "link");
         assert_eq!(reuse.key(&check, &[]), None);
+    }
+
+    /// A clean status does not cover ignored files inside a tracked gitlink.
+    #[test]
+    fn a_tracked_gitlink_declines_reuse() {
+        let temp = repository();
+        let root = temp.path();
+        let tools = tools();
+        let check = step("cargo", &["test"]);
+        let reuse = reuse_at(root, tools.path(), None);
+        assert!(reuse.key(&check, &[]).is_some());
+
+        let nested = root.join("vendor/nested");
+        fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "--quiet"]);
+        fs::write(nested.join("lib.rs"), "pub fn one() {}\n").unwrap();
+        commit(&nested, "nested");
+        commit(root, "gitlink");
+        let reason = reuse.explain(&check, &[]).unwrap_err();
+        assert!(
+            reason.contains("submodule or nested repository"),
+            "{reason}"
+        );
     }
 
     /// Cargo builds path dependencies, patches and workspaces that a clean commit does not bind

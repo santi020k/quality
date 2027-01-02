@@ -112,10 +112,9 @@ impl Timing {
         if timed_jobs == 0 && active.is_empty() {
             return None;
         }
-        let latest = evidence
-            .jobs
+        let latest = ran
             .iter()
-            .flat_map(|job| {
+            .flat_map(|(job, _)| {
                 [
                     unix(job.started_at.as_ref()),
                     unix(job.completed_at.as_ref()),
@@ -251,7 +250,7 @@ mod tests {
                 {"name":"Rust","status":"failure",
                  "started_at":"2026-12-27T10:00:40Z","completed_at":"2026-12-27T10:10:40Z"},
                 {"name":"Docs","status":"skipped",
-                 "started_at":"2026-12-27T10:11:00Z","completed_at":"2026-12-27T10:11:00Z"},
+                 "started_at":"2026-12-27T10:11:00Z","completed_at":"2026-12-27T10:15:00Z"},
                 {"name":"Gate","status":"success","needs":["Rust"],
                  "started_at":"2026-12-27T10:11:30Z","completed_at":"2026-12-27T10:12:00Z"}
             ]"#,
